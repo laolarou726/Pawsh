@@ -40,6 +40,7 @@ pub struct MoshSharedState {
     pub active: bool,
     pub config: MoshPluginConfig,
     pub environment: MoshEnvironmentStatus,
+    pub environment_probed: bool,
     pub session_telemetry: HashMap<SessionId, PredictionMetrics>,
     pub revision: u64,
 }
@@ -52,7 +53,14 @@ impl MoshSharedState {
 
     pub fn refresh_environment(&mut self) {
         self.environment = detect_mosh_environment(&self.config.mosh_binary);
+        self.environment_probed = true;
         self.bump_revision();
+    }
+
+    pub fn ensure_environment_probed(&mut self) {
+        if !self.environment_probed {
+            self.refresh_environment();
+        }
     }
 
     pub fn upsert_profile(&mut self, profile: MoshProfile) {
@@ -87,6 +95,7 @@ impl MoshSharedState {
 
     pub fn clear_ephemeral(&mut self) {
         self.session_telemetry.clear();
+        self.environment_probed = false;
         self.bump_revision();
     }
 
@@ -136,7 +145,7 @@ impl PawshPlugin for MoshPlugin {
         {
             let mut st = self.shared.write();
             st.apply_config(cfg);
-            st.refresh_environment();
+            st.environment_probed = false;
             st.active = true;
         }
 
@@ -186,8 +195,11 @@ impl PawshPlugin for MoshPlugin {
     fn on_config_changed(&mut self, config: &toml::Value) {
         let parsed = MoshPluginConfig::from_toml(Some(config));
         let mut st = self.shared.write();
+        let binary_changed = st.config.mosh_binary != parsed.mosh_binary;
         st.apply_config(parsed);
-        st.refresh_environment();
+        if binary_changed {
+            st.environment_probed = false;
+        }
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
@@ -261,6 +273,7 @@ mod tests {
         host.activate_plugin(&id, &PluginsConfig::default(), Path::new("."))
             .unwrap();
         assert!(host.is_active(&id));
+        assert!(!shared.read().environment_probed);
         assert!(host.transport_provider(SCHEME_MOSH).is_some());
         assert_eq!(host.quick_connect_providers().len(), 1);
         assert!(host.commands().get(&CommandId::from(CMD_CONNECT)).is_some());

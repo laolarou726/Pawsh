@@ -20,7 +20,9 @@
 
 use parking_lot::Mutex;
 use pawsh_core::{PaneId, SessionId};
-use pawsh_plugin_api::{TerminalLineEvent, TerminalOutputObserverRegistry, TerminalRawChunkEvent};
+use pawsh_plugin_api::{
+    ObserverInterest, TerminalLineEvent, TerminalOutputObserverRegistry, TerminalRawChunkEvent,
+};
 use pawsh_term::observers::{DEFAULT_OBSERVER_CAPACITY, ObserverId};
 use pawsh_term::worker::SessionWorkerHandle;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -137,30 +139,45 @@ struct SessionObserverBinding {
 }
 
 impl SessionObserverBinding {
-    fn teardown(&mut self) {
+    fn detach_line(&mut self) {
         if let Some(id) = self.line_observer_id.take() {
             self.worker.unsubscribe_line_observer(id);
         }
-        if let Some(id) = self.raw_observer_id.take() {
-            self.worker.unsubscribe_raw_output_observer(id);
-        }
         if let Some(task) = self.line_task.take() {
             task.abort();
+        }
+    }
+
+    fn detach_raw(&mut self) {
+        if let Some(id) = self.raw_observer_id.take() {
+            self.worker.unsubscribe_raw_output_observer(id);
         }
         if let Some(task) = self.raw_task.take() {
             task.abort();
         }
     }
+
+    fn teardown(&mut self) {
+        self.detach_line();
+        self.detach_raw();
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.line_task.is_none() && self.raw_task.is_none()
+    }
 }
 
 /// Manages per-session observer subscriptions linking live `SessionWorkerHandle`s to
-/// [`TerminalOutputObserverRegistry`].
+/// [`TerminalOutputObserverRegistry`], attaching `line_task` and `raw_task` independently
+/// according to [`ObserverInterest`] so idle/empty interest preserves `pawsh-term`'s ~1ns fast path.
 pub struct SessionObserverBridge {
     runtime: Arc<Runtime>,
     observers: Arc<TerminalOutputObserverRegistry>,
     line_queue: ObserverLineQueue,
     bindings: HashMap<SessionId, SessionObserverBinding>,
     line_seq_counters: HashMap<SessionId, Arc<AtomicU64>>,
+    hook_line_subscribers: bool,
 }
 
 impl SessionObserverBridge {
@@ -178,16 +195,52 @@ impl SessionObserverBridge {
                 line_queue: line_queue.clone(),
                 bindings: HashMap::new(),
                 line_seq_counters: HashMap::new(),
+                hook_line_subscribers: false,
             },
             line_queue,
         )
     }
 
-    /// Returns `true` when `session_id` currently has active worker observer subscriptions.
+    /// Updates whether any non-observer plugin explicitly subscribes to `HookFlags::ON_LINE_OUTPUT`
+    /// (e.g. external Lua/WASM plugins) so `line_task` stays attached even if observer `LINE`
+    /// interest is otherwise empty.
+    #[inline]
+    pub fn set_hook_line_subscribers(&mut self, active: bool) {
+        self.hook_line_subscribers = active;
+    }
+
+    #[inline]
+    fn desired_channels(&self) -> (bool, bool) {
+        let interest = self.observers.interest();
+        (
+            interest.wants_line() || self.hook_line_subscribers,
+            interest.wants_raw_output(),
+        )
+    }
+
+    /// Returns `true` when `session_id` currently has any active worker observer subscription.
     #[inline]
     #[must_use]
     pub fn is_attached(&self, session_id: SessionId) -> bool {
         self.bindings.contains_key(&session_id)
+    }
+
+    /// Returns `true` when `session_id` currently has an active line observer subscription.
+    #[inline]
+    #[must_use]
+    pub fn is_line_attached(&self, session_id: SessionId) -> bool {
+        self.bindings
+            .get(&session_id)
+            .is_some_and(|b| b.line_task.is_some())
+    }
+
+    /// Returns `true` when `session_id` currently has an active raw-output observer subscription.
+    #[inline]
+    #[must_use]
+    pub fn is_raw_attached(&self, session_id: SessionId) -> bool {
+        self.bindings
+            .get(&session_id)
+            .is_some_and(|b| b.raw_task.is_some())
     }
 
     /// Returns the number of sessions currently attached with live observer subscriptions.
@@ -197,9 +250,122 @@ impl SessionObserverBridge {
         self.bindings.len()
     }
 
-    /// Attaches line & raw-output observers to `worker` if at least one plugin observer is
-    /// registered; otherwise tears down any stale binding and leaves the worker untouched
-    /// (zero overhead).
+    fn spawn_line_binding(
+        &mut self,
+        session_id: SessionId,
+        pane_id: Option<PaneId>,
+        worker: &SessionWorkerHandle,
+    ) -> (ObserverId, JoinHandle<()>) {
+        let seq_counter = Arc::clone(
+            self.line_seq_counters
+                .entry(session_id)
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        );
+        let line_sub = worker.subscribe_line_observer(DEFAULT_OBSERVER_CAPACITY);
+        let (line_observer_id, mut line_rx, _line_dropped) = line_sub.into_parts();
+        let queue = self.line_queue.clone();
+        let line_task = self.runtime.spawn(async move {
+            while let Some(observed) = line_rx.recv().await {
+                let line_seq = seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                let raw_ansi = (!observed.raw.is_empty()).then(|| Vec::from(observed.raw));
+                let event = TerminalLineEvent {
+                    session_id: observed.session_id,
+                    pane_id,
+                    line_seq,
+                    text: observed.text,
+                    truncated: false,
+                    raw_ansi,
+                    timestamp_ms: observed.timestamp_unix_ms,
+                };
+                queue.push_bounded(ObserverLineForward { pane_id, event });
+            }
+        });
+        (line_observer_id, line_task)
+    }
+
+    fn spawn_raw_binding(&self, worker: &SessionWorkerHandle) -> (ObserverId, JoinHandle<()>) {
+        let raw_sub = worker.subscribe_raw_output_observer(DEFAULT_OBSERVER_CAPACITY);
+        let (raw_observer_id, mut raw_rx, _raw_dropped) = raw_sub.into_parts();
+        let observers = Arc::clone(&self.observers);
+        let raw_task = self.runtime.spawn(async move {
+            while let Some(chunk) = raw_rx.recv().await {
+                if chunk.data.is_empty() || !observers.has_interest(ObserverInterest::RAW_OUTPUT) {
+                    continue;
+                }
+                let raw_event = TerminalRawChunkEvent {
+                    session_id: chunk.session_id,
+                    is_output: true,
+                    bytes: Vec::from(chunk.data),
+                    timestamp_ms: chunk.timestamp_unix_ms,
+                };
+                observers.notify_raw_chunk(&raw_event);
+            }
+        });
+        (raw_observer_id, raw_task)
+    }
+
+    /// Reconciles `line_task` and `raw_task` independently for `session_id` against current
+    /// [`ObserverInterest`], preserving existing tasks whose interest did not change.
+    fn reconcile_session(
+        &mut self,
+        session_id: SessionId,
+        pane_id: Option<PaneId>,
+        worker: &SessionWorkerHandle,
+        want_line: bool,
+        want_raw: bool,
+    ) {
+        if !want_line && !want_raw {
+            self.detach_session(session_id);
+            return;
+        }
+
+        let needs_line = want_line
+            && self
+                .bindings
+                .get(&session_id)
+                .is_none_or(|b| b.line_task.is_none());
+        let needs_raw = want_raw
+            && self
+                .bindings
+                .get(&session_id)
+                .is_none_or(|b| b.raw_task.is_none());
+
+        let new_line = needs_line.then(|| self.spawn_line_binding(session_id, pane_id, worker));
+        let new_raw = needs_raw.then(|| self.spawn_raw_binding(worker));
+
+        let binding = self
+            .bindings
+            .entry(session_id)
+            .or_insert_with(|| SessionObserverBinding {
+                worker: worker.clone(),
+                line_observer_id: None,
+                raw_observer_id: None,
+                line_task: None,
+                raw_task: None,
+            });
+
+        if !want_line {
+            binding.detach_line();
+        } else if let Some((id, task)) = new_line {
+            binding.line_observer_id = Some(id);
+            binding.line_task = Some(task);
+        }
+
+        if !want_raw {
+            binding.detach_raw();
+        } else if let Some((id, task)) = new_raw {
+            binding.raw_observer_id = Some(id);
+            binding.raw_task = Some(task);
+        }
+
+        if binding.is_empty() {
+            self.bindings.remove(&session_id);
+        }
+    }
+
+    /// Attaches line and/or raw-output observers to `worker` according to current
+    /// [`ObserverInterest`]; tears down any stale binding and leaves the worker untouched
+    /// (zero overhead) when interest is empty.
     pub fn attach_session(
         &mut self,
         session_id: SessionId,
@@ -207,64 +373,8 @@ impl SessionObserverBridge {
         worker: &SessionWorkerHandle,
     ) {
         self.detach_session(session_id);
-
-        if self.observers.is_empty() {
-            return;
-        }
-
-        let seq_counter = Arc::clone(
-            self.line_seq_counters
-                .entry(session_id)
-                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
-        );
-
-        let line_sub = worker.subscribe_line_observer(DEFAULT_OBSERVER_CAPACITY);
-        let (line_observer_id, mut line_rx, _line_dropped) = line_sub.into_parts();
-        let queue = self.line_queue.clone();
-        let line_task = self.runtime.spawn(async move {
-            while let Some(observed) = line_rx.recv().await {
-                let line_seq = seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                let event = TerminalLineEvent {
-                    session_id: observed.session_id,
-                    pane_id,
-                    line_seq,
-                    text: observed.text,
-                    truncated: false,
-                    raw_ansi: Some(observed.raw.to_vec()),
-                    timestamp_ms: observed.timestamp_unix_ms,
-                };
-                queue.push_bounded(ObserverLineForward { pane_id, event });
-            }
-        });
-
-        let raw_sub = worker.subscribe_raw_output_observer(DEFAULT_OBSERVER_CAPACITY);
-        let (raw_observer_id, mut raw_rx, _raw_dropped) = raw_sub.into_parts();
-        let observers = Arc::clone(&self.observers);
-        let raw_task = self.runtime.spawn(async move {
-            while let Some(chunk) = raw_rx.recv().await {
-                if observers.is_empty() {
-                    continue;
-                }
-                let raw_event = TerminalRawChunkEvent {
-                    session_id: chunk.session_id,
-                    is_output: true,
-                    bytes: chunk.data.to_vec(),
-                    timestamp_ms: chunk.timestamp_unix_ms,
-                };
-                observers.notify_raw_chunk(&raw_event);
-            }
-        });
-
-        self.bindings.insert(
-            session_id,
-            SessionObserverBinding {
-                worker: worker.clone(),
-                line_observer_id: Some(line_observer_id),
-                raw_observer_id: Some(raw_observer_id),
-                line_task: Some(line_task),
-                raw_task: Some(raw_task),
-            },
-        );
+        let (want_line, want_raw) = self.desired_channels();
+        self.reconcile_session(session_id, pane_id, worker, want_line, want_raw);
     }
 
     /// Unsubscribes and aborts observer tasks for `session_id` without resetting its monotonic
@@ -282,23 +392,23 @@ impl SessionObserverBridge {
     }
 
     /// Synchronizes observer subscriptions across all currently open sessions after live plugin
-    /// activation/deactivation (`set_plugin_enabled_live`).
+    /// activation/deactivation or dynamic [`ObserverInterest`] transitions (e.g. starting or
+    /// stopping a `.cast` recording or toggling trigger rules mid-session).
     pub fn sync_sessions<'a>(
         &mut self,
         active_sessions: impl IntoIterator<Item = (SessionId, Option<PaneId>, &'a SessionWorkerHandle)>,
     ) {
-        if self.observers.is_empty() {
+        let (want_line, want_raw) = self.desired_channels();
+        if !want_line && !want_raw {
             self.detach_all();
             return;
         }
 
         let mut live_ids = HashSet::new();
-        let mut to_attach: Vec<(SessionId, Option<PaneId>, SessionWorkerHandle)> = Vec::new();
+        let mut sessions: Vec<(SessionId, Option<PaneId>, SessionWorkerHandle)> = Vec::new();
         for (sid, pane_id, worker) in active_sessions {
             live_ids.insert(sid);
-            if !self.bindings.contains_key(&sid) {
-                to_attach.push((sid, pane_id, worker.clone()));
-            }
+            sessions.push((sid, pane_id, worker.clone()));
         }
 
         let stale: Vec<SessionId> = self
@@ -311,8 +421,8 @@ impl SessionObserverBridge {
             self.detach_session(sid);
         }
 
-        for (sid, pane_id, worker) in to_attach {
-            self.attach_session(sid, pane_id, &worker);
+        for (sid, pane_id, worker) in sessions {
+            self.reconcile_session(sid, pane_id, &worker, want_line, want_raw);
         }
     }
 
@@ -531,6 +641,122 @@ mod tests {
 
         // 3. Unregister observer & resync -> zero subscriptions again (zero overhead restored).
         registry.unregister_owner(&PluginId::from("pawsh.test"));
+        bridge.sync_sessions([(sid, Some(pid), &worker)]);
+        assert!(!bridge.is_attached(sid));
+        assert_eq!(bridge.attached_session_count(), 0);
+
+        worker.close();
+    }
+
+    struct DynamicInterestObserver {
+        bits: Arc<std::sync::atomic::AtomicU8>,
+        raw_chunks: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl TerminalOutputObserver for DynamicInterestObserver {
+        fn interest(&self) -> ObserverInterest {
+            ObserverInterest::from_bits_truncate(self.bits.load(Ordering::Acquire))
+        }
+
+        fn on_line_output(&self, _event: &TerminalLineEvent) -> Vec<HostAction> {
+            Vec::new()
+        }
+
+        fn on_raw_chunk(&self, event: &TerminalRawChunkEvent) {
+            self.raw_chunks.lock().push(event.bytes.clone());
+        }
+    }
+
+    #[test]
+    fn bridge_attaches_line_and_raw_channels_independently_by_dynamic_interest() {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("tokio runtime"),
+        );
+
+        let sid = SessionId::new();
+        let pid = PaneId::new();
+        let (out_tx, out_rx) = mpsc::channel::<Bytes>(32);
+        let (ctrl_tx, _ctrl_rx) = mpsc::unbounded_channel();
+        let transport: Box<dyn SessionTransport> = Box::new(ChannelMockTransport {
+            session_id: sid,
+            target: SessionTarget::local_default(),
+            out_rx: Mutex::new(Some(out_rx)),
+        });
+        let worker = SessionWorkerHandle::spawn(
+            rt.handle(),
+            sid,
+            transport,
+            WorkerConfig::default(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            ctrl_tx,
+        );
+
+        let registry = Arc::new(TerminalOutputObserverRegistry::new());
+        let (mut bridge, line_queue) =
+            SessionObserverBridge::new(Arc::clone(&rt), Arc::clone(&registry));
+
+        let interest_bits = Arc::new(std::sync::atomic::AtomicU8::new(
+            ObserverInterest::EMPTY.bits(),
+        ));
+        let raw_chunks = Arc::new(Mutex::new(Vec::new()));
+        registry.register(
+            PluginId::from("pawsh.dynamic"),
+            Arc::new(DynamicInterestObserver {
+                bits: Arc::clone(&interest_bits),
+                raw_chunks: Arc::clone(&raw_chunks),
+            }),
+        );
+
+        // 1. Registered observer with EMPTY interest installs ZERO subscriptions (~1ns PTY fast path).
+        bridge.sync_sessions([(sid, Some(pid), &worker)]);
+        assert!(!bridge.is_attached(sid));
+        assert!(!bridge.is_line_attached(sid));
+        assert!(!bridge.is_raw_attached(sid));
+
+        // 2. Enable LINE only -> line_task attaches, raw_task stays detached!
+        interest_bits.store(ObserverInterest::LINE.bits(), Ordering::Release);
+        registry.refresh_interest();
+        bridge.sync_sessions([(sid, Some(pid), &worker)]);
+        assert!(bridge.is_line_attached(sid));
+        assert!(!bridge.is_raw_attached(sid));
+
+        // 3. Upgrade mid-session to LINE | RAW_OUTPUT -> raw_task attaches alongside line_task.
+        interest_bits.store(
+            (ObserverInterest::LINE | ObserverInterest::RAW_OUTPUT).bits(),
+            Ordering::Release,
+        );
+        registry.refresh_interest();
+        bridge.sync_sessions([(sid, Some(pid), &worker)]);
+        assert!(bridge.is_line_attached(sid));
+        assert!(bridge.is_raw_attached(sid));
+
+        rt.block_on(async {
+            out_tx.send(Bytes::from_static(b"hello\r\n")).await.unwrap();
+            for _ in 0..50 {
+                if !line_queue.is_empty() && !raw_chunks.lock().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        assert_ne!(line_queue.drain_up_to(8).len(), 0);
+        assert_ne!(raw_chunks.lock().len(), 0);
+
+        // 4. Downgrade to RAW_OUTPUT only -> line_task detaches, raw_task stays attached.
+        interest_bits.store(ObserverInterest::RAW_OUTPUT.bits(), Ordering::Release);
+        registry.refresh_interest();
+        bridge.sync_sessions([(sid, Some(pid), &worker)]);
+        assert!(!bridge.is_line_attached(sid));
+        assert!(bridge.is_raw_attached(sid));
+
+        // 5. Downgrade back to EMPTY -> both detach cleanly (0 sessions tracked).
+        interest_bits.store(ObserverInterest::EMPTY.bits(), Ordering::Release);
+        registry.refresh_interest();
         bridge.sync_sessions([(sid, Some(pid), &worker)]);
         assert!(!bridge.is_attached(sid));
         assert_eq!(bridge.attached_session_count(), 0);

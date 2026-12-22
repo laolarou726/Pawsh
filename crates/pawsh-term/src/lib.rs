@@ -34,10 +34,12 @@ pub use observers::{
 };
 pub use profiles::{
     LocalProfileCatalog, LocalProfileKind, LocalProfileSource, LocalTerminalProfile,
-    VisualStudioInstance, WindowsDiscoveryContext, detect_windows_fallback_profiles,
-    discover_local_profiles, discover_local_profiles_fast, expand_windows_env_vars,
-    find_windows_terminal_settings_path, parse_windows_terminal_settings,
+    VisualStudioInstance, WindowsDiscoveryContext, cached_local_profiles,
+    detect_windows_fallback_profiles, discover_local_profiles, discover_local_profiles_async,
+    discover_local_profiles_fast, discover_local_profiles_fast_async, expand_windows_env_vars,
+    find_windows_terminal_settings_path, invalidate_local_profiles_cache,
+    parse_windows_terminal_settings, refresh_local_profiles, refresh_local_profiles_async,
     split_windows_commandline, strip_jsonc,
 };
-pub use pty::LocalPtyTransport;
-pub use worker::{SessionWorkerHandle, WorkerConfig};
+pub use pty::{LocalPtyTransport, foreground_process_names_for_pids};
+pub use worker::{SessionWorkerHandle, WorkerConfig, poll_foreground_process_names};

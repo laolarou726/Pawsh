@@ -2,6 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::argv::MoshEnvironmentStatus;
+use crate::i18n::MoshKey;
 use crate::model::{MoshPluginConfig, MoshPredictMode};
 use crate::ui_plugin::MoshUiMsg;
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
@@ -12,6 +13,19 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
+
+const ADAPTIVE_OPTIONS: [(u32, &str); 4] = [
+    (15, "15ms"),
+    (30, "30ms"),
+    (50, "50ms"),
+    (100, "100ms"),
+];
+const UNDERLINE_OPTIONS: [(u32, &str); 4] = [
+    (50, "50ms"),
+    (80, "80ms"),
+    (120, "120ms"),
+    (200, "200ms"),
+];
 
 /// Renders the `Mosh` Preferences tab.
 pub fn render_mosh_settings_tab(
@@ -25,32 +39,31 @@ pub fn render_mosh_settings_tab(
     let motion = view.effective_motion();
 
     let (badge_key, tone, detail) = if let Some(ref path) = env.mosh_path {
-        let p = path.to_string_lossy().into_owned();
+        let p = path.to_string_lossy();
         (
-            "mosh.settings.badge_native",
+            MoshKey::SettingsBadgeNative,
             Tone::Success,
-            view.t_args("mosh.modal.env_native", &[("path", &p)]),
+            view.fmt(MoshKey::modal_env_native(&p)),
         )
     } else if config.use_wsl_fallback
         && let Some(ref path) = env.wsl_path
     {
-        let p = path.to_string_lossy().into_owned();
+        let p = path.to_string_lossy();
         (
-            "mosh.settings.badge_wsl",
+            MoshKey::SettingsBadgeWsl,
             Tone::Accent,
-            view.t_args("mosh.modal.env_wsl", &[("path", &p)]),
+            view.fmt(MoshKey::modal_env_wsl(&p)),
         )
     } else {
         (
-            "mosh.settings.badge_missing",
+            MoshKey::SettingsBadgeMissing,
             Tone::Warning,
-            view.t("mosh.modal.env_missing").into_owned(),
+            view.msg(MoshKey::ModalEnvMissing),
         )
     };
 
     let refresh_sink = Rc::clone(sink);
     let open_sink = Rc::clone(sink);
-    let saved_str = config.profiles.len().to_string();
 
     let env_card = Card::new(ct).padding(12.0).motion(motion).child(
         div()
@@ -88,7 +101,7 @@ pub fn render_mosh_settings_tab(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .child(Badge::new(view.t(badge_key).into_owned(), ct).tone(tone)),
+                            .child(Badge::new(view.msg(badge_key), ct).tone(tone)),
                     ),
             )
             .child(
@@ -114,9 +127,7 @@ pub fn render_mosh_settings_tab(
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
                             .truncate()
-                            .child(
-                                view.t_args("mosh.settings.saved_count", &[("count", &saved_str)]),
-                            ),
+                            .child(view.fmt(MoshKey::settings_saved_count(config.profiles.len()))),
                     )
                     .child(
                         div()
@@ -129,7 +140,7 @@ pub fn render_mosh_settings_tab(
                             .child(
                                 Button::new(
                                     "mosh-settings-redetect",
-                                    view.t("mosh.settings.refresh_env").into_owned(),
+                                    view.msg(MoshKey::SettingsRefreshEnv),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Ghost)
@@ -150,7 +161,7 @@ pub fn render_mosh_settings_tab(
                             .child(
                                 Button::new(
                                     "mosh-settings-open-connect",
-                                    view.t("mosh.settings.open_connect").into_owned(),
+                                    view.msg(MoshKey::SettingsOpenConnect),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Subtle)
@@ -178,7 +189,7 @@ pub fn render_mosh_settings_tab(
         "mosh-settings-default-predict",
         MoshPredictMode::ALL
             .iter()
-            .map(|m| SegmentedItem::new(view.t(m.i18n_key()).into_owned()))
+            .map(|m| SegmentedItem::new(view.msg(m.message_key())))
             .collect(),
         predict_idx,
         ct,
@@ -195,17 +206,16 @@ pub fn render_mosh_settings_tab(
         }
     });
 
-    let adaptive_options: [u32; 4] = [15, 30, 50, 100];
-    let adaptive_idx = adaptive_options
+    let adaptive_idx = ADAPTIVE_OPTIONS
         .iter()
-        .position(|&v| v == config.adaptive_prediction_threshold_ms)
+        .position(|&(v, _)| v == config.adaptive_prediction_threshold_ms)
         .unwrap_or(1);
     let adaptive_sink = Rc::clone(sink);
     let adaptive_seg = SegmentedControl::new(
         "mosh-settings-adaptive-ms",
-        adaptive_options
+        ADAPTIVE_OPTIONS
             .iter()
-            .map(|v| SegmentedItem::new(format!("{v}ms")))
+            .map(|&(_, label)| SegmentedItem::new(label))
             .collect(),
         adaptive_idx,
         ct,
@@ -213,7 +223,7 @@ pub fn render_mosh_settings_tab(
     .size(ControlSize::Sm)
     .motion(motion)
     .on_change(move |idx, window, cx| {
-        if let Some(&ms) = adaptive_options.get(idx) {
+        if let Some(&(ms, _)) = ADAPTIVE_OPTIONS.get(idx) {
             adaptive_sink(
                 HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::SetAdaptiveThresholdMs(ms)),
                 window,
@@ -222,17 +232,16 @@ pub fn render_mosh_settings_tab(
         }
     });
 
-    let underline_options: [u32; 4] = [50, 80, 120, 200];
-    let underline_idx = underline_options
+    let underline_idx = UNDERLINE_OPTIONS
         .iter()
-        .position(|&v| v == config.adaptive_underline_threshold_ms)
+        .position(|&(v, _)| v == config.adaptive_underline_threshold_ms)
         .unwrap_or(1);
     let underline_sink = Rc::clone(sink);
     let underline_seg = SegmentedControl::new(
         "mosh-settings-underline-ms",
-        underline_options
+        UNDERLINE_OPTIONS
             .iter()
-            .map(|v| SegmentedItem::new(format!("{v}ms")))
+            .map(|&(_, label)| SegmentedItem::new(label))
             .collect(),
         underline_idx,
         ct,
@@ -240,7 +249,7 @@ pub fn render_mosh_settings_tab(
     .size(ControlSize::Sm)
     .motion(motion)
     .on_change(move |idx, window, cx| {
-        if let Some(&ms) = underline_options.get(idx) {
+        if let Some(&(ms, _)) = UNDERLINE_OPTIONS.get(idx) {
             underline_sink(
                 HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::SetUnderlineThresholdMs(ms)),
                 window,
@@ -256,22 +265,16 @@ pub fn render_mosh_settings_tab(
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(SectionHeader::new(
-            view.t("mosh.settings.sec_environment").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(MoshKey::SettingsSecEnvironment), ct))
         .child(env_card)
-        .child(SectionHeader::new(
-            view.t("mosh.settings.sec_defaults").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(MoshKey::SettingsSecDefaults), ct))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     SettingRow::new(
                         "mosh-settings-predict-row",
-                        view.t("mosh.settings.default_predict_title").into_owned(),
+                        view.msg(MoshKey::SettingsDefaultPredictTitle),
                         ct,
                     )
                     .stacked(true)
@@ -281,11 +284,11 @@ pub fn render_mosh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "mosh-settings-wsl-fallback",
-                        view.t("mosh.settings.wsl_fallback_title").into_owned(),
+                        view.msg(MoshKey::SettingsWslFallbackTitle),
                         config.use_wsl_fallback,
                         ct,
                     )
-                    .subtitle(view.t("mosh.settings.wsl_fallback_desc").into_owned())
+                    .subtitle(view.msg(MoshKey::SettingsWslFallbackDesc))
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         wsl_sink(
@@ -298,10 +301,10 @@ pub fn render_mosh_settings_tab(
                 .child(
                     SettingRow::new(
                         "mosh-settings-adaptive-row",
-                        view.t("mosh.settings.adaptive_ms_title").into_owned(),
+                        view.msg(MoshKey::SettingsAdaptiveMsTitle),
                         ct,
                     )
-                    .subtitle(view.t("mosh.settings.adaptive_ms_desc").into_owned())
+                    .subtitle(view.msg(MoshKey::SettingsAdaptiveMsDesc))
                     .stacked(true)
                     .control(adaptive_seg)
                     .motion(motion),
@@ -309,10 +312,10 @@ pub fn render_mosh_settings_tab(
                 .child(
                     SettingRow::new(
                         "mosh-settings-underline-row",
-                        view.t("mosh.settings.underline_ms_title").into_owned(),
+                        view.msg(MoshKey::SettingsUnderlineMsTitle),
                         ct,
                     )
-                    .subtitle(view.t("mosh.settings.underline_ms_desc").into_owned())
+                    .subtitle(view.msg(MoshKey::SettingsUnderlineMsDesc))
                     .stacked(true)
                     .control(underline_seg)
                     .motion(motion),

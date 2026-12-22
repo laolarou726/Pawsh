@@ -48,16 +48,22 @@ impl AiProviderKind {
         }
     }
 
+    /// Typed translation key for the provider's display label.
+    #[inline]
+    pub const fn key(self) -> crate::i18n::AiKey {
+        match self {
+            Self::OpenAi => crate::i18n::AiKey::ProviderOpenAi,
+            Self::Anthropic => crate::i18n::AiKey::ProviderAnthropic,
+            Self::Gemini => crate::i18n::AiKey::ProviderGemini,
+            Self::OpenAiCompatible => crate::i18n::AiKey::ProviderOpenAiCompatible,
+            Self::Ollama => crate::i18n::AiKey::ProviderOllama,
+        }
+    }
+
     /// Translation key for the provider's display label.
     #[inline]
     pub const fn label_key(self) -> &'static str {
-        match self {
-            Self::OpenAi => "ai.provider.openai",
-            Self::Anthropic => "ai.provider.anthropic",
-            Self::Gemini => "ai.provider.gemini",
-            Self::OpenAiCompatible => "ai.provider.openai_compatible",
-            Self::Ollama => "ai.provider.ollama",
-        }
+        self.key().key()
     }
 
     /// Default endpoint base URL for this provider.

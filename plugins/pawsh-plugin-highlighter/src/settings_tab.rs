@@ -13,6 +13,7 @@ use crate::engine::{
     CompileError, HighlightRule, HighlighterConfig, HighlighterEngine, PresetGroup, RuleKind,
     build_col_map, is_preset_group_active, validate_rule_pattern,
 };
+use crate::i18n::HighlighterKey;
 use crate::{EditField, HighlighterMessage, HighlighterUiState, PLUGIN_ID};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -129,12 +130,10 @@ pub fn render_highlighter_tab(
 
     let enabled_count = config.rules.iter().filter(|r| r.enabled).count();
     let total_count = config.rules.len();
-    let enabled_s = enabled_count.to_string();
-    let total_s = total_count.to_string();
-    let active_badge = view.t_args(
-        "highlighter.status.rules_active",
-        &[("active", &enabled_s), ("total", &total_s)],
-    );
+    let active_badge = view.fmt(HighlighterKey::status_rules_active(
+        enabled_count,
+        total_count,
+    ));
 
     // 1. Master toggle + summary badges
     let mut status_pills = div()
@@ -153,8 +152,7 @@ pub fn render_highlighter_tab(
                 .size(ControlSize::Sm),
         );
     if !errors.is_empty() {
-        let err_s = errors.len().to_string();
-        let err_badge = view.t_args("highlighter.status.errors_count", &[("count", &err_s)]);
+        let err_badge = view.fmt(HighlighterKey::status_errors_count(errors.len()));
         status_pills = status_pills.child(
             Badge::new(err_badge, ct)
                 .tone(Tone::Danger)
@@ -173,7 +171,7 @@ pub fn render_highlighter_tab(
             SettingsGroup::new(ct).motion(motion).child(
                 ToggleRow::new(
                     "hl-master-toggle",
-                    view.t("highlighter.master.title").into_owned(),
+                    view.msg(HighlighterKey::MasterTitle),
                     config.enabled,
                     ct,
                 )
@@ -193,7 +191,7 @@ pub fn render_highlighter_tab(
         preset_row = preset_row.child(
             Chip::new(
                 SharedString::from(format!("hl-preset-{idx}")),
-                view.t(group.i18n_key()).into_owned(),
+                view.msg(group.msg_key()),
                 ct,
             )
             .active(active)
@@ -206,7 +204,7 @@ pub fn render_highlighter_tab(
     preset_row = preset_row.child(
         Button::new(
             "hl-preset-reset",
-            view.t("highlighter.preset.reset_defaults").into_owned(),
+            view.msg(HighlighterKey::PresetResetDefaults),
             ct,
         )
         .variant(ButtonVariant::Secondary)
@@ -222,7 +220,7 @@ pub fn render_highlighter_tab(
         .flex_col()
         .gap(px(8.0))
         .child(
-            SectionHeader::new(view.t("highlighter.section.presets").into_owned(), ct)
+            SectionHeader::new(view.msg(HighlighterKey::SectionPresets), ct)
                 .icon(IconName::Sparkles),
         )
         .child(preset_row);
@@ -231,16 +229,12 @@ pub fn render_highlighter_tab(
     let preview_section = render_live_preview(config.enabled, engine, view);
 
     // 4. Rules header + Add Rule button + interactive list
-    let add_btn = Button::new(
-        "hl-add-rule",
-        view.t("highlighter.action.add_rule").into_owned(),
-        ct,
-    )
-    .variant(ButtonVariant::Subtle)
-    .size(ControlSize::Sm)
-    .icon(IconName::Plus)
-    .motion(motion)
-    .on_click(dispatch_msg(sink, HighlighterMessage::AddRule));
+    let add_btn = Button::new("hl-add-rule", view.msg(HighlighterKey::ActionAddRule), ct)
+        .variant(ButtonVariant::Subtle)
+        .size(ControlSize::Sm)
+        .icon(IconName::Plus)
+        .motion(motion)
+        .on_click(dispatch_msg(sink, HighlighterMessage::AddRule));
 
     let rules_header = div()
         .w_full()
@@ -249,7 +243,7 @@ pub fn render_highlighter_tab(
         .justify_between()
         .gap(px(8.0))
         .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-            view.t("highlighter.section.rules").into_owned(),
+            view.msg(HighlighterKey::SectionRules),
             ct,
         )))
         .child(add_btn);
@@ -258,10 +252,10 @@ pub fn render_highlighter_tab(
     if config.rules.is_empty() {
         rules_list = rules_list.child(
             Card::new(ct).padding(4.0).motion(motion).child(
-                EmptyState::new(view.t("highlighter.rule.empty").into_owned(), ct)
+                EmptyState::new(view.msg(HighlighterKey::RuleEmpty), ct)
                     .icon(IconName::Sparkles)
                     .action(
-                        view.t("highlighter.action.add_rule").into_owned(),
+                        view.msg(HighlighterKey::ActionAddRule),
                         dispatch_msg(sink, HighlighterMessage::AddRule),
                     )
                     .motion(motion),
@@ -346,7 +340,7 @@ fn render_live_preview(
     } else {
         Banner::new(
             "hl-preview-disabled",
-            view.t("highlighter.preview.disabled_hint").into_owned(),
+            view.msg(HighlighterKey::PreviewDisabledHint),
             ct,
         )
         .tone(Tone::Neutral)
@@ -360,10 +354,7 @@ fn render_live_preview(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            SectionHeader::new(view.t("highlighter.section.preview").into_owned(), ct)
-                .icon(IconName::Eye),
-        )
+        .child(SectionHeader::new(view.msg(HighlighterKey::SectionPreview), ct).icon(IconName::Eye))
         .child(preview_body)
         .into_any_element()
 }
@@ -534,14 +525,11 @@ fn render_rule_card(
             .rotate_deg(if is_selected { 90.0 } else { 0.0 })
             .animate_rotation(true)
             .active(is_selected)
-            .tooltip(
-                view.t(if is_selected {
-                    "highlighter.tooltip.collapse_rule"
-                } else {
-                    "highlighter.tooltip.expand_rule"
-                })
-                .into_owned(),
-            )
+            .tooltip(view.msg(if is_selected {
+                HighlighterKey::TooltipCollapseRule
+            } else {
+                HighlighterKey::TooltipExpandRule
+            }))
             .motion(motion)
             .on_click(edit_cb),
         )
@@ -555,7 +543,7 @@ fn render_rule_card(
             .danger_hover(true)
             .box_size(22.0)
             .icon_size(ICON_SM)
-            .tooltip(view.t("highlighter.action.delete").into_owned())
+            .tooltip(view.msg(HighlighterKey::ActionDelete))
             .motion(motion)
             .on_click(delete_cb),
         );
@@ -704,11 +692,11 @@ fn render_rule_editor(
 
     // Name & Pattern text fields
     let name_field = labeled_field(
-        view.t("highlighter.field.name").into_owned(),
+        view.msg(HighlighterKey::FieldName),
         name_focused,
         theme,
         TextInput::from_state("hl-edit-name", name_state, ct)
-            .placeholder(view.t("highlighter.placeholder.name").into_owned())
+            .placeholder(view.msg(HighlighterKey::PlaceholderName))
             .focused(name_focused)
             .size(ControlSize::Sm)
             .clear_icon(IconName::Close)
@@ -724,11 +712,11 @@ fn render_rule_editor(
             .on_selection_change(dispatch_selection(sink, EditField::Name)),
     );
     let pattern_field = labeled_field(
-        view.t("highlighter.field.pattern").into_owned(),
+        view.msg(HighlighterKey::FieldPattern),
         pattern_focused,
         theme,
         TextInput::from_state("hl-edit-pattern", pattern_state, ct)
-            .placeholder(view.t("highlighter.placeholder.pattern").into_owned())
+            .placeholder(view.msg(HighlighterKey::PlaceholderPattern))
             .focused(pattern_focused)
             .invalid(live_err.is_some())
             .monospace(true)
@@ -756,8 +744,8 @@ fn render_rule_editor(
     let kind_control = SegmentedControl::new(
         SharedString::from(format!("hl-kind-seg-{}", rule.id)),
         vec![
-            SegmentedItem::new(view.t("highlighter.kind.keyword").into_owned()),
-            SegmentedItem::new(view.t("highlighter.kind.regex").into_owned()),
+            SegmentedItem::new(view.msg(HighlighterKey::KindKeyword)),
+            SegmentedItem::new(view.msg(HighlighterKey::KindRegex)),
         ],
         kind_idx,
         ct,
@@ -794,7 +782,7 @@ fn render_rule_editor(
         .child(
             Chip::new(
                 "hl-opt-ci",
-                view.t("highlighter.option.case_insensitive").into_owned(),
+                view.msg(HighlighterKey::OptionCaseInsensitive),
                 ct,
             )
             .active(rule.case_insensitive)
@@ -807,19 +795,15 @@ fn render_rule_editor(
             )),
         )
         .child(
-            Chip::new(
-                "hl-opt-word",
-                view.t("highlighter.option.whole_word").into_owned(),
-                ct,
-            )
-            .active(rule.whole_word)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                HighlighterMessage::ToggleRuleWholeWord(rule.id.clone()),
-            )),
+            Chip::new("hl-opt-word", view.msg(HighlighterKey::OptionWholeWord), ct)
+                .active(rule.whole_word)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::ToggleRuleWholeWord(rule.id.clone()),
+                )),
         );
 
     let style_row = div()
@@ -828,39 +812,31 @@ fn render_rule_editor(
         .flex_wrap()
         .gap(px(5.0))
         .child(
-            Chip::new(
-                "hl-style-bold",
-                view.t("highlighter.style.bold").into_owned(),
-                ct,
-            )
-            .active(rule.bold)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                HighlighterMessage::ToggleRuleBold(rule.id.clone()),
-            )),
+            Chip::new("hl-style-bold", view.msg(HighlighterKey::StyleBold), ct)
+                .active(rule.bold)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::ToggleRuleBold(rule.id.clone()),
+                )),
         )
         .child(
-            Chip::new(
-                "hl-style-italic",
-                view.t("highlighter.style.italic").into_owned(),
-                ct,
-            )
-            .active(rule.italic)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                HighlighterMessage::ToggleRuleItalic(rule.id.clone()),
-            )),
+            Chip::new("hl-style-italic", view.msg(HighlighterKey::StyleItalic), ct)
+                .active(rule.italic)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::ToggleRuleItalic(rule.id.clone()),
+                )),
         )
         .child(
             Chip::new(
                 "hl-style-underline",
-                view.t("highlighter.style.underline").into_owned(),
+                view.msg(HighlighterKey::StyleUnderline),
                 ct,
             )
             .active(rule.underline)
@@ -874,12 +850,12 @@ fn render_rule_editor(
         );
 
     // Foreground & Background color swatch rows + hex input
-    let hex_placeholder = view.t("highlighter.placeholder.hex").into_owned();
+    let hex_placeholder = view.msg(HighlighterKey::PlaceholderHex);
     let fg_section = render_color_picker_row(
         ColorPickerArgs {
             prefix: "fg",
-            label: view.t("highlighter.field.fg").into_owned(),
-            clear_label: view.t("highlighter.action.clear_color").into_owned(),
+            label: view.msg(HighlighterKey::FieldFg),
+            clear_label: view.msg(HighlighterKey::ActionClearColor),
             hex_placeholder: hex_placeholder.clone(),
             current: rule.fg,
             hex_edit: &ui.fg_hex_edit,
@@ -899,8 +875,8 @@ fn render_rule_editor(
     let bg_section = render_color_picker_row(
         ColorPickerArgs {
             prefix: "bg",
-            label: view.t("highlighter.field.bg").into_owned(),
-            clear_label: view.t("highlighter.action.clear_color").into_owned(),
+            label: view.msg(HighlighterKey::FieldBg),
+            clear_label: view.msg(HighlighterKey::ActionClearColor),
             hex_placeholder,
             current: rule.bg,
             hex_edit: &ui.bg_hex_edit,
@@ -933,8 +909,8 @@ fn render_rule_editor(
             .can_decrement(rule.priority > 0)
             .can_increment(rule.priority < 999)
             .tooltips(
-                view.t("highlighter.tooltip.decrease").into_owned(),
-                view.t("highlighter.tooltip.increase").into_owned(),
+                view.msg(HighlighterKey::TooltipDecrease),
+                view.msg(HighlighterKey::TooltipIncrease),
             )
             .motion(motion)
             .on_decrement(dispatch_msg(
@@ -953,27 +929,23 @@ fn render_rule_editor(
             )),
         )
         .child(
-            Chip::new(
-                "hl-prio-high",
-                view.t("highlighter.priority.high").into_owned(),
-                ct,
-            )
-            .active(rule.priority == 10)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                HighlighterMessage::SetRulePriority {
-                    id: rule.id.clone(),
-                    priority: 10,
-                },
-            )),
+            Chip::new("hl-prio-high", view.msg(HighlighterKey::PriorityHigh), ct)
+                .active(rule.priority == 10)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::SetRulePriority {
+                        id: rule.id.clone(),
+                        priority: 10,
+                    },
+                )),
         )
         .child(
             Chip::new(
                 "hl-prio-normal",
-                view.t("highlighter.priority.normal").into_owned(),
+                view.msg(HighlighterKey::PriorityNormal),
                 ct,
             )
             .active(rule.priority == 50)
@@ -989,22 +961,18 @@ fn render_rule_editor(
             )),
         )
         .child(
-            Chip::new(
-                "hl-prio-low",
-                view.t("highlighter.priority.low").into_owned(),
-                ct,
-            )
-            .active(rule.priority == 100)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                HighlighterMessage::SetRulePriority {
-                    id: rule.id.clone(),
-                    priority: 100,
-                },
-            )),
+            Chip::new("hl-prio-low", view.msg(HighlighterKey::PriorityLow), ct)
+                .active(rule.priority == 100)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::SetRulePriority {
+                        id: rule.id.clone(),
+                        priority: 100,
+                    },
+                )),
         );
 
     let mut editor = div()
@@ -1020,9 +988,9 @@ fn render_rule_editor(
 
     if let Some(err_msg) = live_err {
         let banner_text = if rule.pattern.is_empty() {
-            view.t("highlighter.error.empty_pattern").into_owned()
+            view.msg(HighlighterKey::ErrorEmptyPattern)
         } else {
-            view.t_args("highlighter.error.invalid_regex", &[("message", &err_msg)])
+            view.fmt(HighlighterKey::error_invalid_regex(&err_msg))
         };
         editor = editor.child(
             Banner::new("hl-pattern-error", banner_text, ct)
@@ -1034,19 +1002,19 @@ fn render_rule_editor(
 
     editor
         .child(labeled_field(
-            view.t("highlighter.field.kind").into_owned(),
+            view.msg(HighlighterKey::FieldKind),
             false,
             theme,
             div().w_full().min_w(px(0.0)).child(kind_control),
         ))
         .child(labeled_field(
-            view.t("highlighter.field.options").into_owned(),
+            view.msg(HighlighterKey::FieldOptions),
             false,
             theme,
             options_row,
         ))
         .child(labeled_field(
-            view.t("highlighter.field.style").into_owned(),
+            view.msg(HighlighterKey::FieldStyle),
             false,
             theme,
             style_row,
@@ -1054,7 +1022,7 @@ fn render_rule_editor(
         .child(fg_section)
         .child(bg_section)
         .child(labeled_field(
-            view.t("highlighter.field.priority").into_owned(),
+            view.msg(HighlighterKey::FieldPriority),
             false,
             theme,
             priority_row,
@@ -1062,7 +1030,7 @@ fn render_rule_editor(
         .into_any_element()
 }
 
-fn field_label(label: String, focused: bool, theme: &ResolvedTheme) -> AnyElement {
+fn field_label(label: SharedString, focused: bool, theme: &ResolvedTheme) -> AnyElement {
     div()
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
@@ -1076,7 +1044,7 @@ fn field_label(label: String, focused: bool, theme: &ResolvedTheme) -> AnyElemen
 }
 
 fn labeled_field(
-    label: String,
+    label: SharedString,
     focused: bool,
     theme: &ResolvedTheme,
     control: impl IntoElement,
@@ -1094,9 +1062,9 @@ fn labeled_field(
 
 struct ColorPickerArgs<'a> {
     prefix: &'static str,
-    label: String,
-    clear_label: String,
-    hex_placeholder: String,
+    label: SharedString,
+    clear_label: SharedString,
+    hex_placeholder: SharedString,
     current: Option<RgbColor>,
     hex_edit: &'a TextEditState,
     hex_focused: bool,

@@ -1383,6 +1383,72 @@ mod full_plugin_suite {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn oobe_compiled_plugin_catalog_matches_registered_plugins_and_defaults() {
+        use pawsh_app::oobe::{
+            OobeLaunchConfig, OobePresetBundle, OobeState, compiled_plugin_options,
+        };
+        use std::collections::BTreeMap;
+
+        let root = temp_config_dir("oobe-catalog-parity");
+        let (mut domain_plugins, _) = create_builtin_plugins(&root);
+        #[cfg(feature = "external-plugins")]
+        {
+            let ext_host = pawsh_app::bootstrap::create_external_plugin_host(&root);
+            domain_plugins.push(ext_host.as_pawsh_plugin());
+        }
+
+        let mut registered: BTreeMap<String, bool> = BTreeMap::new();
+        for plugin in &domain_plugins {
+            let manifest = plugin.manifest();
+            registered.insert(manifest.id.to_string(), manifest.enabled_by_default);
+        }
+
+        let oobe_options = compiled_plugin_options();
+        let oobe_map: BTreeMap<String, bool> = oobe_options
+            .iter()
+            .map(|opt| (opt.id.clone(), opt.default_enabled))
+            .collect();
+
+        assert_eq!(
+            oobe_options.len(),
+            oobe_map.len(),
+            "duplicate plugin IDs in OOBE compiled_plugin_options()"
+        );
+        assert_eq!(
+            oobe_map.keys().collect::<Vec<_>>(),
+            registered.keys().collect::<Vec<_>>(),
+            "OOBE compiled plugin IDs must match registered plugins"
+        );
+        assert_eq!(
+            oobe_map, registered,
+            "OOBE default_enabled flags must match plugin manifests"
+        );
+
+        // Verify Minimal preset disables all plugins except pawsh.themes when activated on PluginHost.
+        let mut state = OobeState::new(OobeLaunchConfig::default());
+        state.apply_preset(OobePresetBundle::Minimal);
+        let result = state.build_result(false);
+        let mut cfg = AppConfig::default();
+        result.apply_to_app_config(&mut cfg);
+
+        let mut host = PluginHost::new();
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub = Arc::new(WorkspaceHubState::new());
+        let hub_trait: Arc<dyn WorkspaceHub> = hub;
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub_trait));
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register plugin");
+        }
+        host.activate_configured(&cfg.plugins, &root);
+        assert_eq!(host.active_count(), 1);
+        assert!(host.is_active(&PluginId::new("pawsh.themes")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(feature = "external-plugins")]

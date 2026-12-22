@@ -9,6 +9,7 @@
 //! - Computes visual presentation styling (`Hidden` / `Normal` / `Underlined` / `Dimmed`) based
 //!   on prediction mode, RTT thresholds, and UDP roaming state.
 
+use crate::i18n::MoshKey;
 use crate::model::MoshPredictMode;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -42,14 +43,19 @@ pub enum RoamingState {
 
 impl RoamingState {
     #[inline]
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn message_key(self) -> MoshKey {
         match self {
-            Self::Connected => "mosh.roaming.connected",
-            Self::Roaming => "mosh.roaming.roaming",
-            Self::Reconnecting => "mosh.roaming.reconnecting",
-            Self::Disconnected => "mosh.roaming.disconnected",
-            Self::Unavailable => "mosh.roaming.unavailable",
+            Self::Connected => MoshKey::RoamingConnected,
+            Self::Roaming => MoshKey::RoamingRoaming,
+            Self::Reconnecting => MoshKey::RoamingReconnecting,
+            Self::Disconnected => MoshKey::RoamingDisconnected,
+            Self::Unavailable => MoshKey::RoamingUnavailable,
         }
+    }
+
+    #[inline]
+    pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
     }
 }
 

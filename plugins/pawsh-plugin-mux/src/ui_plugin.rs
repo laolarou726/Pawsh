@@ -2,6 +2,7 @@
 //! badge, Multiplexer Control Panel modal (`OverlayId("pawsh.mux.panel")`), and Settings tab.
 
 use crate::daemon::MuxEndpoint;
+use crate::i18n::MuxKey;
 use crate::panel::{render_mux_panel_modal, render_mux_settings_tab};
 use crate::plugin::{MuxSharedState, mux_capabilities};
 use crate::transport::{
@@ -18,7 +19,8 @@ use gpui::{
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId, TransportControl};
 use pawsh_plugin_api::{
-    CommandId, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -98,10 +100,10 @@ impl MuxPanelDraft {
     pub fn build_target(&self) -> Result<pawsh_core::SessionTarget, String> {
         let session = self.session_name.text().trim();
         if session.is_empty() {
-            return Err("mux.panel.error_session_required".to_string());
+            return Err(MuxKey::PanelErrorSessionRequired.key().to_string());
         }
         if !is_valid_session_name(session) {
-            return Err("mux.panel.error_session_invalid".to_string());
+            return Err(MuxKey::PanelErrorSessionInvalid.key().to_string());
         }
         match self.mode {
             MuxMode::TmuxCc => {
@@ -300,6 +302,14 @@ impl UiPlugin for MuxUiPlugin {
         118
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        view.active_overlay.map(OverlayId::as_str) == Some(OVERLAY_MUX_PANEL)
+    }
+
     fn handle_message(
         &mut self,
         msg: Box<dyn Any>,
@@ -439,33 +449,17 @@ impl UiPlugin for MuxUiPlugin {
         let maybe_info = self.shared.read().active_sessions.get(&session.id).cloned();
 
         let label = match &maybe_info {
-            Some(info) if info.mode == MuxMode::TmuxCc => {
-                let w = info.window_count.to_string();
-                let p = info.pane_count.to_string();
-                view.t_args(
-                    "mux.status.tmux_badge",
-                    &[
-                        ("session", &info.mux_session_name),
-                        ("windows", &w),
-                        ("panes", &p),
-                    ],
-                )
-            }
-            Some(info) => {
-                let c = info.attached_clients.to_string();
-                view.t_args(
-                    "mux.status.mux_badge",
-                    &[("session", &info.mux_session_name), ("clients", &c)],
-                )
-            }
-            None if is_tmux => view.t_args(
-                "mux.status.tmux_badge_short",
-                &[("session", &session.target.label)],
-            ),
-            None => view.t_args(
-                "mux.status.mux_badge_short",
-                &[("session", &session.target.label)],
-            ),
+            Some(info) if info.mode == MuxMode::TmuxCc => view.fmt(MuxKey::status_tmux_badge(
+                &info.mux_session_name,
+                info.window_count,
+                info.pane_count,
+            )),
+            Some(info) => view.fmt(MuxKey::status_mux_badge(
+                &info.mux_session_name,
+                info.attached_clients,
+            )),
+            None if is_tmux => view.fmt(MuxKey::status_tmux_badge_short(&session.target.label)),
+            None => view.fmt(MuxKey::status_mux_badge_short(&session.target.label)),
         };
 
         let theme = view.theme;
@@ -508,27 +502,17 @@ impl UiPlugin for MuxUiPlugin {
             .child(label);
 
         if paused {
-            pill = pill.child(
-                Badge::new(view.t("mux.status.paused").into_owned(), ct).tone(Tone::Warning),
-            );
+            pill = pill.child(Badge::new(view.msg(MuxKey::StatusPaused), ct).tone(Tone::Warning));
         }
 
         vec![pill.into_any_element()]
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
-        let label = {
-            let localized = pawsh_core::t("mux.settings.tab_label");
-            if localized.as_ref() == "mux.settings.tab_label" {
-                "Multiplexer".to_string()
-            } else {
-                localized.into_owned()
-            }
-        };
         vec![SettingsTabDescriptor {
             id: TAB_MUX.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label,
+            label: MuxKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(IconName::Layers.asset_path().to_string()),
             priority: 47,
         }]
@@ -581,5 +565,62 @@ mod tests {
             a,
             HostAction::OpenTab(t) if t.transport_id == SCHEME_MUX
         )));
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, TAB_MUX);
+        assert_eq!(tabs[0].label, "mux.settings.tab_label");
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
+    }
+
+    #[test]
+    fn wants_input_only_when_mux_panel_overlay_is_active() {
+        let shared = Arc::new(RwLock::new(MuxSharedState::default()));
+        let ui = MuxUiPlugin::new(shared);
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let mux_overlay = OverlayId::new(OVERLAY_MUX_PANEL);
+        let other_overlay = OverlayId::new("pawsh.other.overlay");
+
+        let mut view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(!ui.wants_input(&view));
+        view.active_overlay = Some(&other_overlay);
+        assert!(!ui.wants_input(&view));
+        view.active_overlay = Some(&mux_overlay);
+        assert!(ui.wants_input(&view));
     }
 }

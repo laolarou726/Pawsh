@@ -33,6 +33,7 @@ pub use daemon::{
     MuxSessionInfo, PortablePtyFactory, ScrollbackRingBuffer, constant_time_eq,
     generate_auth_token, read_frame, write_frame,
 };
+pub use i18n::{MuxCmdKey, MuxKey};
 pub use plugin::{MuxPlugin, MuxSessionRuntimeInfo, MuxSharedState, mux_capabilities};
 pub use tmux_adapter::{
     NativeMuxSyncEvent, TmuxControlAdapter, TmuxPaneMapper, TmuxWindowState, encode_send_keys_hex,

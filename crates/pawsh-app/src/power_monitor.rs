@@ -6,10 +6,12 @@
 //! - The machine's default outbound route / local interface IP changes (kernel UDP route
 //!   lookup — sends 0 bytes over the wire).
 
+use parking_lot::Mutex;
 use std::net::{IpAddr, UdpSocket};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 /// Polling cadence for lightweight clock-drift & local-route checks.
@@ -18,6 +20,8 @@ const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
 const WAKE_JUMP_THRESHOLD: Duration = Duration::from_secs(6);
 /// Minimum interval between consecutive wake/network notifications.
 const DEBOUNCE_WINDOW: Duration = Duration::from_millis(1200);
+/// Broadcast ring capacity for low-frequency power/network events shared across windows.
+const BROADCAST_CAPACITY: usize = 16;
 
 /// Low-frequency OS power & network transition events forwarded to transports and plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,27 +32,69 @@ pub enum PowerNetEvent {
     NetworkChanged { online: bool },
 }
 
-/// RAII handle that aborts the background monitor task cleanly on drop.
+/// Process-wide singleton power/network monitor shared across every open Pawsh window so N
+/// windows run at most **one** 2s background route/wake task instead of N duplicate tasks.
+struct PowerMonitorHub {
+    tx: broadcast::Sender<PowerNetEvent>,
+    active_subscribers: usize,
+    task: Option<JoinHandle<()>>,
+}
+
+static POWER_MONITOR_HUB: OnceLock<Mutex<PowerMonitorHub>> = OnceLock::new();
+
+fn hub() -> &'static Mutex<PowerMonitorHub> {
+    POWER_MONITOR_HUB.get_or_init(|| {
+        let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        Mutex::new(PowerMonitorHub {
+            tx,
+            active_subscribers: 0,
+            task: None,
+        })
+    })
+}
+
+/// RAII subscription handle that decrements the process-wide subscriber count on drop and
+/// aborts the shared background monitor task cleanly when the last window closes.
 pub struct PowerMonitorGuard {
-    handle: JoinHandle<()>,
+    _private: (),
 }
 
 impl Drop for PowerMonitorGuard {
     fn drop(&mut self) {
-        self.handle.abort();
+        let mut guard = hub().lock();
+        guard.active_subscribers = guard.active_subscribers.saturating_sub(1);
+        if guard.active_subscribers == 0
+            && let Some(handle) = guard.task.take()
+        {
+            handle.abort();
+        }
     }
 }
 
-/// Starts the lightweight background sleep/wake & network-change monitor on `rt_handle`.
-pub fn spawn_power_monitor(
+/// Subscribes to the process-wide singleton sleep/wake & network-change monitor, starting the
+/// shared background loop on `rt_handle` if not already running.
+pub fn subscribe_power_monitor(
     rt_handle: &Handle,
-) -> (mpsc::UnboundedReceiver<PowerNetEvent>, PowerMonitorGuard) {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let handle = rt_handle.spawn(run_monitor_loop(tx));
-    (rx, PowerMonitorGuard { handle })
+) -> (broadcast::Receiver<PowerNetEvent>, PowerMonitorGuard) {
+    let mut guard = hub().lock();
+    guard.active_subscribers = guard.active_subscribers.saturating_add(1);
+    let rx = guard.tx.subscribe();
+    let needs_spawn = guard.task.as_ref().is_none_or(JoinHandle::is_finished);
+    if needs_spawn {
+        let tx = guard.tx.clone();
+        guard.task = Some(rt_handle.spawn(run_monitor_loop(tx)));
+    }
+    (rx, PowerMonitorGuard { _private: () })
 }
 
-async fn run_monitor_loop(tx: mpsc::UnboundedSender<PowerNetEvent>) {
+/// Backward-compatible alias for [`subscribe_power_monitor`].
+pub fn spawn_power_monitor(
+    rt_handle: &Handle,
+) -> (broadcast::Receiver<PowerNetEvent>, PowerMonitorGuard) {
+    subscribe_power_monitor(rt_handle)
+}
+
+async fn run_monitor_loop(tx: broadcast::Sender<PowerNetEvent>) {
     let mut last_mono = Instant::now();
     let mut last_wall = SystemTime::now();
     let mut last_route = probe_local_route_ip();
@@ -56,7 +102,7 @@ async fn run_monitor_loop(tx: mpsc::UnboundedSender<PowerNetEvent>) {
 
     loop {
         tokio::time::sleep(MONITOR_INTERVAL).await;
-        if tx.is_closed() {
+        if tx.receiver_count() == 0 {
             break;
         }
 
@@ -164,5 +210,43 @@ mod tests {
             interval,
             threshold,
         ));
+    }
+
+    #[test]
+    fn singleton_monitor_shares_one_task_across_windows_and_aborts_on_last_drop() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let (mut rx1, guard1) = subscribe_power_monitor(rt.handle());
+        let (mut rx2, guard2) = subscribe_power_monitor(rt.handle());
+
+        {
+            let h = hub().lock();
+            assert!(h.active_subscribers >= 2);
+            assert!(h.task.is_some());
+            // Broadcasting through the singleton hub reaches both window receivers.
+            let _ = h.tx.send(PowerNetEvent::SystemWake);
+        }
+
+        assert_eq!(rx1.try_recv(), Ok(PowerNetEvent::SystemWake));
+        assert_eq!(rx2.try_recv(), Ok(PowerNetEvent::SystemWake));
+
+        drop(guard1);
+        {
+            let h = hub().lock();
+            assert!(h.active_subscribers >= 1);
+            assert!(h.task.is_some());
+        }
+
+        drop(guard2);
+        {
+            let h = hub().lock();
+            if h.active_subscribers == 0 {
+                assert!(h.task.is_none());
+            }
+        }
     }
 }

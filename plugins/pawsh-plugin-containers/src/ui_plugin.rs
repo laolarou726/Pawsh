@@ -1,5 +1,6 @@
 //! GPUI 0.3 [`UiPlugin`] implementation for `"pawsh.containers"`.
 
+use crate::i18n::ContainersKey;
 use crate::model::DiscoverySource;
 use crate::plugin::{
     ContainersSharedState, RemoteSessionCandidate, containers_capabilities,
@@ -9,13 +10,14 @@ use crate::settings_tab::render_containers_settings_tab;
 use crate::sidebar::render_containers_sidebar;
 use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, TAB_CONTAINERS};
 use gpui::{
-    AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Styled, Task, Window, div,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
+    Styled, Task, Window, div,
 };
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId};
 use pawsh_plugin_api::{
-    CommandId, HostAction, HostEvent, PluginCapabilities, SettingsTabDescriptor, TitlebarSlot,
+    CommandId, HookFlags, HostAction, HostEvent, PluginCapabilities, SettingsTabDescriptor,
+    TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
@@ -23,6 +25,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
 use pawsh_ui::{
     HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
+    spawn_notify_refresh_task,
 };
 use std::any::Any;
 use std::path::Path;
@@ -118,6 +121,7 @@ impl ContainersUiPlugin {
                     let mut st = self.shared.write();
                     st.config.sidebar_open = !st.config.sidebar_open;
                     st.bump_revision();
+                    st.wake_poll_loop();
                     st.config.sidebar_open
                 };
                 if opening {
@@ -129,6 +133,7 @@ impl ContainersUiPlugin {
             }
             ContainersUiMsg::RefreshNow => {
                 self.pending_refresh = true;
+                self.shared.read().wake_poll_loop();
                 vec![HostAction::NotifyPluginUi]
             }
             ContainersUiMsg::SelectSource(source) => {
@@ -137,6 +142,7 @@ impl ContainersUiPlugin {
                     st.pinned_source = Some(source.clone());
                     st.active_source = source;
                     st.bump_revision();
+                    st.wake_poll_loop();
                 }
                 self.pending_refresh = true;
                 vec![HostAction::NotifyPluginUi]
@@ -146,6 +152,7 @@ impl ContainersUiPlugin {
                     let mut st = self.shared.write();
                     st.pinned_source = None;
                     st.bump_revision();
+                    st.wake_poll_loop();
                 }
                 self.pending_refresh = true;
                 vec![HostAction::NotifyPluginUi]
@@ -175,11 +182,13 @@ impl ContainersUiPlugin {
                         sel.selected_context = Some(ctx_name);
                         sel.selected_namespace = None;
                         st.bump_revision();
+                        st.wake_poll_loop();
                         true
                     } else {
                         st.config.selected_kube_context = Some(ctx_name);
                         st.config.selected_kube_namespace = None;
                         st.bump_revision();
+                        st.wake_poll_loop();
                         false
                     }
                 };
@@ -198,11 +207,13 @@ impl ContainersUiPlugin {
                         sel.all_namespaces = false;
                         sel.selected_namespace = ns;
                         st.bump_revision();
+                        st.wake_poll_loop();
                         true
                     } else {
                         st.config.all_namespaces = false;
                         st.config.selected_kube_namespace = ns;
                         st.bump_revision();
+                        st.wake_poll_loop();
                         false
                     }
                 };
@@ -220,10 +231,12 @@ impl ContainersUiPlugin {
                         let sel = st.remote_kube_selections.entry(remote_sid).or_default();
                         sel.all_namespaces = !sel.all_namespaces;
                         st.bump_revision();
+                        st.wake_poll_loop();
                         true
                     } else {
                         st.config.all_namespaces = !st.config.all_namespaces;
                         st.bump_revision();
+                        st.wake_poll_loop();
                         false
                     }
                 };
@@ -266,6 +279,7 @@ impl ContainersUiPlugin {
                     st.config.auto_refresh_secs = secs;
                     st.config.normalize();
                     st.bump_revision();
+                    st.wake_poll_loop();
                 }
                 vec![self.save_config_action(), HostAction::NotifyPluginUi]
             }
@@ -292,6 +306,7 @@ impl ContainersUiPlugin {
                         }
                     }
                     st.bump_revision();
+                    st.wake_poll_loop();
                 }
                 self.pending_refresh = true;
                 vec![self.save_config_action(), HostAction::NotifyPluginUi]
@@ -341,25 +356,15 @@ impl ContainersUiPlugin {
         }
         let shared = Arc::clone(&self.shared);
         let notify = Arc::clone(&shared.read().ui_notify);
-        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            let mut last_rev = shared.read().revision;
-            loop {
-                notify.notified().await;
-                let (active, cur_rev) = {
-                    let st = shared.read();
-                    (st.active, st.revision)
-                };
-                if !active {
-                    break;
-                }
-                if cur_rev != last_rev {
-                    last_rev = cur_rev;
-                    if cx.update(|window, _cx| window.refresh()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }));
+        self.ui_refresh_task = Some(spawn_notify_refresh_task(
+            notify,
+            move || {
+                let st = shared.read();
+                st.active.then_some(st.revision)
+            },
+            window,
+            cx,
+        ));
     }
 
     fn flush_pending_refresh(&mut self, window: &Window, cx: &mut App) {
@@ -390,19 +395,31 @@ impl ContainersUiPlugin {
             return;
         }
         let shared = Arc::clone(&self.shared);
+        let poll_notify = Arc::clone(&shared.read().poll_notify);
         let window_handle = window.window_handle();
         let bg = cx.background_executor().clone();
         self.poll_task = Some(cx.spawn(async move |cx| {
             loop {
-                let interval = {
-                    let st = shared.read();
-                    if !st.active {
-                        break;
+                let mut wake = std::pin::pin!(poll_notify.notified());
+                wake.as_mut().enable();
+
+                match next_poll_directive(&shared) {
+                    PollDirective::Stop => break,
+                    PollDirective::Park => {
+                        // Sidebar is closed or auto-refresh is Manual (0): park with zero
+                        // periodic timers until woken by sidebar open, interval change,
+                        // manual refresh, or deactivation.
+                        wake.await;
+                        continue;
                     }
-                    st.config.auto_refresh_secs
-                };
-                let sleep_secs = if interval == 0 { 5 } else { interval.max(3) };
-                bg.timer(Duration::from_secs(sleep_secs)).await;
+                    PollDirective::Sleep(delay) => {
+                        if wait_for_timer_or_notify(wake, bg.timer(delay)).await
+                            == PollWaitOutcome::Woken
+                        {
+                            continue;
+                        }
+                    }
+                }
 
                 let should_poll = {
                     let st = shared.read();
@@ -436,6 +453,49 @@ impl ContainersUiPlugin {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollDirective {
+    Stop,
+    Park,
+    Sleep(Duration),
+}
+
+fn next_poll_directive(shared: &RwLock<ContainersSharedState>) -> PollDirective {
+    let st = shared.read();
+    if !st.active {
+        return PollDirective::Stop;
+    }
+    if !st.config.sidebar_open || st.config.auto_refresh_secs == 0 {
+        return PollDirective::Park;
+    }
+    PollDirective::Sleep(Duration::from_secs(st.config.auto_refresh_secs.max(3)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollWaitOutcome {
+    Woken,
+    Elapsed,
+}
+
+async fn wait_for_timer_or_notify<W, T>(wake: W, timer: T) -> PollWaitOutcome
+where
+    W: Future<Output = ()>,
+    T: Future<Output = ()>,
+{
+    let mut wake = std::pin::pin!(wake);
+    let mut timer = std::pin::pin!(timer);
+    std::future::poll_fn(|cx| {
+        if wake.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(PollWaitOutcome::Woken);
+        }
+        if timer.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(PollWaitOutcome::Elapsed);
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
 impl UiPlugin for ContainersUiPlugin {
     fn id(&self) -> PluginId {
         PluginId::from(PLUGIN_ID)
@@ -467,7 +527,20 @@ impl UiPlugin for ContainersUiPlugin {
         self.poll_task = None;
         self.ui_refresh_task = None;
         self.ui_state.search_focused = false;
+        self.shared.read().wake_poll_loop();
         Vec::new()
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_SESSION_CLOSED | HookFlags::ON_STATE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.ui_state.search_focused
+            && self.sidebar_presence.is_visible()
+            && !view.settings_open
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
     }
 
     fn handle_event(
@@ -549,11 +622,7 @@ impl UiPlugin for ContainersUiPlugin {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        let sidebar_visible = self.sidebar_presence.is_visible()
-            && !view.settings_open
-            && view.active_overlay.is_none()
-            && view.active_popover.is_none();
-        if !sidebar_visible || !self.ui_state.search_focused {
+        if !self.wants_input(view) {
             return None;
         }
         if keystroke.key == "escape" {
@@ -573,11 +642,7 @@ impl UiPlugin for ContainersUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        let sidebar_visible = self.sidebar_presence.is_visible()
-            && !view.settings_open
-            && view.active_overlay.is_none()
-            && view.active_popover.is_none();
-        if !sidebar_visible || !self.ui_state.search_focused {
+        if !self.wants_input(view) {
             return None;
         }
         Some(
@@ -594,11 +659,7 @@ impl UiPlugin for ContainersUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        let sidebar_visible = self.sidebar_presence.is_visible()
-            && !view.settings_open
-            && view.active_overlay.is_none()
-            && view.active_popover.is_none();
-        if !sidebar_visible || !self.ui_state.search_focused {
+        if !self.wants_input(view) {
             return None;
         }
         self.ui_state.search.insert_single_line(text);
@@ -614,7 +675,6 @@ impl UiPlugin for ContainersUiPlugin {
         if slot != TitlebarSlot::Left {
             return Vec::new();
         }
-        let _ = self.sync_view_state(view);
         let ct = &view.theme.components;
         let motion = view.effective_motion();
         let open = self.shared.read().config.sidebar_open;
@@ -630,7 +690,7 @@ impl UiPlugin for ContainersUiPlugin {
                     .icon_size(ICON_TOOLBAR)
                     .active(open)
                     .tooltip_with_shortcut(
-                        view.t("containers.tooltip.toggle_sidebar").into_owned(),
+                        view.msg(ContainersKey::TooltipToggleSidebar),
                         if cfg!(target_os = "macos") {
                             "⌘⌥D"
                         } else {
@@ -722,18 +782,10 @@ impl UiPlugin for ContainersUiPlugin {
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
-        let label = {
-            let localized = pawsh_core::t("containers.settings.tab_label");
-            if localized.as_ref() == "containers.settings.tab_label" {
-                "Containers".to_string()
-            } else {
-                localized.into_owned()
-            }
-        };
         vec![SettingsTabDescriptor {
             id: TAB_CONTAINERS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label,
+            label: ContainersKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(IconName::Layers.asset_path().to_string()),
             priority: 45,
         }]
@@ -817,6 +869,111 @@ mod tests {
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_CONTAINERS);
+        assert_eq!(tabs[0].label, "containers.settings.tab_label");
+        assert_eq!(
+            ui.subscribed_events(),
+            HookFlags::ON_SESSION_CLOSED | HookFlags::ON_STATE_CHANGED
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_directive_parks_when_closed_or_manual_and_wakes_immediately() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState {
+            active: true,
+            ..Default::default()
+        }));
+        let notify = Arc::clone(&shared.read().poll_notify);
+
+        // Closed sidebar parks with zero periodic timer.
+        assert_eq!(next_poll_directive(&shared), PollDirective::Park);
+
+        // Opening sidebar enables periodic interval and wakes any parked waiter.
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+        let mut wake = std::pin::pin!(notify.notified());
+        wake.as_mut().enable();
+        ui.process_message(ContainersUiMsg::ToggleSidebar);
+        assert_eq!(
+            next_poll_directive(&shared),
+            PollDirective::Sleep(Duration::from_secs(15))
+        );
+        assert_eq!(
+            wait_for_timer_or_notify(wake, tokio::time::sleep(Duration::from_secs(60))).await,
+            PollWaitOutcome::Woken
+        );
+
+        // Switching to Manual (0) parks again and wakes immediately.
+        let mut wake2 = std::pin::pin!(notify.notified());
+        wake2.as_mut().enable();
+        ui.process_message(ContainersUiMsg::SetAutoRefreshSecs(0));
+        assert_eq!(next_poll_directive(&shared), PollDirective::Park);
+        assert_eq!(
+            wait_for_timer_or_notify(wake2, tokio::time::sleep(Duration::from_secs(60))).await,
+            PollWaitOutcome::Woken
+        );
+
+        // Deactivation stops the poll loop.
+        shared.write().active = false;
+        assert_eq!(next_poll_directive(&shared), PollDirective::Stop);
+    }
+
+    #[test]
+    fn wants_input_is_false_until_sidebar_visible_and_search_focused() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        shared.write().config.sidebar_open = true;
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = MotionPolicy::instant();
+
+        let make_view = |settings_open: bool| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui::size(gpui::px(1200.0), gpui::px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let view = make_view(false);
+        // Sidebar visible, search not focused -> false
+        assert!(!ui.wants_input(&view));
+
+        // Search focused -> true
+        ui.process_message(ContainersUiMsg::FocusSearch(true));
+        assert!(ui.wants_input(&view));
+
+        // Settings open -> false
+        let settings_view = make_view(true);
+        assert!(!ui.wants_input(&settings_view));
+
+        // Closing sidebar unfocuses search -> false
+        ui.process_message(ContainersUiMsg::ToggleSidebar);
+        assert!(!ui.wants_input(&view));
     }
 
     #[test]

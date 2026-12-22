@@ -136,6 +136,35 @@ impl TerminalEngine {
             && scroll_delta != 0
             && scroll_delta.unsigned_abs() < rows;
 
+        // Live scroll-up fast path: primary screen at live bottom (`display_offset == 0`) with full
+        // scroll region (no DECSTBM / clear / scroll_down / alt-screen swap) scrolled up by
+        // `0 < abs_delta < rows`. Rotate retained `Arc<TerminalRow>`s and rebuild ONLY rows at or
+        // below `min(min_dirty_abs_line - abs_top_line, rows - abs_delta)`.
+        let live_scroll_plan: Option<(usize, usize)> = if !can_scroll_shift
+            && !self.force_full_damage
+            && !in_alt_screen
+            && !self.abs_tracker.live_scroll_invalidated
+            && display_offset == 0
+            && self.last_display_offset == 0
+            && self.cached_rows.len() == rows
+            && self.last_dims == (cols, rows)
+            && let Some(prev) = &self.last_snapshot
+            && let Some(delta_u64) = abs_top_line.checked_sub(prev.abs_top_line)
+            && delta_u64 > 0
+            && (delta_u64 as usize) < rows
+        {
+            let shift = delta_u64 as usize;
+            let first_dirty_row = self
+                .abs_tracker
+                .min_dirty_abs_line
+                .saturating_sub(abs_top_line)
+                .min(rows as u64) as usize;
+            let rebuild_from = first_dirty_row.min(rows - shift);
+            (rebuild_from > 0).then_some((shift, rebuild_from))
+        } else {
+            None
+        };
+
         let shared_rows: Arc<[Arc<TerminalRow>]> = if can_scroll_shift {
             let grid = self.term.grid();
             let shift = scroll_delta.unsigned_abs();
@@ -163,6 +192,22 @@ impl TerminalEngine {
                 }
             }
             // All viewport row indices shifted; downstream canvas matches retained rows via `content_hash` LRU.
+            damaged_rows_hint = u64::MAX;
+            Arc::from(self.cached_rows.as_slice())
+        } else if let Some((shift, rebuild_from)) = live_scroll_plan {
+            let grid = self.term.grid();
+            self.cached_rows.rotate_left(shift);
+            for (row_idx, slot) in self
+                .cached_rows
+                .iter_mut()
+                .enumerate()
+                .take(rows)
+                .skip(rebuild_from)
+            {
+                let line = Line(row_idx as i32);
+                *slot = build_terminal_row(&grid[line], cols, row_gen);
+            }
+            // All viewport row indices shifted up by `shift`; downstream canvas hits retained rows via `content_hash` LRU.
             damaged_rows_hint = u64::MAX;
             Arc::from(self.cached_rows.as_slice())
         } else {
@@ -228,13 +273,14 @@ impl TerminalEngine {
                         w &= w - 1;
                     }
                 }
-                for row_idx in overflow_damaged {
+                for &row_idx in &overflow_damaged {
                     if row_idx < rows {
                         let line = Line(row_idx as i32 - display_offset as i32);
                         self.cached_rows[row_idx] = build_terminal_row(&grid[line], cols, row_gen);
                     }
                 }
-                let has_high_rows = damaged_bits[1..].iter().any(|&w| w != 0) || rows > 64;
+                let has_high_rows =
+                    damaged_bits[1..].iter().any(|&w| w != 0) || !overflow_damaged.is_empty();
                 damaged_rows_hint = if has_high_rows {
                     u64::MAX
                 } else {
@@ -280,6 +326,8 @@ impl TerminalEngine {
         let raw_cursor = renderable.cursor;
         let shape = convert_cursor_shape(raw_cursor.shape);
         let cursor_abs_line = self.abs_tracker.line_to_abs(raw_cursor.point.line);
+        self.abs_tracker
+            .reset_live_scroll_tracking(cursor_abs_line, rows);
         let (cursor_col, cursor_row, cursor_visible) =
             match point_to_viewport(display_offset, raw_cursor.point) {
                 Some(vp) if vp.line < rows && (display_offset == 0 || in_vi_mode) => {
@@ -372,6 +420,7 @@ impl TerminalEngine {
 
         let cursor_point = self.term.grid().cursor.point;
         let cursor_abs_line = self.abs_tracker.line_to_abs(cursor_point.line);
+        self.abs_tracker.live_scroll_invalidated = true;
         let oldest_retained = self.abs_tracker.oldest_retained_abs_line(history_size);
         let bottom_physical = self
             .abs_tracker

@@ -11,6 +11,7 @@ pub use tracing as __tracing;
 
 pub mod color;
 pub mod environment;
+pub mod glob;
 pub mod graphics;
 pub mod highlight;
 pub mod i18n;
@@ -28,6 +29,7 @@ pub use color::{
     relative_luminance, resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
 };
 pub use environment::{EnvironmentVisualStyle, SessionWatermark};
+pub use glob::{glob_match_bytes, glob_match_ci};
 pub use graphics::{
     DEFAULT_GRAPHICS_MEMORY_BUDGET, ImagePlacement, ImageSourceRect, InlineImageData,
     InlineImageFormat, MAX_GRAPHICS_PAYLOAD_BYTES, MAX_INLINE_IMAGE_BYTES,
@@ -36,9 +38,11 @@ pub use graphics::{
 };
 pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
 pub use i18n::{
-    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, I18nError, I18nRegistry, I18nSnapshot, Locale,
-    TranslationBundle, current_locale, global_i18n, global_i18n_arc, interpolate_template,
-    set_global_locale, t, t_args, t_static,
+    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, CoreKey, FormatArg, FormattedMessage,
+    I18nBatch, I18nError, I18nRegistry, I18nScopeId, I18nSnapshot, Locale, LocalizedText,
+    MessageKey, PluralCategory, TranslationBundle, current_locale, format_template,
+    format_template_with_locale, global_i18n, global_i18n_arc, interpolate_template,
+    set_global_locale, t, t_args, t_static, validate_template_placeholders,
 };
 pub use id::{PaneId, PluginId, SessionId, TabId, WindowId};
 pub use layout::{

@@ -43,6 +43,7 @@ pub use state::{
     resolve_preset_style, summarize_action_preview, target_identity_key,
 };
 
+use crate::i18n::TriggersKey;
 use gpui::{
     AnyElement, App, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled,
     SystemNotification, Window, div, px,
@@ -53,6 +54,7 @@ use pawsh_plugin_api::{
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
     SettingsTabDescriptor, SyncContributor, TerminalOutputObserver,
+    TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::{TextEditOutcome, Toast, Tone};
 use pawsh_ui::{
@@ -89,8 +91,7 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::SESSION_HOOKS
     .union(PluginCapabilities::PANE_OVERLAY_UI)
     .union(PluginCapabilities::ENV_ISOLATION);
 
-const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_LINE_OUTPUT
-    .union(HookFlags::ON_SESSION_OPENED)
+const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
     .union(HookFlags::ON_SESSION_CLOSED)
     .union(HookFlags::ON_TITLE_CHANGED)
     .union(HookFlags::ON_CWD_CHANGED)
@@ -147,6 +148,8 @@ impl PawshPlugin for TriggersPlugin {
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.shared
+            .set_observer_registry(ctx.services().get::<TerminalOutputObserverRegistry>());
         self.shared.activate_with(ctx.raw_config());
         ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
 
@@ -509,6 +512,7 @@ impl TriggersUiPlugin {
                     guard.session_env_overrides.clear();
                     guard.target_env_overrides.clear();
                     guard.session_badges.clear();
+                    self.shared.clear_pending_auto_sends();
                     refresh_env = true;
                 }
                 TriggersMessage::ClearAuditLog => {
@@ -604,6 +608,14 @@ impl UiPlugin for TriggersUiPlugin {
             return vec![HostAction::NotifyPluginUi];
         }
         self.process_message(*msg)
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::tab_is_interactive(view)
     }
 
     fn handle_event(
@@ -745,7 +757,7 @@ impl UiPlugin for TriggersUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_TRIGGERS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: "triggers.tab.title".to_string(),
+            label: TriggersKey::TabTitle.key().to_string(),
             icon_path: Some(ICON_TRIGGERS_ASSET_PATH.to_string()),
             priority: 48,
         }]
@@ -900,8 +912,8 @@ mod tests {
     use super::*;
     use pawsh_core::{Locale, SessionId};
     use pawsh_plugin_api::{
-        KeybindingPlatform, KeybindingsConfig, PluginHost, PluginsConfig, TerminalInputKind,
-        TerminalLineEvent,
+        KeybindingPlatform, KeybindingsConfig, ObserverInterest, PluginHost, PluginsConfig,
+        TerminalInputKind, TerminalLineEvent,
     };
     use std::path::PathBuf;
 
@@ -922,7 +934,8 @@ mod tests {
 
         host.activate_configured(&PluginsConfig::default(), &PathBuf::from("/tmp"));
         assert!(host.is_active(&id));
-        assert!(host.hook_mask().is_active(HookFlags::ON_LINE_OUTPUT));
+        assert!(host.wants_line_output());
+        assert_eq!(host.output_observers().interest(), ObserverInterest::LINE);
         assert_eq!(host.output_observers().len(), 1);
         assert!(host.sync_contributors().get(SYNC_SCOPE_ID).is_some());
 
@@ -973,6 +986,15 @@ mod tests {
             notify_flushes, 1,
             "line must be evaluated exactly once across observer + ON_LINE_OUTPUT"
         );
+
+        // Disabling triggers via config drops ObserverInterest dynamically to EMPTY.
+        let disabled_cfg = TriggersConfig {
+            enabled: false,
+            rules: Vec::new(),
+        };
+        host.notify_config_changed(&id, &disabled_cfg.to_toml());
+        assert_eq!(host.output_observers().interest(), ObserverInterest::EMPTY);
+        assert!(!host.wants_line_output());
 
         // Deactivate purges everything cleanly
         host.deactivate_plugin(&id).expect("deactivate");

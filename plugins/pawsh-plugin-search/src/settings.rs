@@ -2,8 +2,9 @@
 
 use crate::PLUGIN_ID;
 use crate::config::SearchPluginConfig;
+use crate::i18n::SearchKey;
 use crate::state::SearchMessage;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ControlSize, SectionHeader, SettingRow, SettingsGroup, ToggleRow,
@@ -59,7 +60,7 @@ pub fn render_settings_tab(
             div().w_full().flex().items_center().justify_end().child(
                 Button::new(
                     "search-settings-reset",
-                    view.t("search.settings.reset").into_owned(),
+                    view.msg(SearchKey::SettingsReset),
                     comp,
                 )
                 .variant(ButtonVariant::Ghost)
@@ -77,7 +78,7 @@ pub fn render_settings_tab(
             ),
         )
         .child(SectionHeader::new(
-            view.t("search.settings.defaults_section").into_owned(),
+            view.msg(SearchKey::SettingsDefaultsSection),
             comp,
         ))
         .child(
@@ -86,7 +87,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "search-toggle-case-default",
-                        view.t("search.settings.case_default").into_owned(),
+                        view.msg(SearchKey::SettingsCaseDefault),
                         config.case_sensitive_default,
                         comp,
                     )
@@ -105,7 +106,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "search-toggle-word-default",
-                        view.t("search.settings.word_default").into_owned(),
+                        view.msg(SearchKey::SettingsWordDefault),
                         config.whole_word_default,
                         comp,
                     )
@@ -124,7 +125,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "search-toggle-regex-default",
-                        view.t("search.settings.regex_default").into_owned(),
+                        view.msg(SearchKey::SettingsRegexDefault),
                         config.use_regex_default,
                         comp,
                     )
@@ -142,7 +143,7 @@ pub fn render_settings_tab(
                 ),
         )
         .child(SectionHeader::new(
-            view.t("search.settings.behavior_section").into_owned(),
+            view.msg(SearchKey::SettingsBehaviorSection),
             comp,
         ))
         .child(
@@ -151,7 +152,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "search-toggle-wrap",
-                        view.t("search.settings.wrap_around").into_owned(),
+                        view.msg(SearchKey::SettingsWrapAround),
                         config.wrap_around,
                         comp,
                     )
@@ -170,7 +171,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "search-toggle-auto-jump",
-                        view.t("search.settings.auto_jump").into_owned(),
+                        view.msg(SearchKey::SettingsAutoJump),
                         config.auto_jump_on_type,
                         comp,
                     )
@@ -188,7 +189,7 @@ pub fn render_settings_tab(
                 ),
         )
         .child(SectionHeader::new(
-            view.t("search.settings.shortcuts_section").into_owned(),
+            view.msg(SearchKey::SettingsShortcutsSection),
             comp,
         ))
         .child(
@@ -196,25 +197,25 @@ pub fn render_settings_tab(
                 .motion(motion)
                 .child(shortcut_row(
                     "search-shortcut-open",
-                    view.t("search.settings.shortcut_open").into_owned(),
+                    view.msg(SearchKey::SettingsShortcutOpen),
                     open_hint,
                     theme,
                 ))
                 .child(shortcut_row(
                     "search-shortcut-next",
-                    view.t("search.settings.shortcut_next").into_owned(),
+                    view.msg(SearchKey::SettingsShortcutNext),
                     next_hint,
                     theme,
                 ))
                 .child(shortcut_row(
                     "search-shortcut-prev",
-                    view.t("search.settings.shortcut_prev").into_owned(),
+                    view.msg(SearchKey::SettingsShortcutPrev),
                     prev_hint,
                     theme,
                 ))
                 .child(shortcut_row(
                     "search-shortcut-close",
-                    view.t("search.settings.shortcut_close").into_owned(),
+                    view.msg(SearchKey::SettingsShortcutClose),
                     "Esc",
                     theme,
                 )),
@@ -224,13 +225,13 @@ pub fn render_settings_tab(
 
 fn shortcut_row(
     id: &'static str,
-    label: String,
-    shortcut: &str,
+    label: SharedString,
+    shortcut: &'static str,
     theme: &pawsh_ui::ResolvedTheme,
 ) -> AnyElement {
     SettingRow::new(id, label, &theme.components)
         .control(
-            Badge::new(shortcut.to_string(), &theme.components)
+            Badge::new(SharedString::new_static(shortcut), &theme.components)
                 .bordered(true)
                 .monospace(true)
                 .size(ControlSize::Xs),

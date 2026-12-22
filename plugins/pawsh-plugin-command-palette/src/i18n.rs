@@ -1,105 +1,156 @@
-//! English (`en`) and Simplified Chinese (`zh-CN`) translation bundles for `pawsh.command_palette`.
+//! English (`en`) and Simplified Chinese (`zh-CN`) translation catalogs for `pawsh.command_palette`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
 
-pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "palette",
-    Locale::En,
-    &[
-        (
-            "placeholder.with_providers",
-            "Connect (user@host:port), search hosts, or type > command…",
-        ),
-        ("placeholder.commands_only", "Search commands…"),
-        ("empty.title", "No matching results"),
-        ("empty.with_providers", "Type user@host[:port] to connect."),
-        ("section.direct_connect", "Direct Connect"),
-        ("section.quick_connect", "Quick Connect"),
-        ("section.snippets", "Snippets"),
-        ("section.commands", "Commands"),
-        ("badge.snippet", "Snippet"),
-        (
-            "footer.with_providers",
-            "↑↓ Navigate   ↵ Open   ⇧↵ Split   Esc Close",
-        ),
-        (
-            "footer.commands_only",
-            "↑↓ Navigate   ↵ Run   ⇧↵ Split   Esc Close",
-        ),
-        ("footer.commands_prefix", "> Commands"),
-        ("local_tab.title", "New Local Tab"),
-        ("tooltip.open_in_split", "Open in Split Pane"),
-        ("tooltip.clear", "Clear"),
-    ],
-);
+pawsh_core::define_catalog! {
+    /// Typed UI translation keys for `pawsh.command_palette` (`palette.*`).
+    pub catalog PaletteKey (namespace = "palette") {
+        PlaceholderWithProviders => "placeholder.with_providers" {
+            en: "Connect (user@host:port), search hosts, or type > command…",
+            zh_cn: "快速连接 (user@host:port)、搜索主机，或输入 > 搜索命令…",
+        },
+        PlaceholderCommandsOnly => "placeholder.commands_only" {
+            en: "Search commands…",
+            zh_cn: "搜索命令…",
+        },
+        EmptyTitle => "empty.title" {
+            en: "No matching results",
+            zh_cn: "无匹配结果",
+        },
+        EmptyWithProviders => "empty.with_providers" {
+            en: "Type user@host[:port] to connect.",
+            zh_cn: "输入 user@host[:port] 直接连接。",
+        },
+        SectionDirectConnect => "section.direct_connect" {
+            en: "Direct Connect",
+            zh_cn: "直连目标",
+        },
+        SectionQuickConnect => "section.quick_connect" {
+            en: "Quick Connect",
+            zh_cn: "快速连接",
+        },
+        SectionSnippets => "section.snippets" {
+            en: "Snippets",
+            zh_cn: "命令片段",
+        },
+        SectionCommands => "section.commands" {
+            en: "Commands",
+            zh_cn: "命令",
+        },
+        BadgeSnippet => "badge.snippet" {
+            en: "Snippet",
+            zh_cn: "片段",
+        },
+        FooterWithProviders => "footer.with_providers" {
+            en: "↑↓ Navigate   ↵ Open   ⇧↵ Split   Esc Close",
+            zh_cn: "↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭",
+        },
+        FooterCommandsOnly => "footer.commands_only" {
+            en: "↑↓ Navigate   ↵ Run   ⇧↵ Split   Esc Close",
+            zh_cn: "↑↓ 选择   ↵ 执行   ⇧↵ 分屏   Esc 关闭",
+        },
+        FooterCommandsPrefix => "footer.commands_prefix" {
+            en: "> Commands",
+            zh_cn: "> 命令模式",
+        },
+        LocalTabTitle => "local_tab.title" {
+            en: "New Local Tab",
+            zh_cn: "新建本地终端标签页",
+        },
+        LocalTabDesc => "local_tab.desc" {
+            en: "Open a new local PTY shell tab",
+            zh_cn: "打开新的本地终端标签页",
+        },
+        TooltipOpenInSplit => "tooltip.open_in_split" {
+            en: "Open in Split Pane",
+            zh_cn: "在分屏中打开",
+        },
+        TooltipClear => "tooltip.clear" {
+            en: "Clear",
+            zh_cn: "清空",
+        },
+    }
+}
 
-pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "palette",
-    Locale::ZhCn,
-    &[
-        (
-            "placeholder.with_providers",
-            "快速连接 (user@host:port)、搜索主机，或输入 > 搜索命令…",
-        ),
-        ("placeholder.commands_only", "搜索命令…"),
-        ("empty.title", "无匹配结果"),
-        ("empty.with_providers", "输入 user@host[:port] 直接连接。"),
-        ("section.direct_connect", "直连目标"),
-        ("section.quick_connect", "快速连接"),
-        ("section.snippets", "命令片段"),
-        ("section.commands", "命令"),
-        ("badge.snippet", "片段"),
-        (
-            "footer.with_providers",
-            "↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭",
-        ),
-        (
-            "footer.commands_only",
-            "↑↓ 选择   ↵ 执行   ⇧↵ 分屏   Esc 关闭",
-        ),
-        ("footer.commands_prefix", "> 命令模式"),
-        ("local_tab.title", "新建本地终端标签页"),
-        ("tooltip.open_in_split", "在分屏中打开"),
-        ("tooltip.clear", "清空"),
-    ],
-);
+pawsh_core::define_catalog! {
+    /// Typed command metadata and shared command category translations (`cmd.*`).
+    ///
+    /// Note: `"cmd.category.ssh"` is owned by `pawsh-plugin-ssh` and intentionally omitted here.
+    pub catalog PaletteCmdKey (namespace = "cmd") {
+        ToggleTitle => "palette.toggle.title" {
+            en: "Command Palette & Quick Connect",
+            zh_cn: "命令面板与快速连接",
+        },
+        ToggleDesc => "palette.toggle.desc" {
+            en: "Search active commands and quick-connect targets",
+            zh_cn: "搜索已启用的命令与快速连接目标",
+        },
+        CategoryAppearance => "category.appearance" {
+            en: "Appearance",
+            zh_cn: "外观",
+        },
+        CategoryLayout => "category.layout" {
+            en: "Layout",
+            zh_cn: "布局",
+        },
+        CategoryView => "category.view" {
+            en: "View",
+            zh_cn: "视图",
+        },
+        CategoryNavigation => "category.navigation" {
+            en: "Navigation",
+            zh_cn: "导航",
+        },
+        CategoryTerminal => "category.terminal" {
+            en: "Terminal",
+            zh_cn: "终端",
+        },
+        CategorySession => "category.session" {
+            en: "Session",
+            zh_cn: "会话",
+        },
+        CategoryUtility => "category.utility" {
+            en: "Utility",
+            zh_cn: "工具",
+        },
+    }
+}
 
-pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::En,
-    &[
-        ("palette.toggle.title", "Command Palette & Quick Connect"),
-        (
-            "palette.toggle.desc",
-            "Search active commands and quick-connect targets",
-        ),
-        ("category.appearance", "Appearance"),
-        ("category.layout", "Layout"),
-        ("category.view", "View"),
-        ("category.navigation", "Navigation"),
-        ("category.terminal", "Terminal"),
-        ("category.session", "Session"),
-        ("category.ssh", "SSH"),
-        ("category.utility", "Utility"),
-    ],
-);
+pub const BUNDLE_EN: TranslationBundle = PaletteKey::BUNDLE_EN;
+pub const BUNDLE_ZH_CN: TranslationBundle = PaletteKey::BUNDLE_ZH_CN;
+pub const CMD_BUNDLE_EN: TranslationBundle = PaletteCmdKey::BUNDLE_EN;
+pub const CMD_BUNDLE_ZH_CN: TranslationBundle = PaletteCmdKey::BUNDLE_ZH_CN;
 
-pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::ZhCn,
-    &[
-        ("palette.toggle.title", "命令面板与快速连接"),
-        ("palette.toggle.desc", "搜索已启用的命令与快速连接目标"),
-        ("category.appearance", "外观"),
-        ("category.layout", "布局"),
-        ("category.view", "视图"),
-        ("category.navigation", "导航"),
-        ("category.terminal", "终端"),
-        ("category.session", "会话"),
-        ("category.ssh", "SSH"),
-        ("category.utility", "工具"),
-    ],
-);
+pub const BUNDLES: &[TranslationBundle] = &[
+    PaletteKey::BUNDLE_EN,
+    PaletteKey::BUNDLE_ZH_CN,
+    PaletteCmdKey::BUNDLE_EN,
+    PaletteCmdKey::BUNDLE_ZH_CN,
+];
 
-pub const BUNDLES: &[TranslationBundle] =
-    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::Locale;
+
+    #[test]
+    fn catalogs_are_valid_and_exclude_duplicate_ssh_category() {
+        pawsh_core::assert_catalog_valid!(PaletteKey);
+        pawsh_core::assert_catalog_valid!(PaletteCmdKey);
+
+        assert_eq!(
+            PaletteKey::LocalTabDesc.resolve(Locale::En),
+            "Open a new local PTY shell tab"
+        );
+        assert_eq!(
+            PaletteKey::LocalTabDesc.resolve(Locale::ZhCn),
+            "打开新的本地终端标签页"
+        );
+        assert!(
+            PaletteCmdKey::ALL
+                .iter()
+                .all(|k| k.key() != "cmd.category.ssh"),
+            "cmd.category.ssh is owned by pawsh-plugin-ssh"
+        );
+    }
+}

@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Universal zero-UI plugin API, capability model, command/transport registries, lock-free hook mask, and fault-isolated PluginHost for Pawsh"
 
 [dependencies]
+arc-swap.workspace = true
 async-trait.workspace = true
 bitflags.workspace = true
 parking_lot.workspace = true

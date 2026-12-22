@@ -8,10 +8,11 @@
 //!    confirmation sheet (`OverlayId("pawsh.ssh.hardware_touch")`).
 
 use crate::PLUGIN_ID;
+use crate::i18n::SshKey;
 use crate::state::{HardwareKeyTouchPrompt, SshInputFocus, SshUiMessage, SshUiState};
 use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{AuthPrompt, AuthPromptKind, HostKeyDecision, HostKeyPrompt, HostKeyStatus};
@@ -107,14 +108,14 @@ pub fn render_host_key_modal(
     }
 
     let title = if is_mismatch {
-        view.t("ssh.hostkey.title_mismatch").into_owned()
+        view.msg(SshKey::HostkeyTitleMismatch)
     } else {
-        view.t("ssh.hostkey.title_unknown").into_owned()
+        view.msg(SshKey::HostkeyTitleUnknown)
     };
     let subtitle = if is_mismatch {
-        view.t_args("ssh.hostkey.desc_mismatch", &[("host", &host_addr)])
+        view.fmt(SshKey::hostkey_desc_mismatch(host_addr.as_str()))
     } else {
-        view.t_args("ssh.hostkey.desc_unknown", &[("host", &host_addr)])
+        view.fmt(SshKey::hostkey_desc_unknown(host_addr.as_str()))
     };
 
     let mut body = div()
@@ -135,10 +136,10 @@ pub fn render_host_key_modal(
             .child(
                 Banner::new(
                     ("ssh-hostkey-mitm-banner", seq),
-                    view.t("ssh.hostkey.mitm_desc").into_owned(),
+                    view.msg(SshKey::HostkeyMitmDesc),
                     ct,
                 )
-                .title(view.t("ssh.hostkey.mitm_title").into_owned())
+                .title(view.msg(SshKey::HostkeyMitmTitle))
                 .tone(Tone::Danger)
                 .icon(IconName::ShieldAlert)
                 .motion(motion),
@@ -173,9 +174,9 @@ pub fn render_host_key_modal(
     let reject_btn = Button::new(
         "ssh-hostkey-reject",
         if is_mismatch {
-            view.t("ssh.hostkey.reject_disconnect").into_owned()
+            view.msg(SshKey::HostkeyRejectDisconnect)
         } else {
-            view.t("ssh.hostkey.reject").into_owned()
+            view.msg(SshKey::HostkeyReject)
         },
         ct,
     )
@@ -203,7 +204,7 @@ pub fn render_host_key_modal(
 
     let accept_once_btn = Button::new(
         "ssh-hostkey-accept-once",
-        view.t("ssh.hostkey.accept_once").into_owned(),
+        view.msg(SshKey::HostkeyAcceptOnce),
         ct,
     )
     .variant(if is_mismatch {
@@ -230,7 +231,7 @@ pub fn render_host_key_modal(
 
     let trust_save_btn = Button::new(
         "ssh-hostkey-trust-save",
-        view.t("ssh.hostkey.trust_save").into_owned(),
+        view.msg(SshKey::HostkeyTrustSave),
         ct,
     )
     .variant(if is_mismatch {
@@ -329,7 +330,7 @@ fn render_fingerprint_card(
                             .whitespace_nowrap()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
-                            .child(view.t("ssh.hostkey.label_host").into_owned()),
+                            .child(view.msg(SshKey::HostkeyLabelHost)),
                     )
                     .child(
                         div()
@@ -356,7 +357,7 @@ fn render_fingerprint_card(
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
-                        .child(view.t("ssh.hostkey.expected_fp").into_owned()),
+                        .child(view.msg(SshKey::HostkeyExpectedFp)),
                 )
                 .child(
                     div()
@@ -402,15 +403,15 @@ fn render_fingerprint_card(
                             })
                             .truncate()
                             .child(if expected_fp.is_some() {
-                                view.t("ssh.hostkey.received_fp").into_owned()
+                                view.msg(SshKey::HostkeyReceivedFp)
                             } else {
-                                view.t("ssh.hostkey.fp").into_owned()
+                                view.msg(SshKey::HostkeyFp)
                             }),
                     )
                     .child(
                         Button::new(
                             "ssh-hostkey-copy-fp",
-                            view.t("ssh.hostkey.copy").into_owned(),
+                            view.msg(SshKey::HostkeyCopy),
                             ct,
                         )
                         .variant(ButtonVariant::Ghost)
@@ -475,21 +476,21 @@ pub fn render_auth_modal(
     {
         AuthPromptKind::Password => (
             IconName::Lock,
-            view.t("ssh.auth.title_password").into_owned(),
-            view.t_args("ssh.auth.subtitle_password", &[("target", &target_pill)]),
+            view.msg(SshKey::AuthTitlePassword),
+            view.fmt(SshKey::auth_subtitle_password(target_pill.as_str())),
             None,
             false,
-            view.t("ssh.auth.placeholder_password").into_owned(),
+            view.msg(SshKey::AuthPlaceholderPassword),
         ),
         AuthPromptKind::KeyPassphrase { key_path } => {
             let path_display = key_path.display().to_string();
             (
                 IconName::Key,
-                view.t("ssh.auth.title_passphrase").into_owned(),
-                view.t_args("ssh.auth.subtitle_passphrase", &[("path", &path_display)]),
+                view.msg(SshKey::AuthTitlePassphrase),
+                view.fmt(SshKey::auth_subtitle_passphrase(path_display.as_str())),
                 None,
                 false,
-                view.t("ssh.auth.placeholder_passphrase").into_owned(),
+                view.msg(SshKey::AuthPlaceholderPassphrase),
             )
         }
         AuthPromptKind::KeyboardInteractive {
@@ -508,11 +509,11 @@ pub fn render_auth_modal(
             };
             (
                 IconName::Lock,
-                view.t("ssh.auth.title_kbi").into_owned(),
-                view.t_args("ssh.auth.subtitle_kbi", &[("target", &target_pill)]),
+                view.msg(SshKey::AuthTitleKbi),
+                view.fmt(SshKey::auth_subtitle_kbi(target_pill.as_str())),
                 callout,
                 *echo,
-                view.t("ssh.auth.placeholder_kbi").into_owned(),
+                view.msg(SshKey::AuthPlaceholderKbi),
             )
         }
     };
@@ -634,8 +635,8 @@ pub fn render_auth_modal(
         .invalid(ui_state.auth_error.is_some())
         .size(ControlSize::Lg)
         .reveal_tooltips(
-            view.t("ssh.tooltip.show_secret").into_owned(),
-            view.t("ssh.tooltip.hide_secret").into_owned(),
+            view.msg(SshKey::TooltipShowSecret),
+            view.msg(SshKey::TooltipHideSecret),
         )
         .motion(motion)
         .on_focus(move |window, cx| {
@@ -681,7 +682,7 @@ pub fn render_auth_modal(
                 IconName::Check,
                 ct,
             )
-            .label(view.t_args("ssh.auth.save_in_vault", &[("vault", vault_label)]))
+            .label(view.fmt(SshKey::auth_save_in_vault(vault_label)))
             .motion(motion)
             .on_toggle(move |window, cx| {
                 remember_sink(
@@ -712,7 +713,7 @@ pub fn render_auth_modal(
         .child(
             Button::new(
                 "ssh-auth-modal-cancel",
-                view.t("ssh.editor.cancel").into_owned(),
+                view.msg(SshKey::EditorCancel),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -735,7 +736,7 @@ pub fn render_auth_modal(
         .child(
             Button::new(
                 "ssh-auth-modal-submit",
-                view.t("ssh.auth.authenticate").into_owned(),
+                view.msg(SshKey::AuthAuthenticate),
                 ct,
             )
             .variant(ButtonVariant::Primary)
@@ -819,7 +820,7 @@ pub fn render_hardware_key_touch_modal(
                 .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(view.t("ssh.fido2.fingerprint").into_owned()),
+                .child(view.msg(SshKey::Fido2Fingerprint)),
         )
         .child(
             div()
@@ -846,7 +847,7 @@ pub fn render_hardware_key_touch_modal(
                         .variant(ButtonVariant::Ghost)
                         .box_size(20.0)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("ssh.hostkey.copy").into_owned())
+                        .tooltip(view.msg(SshKey::HostkeyCopy))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             copy_fp_sink(HostAction::WriteClipboard(fp_copy.clone()), window, cx);
@@ -871,12 +872,12 @@ pub fn render_hardware_key_touch_modal(
                     .flex_col()
                     .gap(px(6.0))
                     .child(render_kv_row(
-                        &view.t("ssh.fido2.key_type"),
+                        view.msg(SshKey::Fido2KeyType),
                         &prompt.key_type,
                         theme,
                     ))
                     .child(render_kv_row(
-                        &view.t("ssh.fido2.application"),
+                        view.msg(SshKey::Fido2Application),
                         &prompt.application,
                         theme,
                     ))
@@ -908,14 +909,14 @@ pub fn render_hardware_key_touch_modal(
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.accent)
-                                .child(view.t("ssh.fido2.waiting").into_owned()),
+                                .child(view.msg(SshKey::Fido2Waiting)),
                         ),
                 ),
         );
 
     let footer = Button::new(
         "ssh-fido2-touch-dismiss",
-        view.t("ssh.editor.cancel").into_owned(),
+        view.msg(SshKey::EditorCancel),
         ct,
     )
     .variant(ButtonVariant::Secondary)
@@ -934,8 +935,8 @@ pub fn render_hardware_key_touch_modal(
         .max_width(420.0)
         .max_height(modal_max_h)
         .icon(IconName::Key)
-        .title(view.t("ssh.fido2.title").into_owned())
-        .subtitle(view.t_args("ssh.fido2.subtitle", &[("host", &prompt.host)]))
+        .title(view.msg(SshKey::Fido2Title))
+        .subtitle(view.fmt(SshKey::fido2_subtitle(prompt.host.as_str())))
         .motion(motion)
         .footer(footer)
         .child(body);
@@ -946,7 +947,11 @@ pub fn render_hardware_key_touch_modal(
     wrap_blocking_modal(("ssh-fido2-touch-scrim", seq), exiting, modal)
 }
 
-fn render_kv_row(label: &str, value: &str, theme: &ResolvedTheme) -> AnyElement {
+fn render_kv_row(
+    label: impl Into<SharedString>,
+    value: &str,
+    theme: &ResolvedTheme,
+) -> AnyElement {
     div()
         .flex()
         .flex_row()
@@ -959,7 +964,7 @@ fn render_kv_row(label: &str, value: &str, theme: &ResolvedTheme) -> AnyElement 
                 .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             div()

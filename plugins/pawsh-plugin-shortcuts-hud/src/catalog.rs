@@ -6,6 +6,7 @@
 //! shortcut hints into uniform platform keycaps, collapses `core.profile.0..8`, and supports
 //! localized multi-token search filtering.
 
+use crate::i18n::ShortcutsHudKey;
 use pawsh_config::{KeybindingConflict, KeybindingsConfig, TerminalSettings};
 use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{CommandId, CommandRegistry, CommandSpec};
@@ -35,15 +36,19 @@ impl ShortcutCategory {
         Self::AppearanceTools,
     ];
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> ShortcutsHudKey {
         match self {
-            Self::Tabs => "shortcuts_hud.category.tabs",
-            Self::SplitPanes => "shortcuts_hud.category.split_panes",
-            Self::TerminalClipboard => "shortcuts_hud.category.terminal_clipboard",
-            Self::SearchNavigation => "shortcuts_hud.category.search_navigation",
-            Self::SshRemote => "shortcuts_hud.category.ssh_remote",
-            Self::AppearanceTools => "shortcuts_hud.category.appearance_tools",
+            Self::Tabs => ShortcutsHudKey::CategoryTabs,
+            Self::SplitPanes => ShortcutsHudKey::CategorySplitPanes,
+            Self::TerminalClipboard => ShortcutsHudKey::CategoryTerminalClipboard,
+            Self::SearchNavigation => ShortcutsHudKey::CategorySearchNavigation,
+            Self::SshRemote => ShortcutsHudKey::CategorySshRemote,
+            Self::AppearanceTools => ShortcutsHudKey::CategoryAppearanceTools,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub const fn icon(self) -> IconName {
@@ -237,10 +242,8 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
         };
         buckets[ShortcutCategory::Tabs.index()].push(ShortcutEntry {
             command_id: None,
-            title: i18n
-                .t("shortcuts_hud.entry.profiles_1_9.title")
-                .into_owned(),
-            description: i18n.t("shortcuts_hud.entry.profiles_1_9.desc").into_owned(),
+            title: i18n.msg(ShortcutsHudKey::EntryProfiles19Title).into_owned(),
+            description: i18n.msg(ShortcutsHudKey::EntryProfiles19Desc).into_owned(),
             keycaps: profile_keys,
             category: ShortcutCategory::Tabs,
             icon_path: Some(IconName::Terminal.asset_path().to_string()),
@@ -256,10 +259,8 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
         if terminal_settings.smart_ctrl_c {
             term_bucket.push(ShortcutEntry {
                 command_id: None,
-                title: i18n
-                    .t("shortcuts_hud.entry.smart_ctrl_c.title")
-                    .into_owned(),
-                description: i18n.t("shortcuts_hud.entry.smart_ctrl_c.desc").into_owned(),
+                title: i18n.msg(ShortcutsHudKey::EntrySmartCtrlCTitle).into_owned(),
+                description: i18n.msg(ShortcutsHudKey::EntrySmartCtrlCDesc).into_owned(),
                 keycaps: vec!["Ctrl".to_string(), "C".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
                 icon_path: Some(IconName::Copy.asset_path().to_string()),
@@ -271,10 +272,8 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
         if terminal_settings.ctrl_v_paste {
             term_bucket.push(ShortcutEntry {
                 command_id: None,
-                title: i18n
-                    .t("shortcuts_hud.entry.ctrl_v_paste.title")
-                    .into_owned(),
-                description: i18n.t("shortcuts_hud.entry.ctrl_v_paste.desc").into_owned(),
+                title: i18n.msg(ShortcutsHudKey::EntryCtrlVPasteTitle).into_owned(),
+                description: i18n.msg(ShortcutsHudKey::EntryCtrlVPasteDesc).into_owned(),
                 keycaps: vec!["Ctrl".to_string(), "V".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
                 icon_path: Some(IconName::Copy.asset_path().to_string()),
@@ -285,8 +284,8 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
         }
         term_bucket.push(ShortcutEntry {
             command_id: None,
-            title: i18n.t("shortcuts_hud.entry.legacy_copy.title").into_owned(),
-            description: i18n.t("shortcuts_hud.entry.legacy_copy.desc").into_owned(),
+            title: i18n.msg(ShortcutsHudKey::EntryLegacyCopyTitle).into_owned(),
+            description: i18n.msg(ShortcutsHudKey::EntryLegacyCopyDesc).into_owned(),
             keycaps: vec!["Ctrl".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,
             icon_path: Some(IconName::Copy.asset_path().to_string()),
@@ -296,10 +295,8 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
         });
         term_bucket.push(ShortcutEntry {
             command_id: None,
-            title: i18n
-                .t("shortcuts_hud.entry.legacy_paste.title")
-                .into_owned(),
-            description: i18n.t("shortcuts_hud.entry.legacy_paste.desc").into_owned(),
+            title: i18n.msg(ShortcutsHudKey::EntryLegacyPasteTitle).into_owned(),
+            description: i18n.msg(ShortcutsHudKey::EntryLegacyPasteDesc).into_owned(),
             keycaps: vec!["Shift".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,
             icon_path: Some(IconName::Copy.asset_path().to_string()),
@@ -317,7 +314,7 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
 
     let mut out = Vec::with_capacity(ShortcutCategory::ALL.len());
     for category in ShortcutCategory::ALL {
-        let cat_label_lower = i18n.t(category.i18n_key()).to_lowercase();
+        let cat_label_lower = i18n.msg(category.key()).to_lowercase();
         let mut entries = std::mem::take(&mut buckets[category.index()]);
         if !query_tokens.is_empty() {
             entries.retain(|entry| matches_query(entry, &cat_label_lower, &query_tokens));
@@ -350,17 +347,15 @@ fn matches_query(entry: &ShortcutEntry, category_lower: &str, tokens: &[String])
 }
 
 fn localized_command_title<'a>(spec: &'a CommandSpec, i18n: &I18nSnapshot) -> Cow<'a, str> {
-    let key = format!("cmd.{}.title", spec.id.as_str());
-    if let Some(found) = i18n.get_cow(&key) {
-        return found;
+    if let Some(found) = i18n.get_parts(&["cmd.", spec.id.as_str(), ".title"]) {
+        return found.into_cow();
     }
     Cow::Borrowed(spec.title.as_str())
 }
 
 fn localized_command_description<'a>(spec: &'a CommandSpec, i18n: &I18nSnapshot) -> Cow<'a, str> {
-    let key = format!("cmd.{}.desc", spec.id.as_str());
-    if let Some(found) = i18n.get_cow(&key) {
-        return found;
+    if let Some(found) = i18n.get_parts(&["cmd.", spec.id.as_str(), ".desc"]) {
+        return found.into_cow();
     }
     Cow::Borrowed(spec.description.as_str())
 }

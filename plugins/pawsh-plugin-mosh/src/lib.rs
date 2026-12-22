@@ -20,6 +20,7 @@ pub use argv::{
     detect_binary_on_path, detect_mosh_environment, missing_mosh_install_guidance,
     normalize_identity_path_for_wsl,
 };
+pub use i18n::{MoshCmdKey, MoshKey};
 pub use model::{
     MoshPluginConfig, MoshPredictMode, MoshProfile, MoshUdpPortRange, parse_mosh_quick_connect,
     parse_mosh_uri,
@@ -59,8 +60,8 @@ pub const CMD_SETTINGS: &str = "pawsh.mosh.settings";
 /// Creates the paired boxed domain ([`PawshPlugin`]) and UI ([`UiPlugin`]) plugins for
 /// `"pawsh.mosh"` sharing a single thread-safe [`MoshSharedState`].
 ///
-/// Performs zero disk, subprocess, or network I/O at construction time; environment probing
-/// runs lazily inside [`PawshPlugin::activate`].
+/// Performs zero disk, subprocess, or network I/O at construction or activation time; environment
+/// probing runs lazily when opening the Mosh modal, settings tab, or launching a session.
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
     let (domain, ui) = create_plugin_pair();
     (Box::new(domain), Box::new(ui))

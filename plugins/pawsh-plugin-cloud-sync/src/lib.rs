@@ -147,7 +147,6 @@ impl PawshPlugin for CloudSyncPlugin {
             st.config_root = ctx.config_root().to_path_buf();
             st.inputs.sync_from_config(&cfg);
             st.config = cfg;
-            st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
             if !st.is_unlocked() {
                 st.status = SyncStatus::Locked;
             }
@@ -535,18 +534,19 @@ impl CloudSyncUiPlugin {
             CloudSyncMessage::ConflictApplyMerged => self.coordinator.apply_conflict_resolution(),
             // --- Revision History & Safe Rollback Modal ---
             CloudSyncMessage::OpenRevisionHistory { vault_id } => {
+                let ns = if vault_id == PERSONAL_VAULT_ID {
+                    PERSONAL_NAMESPACE.to_string()
+                } else {
+                    format!("team/{vault_id}")
+                };
                 {
                     let mut st = self.coordinator.inner.write();
-                    let ns = if vault_id == PERSONAL_VAULT_ID {
-                        PERSONAL_NAMESPACE.to_string()
-                    } else {
-                        format!("team/{vault_id}")
-                    };
                     st.active_history_vault_id.clone_from(&vault_id);
                     st.inspected_snapshot = None;
                     st.pending_rollback_id = None;
-                    st.ensure_history_store(&vault_id, &ns);
                 }
+                self.coordinator
+                    .ensure_history_store_async(vault_id, ns);
                 vec![
                     HostAction::OpenOverlay(OverlayId::from(OVERLAY_REVISION_HISTORY)),
                     HostAction::NotifyPluginUi,
@@ -766,6 +766,18 @@ impl UiPlugin for CloudSyncUiPlugin {
         68
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if Self::is_our_overlay_active(view) {
+            return true;
+        }
+        Self::is_settings_tab_active(view)
+            && self.coordinator.inner.read().inputs.focused.is_some()
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -780,7 +792,6 @@ impl UiPlugin for CloudSyncUiPlugin {
                 st.config_root = config_root.to_path_buf();
                 st.inputs.sync_from_config(&cfg);
                 st.config = cfg;
-                st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
                 st.active = true;
             }
         }
@@ -972,27 +983,35 @@ impl UiPlugin for CloudSyncUiPlugin {
                 ))
             }
             OVERLAY_REVISION_HISTORY => {
-                let snap = {
-                    let mut st = self.coordinator.inner.write();
+                let (vid, ns, needs_load) = {
+                    let st = self.coordinator.inner.read();
                     let vid = st.active_history_vault_id.clone();
-                    let (label, ns, unlocked) = if vid == PERSONAL_VAULT_ID {
-                        (
-                            "Personal Vault".to_string(),
-                            PERSONAL_NAMESPACE.to_string(),
-                            st.is_unlocked(),
-                        )
+                    let ns = if vid == PERSONAL_VAULT_ID {
+                        PERSONAL_NAMESPACE.to_string()
+                    } else {
+                        format!("team/{vid}")
+                    };
+                    let needs_load = !st.history_stores.contains_key(&vid);
+                    (vid, ns, needs_load)
+                };
+                if needs_load {
+                    self.coordinator
+                        .ensure_history_store_async(vid.clone(), ns.clone());
+                }
+                let snap = {
+                    let st = self.coordinator.inner.read();
+                    let (label, unlocked) = if vid == PERSONAL_VAULT_ID {
+                        ("Personal Vault".to_string(), st.is_unlocked())
                     } else {
                         let name = st
                             .config
                             .find_team_vault(&vid)
                             .map_or_else(|| vid.clone(), |t| t.name.clone());
-                        (
-                            name,
-                            format!("team/{vid}"),
-                            st.team_passphrases.contains_key(&vid),
-                        )
+                        (name, st.team_passphrases.contains_key(&vid))
                     };
-                    let store = st.ensure_history_store(&vid, &ns).clone();
+                    let store = st.history_stores.get(&vid).cloned().unwrap_or_else(|| {
+                        RevisionHistoryStore::new(&vid, &ns, st.config.max_history_snapshots)
+                    });
                     history_ui::RevisionHistoryRenderSnapshot {
                         vault_label: label,
                         store,
@@ -1024,7 +1043,7 @@ impl UiPlugin for CloudSyncUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_CLOUD_SYNC.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("cloud_sync.tab.label").into_owned(),
+            label: i18n::CloudSyncKey::TabLabel.key().to_string(),
             icon_path: Some(ICON_CLOUD_SYNC_PATH.to_string()),
             priority: 68,
         }]
@@ -1041,6 +1060,19 @@ impl UiPlugin for CloudSyncUiPlugin {
         }
         self.coordinator.sync_services(view.services);
         self.attach_sink(sink);
+        // Lazily hydrate personal history store off the UI thread once the user opens the tab.
+        if !self
+            .coordinator
+            .inner
+            .read()
+            .history_stores
+            .contains_key(PERSONAL_VAULT_ID)
+        {
+            self.coordinator.ensure_history_store_async(
+                PERSONAL_VAULT_ID.to_string(),
+                PERSONAL_NAMESPACE.to_string(),
+            );
+        }
 
         let snap = {
             let st = self.coordinator.inner.read();
@@ -1309,5 +1341,55 @@ mod tests {
                 .find_team_vault("platform-sre")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn startup_defers_history_disk_load_and_config_saved_skips_when_locked_or_unconfigured() {
+        let mut host = PluginHost::new();
+        let coordinator = Arc::new(CloudSyncCoordinator::default());
+        let domain = CloudSyncPlugin {
+            coordinator: Arc::clone(&coordinator),
+        };
+        let id = host.register(Box::new(domain)).unwrap();
+        let cfg = PluginsConfig::default();
+        let tmp_dir =
+            std::env::temp_dir().join(format!("pawsh-cs-lazy-{}", uuid::Uuid::new_v4()));
+
+        // Seed an on-disk history file before activation.
+        let seeded = RevisionHistoryStore::new(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE, 8);
+        seeded
+            .save_to_disk(&history_file_path_for(&tmp_dir, PERSONAL_VAULT_ID))
+            .expect("seed history file");
+
+        host.activate_plugin(&id, &cfg, &tmp_dir).unwrap();
+        // Startup must NOT synchronously read history_stores from disk.
+        assert!(coordinator.inner.read().history_stores.is_empty());
+
+        // Locked or unconfigured ConfigSaved must skip auto-sync scheduling completely.
+        coordinator.schedule_auto_sync();
+        assert_eq!(coordinator.auto_sync_schedule_count(), 0);
+        {
+            let mut st = coordinator.inner.write();
+            st.config.auto_sync = true;
+            st.passphrase = Some(Zeroizing::new("passphrase-valid-123".to_string()));
+            // Provider is still unconfigured (GitHubGist with empty PAT).
+        }
+        coordinator.schedule_auto_sync();
+        assert_eq!(coordinator.auto_sync_schedule_count(), 0);
+
+        // Opening revision history lazily loads the store on demand.
+        let ui = CloudSyncUiPlugin::new(Arc::clone(&coordinator));
+        ui.process_message(CloudSyncMessage::OpenRevisionHistory {
+            vault_id: PERSONAL_VAULT_ID.to_string(),
+        });
+        assert!(
+            coordinator
+                .inner
+                .read()
+                .history_stores
+                .contains_key(PERSONAL_VAULT_ID)
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

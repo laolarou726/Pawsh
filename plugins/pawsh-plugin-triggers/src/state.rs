@@ -15,13 +15,15 @@ use pawsh_core::{
     EnvironmentVisualStyle, PluginId, RgbColor, SessionId, SessionTarget, parse_hex_color,
 };
 use pawsh_plugin_api::{
-    CommandId, HostAction, NotificationUrgency, SyncContributor, SyncScopeDescriptor,
-    TerminalLineEvent, TerminalOutputObserver,
+    CommandId, HostAction, NotificationUrgency, ObserverInterest, SyncContributor,
+    SyncScopeDescriptor, TerminalLineEvent, TerminalOutputObserver,
+    TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SYNC_SCOPE_ID: &str = "triggers";
@@ -473,6 +475,9 @@ pub fn target_identity_key(target: &SessionTarget) -> String {
 pub struct TriggersSharedState {
     pub engine: TriggerMatcherEngine,
     inner: RwLock<TriggersRuntime>,
+    observers: RwLock<Option<Arc<TerminalOutputObserverRegistry>>>,
+    interest_bits: AtomicU8,
+    has_pending_auto_sends: AtomicBool,
 }
 
 impl Default for TriggersSharedState {
@@ -483,13 +488,45 @@ impl Default for TriggersSharedState {
 
 impl TriggersSharedState {
     pub fn new() -> Self {
-        let state = Self {
+        Self {
             engine: TriggerMatcherEngine::new(),
             inner: RwLock::new(TriggersRuntime::default()),
-        };
-        let rules = state.inner.read().config.rules.clone();
-        state.engine.rebuild(&rules);
-        state
+            observers: RwLock::new(None),
+            interest_bits: AtomicU8::new(ObserverInterest::EMPTY.bits()),
+            has_pending_auto_sends: AtomicBool::new(false),
+        }
+    }
+
+    /// Binds Core's [`TerminalOutputObserverRegistry`] so toggling triggers or editing rules
+    /// dynamically refreshes global PTY line-observer interest.
+    pub fn set_observer_registry(&self, observers: Option<Arc<TerminalOutputObserverRegistry>>) {
+        *self.observers.write() = observers;
+    }
+
+    /// Lock-free current [`ObserverInterest`] (`LINE` only when active, enabled, and >= 1 compiled rule).
+    #[inline]
+    pub fn observer_interest(&self) -> ObserverInterest {
+        ObserverInterest::from_bits_truncate(self.interest_bits.load(Ordering::Acquire))
+    }
+
+    fn sync_observer_interest(&self, active: bool, enabled: bool, compiled_count: usize) {
+        let next = if active && enabled && compiled_count > 0 {
+            ObserverInterest::LINE
+        } else {
+            ObserverInterest::EMPTY
+        }
+        .bits();
+        let prev = self.interest_bits.swap(next, Ordering::AcqRel);
+        if prev != next
+            && let Some(obs) = self.observers.read().clone()
+        {
+            obs.refresh_interest();
+        }
+    }
+
+    #[inline]
+    pub fn clear_pending_auto_sends(&self) {
+        self.has_pending_auto_sends.store(false, Ordering::Release);
     }
 
     pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, TriggersRuntime> {
@@ -505,41 +542,58 @@ impl TriggersSharedState {
     }
 
     pub fn activate_with(&self, raw_config: Option<&toml::Value>) {
-        let mut guard = self.inner.write();
-        guard.config = TriggersConfig::from_toml(raw_config);
-        guard.active = true;
-        self.engine.set_enabled(guard.config.enabled);
-        self.engine.rebuild(&guard.config.rules);
+        let (enabled, compiled_count) = {
+            let mut guard = self.inner.write();
+            guard.config = TriggersConfig::from_toml(raw_config);
+            guard.active = true;
+            self.engine.set_enabled(guard.config.enabled);
+            let count = self.engine.rebuild(&guard.config.rules);
+            (guard.config.enabled, count)
+        };
+        self.sync_observer_interest(true, enabled, compiled_count);
     }
 
     pub fn deactivate(&self) {
-        let mut guard = self.inner.write();
-        guard.active = false;
-        guard.focused_field = None;
-        guard.editor = None;
-        guard.expanded_rule_id = None;
-        guard.session_badges.clear();
-        guard.session_env_overrides.clear();
-        guard.target_env_overrides.clear();
-        guard.pending_notifications.clear();
-        guard.session_toasts.clear();
-        guard.last_evaluated_seq.clear();
-        guard.guardrails.reset_all();
-        self.engine.set_enabled(false);
+        {
+            let mut guard = self.inner.write();
+            guard.active = false;
+            guard.focused_field = None;
+            guard.editor = None;
+            guard.expanded_rule_id = None;
+            guard.session_badges.clear();
+            guard.session_env_overrides.clear();
+            guard.target_env_overrides.clear();
+            guard.pending_notifications.clear();
+            guard.session_toasts.clear();
+            guard.last_evaluated_seq.clear();
+            guard.guardrails.reset_all();
+            self.engine.set_enabled(false);
+        }
+        self.has_pending_auto_sends.store(false, Ordering::Release);
+        self.sync_observer_interest(false, false, 0);
+        *self.observers.write() = None;
     }
 
     pub fn apply_config(&self, config: TriggersConfig) {
-        let mut guard = self.inner.write();
-        guard.config = config;
-        guard.config.clamp();
-        self.engine.set_enabled(guard.config.enabled);
-        self.engine.rebuild(&guard.config.rules);
+        let (active, enabled, compiled_count) = {
+            let mut guard = self.inner.write();
+            guard.config = config;
+            guard.config.clamp();
+            self.engine.set_enabled(guard.config.enabled);
+            let count = self.engine.rebuild(&guard.config.rules);
+            (guard.active, guard.config.enabled, count)
+        };
+        self.sync_observer_interest(active, enabled, compiled_count);
     }
 
     pub fn rebuild_engine(&self) {
-        let guard = self.inner.read();
-        self.engine.set_enabled(guard.config.enabled);
-        self.engine.rebuild(&guard.config.rules);
+        let (active, enabled, compiled_count) = {
+            let guard = self.inner.read();
+            self.engine.set_enabled(guard.config.enabled);
+            let count = self.engine.rebuild(&guard.config.rules);
+            (guard.active, guard.config.enabled, count)
+        };
+        self.sync_observer_interest(active, enabled, compiled_count);
     }
 
     pub fn register_session(&self, session_id: SessionId, target: &SessionTarget) {
@@ -571,7 +625,14 @@ impl TriggersSharedState {
     }
 
     pub fn notify_user_input(&self, session_id: SessionId) {
-        self.inner.write().guardrails.on_user_input(session_id);
+        if !self.has_pending_auto_sends.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = self.inner.write();
+        guard.guardrails.on_user_input(session_id);
+        if !guard.guardrails.has_consecutive_auto_sends() {
+            self.has_pending_auto_sends.store(false, Ordering::Release);
+        }
     }
 
     /// Evaluates a bounded completed terminal line event non-blockingly and returns the
@@ -663,6 +724,7 @@ impl TriggersSharedState {
                     mask_in_log,
                 } => {
                     let bytes = render_send_text_bytes(&m, text, *append_newline);
+                    self.has_pending_auto_sends.store(true, Ordering::Release);
                     if !bytes.is_empty() {
                         actions.push(HostAction::SendSessionInput {
                             session_id: event.session_id,
@@ -953,7 +1015,15 @@ impl TriggerOutputObserver {
 }
 
 impl TerminalOutputObserver for TriggerOutputObserver {
+    #[inline]
+    fn interest(&self) -> ObserverInterest {
+        self.shared.observer_interest()
+    }
+
     fn on_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
+        if !self.interest().contains(ObserverInterest::LINE) {
+            return Vec::new();
+        }
         self.shared.evaluate_line_event(event)
     }
 }

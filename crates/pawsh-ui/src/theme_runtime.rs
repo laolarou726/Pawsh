@@ -2,10 +2,11 @@
 //! pre-computed Z0–Z5 surface tokens, quiet flagship native chrome tokens, and an
 //! O(1) `[Hsla; 256]` xterm color lookup table tagged with a monotonic `theme_gen`.
 
-use gpui::{BoxShadow, Hsla, Rgba, point, px, rgba, transparent_black};
+use crate::i18n::LocalizedTextExt;
+use gpui::{BoxShadow, Hsla, Rgba, SharedString, point, px, rgba, transparent_black};
 use pawsh_core::{
-    BackdropMode, ColorSpec, ConnectionState, I18nSnapshot, PackedColor, RgbColor, SurfaceStyle,
-    ThemePalette, ThemeTone, relative_luminance, resolve_xterm_256,
+    BackdropMode, ColorSpec, ConnectionState, CoreKey, I18nSnapshot, PackedColor, RgbColor,
+    SurfaceStyle, ThemePalette, ThemeTone, relative_luminance, resolve_xterm_256,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -604,28 +605,33 @@ pub fn status_label(state: &ConnectionState) -> String {
 
 /// Localized human-readable short status label for status bars and session lists.
 pub fn status_label_i18n(state: &ConnectionState, i18n: &I18nSnapshot) -> String {
+    status_label_shared(state, i18n).to_string()
+}
+
+/// Zero-allocation (for static connection states) localized status label as a GPUI [`SharedString`].
+pub fn status_label_shared(state: &ConnectionState, i18n: &I18nSnapshot) -> SharedString {
     match state {
-        ConnectionState::Connected => i18n.t("core.status.connected").into_owned(),
-        ConnectionState::Connecting => i18n.t("core.status.connecting").into_owned(),
-        ConnectionState::Authenticating => i18n.t("core.status.authenticating").into_owned(),
+        ConnectionState::Connected => i18n.msg(CoreKey::StatusConnected).into_shared(),
+        ConnectionState::Connecting => i18n.msg(CoreKey::StatusConnecting).into_shared(),
+        ConnectionState::Authenticating => i18n.msg(CoreKey::StatusAuthenticating).into_shared(),
         ConnectionState::Reconnecting { attempt } => {
-            let attempt_s = attempt.to_string();
-            i18n.t_args("core.status.reconnecting", &[("attempt", &attempt_s)])
+            SharedString::from(i18n.fmt(CoreKey::status_reconnecting(*attempt)))
         }
-        ConnectionState::Disconnected { reason: Some(r) } => {
-            format!("{} · {r}", i18n.t("core.status.disconnected"))
-        }
+        ConnectionState::Disconnected { reason: Some(r) } => SharedString::from(format!(
+            "{} · {r}",
+            i18n.msg(CoreKey::StatusDisconnected)
+        )),
         ConnectionState::Disconnected { reason: None } => {
-            i18n.t("core.status.disconnected").into_owned()
+            i18n.msg(CoreKey::StatusDisconnected).into_shared()
         }
         ConnectionState::Failed { error } => {
-            let msg = if error.chars().count() > 36 {
+            if error.chars().count() > 36 {
                 let truncated: String = error.chars().take(36).collect();
-                format!("{truncated}…")
+                let msg = format!("{truncated}…");
+                SharedString::from(i18n.fmt(CoreKey::status_error(&msg)))
             } else {
-                error.clone()
-            };
-            i18n.t_args("core.status.error", &[("message", &msg)])
+                SharedString::from(i18n.fmt(CoreKey::status_error(error)))
+            }
         }
     }
 }

@@ -13,15 +13,14 @@ pub mod state;
 
 pub use i18n::{
     SCP_BUNDLE_EN, SCP_BUNDLE_ZH_CN, SCP_BUNDLES, SCP_CMD_BUNDLE_EN, SCP_CMD_BUNDLE_ZH_CN,
+    ScpCmdKey, ScpKey,
 };
 pub use state::{
     DropHoverState, ScpConfig, ScpSharedState, ScpTransferId, ScpTransferRecord, ScpTransferStatus,
     ScpUiMsg, format_bytes, format_rate,
 };
 
-use gpui::{
-    AnyElement, App, AsyncWindowContext, Keystroke, ParentElement, Styled, Task, Window, div,
-};
+use gpui::{AnyElement, App, Keystroke, ParentElement, Styled, Task, Window, div};
 use parking_lot::Mutex;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
@@ -31,12 +30,14 @@ use pawsh_plugin_api::{
 };
 use pawsh_ui::components::{Chip, ControlSize, Tone};
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
-use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView,
+    spawn_notify_refresh_task,
+};
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Canonical plugin identifier for Pawsh's drag-and-drop SFTP transfer plugin.
 pub const PLUGIN_ID: &str = "pawsh.scp";
@@ -363,35 +364,15 @@ impl UiPlugin for ScpUiPlugin {
             self.shared.activate(config, None);
         }
 
-        // Revision + toast-expiry repaint trigger (zero overhead when idle).
+        // Event-driven GPUI window refresh triggered only on state revision bumps & one-shot
+        // toast expiry timers (0% idle CPU, zero periodic polling).
         let shared = Arc::clone(&self.shared);
-        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            let mut last_rev = shared.revision();
-            let mut had_toasts = false;
-            loop {
-                let active_uploads = !shared.active_transfers().is_empty();
-                let interval = if active_uploads {
-                    Duration::from_millis(100)
-                } else if had_toasts {
-                    Duration::from_millis(400)
-                } else {
-                    Duration::from_millis(600)
-                };
-                cx.background_executor().timer(interval).await;
-                if !shared.is_active() {
-                    break;
-                }
-                let cur_rev = shared.revision();
-                let now_toasts = shared.has_any_visible_toasts();
-                if cur_rev != last_rev || now_toasts != had_toasts {
-                    last_rev = cur_rev;
-                    had_toasts = now_toasts;
-                    if cx.update(|window, _| window.refresh()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }));
+        self.ui_refresh_task = Some(spawn_notify_refresh_task(
+            shared.notify_handle(),
+            move || shared.is_active().then(|| shared.revision()),
+            window,
+            cx,
+        ));
 
         vec![HostAction::NotifyPluginUi]
     }
@@ -401,6 +382,17 @@ impl UiPlugin for ScpUiPlugin {
         self.overlay_motion.lock().clear();
         self.shared.deactivate();
         vec![HostAction::NotifyPluginUi]
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        // Authoritative event handling lives exclusively in `ScpPlugin::on_host_event`.
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.shared.is_editing_fallback_dir()
+            && view.settings_open
+            && view.active_settings_tab == Some(TAB_SCP)
     }
 
     fn handle_event(
@@ -498,7 +490,7 @@ impl UiPlugin for ScpUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_SCP.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("scp.tab.title").into_owned(),
+            label: ScpKey::TabTitle.key().to_string(),
             icon_path: Some(IconName::ArrowUp.asset_path().to_string()),
             priority: 68,
         }]
@@ -551,14 +543,11 @@ impl UiPlugin for ScpUiPlugin {
         let ct = &view.theme.components;
         let motion = view.effective_motion();
         let pct = (first.fraction() * 100.0).round() as u32;
-        let label = view.t_args(
-            "scp.status.uploading",
-            &[
-                ("pct", &pct.to_string()),
-                ("done", &first.items_completed.to_string()),
-                ("total", &first.items_total.to_string()),
-            ],
-        );
+        let label = view.fmt(ScpKey::status_uploading(
+            pct,
+            first.items_completed,
+            first.items_total,
+        ));
         let tip = format!(
             "{} → {}:{} ({})",
             first.current_item,
@@ -596,9 +585,13 @@ mod tests {
     use pawsh_ssh::SshSessionRegistry;
     use std::collections::HashSet;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
     fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
+        pawsh_core::assert_catalog_valid!(ScpKey);
+        pawsh_core::assert_catalog_valid!(ScpCmdKey);
+
         let en_keys: HashSet<&str> = SCP_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let zh_keys: HashSet<&str> = SCP_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys.len(), SCP_BUNDLE_EN.entries.len());
@@ -615,6 +608,145 @@ mod tests {
             .map(|(k, _)| *k)
             .collect();
         assert_eq!(cmd_en, cmd_zh);
+        assert!(!cmd_en.contains("cmd.category.SFTP"));
+        assert!(!cmd_en.contains("cmd.category.sftp"));
+    }
+
+    #[test]
+    fn ui_plugin_declares_filtered_events_settings_tab_key_and_input_gating() {
+        use pawsh_ui::I18nUiExt;
+
+        let shared = Arc::new(ScpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let ui = ScpUiPlugin::with_shared(Arc::clone(&shared));
+
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].label, "scp.tab.title");
+
+        let reg = pawsh_core::I18nRegistry::with_locale(Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), SCP_BUNDLES);
+        assert_eq!(
+            reg.snapshot().resolve_settings_tab_label(&tabs[0]).as_str(),
+            "Drag & Drop Transfer"
+        );
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(
+            reg.snapshot().resolve_settings_tab_label(&tabs[0]).as_str(),
+            "拖拽传输"
+        );
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = reg.snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::motion::MotionPolicy::instant();
+        let make_view = |settings_open: bool, active_settings_tab: Option<&'static str>| {
+            WorkspaceRenderView {
+                window_id: pawsh_core::WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: pawsh_core::ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &terminal_settings,
+                tabs: &[],
+                active_tab: pawsh_core::TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: gpui::size(gpui::px(1200.0), gpui::px(800.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open,
+                active_settings_tab,
+                reduce_motion: false,
+                commands: &commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            }
+        };
+
+        assert!(!ui.wants_input(&make_view(false, None)));
+        assert!(!ui.wants_input(&make_view(true, Some(TAB_SCP))));
+
+        ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
+        assert!(!ui.wants_input(&make_view(false, Some(TAB_SCP))));
+        assert!(!ui.wants_input(&make_view(true, Some("terminal"))));
+        assert!(ui.wants_input(&make_view(true, Some(TAB_SCP))));
+
+        ui.process_message(&ScpUiMsg::CancelEditFallbackDir);
+        assert!(!ui.wants_input(&make_view(true, Some(TAB_SCP))));
+    }
+
+    #[tokio::test]
+    async fn notify_wakes_on_revision_bump_and_one_shot_toast_expiry() {
+        let shared = Arc::new(ScpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let notify = shared.notify_handle();
+
+        // Revision bump wakes parked Notify waiter immediately.
+        let mut waiter = std::pin::pin!(notify.notified());
+        waiter.as_mut().enable();
+        shared.bump_revision();
+        tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("bump_revision must wake notify waiter");
+
+        // Completed transfer schedules a one-shot toast expiry wake.
+        let mut cfg = shared.config();
+        cfg.auto_dismiss_ms = 1_000;
+        shared.set_config(cfg);
+        let tok = pawsh_ssh::TransferCancelToken::new();
+        let now = std::time::Instant::now();
+        shared.insert_transfer_for_test(ScpTransferRecord {
+            id: ScpTransferId(99),
+            pane_id: PaneId::new(),
+            session_id: SessionId::new(),
+            host_label: "ops@prod".into(),
+            target_dir: "/tmp".into(),
+            current_item: "file.txt".into(),
+            items_completed: 0,
+            items_total: 1,
+            bytes_transferred: 0,
+            total_bytes: 100,
+            speed_bytes_per_sec: 0,
+            status: ScpTransferStatus::Running,
+            cancel_token: tok.clone(),
+            toast_dismissed: false,
+            started_at: now,
+            last_sample_at: now,
+            last_sample_bytes: 0,
+            finished_at: None,
+        });
+        shared.finish_transfer(
+            ScpTransferId(99),
+            Ok(pawsh_ssh::SftpTransferSummary {
+                bytes_transferred: 100,
+                files_transferred: 1,
+                directories_created: 0,
+            }),
+            &tok,
+        );
+        let rev_after_finish = shared.revision();
+        let mut expiry_waiter = std::pin::pin!(notify.notified());
+        expiry_waiter.as_mut().enable();
+        tokio::time::timeout(Duration::from_millis(1_500), expiry_waiter)
+            .await
+            .expect("one-shot toast expiry timer must wake notify");
+        assert!(shared.revision() > rev_after_finish);
     }
 
     #[test]

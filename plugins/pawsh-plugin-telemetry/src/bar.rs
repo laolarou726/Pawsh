@@ -2,6 +2,7 @@
 //! supporting 4 configurable visual styles (`Compact`, `Bars`, `Detailed`, `Minimal`),
 //! smoothly damped `ProgressBar` meters, and zero-reflow compact bar presence.
 
+use crate::i18n::TelemetryKey;
 use crate::types::{
     TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
     TelemetryStyle, format_mem_pair, format_rate_compact, format_uptime,
@@ -335,7 +336,7 @@ fn build_telemetry_bar_div(
                         .text_color(ct.text_muted)
                         .truncate()
                         .whitespace_nowrap()
-                        .child(view.t("telemetry.status.collecting").into_owned()),
+                        .child(view.msg(TelemetryKey::StatusCollecting)),
                 );
         }
         TelemetryStatus::Unsupported => {
@@ -349,7 +350,7 @@ fn build_telemetry_bar_div(
                         .text_color(ct.text_muted)
                         .truncate()
                         .whitespace_nowrap()
-                        .child(view.t("telemetry.status.unsupported").into_owned()),
+                        .child(view.msg(TelemetryKey::StatusUnsupported)),
                 );
         }
         TelemetryStatus::Unavailable(_) => {
@@ -363,15 +364,15 @@ fn build_telemetry_bar_div(
                         .text_color(ct.warning)
                         .truncate()
                         .whitespace_nowrap()
-                        .child(view.t("telemetry.status.unavailable").into_owned()),
+                        .child(view.msg(TelemetryKey::StatusUnavailable)),
                 );
         }
     }
 
     // Right controls: subtle clickable style-cycle pill + settings icon button
-    let style_label = view.t(config.style.i18n_key()).into_owned();
-    let cycle_tooltip = view.t("telemetry.cmd.cycle_style").into_owned();
-    let settings_tooltip = view.t("telemetry.cmd.open_settings").into_owned();
+    let style_label = view.msg(config.style.message_key());
+    let cycle_tooltip = view.msg(TelemetryKey::CmdCycleStyle);
+    let settings_tooltip = view.msg(TelemetryKey::CmdOpenSettings);
     let cycle_sink = Rc::clone(sink);
     let settings_sink = Rc::clone(sink);
 
@@ -476,7 +477,7 @@ pub fn render_status_bar_segments(
     let motion = effective_motion(view);
     let hover_bg = ct.control_hover;
     let active_bg = ct.control_active;
-    let tooltip_text = SharedString::from(view.t("telemetry.cmd.open_settings").into_owned());
+    let tooltip_text = view.msg(TelemetryKey::CmdOpenSettings);
     let tooltip_ct = *ct;
     let click_sink = Rc::clone(sink);
 
@@ -487,7 +488,7 @@ pub fn render_status_bar_segments(
             if config.show_cpu {
                 let cpu_tone = usage_threshold_tone(snapshot.cpu_usage_pct);
                 let cpu_color = usage_threshold_color(snapshot.cpu_usage_pct, theme);
-                let cpu_label = view.t("telemetry.metric.cpu").into_owned();
+                let cpu_label = view.msg(TelemetryKey::MetricCpu);
                 if config.style == TelemetryStyle::Bars {
                     children.push(
                         render_mini_bar_metric(
@@ -518,7 +519,7 @@ pub fn render_status_bar_segments(
             if config.show_mem && snapshot.mem_total_bytes > 0 {
                 let mem_pct = snapshot.mem_usage_pct();
                 let mem_tone = usage_threshold_tone(mem_pct);
-                let mem_label = view.t("telemetry.metric.mem").into_owned();
+                let mem_label = view.msg(TelemetryKey::MetricMem);
                 let pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
                 if config.style == TelemetryStyle::Bars {
                     children.push(
@@ -575,7 +576,7 @@ pub fn render_status_bar_segments(
                     .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(ct.text_muted)
-                    .child(view.t("telemetry.status.collecting").into_owned())
+                    .child(view.msg(TelemetryKey::StatusCollecting))
                     .into_any_element(),
             );
         }
@@ -602,7 +603,7 @@ pub fn render_status_bar_segments(
                     .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(ct.warning)
-                    .child(view.t("telemetry.status.unavailable").into_owned())
+                    .child(view.msg(TelemetryKey::StatusUnavailable))
                     .into_any_element(),
             );
         }
@@ -647,18 +648,18 @@ fn render_source_badge(
     view: &WorkspaceRenderView<'_>,
     ct: &ComponentTheme,
 ) -> AnyElement {
-    let (icon, text, tone) = match source {
+    let (icon, text, tone): (IconName, SharedString, Tone) = match source {
         TelemetrySource::Local => (
             IconName::Terminal,
-            view.t("telemetry.badge.local").into_owned(),
+            view.msg(TelemetryKey::BadgeLocal),
             Tone::Neutral,
         ),
         TelemetrySource::Remote { host } => {
-            let ssh_tag = view.t("telemetry.badge.ssh");
+            let ssh_tag = view.msg(TelemetryKey::BadgeSsh);
             let label = if style == TelemetryStyle::Detailed && !host.is_empty() {
-                format!("{ssh_tag} · {host}")
+                SharedString::from(format!("{ssh_tag} · {host}"))
             } else {
-                ssh_tag.into_owned()
+                ssh_tag
             };
             (IconName::Server, label, Tone::Accent)
         }
@@ -682,7 +683,7 @@ fn append_compact_metrics(
     let ct = &theme.components;
     if config.show_cpu {
         let tone = usage_threshold_tone(snap.cpu_usage_pct);
-        let label = view.t("telemetry.metric.cpu");
+        let label = view.msg(TelemetryKey::MetricCpu);
         row = row.child(
             Badge::new(format!("{label} {:.0}%", snap.cpu_usage_pct), ct)
                 .tone(tone)
@@ -692,7 +693,7 @@ fn append_compact_metrics(
 
     if config.show_mem && snap.mem_total_bytes > 0 {
         let tone = usage_threshold_tone(snap.mem_usage_pct());
-        let label = view.t("telemetry.metric.mem");
+        let label = view.msg(TelemetryKey::MetricMem);
         let pair = format_mem_pair(snap.mem_used_bytes, snap.mem_total_bytes);
         row = row.child(
             Badge::new(format!("{label} {pair}"), ct)
@@ -756,7 +757,7 @@ fn append_bars_metrics(
     let ct = &theme.components;
     if config.show_cpu {
         let tone = usage_threshold_tone(snap.cpu_usage_pct);
-        let label = view.t("telemetry.metric.cpu").into_owned();
+        let label = view.msg(TelemetryKey::MetricCpu);
         row = row.child(render_mini_bar_metric(
             "telemetry-bar-cpu-progress",
             label,
@@ -771,7 +772,7 @@ fn append_bars_metrics(
     if config.show_mem && snap.mem_total_bytes > 0 {
         let pct = snap.mem_usage_pct();
         let tone = usage_threshold_tone(pct);
-        let label = view.t("telemetry.metric.mem").into_owned();
+        let label = view.msg(TelemetryKey::MetricMem);
         let val = format_mem_pair(snap.mem_used_bytes, snap.mem_total_bytes);
         row = row.child(render_mini_bar_metric(
             "telemetry-bar-mem-progress",
@@ -796,8 +797,7 @@ fn append_bars_metrics(
         let model = snap.short_cpu_model();
         if !model.is_empty() {
             let label = if detailed && snap.cpu_cores > 0 {
-                let cores_s = snap.cpu_cores.to_string();
-                let cores_tag = view.t_args("telemetry.metric.cores", &[("count", &cores_s)]);
+                let cores_tag = view.fmt(TelemetryKey::metric_cores(snap.cpu_cores));
                 format!("·  {model} ({cores_tag})")
             } else {
                 format!("·  {model}")
@@ -814,8 +814,7 @@ fn append_bars_metrics(
                     .child(label),
             );
         } else if detailed && snap.cpu_cores > 0 {
-            let cores_s = snap.cpu_cores.to_string();
-            let cores_tag = view.t_args("telemetry.metric.cores", &[("count", &cores_s)]);
+            let cores_tag = view.fmt(TelemetryKey::metric_cores(snap.cpu_cores));
             row = row.child(
                 div()
                     .flex_shrink_0()
@@ -867,7 +866,7 @@ fn append_minimal_metrics(
         if let Some(up) = snap.uptime_secs {
             parts.push(format!(
                 "{} {}",
-                view.t("telemetry.metric.up"),
+                view.msg(TelemetryKey::MetricUp),
                 format_uptime(up)
             ));
         }
@@ -894,11 +893,11 @@ fn append_load_uptime(
 ) -> gpui::Div {
     let mut parts: Vec<String> = Vec::with_capacity(2);
     if let Some((l1, l5, l15)) = snap.load_avg {
-        let load_lbl = view.t("telemetry.metric.load");
+        let load_lbl = view.msg(TelemetryKey::MetricLoad);
         parts.push(format!("{load_lbl} {l1:.2} {l5:.2} {l15:.2}"));
     }
     if let Some(up) = snap.uptime_secs {
-        let up_lbl = view.t("telemetry.metric.up");
+        let up_lbl = view.msg(TelemetryKey::MetricUp);
         parts.push(format!("{up_lbl} {}", format_uptime(up)));
     }
     if !parts.is_empty() {
@@ -916,7 +915,7 @@ fn append_load_uptime(
 
 fn render_mini_bar_metric(
     bar_id: &'static str,
-    label: String,
+    label: impl Into<SharedString>,
     pct: f32,
     value_text: String,
     tone: Tone,
@@ -924,6 +923,7 @@ fn render_mini_bar_metric(
     motion: MotionPolicy,
 ) -> AnyElement {
     let frac = (pct / 100.0).clamp(0.0, 1.0);
+    let label = label.into();
 
     div()
         .flex()

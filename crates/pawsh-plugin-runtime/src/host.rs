@@ -21,7 +21,10 @@ use crate::wasm_vm::{WasmInstance, WasmModule};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use arc_swap::ArcSwap;
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::{HighlightSpan, HighlightStyle, PluginId, RowHighlighter, SessionTarget};
+use pawsh_core::{
+    HighlightSpan, HighlightStyle, I18nRegistry, I18nScopeId, PluginId, RowHighlighter,
+    SessionTarget,
+};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
@@ -32,7 +35,7 @@ use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -330,6 +333,27 @@ impl QuickConnectProvider for ExternalQuickConnectProvider {
     }
 }
 
+/// RAII guard owning an isolated [`I18nScopeId`] for an [`ExternalPluginHost`] instance.
+///
+/// Automatically purges all dynamic external-plugin translations when the final reference drops.
+struct ExternalI18nScope {
+    registry: Arc<I18nRegistry>,
+    scope: I18nScopeId,
+}
+
+impl ExternalI18nScope {
+    fn new(registry: Arc<I18nRegistry>) -> Self {
+        let scope = registry.alloc_scope();
+        Self { registry, scope }
+    }
+}
+
+impl Drop for ExternalI18nScope {
+    fn drop(&mut self) {
+        self.registry.unregister_scope(self.scope);
+    }
+}
+
 /// Thread-safe, fault-isolated host for dynamic third-party `.wasm` and `.lua` external plugins
 /// with live debounced hot-reload and seamless `pawsh-plugin-api` bridging.
 #[derive(Clone)]
@@ -339,6 +363,9 @@ pub struct ExternalPluginHost {
     highlighter: Arc<ExternalRowHighlighter>,
     watch_state: Arc<Mutex<ExternalPluginWatchState>>,
     revision_atomic: Arc<AtomicU64>,
+    active_slot_count: Arc<AtomicUsize>,
+    active_hooks: Arc<AtomicU64>,
+    i18n_scope: Arc<RwLock<Arc<ExternalI18nScope>>>,
 }
 
 impl ExternalPluginHost {
@@ -352,9 +379,17 @@ impl ExternalPluginHost {
         Self::new(external_plugins_dir(config_dir))
     }
 
+    /// Creates an external plugin host wired to an explicit [`I18nRegistry`].
+    pub fn with_i18n(external_dir: PathBuf, i18n: Arc<I18nRegistry>) -> Self {
+        let host = Self::with_watch_options(external_dir, ExternalWatchOptions::default());
+        host.attach_i18n(i18n);
+        host
+    }
+
     /// Creates an external plugin host with custom hot-reload debounce/poll tuning.
     pub fn with_watch_options(external_dir: PathBuf, options: ExternalWatchOptions) -> Self {
         let watch_state = ExternalPluginWatchState::new(external_dir.clone(), options);
+        let i18n_scope = Arc::new(ExternalI18nScope::new(pawsh_core::global_i18n_arc()));
         Self {
             root_dir: external_dir,
             inner: Arc::new(RwLock::new(HostInner {
@@ -365,7 +400,43 @@ impl ExternalPluginHost {
             highlighter: Arc::new(ExternalRowHighlighter::new()),
             watch_state: Arc::new(Mutex::new(watch_state)),
             revision_atomic: Arc::new(AtomicU64::new(0)),
+            active_slot_count: Arc::new(AtomicUsize::new(0)),
+            active_hooks: Arc::new(AtomicU64::new(0)),
+            i18n_scope: Arc::new(RwLock::new(i18n_scope)),
         }
+    }
+
+    /// Attaches this external plugin host to `i18n` under a dedicated [`I18nScopeId`].
+    ///
+    /// Called automatically when [`ExternalPluginBridgePlugin`] activates inside a
+    /// [`pawsh_plugin_api::PluginHost`].
+    pub fn attach_i18n(&self, i18n: Arc<I18nRegistry>) {
+        let mut guard = self.i18n_scope.write();
+        if Arc::ptr_eq(&guard.registry, &i18n) {
+            return;
+        }
+        *guard = Arc::new(ExternalI18nScope::new(i18n));
+    }
+
+    /// Returns the [`I18nRegistry`] currently backing external plugin `i18n_*` host APIs.
+    pub fn i18n(&self) -> Arc<I18nRegistry> {
+        Arc::clone(&self.i18n_scope.read().registry)
+    }
+
+    /// Lock-free count of currently active external plugins.
+    #[inline]
+    pub fn active_plugin_count(&self) -> usize {
+        self.active_slot_count.load(Ordering::Acquire)
+    }
+
+    /// Lock-free union of [`HookFlags`] subscribed by active external plugins.
+    #[inline]
+    pub fn active_hook_flags(&self) -> HookFlags {
+        HookFlags::from_bits_truncate(self.active_hooks.load(Ordering::Acquire))
+    }
+
+    fn current_i18n_scope(&self) -> Arc<ExternalI18nScope> {
+        Arc::clone(&self.i18n_scope.read())
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -426,7 +497,18 @@ impl ExternalPluginHost {
             return Err(err);
         }
 
-        let mut bridge = PluginHostBridge::new(plugin_id.clone(), valid.capabilities);
+        let i18n_scope = self.current_i18n_scope();
+        // Purge any prior dynamic translations owned by this plugin before re-evaluating its
+        // activate hook so reloads replace stale keys cleanly and faults leave zero residue.
+        i18n_scope
+            .registry
+            .unregister_scoped_owner(i18n_scope.scope, &plugin_id);
+        let mut bridge = PluginHostBridge::with_i18n(
+            plugin_id.clone(),
+            valid.capabilities,
+            Arc::clone(&i18n_scope.registry),
+            i18n_scope.scope,
+        );
 
         let instantiate_outcome = catch_unwind(AssertUnwindSafe(
             || -> Result<RuntimeEngine, RuntimeError> {
@@ -467,15 +549,17 @@ impl ExternalPluginHost {
 
         match instantiate_outcome {
             Ok(Ok(engine)) => {
-                {
+                let removed_prev_slot = {
                     let mut guard = self.inner.write();
                     // If this directory previously owned a different plugin ID, clean up old slot.
-                    if let Some(prev_id) =
+                    let prev_slot = if let Some(prev_id) =
                         guard.dir_to_id.insert(dir.to_path_buf(), plugin_id.clone())
                         && prev_id != plugin_id
                     {
-                        guard.slots.remove(&prev_id);
-                    }
+                        guard.slots.remove(&prev_id).map(|slot| (prev_id, slot))
+                    } else {
+                        None
+                    };
                     guard.slots.insert(
                         plugin_id.clone(),
                         ExternalPluginSlot {
@@ -488,6 +572,15 @@ impl ExternalPluginHost {
                         },
                     );
                     guard.revision = guard.revision.wrapping_add(1);
+                    prev_slot
+                };
+                if let Some((prev_id, old_slot)) = removed_prev_slot
+                    && old_slot.bridge.has_registered_i18n()
+                {
+                    old_slot
+                        .bridge
+                        .i18n()
+                        .unregister_scoped_owner(old_slot.bridge.i18n_scope(), &prev_id);
                 }
                 self.rebuild_derived_caches();
                 Ok(plugin_id)
@@ -514,22 +607,29 @@ impl ExternalPluginHost {
     }
 
     /// Unloads an external plugin by ID, purging 100% of its commands, status segments,
-    /// highlight rules, quick-connect items, and hooks.
+    /// highlight rules, quick-connect items, dynamic translations, and hooks.
     pub fn unload_plugin(&self, id: &PluginId) -> bool {
-        let removed = {
+        let removed_slot = {
             let mut guard = self.inner.write();
             if let Some(slot) = guard.slots.remove(id) {
                 guard.dir_to_id.remove(&slot.dir);
                 guard.revision = guard.revision.wrapping_add(1);
-                true
+                Some(slot)
             } else {
-                false
+                None
             }
         };
-        if removed {
+        if let Some(slot) = removed_slot {
+            if slot.bridge.has_registered_i18n() {
+                slot.bridge
+                    .i18n()
+                    .unregister_scoped_owner(slot.bridge.i18n_scope(), id);
+            }
             self.rebuild_derived_caches();
+            true
+        } else {
+            false
         }
-        removed
     }
 
     /// Unloads whatever plugin was loaded from `dir`.
@@ -590,6 +690,19 @@ impl ExternalPluginHost {
         std::io::Error,
     > {
         ExternalPluginWatcherHandle::spawn(self.root_dir.clone(), options)
+    }
+
+    /// Spawns a pure-std background hot-reload watcher invoking `on_events` directly on the
+    /// watcher thread (eliminating any extra bridge thread when forwarding into Tokio).
+    pub fn start_hot_reload_watcher_with_callback<F>(
+        &self,
+        options: ExternalWatchOptions,
+        on_events: F,
+    ) -> Result<ExternalPluginWatcherHandle, std::io::Error>
+    where
+        F: FnMut(Vec<ExternalReloadEvent>) -> bool + Send + 'static,
+    {
+        ExternalPluginWatcherHandle::spawn_with_callback(self.root_dir.clone(), options, on_events)
     }
 
     /// Invokes a command owned by an active external plugin inside full fault/panic isolation.
@@ -683,7 +796,19 @@ impl ExternalPluginHost {
 
     /// Dispatches a `pawsh-plugin-api` [`HostEvent`] to every active external plugin subscribed
     /// to its matching session event name (fault-isolated per plugin).
+    ///
+    /// Lock-free ~1ns fast path: returns immediately before JSON serialization or locking when
+    /// zero active external plugins subscribe to `event`.
     pub fn dispatch_host_event(&self, event: &HostEvent) -> Vec<HostAction> {
+        if self.active_slot_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
+        let needed_hook = host_event_to_hook_bit(event);
+        if needed_hook.is_empty()
+            || (self.active_hooks.load(Ordering::Acquire) & needed_hook.bits()) == 0
+        {
+            return Vec::new();
+        }
         let Some((event_name, payload)) = serialize_host_event(event) else {
             return Vec::new();
         };
@@ -840,6 +965,9 @@ impl ExternalPluginHost {
     }
 
     pub fn status_segments(&self) -> Vec<ExternalStatusSegment> {
+        if self.active_slot_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
         let guard = self.inner.read();
         let mut out = Vec::new();
         for slot in guard.slots.values() {
@@ -852,6 +980,9 @@ impl ExternalPluginHost {
     }
 
     pub fn highlight_rules(&self) -> Vec<ExternalHighlightRule> {
+        if self.active_slot_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
         let guard = self.inner.read();
         let mut out = Vec::new();
         for slot in guard.slots.values() {
@@ -864,6 +995,9 @@ impl ExternalPluginHost {
     }
 
     pub fn quick_connect_items(&self) -> Vec<ExternalQuickConnectItem> {
+        if self.active_slot_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
         let guard = self.inner.read();
         let mut out = Vec::new();
         for slot in guard.slots.values() {
@@ -876,6 +1010,9 @@ impl ExternalPluginHost {
     }
 
     pub fn settings_schemas(&self) -> Vec<ExternalSettingDef> {
+        if self.active_slot_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
         let guard = self.inner.read();
         let mut out = Vec::new();
         for slot in guard.slots.values() {
@@ -888,6 +1025,9 @@ impl ExternalPluginHost {
     }
 
     pub fn toasts(&self) -> Vec<ExternalToast> {
+        if self.active_slot_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
         let guard = self.inner.read();
         let mut out = Vec::new();
         for slot in guard.slots.values() {
@@ -938,6 +1078,10 @@ impl ExternalPluginHost {
     }
 
     fn record_fault(&self, dir: &Path, manifest: &ValidatedExternalManifest, reason: String) {
+        let i18n_scope = self.current_i18n_scope();
+        i18n_scope
+            .registry
+            .unregister_scoped_owner(i18n_scope.scope, &manifest.id);
         {
             let mut guard = self.inner.write();
             guard
@@ -950,7 +1094,12 @@ impl ExternalPluginHost {
                     manifest: manifest.clone(),
                     state: PluginState::Faulted,
                     fault_reason: Some(reason),
-                    bridge: PluginHostBridge::new(manifest.id.clone(), manifest.capabilities),
+                    bridge: PluginHostBridge::with_i18n(
+                        manifest.id.clone(),
+                        manifest.capabilities,
+                        Arc::clone(&i18n_scope.registry),
+                        i18n_scope.scope,
+                    ),
                     engine: None,
                 },
             );
@@ -960,18 +1109,61 @@ impl ExternalPluginHost {
     }
 
     fn rebuild_derived_caches(&self) {
-        let (rev, rules) = {
+        let (rev, active_count, active_hook_bits, rules) = {
             let guard = self.inner.read();
             let mut rules = Vec::new();
+            let mut active_count = 0usize;
+            let mut hook_bits = HookFlags::empty();
             for slot in guard.slots.values() {
                 if slot.state == PluginState::Active {
-                    rules.extend(slot.bridge.contributions().highlight_rules.iter().cloned());
+                    active_count += 1;
+                    let contribs = slot.bridge.contributions();
+                    rules.extend(contribs.highlight_rules.iter().cloned());
+                    for hook in &contribs.session_hooks {
+                        hook_bits |= external_event_name_to_hook_bits(&hook.event_name);
+                    }
                 }
             }
-            (guard.revision, rules)
+            (guard.revision, active_count, hook_bits, rules)
         };
+        self.active_slot_count
+            .store(active_count, Ordering::Release);
+        self.active_hooks
+            .store(active_hook_bits.bits(), Ordering::Release);
         self.revision_atomic.store(rev, Ordering::Release);
         self.highlighter.update(rev, &rules);
+    }
+}
+
+const ALL_EXTERNAL_SESSION_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
+    .union(HookFlags::ON_SESSION_CLOSED)
+    .union(HookFlags::ON_TITLE_CHANGED)
+    .union(HookFlags::ON_BELL)
+    .union(HookFlags::ON_CWD_CHANGED)
+    .union(HookFlags::ON_COMMAND_FINISHED);
+
+fn external_event_name_to_hook_bits(event_name: &str) -> HookFlags {
+    match event_name {
+        "session_opened" => HookFlags::ON_SESSION_OPENED,
+        "session_closed" => HookFlags::ON_SESSION_CLOSED,
+        "session_title_changed" => HookFlags::ON_TITLE_CHANGED,
+        "session_bell" => HookFlags::ON_BELL,
+        "cwd_changed" => HookFlags::ON_CWD_CHANGED,
+        "command_finished" => HookFlags::ON_COMMAND_FINISHED,
+        "*" => ALL_EXTERNAL_SESSION_HOOKS,
+        _ => HookFlags::empty(),
+    }
+}
+
+fn host_event_to_hook_bit(event: &HostEvent) -> HookFlags {
+    match event {
+        HostEvent::SessionOpened { .. } => HookFlags::ON_SESSION_OPENED,
+        HostEvent::SessionClosed { .. } => HookFlags::ON_SESSION_CLOSED,
+        HostEvent::SessionTitleChanged { .. } => HookFlags::ON_TITLE_CHANGED,
+        HostEvent::SessionBell { .. } => HookFlags::ON_BELL,
+        HostEvent::CwdChanged { .. } => HookFlags::ON_CWD_CHANGED,
+        HostEvent::CommandFinished { .. } => HookFlags::ON_COMMAND_FINISHED,
+        _ => HookFlags::empty(),
     }
 }
 
@@ -1094,6 +1286,7 @@ impl PawshPlugin for ExternalPluginBridgePlugin {
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.host.attach_i18n(Arc::clone(ctx.i18n()));
         let _ = self.host.load_all();
         ctx.register_service(Arc::new(self.host.clone()))?;
         ctx.register_quick_connect(self.host.quick_connect_provider())?;

@@ -2,6 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::config::{TAB_COLOR_PRESETS, UpdateHintStyle};
+use crate::i18n::TabsKey;
 use crate::state::{TabsMessage, TabsState};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::SessionWatermark;
@@ -44,10 +45,10 @@ pub fn render_settings_tab(
 
     // 1. Unfocused tab update hint selector
     let hint_items = vec![
-        SegmentedItem::new(view.t("tabs.settings.hints.off").into_owned()),
-        SegmentedItem::new(view.t("tabs.settings.hints.dot").into_owned()),
-        SegmentedItem::new(view.t("tabs.settings.hints.ring").into_owned()),
-        SegmentedItem::new(view.t("tabs.settings.hints.badge").into_owned()),
+        SegmentedItem::new(view.msg(TabsKey::SettingsHintsOff)),
+        SegmentedItem::new(view.msg(TabsKey::SettingsHintsDot)),
+        SegmentedItem::new(view.msg(TabsKey::SettingsHintsRing)),
+        SegmentedItem::new(view.msg(TabsKey::SettingsHintsBadge)),
     ];
     let hint_sink = Rc::clone(sink);
     let hint_seg = SegmentedControl::new(
@@ -73,7 +74,7 @@ pub fn render_settings_tab(
     let hints_group = SettingsGroup::new(ct).motion(motion).child(
         SettingRow::new(
             "tabs-settings-hints-row",
-            view.t("tabs.settings.hints.title").into_owned(),
+            view.msg(TabsKey::SettingsHintsTitle),
             ct,
         )
         .stacked(true)
@@ -141,7 +142,7 @@ pub fn render_settings_tab(
         .child(
             Chip::new(
                 "tabs-settings-wm-color-theme",
-                view.t("tabs.settings.watermark.color_theme").into_owned(),
+                view.msg(TabsKey::SettingsWatermarkColorTheme),
                 ct,
             )
             .active(cfg.default_watermark_color.is_none())
@@ -164,7 +165,7 @@ pub fn render_settings_tab(
         color_row = color_row.child(
             SwatchPill::new(("tabs-settings-wm-swatch", idx), swatch_color, selected, ct)
                 .size(ControlSize::Sm)
-                .tooltip(view.t(preset.label_key).into_owned())
+                .tooltip(view.msg(preset.message_key()))
                 .check_icon(IconName::Check)
                 .motion(motion)
                 .on_click(dispatch_msg(
@@ -185,7 +186,7 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(view.t("tabs.settings.watermark.opacity").into_owned(), ct)
+                    SectionHeader::new(view.msg(TabsKey::SettingsWatermarkOpacity), ct)
                         .trailing(op_pct),
                 )
                 .child(
@@ -195,7 +196,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "tabs-settings-wm-scale-row",
-                view.t("tabs.settings.watermark.scale").into_owned(),
+                view.msg(TabsKey::SettingsWatermarkScale),
                 ct,
             )
             .stacked(true)
@@ -211,7 +212,7 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(SectionHeader::new(
-                    view.t("tabs.settings.watermark.color").into_owned(),
+                    view.msg(TabsKey::SettingsWatermarkColor),
                     ct,
                 ))
                 .child(color_row),
@@ -222,7 +223,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "tabs-settings-animate",
-                view.t("tabs.settings.animate_tabs.title").into_owned(),
+                view.msg(TabsKey::SettingsAnimateTabsTitle),
                 cfg.animate_tabs,
                 ct,
             )
@@ -235,7 +236,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "tabs-settings-compact-pinned",
-                view.t("tabs.settings.compact_pinned.title").into_owned(),
+                view.msg(TabsKey::SettingsCompactPinnedTitle),
                 cfg.compact_pinned_tabs,
                 ct,
             )
@@ -248,7 +249,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "tabs-settings-sidebar-btn",
-                view.t("tabs.settings.show_sidebar_btn.title").into_owned(),
+                view.msg(TabsKey::SettingsShowSidebarBtnTitle),
                 cfg.show_sidebar_button,
                 ct,
             )
@@ -261,7 +262,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "tabs-settings-sidebar-default",
-                view.t("tabs.settings.sidebar_default.title").into_owned(),
+                view.msg(TabsKey::SettingsSidebarDefaultTitle),
                 cfg.sidebar_open_by_default,
                 ct,
             )
@@ -278,17 +279,17 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            view.t("tabs.settings.section.hints").into_owned(),
+            view.msg(TabsKey::SettingsSectionHints),
             ct,
         ))
         .child(hints_group)
         .child(
-            SectionHeader::new(view.t("tabs.settings.section.behavior").into_owned(), ct)
+            SectionHeader::new(view.msg(TabsKey::SettingsSectionBehavior), ct)
                 .icon(IconName::Layers),
         )
         .child(behavior_group)
         .child(
-            SectionHeader::new(view.t("tabs.settings.section.watermark").into_owned(), ct)
+            SectionHeader::new(view.msg(TabsKey::SettingsSectionWatermark), ct)
                 .icon(IconName::Type),
         )
         .child(watermark_group)
@@ -296,7 +297,7 @@ pub fn render_settings_tab(
             div().w_full().flex().justify_end().pt(px(4.0)).child(
                 Button::new(
                     "tabs-settings-reset",
-                    view.t("tabs.settings.reset_defaults").into_owned(),
+                    view.msg(TabsKey::SettingsResetDefaults),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)

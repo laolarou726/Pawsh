@@ -7,6 +7,7 @@
 
 use crate::PLUGIN_ID;
 use crate::config::{AiConfig, AiProviderKind};
+use crate::i18n::AiKey;
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
@@ -69,7 +70,7 @@ pub fn render_settings_tab(
         div().w_full().flex().items_center().justify_end().child(
             Button::new(
                 "ai-settings-open-assistant",
-                view.t("ai.action.open_assistant").into_owned(),
+                view.msg(AiKey::ActionOpenAssistant),
                 ct,
             )
             .variant(ButtonVariant::Primary)
@@ -108,7 +109,7 @@ pub fn render_settings_tab(
         provider_chips = provider_chips.child(
             Chip::new(
                 SharedString::from(format!("ai-provider-chip-{pidx}")),
-                view.t(p.label_key()).into_owned(),
+                view.msg(p.key()),
                 ct,
             )
             .active(provider == p)
@@ -123,7 +124,7 @@ pub fn render_settings_tab(
         let f = &snap.inputs.settings_model;
         let sink_sel = Rc::clone(sink);
         TextInput::new("ai-settings-model-input", f.text().to_string(), ct)
-            .placeholder(view.t("ai.placeholder.model").into_owned())
+            .placeholder(view.msg(AiKey::PlaceholderModel))
             .focused(snap.inputs.focused == Some(AiInputFocus::SettingsModel))
             .selection(f.selection_anchor(), f.cursor())
             .size(ControlSize::Sm)
@@ -180,22 +181,15 @@ pub fn render_settings_tab(
     };
 
     root = root
-        .child(SectionHeader::new(
-            view.t("ai.section.provider").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(AiKey::SectionProvider), ct))
         .child(
             Card::new(ct)
                 .gap(10.0)
                 .motion(motion)
                 .child(provider_chips)
+                .child(labeled_field(view.msg(AiKey::FieldModel), model_input, ct))
                 .child(labeled_field(
-                    view.t("ai.field.model").into_owned(),
-                    model_input,
-                    ct,
-                ))
-                .child(labeled_field(
-                    view.t("ai.field.base_url").into_owned(),
+                    view.msg(AiKey::FieldBaseUrl),
                     base_url_input,
                     ct,
                 )),
@@ -203,15 +197,12 @@ pub fn render_settings_tab(
 
     // Section 2: OS Keychain Credentials (Set / Test / Clear)
     let (key_badge_label, key_badge_tone) = if !provider.supports_api_key() {
-        (
-            view.t("ai.keychain.not_required").into_owned(),
-            Tone::Success,
-        )
+        (view.msg(AiKey::KeychainNotRequired), Tone::Success)
     } else if snap.has_stored_key {
-        (view.t("ai.keychain.stored").into_owned(), Tone::Success)
+        (view.msg(AiKey::KeychainStored), Tone::Success)
     } else {
         (
-            view.t("ai.keychain.missing").into_owned(),
+            view.msg(AiKey::KeychainMissing),
             if provider.requires_api_key() {
                 Tone::Warning
             } else {
@@ -234,12 +225,9 @@ pub fn render_settings_tab(
                     .size(ControlSize::Sm),
             )
             .child(
-                Badge::new(
-                    view.t_args("ai.keychain.backend", &[("backend", &snap.vault_backend)]),
-                    ct,
-                )
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+                Badge::new(view.fmt(AiKey::keychain_backend(&snap.vault_backend)), ct)
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
             ),
     );
 
@@ -254,7 +242,7 @@ pub fn render_settings_tab(
             IconName::EyeOff,
             ct,
         )
-        .placeholder(view.t("ai.placeholder.api_key").into_owned())
+        .placeholder(view.msg(AiKey::PlaceholderApiKey))
         .focused(snap.inputs.focused == Some(AiInputFocus::SettingsApiKey))
         .selection(key_field.selection_anchor(), key_field.cursor())
         .size(ControlSize::Sm)
@@ -280,31 +268,27 @@ pub fn render_settings_tab(
         });
 
         cred_card = cred_card.child(labeled_field(
-            view.t("ai.field.api_key").into_owned(),
+            view.msg(AiKey::FieldApiKey),
             secret_input.into_any_element(),
             ct,
         ));
     }
 
     let test_label = if snap.testing_connection {
-        view.t("ai.status.testing").into_owned()
+        view.msg(AiKey::StatusTesting)
     } else {
-        view.t("ai.action.test_key").into_owned()
+        view.msg(AiKey::ActionTestKey)
     };
 
     let mut key_actions = div().flex().items_center().flex_wrap().gap(px(6.0));
     if provider.supports_api_key() {
         key_actions = key_actions.child(
-            Button::new(
-                "ai-btn-set-key",
-                view.t("ai.action.set_key").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Key)
-            .motion(motion)
-            .on_click(dispatch(sink, AiMessage::SaveApiKeyToKeychain)),
+            Button::new("ai-btn-set-key", view.msg(AiKey::ActionSetKey), ct)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Key)
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::SaveApiKeyToKeychain)),
         );
     }
     key_actions = key_actions.child(
@@ -318,42 +302,32 @@ pub fn render_settings_tab(
     );
     if provider.supports_api_key() {
         key_actions = key_actions.child(
-            Button::new(
-                "ai-btn-clear-key",
-                view.t("ai.action.clear_key").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .icon(IconName::Trash)
-            .disabled(!snap.has_stored_key)
-            .motion(motion)
-            .on_click(dispatch(sink, AiMessage::ClearApiKeyFromKeychain)),
+            Button::new("ai-btn-clear-key", view.msg(AiKey::ActionClearKey), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .icon(IconName::Trash)
+                .disabled(!snap.has_stored_key)
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::ClearApiKeyFromKeychain)),
         );
     }
 
     cred_card = cred_card.child(key_actions);
 
     root = root
-        .child(SectionHeader::new(
-            view.t("ai.section.credentials").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(AiKey::SectionCredentials), ct))
         .child(cred_card);
 
     // Section 3: Context & Safety Preferences
     root = root
-        .child(SectionHeader::new(
-            view.t("ai.section.context").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(AiKey::SectionContext), ct))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     ToggleRow::new(
                         "ai-toggle-cwd",
-                        view.t("ai.toggle.include_cwd").into_owned(),
+                        view.msg(AiKey::ToggleIncludeCwd),
                         cfg.include_cwd_context,
                         ct,
                     )
@@ -363,7 +337,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ai-toggle-failed-badge",
-                        view.t("ai.toggle.failed_badge").into_owned(),
+                        view.msg(AiKey::ToggleFailedBadge),
                         cfg.show_failed_command_badge,
                         ct,
                     )
@@ -373,45 +347,45 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ai-toggle-os-verify",
-                        view.t("ai.toggle.os_verify").into_owned(),
+                        view.msg(AiKey::ToggleOsVerify),
                         cfg.require_os_verification,
                         ct,
                     )
-                    .subtitle(view.t("ai.toggle.os_verify_desc").into_owned())
+                    .subtitle(view.msg(AiKey::ToggleOsVerifyDesc))
                     .motion(motion)
                     .on_toggle(dispatch(sink, AiMessage::ToggleRequireOsVerification)),
                 )
                 .child(
                     ToggleRow::new(
                         "ai-toggle-allow-http",
-                        view.t("ai.toggle.allow_http").into_owned(),
+                        view.msg(AiKey::ToggleAllowHttp),
                         cfg.allow_insecure_http,
                         ct,
                     )
-                    .subtitle(view.t("ai.toggle.allow_http_desc").into_owned())
+                    .subtitle(view.msg(AiKey::ToggleAllowHttpDesc))
                     .motion(motion)
                     .on_toggle(dispatch(sink, AiMessage::ToggleAllowHttp)),
                 ),
         )
         .child(
             div().w_full().flex().justify_end().child(
-                Button::new(
-                    "ai-btn-reset",
-                    view.t("ai.action.reset_defaults").into_owned(),
-                    ct,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .icon(IconName::RotateCcw)
-                .motion(motion)
-                .on_click(dispatch(sink, AiMessage::ResetDefaults)),
+                Button::new("ai-btn-reset", view.msg(AiKey::ActionResetDefaults), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::RotateCcw)
+                    .motion(motion)
+                    .on_click(dispatch(sink, AiMessage::ResetDefaults)),
             ),
         );
 
     root.into_any_element()
 }
 
-fn labeled_field(label: String, input: AnyElement, ct: &ComponentTheme) -> AnyElement {
+fn labeled_field(
+    label: impl Into<SharedString>,
+    input: AnyElement,
+    ct: &ComponentTheme,
+) -> AnyElement {
     div()
         .w_full()
         .min_w(px(0.0))
@@ -423,7 +397,7 @@ fn labeled_field(label: String, input: AnyElement, ct: &ComponentTheme) -> AnyEl
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
-                .child(label),
+                .child(label.into()),
         )
         .child(input)
         .into_any_element()

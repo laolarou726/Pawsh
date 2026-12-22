@@ -2,13 +2,14 @@
 //! (Icon -> English -> CJK), categorized preset chips, live multi-script specimen preview,
 //! typography steppers, geometric cursor selector, toggles, and scrollback presets.
 
+use crate::i18n::AppSettingsKey;
 use crate::terminal_pane::font_plan::{
     build_effective_font_plan, build_font_features, font_from_plan_with_features,
     parse_font_features_list,
 };
 use gpui::{
     AnyElement, App, BorrowAppContext, Font, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, NumericStepper, SectionHeader,
@@ -19,9 +20,10 @@ use pawsh_config::{
     AudioBellMode, ClipboardReadPolicy, LogConfig, PasteSafetySettings, RightClickAction,
     TerminalSettings, UiSettings, WindowCloseBehavior,
 };
-use pawsh_core::{CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
+use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
+use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use std::path::{Path, PathBuf};
@@ -212,23 +214,15 @@ fn dispatch_advanced_action(action: TerminalAdvancedAction, window: &mut Window,
 }
 
 /// Curated OpenType programming-font feature tags displayed as quick-toggle chips.
-const OPENTYPE_FEATURE_CHIPS: &[(&str, &str, &str)] = &[
-    ("calt", "Contextual Alternates", "上下文替代"),
-    ("liga", "Standard Ligatures", "标准连字"),
-    ("ss01", "Stylistic Set 01", "样式集 01"),
-    ("ss02", "Stylistic Set 02", "样式集 02"),
-    ("zero", "Slashed Zero", "斜杠零 0"),
-    ("cv01", "Character Variant 01", "字形变体 01"),
-    ("dlig", "Discretionary Ligatures", "可选连字"),
+const OPENTYPE_FEATURE_CHIPS: &[(&str, AppSettingsKey)] = &[
+    ("calt", AppSettingsKey::FontFeatureCalt),
+    ("liga", AppSettingsKey::FontFeatureLiga),
+    ("ss01", AppSettingsKey::FontFeatureSs01),
+    ("ss02", AppSettingsKey::FontFeatureSs02),
+    ("zero", AppSettingsKey::FontFeatureZero),
+    ("cv01", AppSettingsKey::FontFeatureCv01),
+    ("dlig", AppSettingsKey::FontFeatureDlig),
 ];
-
-#[inline]
-const fn bilingual(locale: Locale, en: &'static str, zh: &'static str) -> &'static str {
-    match locale {
-        Locale::ZhCn => zh,
-        Locale::En => en,
-    }
-}
 
 /// Transient UI input state owned by Core's `Terminal` preferences tab.
 #[derive(Clone, Debug)]
@@ -286,7 +280,7 @@ pub fn render_terminal_tab(
         .child(
             ToggleRow::new(
                 "toggle-bold-as-bright",
-                i18n.t("core.toggle.bold_as_bright").into_owned(),
+                i18n.msg_shared(AppSettingsKey::ToggleBoldAsBright),
                 ui.bold_as_bright,
                 comp,
             )
@@ -345,7 +339,7 @@ pub fn render_terminal_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(SectionHeader::new(
-                    i18n.t("core.cursor.style_section").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::CursorStyleSection),
                     comp,
                 ))
                 .child(cursor_group),
@@ -403,15 +397,9 @@ fn render_clipboard_section(
         .position(|&a| a == terminal.right_click_action)
         .unwrap_or(0);
     let rc_items = vec![
-        SegmentedItem::new(
-            i18n.t("core.clipboard.right_click.context_menu")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            i18n.t("core.clipboard.right_click.quick_copy_paste")
-                .into_owned(),
-        ),
-        SegmentedItem::new(i18n.t("core.clipboard.right_click.paste").into_owned()),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardRightClickContextMenu)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardRightClickQuickCopyPaste)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardRightClickPaste)),
     ];
     let cb_rc = on_action.clone();
     let right_click_segmented =
@@ -427,7 +415,7 @@ fn render_clipboard_section(
     let mut group = SettingsGroup::new(comp).motion(*motion).child(
         SettingRow::new(
             "term-right-click-row",
-            i18n.t("core.clipboard.right_click_label").into_owned(),
+            i18n.msg_shared(AppSettingsKey::ClipboardRightClickLabel),
             comp,
         )
         .stacked(true)
@@ -438,7 +426,7 @@ fn render_clipboard_section(
     group = group.child(
         ToggleRow::new(
             "toggle-copy-on-select",
-            i18n.t("core.toggle.copy_on_select").into_owned(),
+            i18n.msg_shared(AppSettingsKey::ToggleCopyOnSelect),
             terminal.copy_on_select,
             comp,
         )
@@ -454,11 +442,11 @@ fn render_clipboard_section(
             .child(
                 ToggleRow::new(
                     "toggle-smart-ctrl-c",
-                    i18n.t("core.toggle.smart_ctrl_c").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::ToggleSmartCtrlC),
                     terminal.smart_ctrl_c,
                     comp,
                 )
-                .subtitle(i18n.t("core.toggle.smart_ctrl_c_desc").into_owned())
+                .subtitle(i18n.msg_shared(AppSettingsKey::ToggleSmartCtrlCDesc))
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     cb_smart_c(CoreTerminalAction::SetSmartCtrlC(next_smart_c), window, cx);
@@ -467,7 +455,7 @@ fn render_clipboard_section(
             .child(
                 ToggleRow::new(
                     "toggle-ctrl-v-paste",
-                    i18n.t("core.toggle.ctrl_v_paste").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::ToggleCtrlVPaste),
                     terminal.ctrl_v_paste,
                     comp,
                 )
@@ -485,7 +473,7 @@ fn render_clipboard_section(
         .child(
             ToggleRow::new(
                 "toggle-middle-click-paste",
-                i18n.t("core.toggle.middle_click_paste").into_owned(),
+                i18n.msg_shared(AppSettingsKey::ToggleMiddleClickPaste),
                 terminal.middle_click_paste,
                 comp,
             )
@@ -501,7 +489,7 @@ fn render_clipboard_section(
         .child(
             ToggleRow::new(
                 "toggle-osc52-clipboard",
-                i18n.t("core.toggle.osc52_clipboard").into_owned(),
+                i18n.msg_shared(AppSettingsKey::ToggleOsc52Clipboard),
                 terminal.osc52_clipboard,
                 comp,
             )
@@ -515,7 +503,6 @@ fn render_clipboard_section(
             }),
         );
 
-    let locale = i18n.locale();
     let policy_choices = [
         ClipboardReadPolicy::Disabled,
         ClipboardReadPolicy::Prompt,
@@ -526,9 +513,9 @@ fn render_clipboard_section(
         .position(|&p| p == terminal.clipboard_read_policy)
         .unwrap_or(0);
     let policy_items = vec![
-        SegmentedItem::new(bilingual(locale, "Disabled", "禁用")),
-        SegmentedItem::new(bilingual(locale, "Prompt", "每次询问")),
-        SegmentedItem::new(bilingual(locale, "Allow", "允许")),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardReadPolicyDisabled)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardReadPolicyPrompt)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardReadPolicyAllow)),
     ];
     let osc52_read_segmented = SegmentedControl::new(
         "term-osc52-read-policy-segmented",
@@ -552,11 +539,7 @@ fn render_clipboard_section(
     group = group.child(
         SettingRow::new(
             "term-osc52-read-policy-row",
-            bilingual(
-                locale,
-                "OSC 52 Clipboard Read Policy",
-                "OSC 52 剪贴板读取策略",
-            ),
+            i18n.msg_shared(AppSettingsKey::ClipboardReadPolicyLabel),
             comp,
         )
         .control(osc52_read_segmented)
@@ -569,7 +552,7 @@ fn render_clipboard_section(
         .flex_col()
         .gap(px(6.0))
         .child(SectionHeader::new(
-            i18n.t("core.clipboard.section").into_owned(),
+            i18n.msg_shared(AppSettingsKey::ClipboardSection),
             comp,
         ))
         .child(group)
@@ -584,7 +567,6 @@ fn render_font_ligatures_section(
     motion: &MotionPolicy,
 ) -> AnyElement {
     let comp = &theme.components;
-    let locale = i18n.locale();
     let next_ligatures = !terminal.font_ligatures;
 
     let mut feature_chips = div()
@@ -593,7 +575,7 @@ fn render_font_ligatures_section(
         .items_center()
         .flex_wrap()
         .gap(px(5.0));
-    for (idx, &(tag, _en, _zh)) in OPENTYPE_FEATURE_CHIPS.iter().enumerate() {
+    for (idx, &(tag, label_key)) in OPENTYPE_FEATURE_CHIPS.iter().enumerate() {
         let active = terminal.font_features.iter().any(|f| f == tag);
         let current_features = terminal.font_features.clone();
         feature_chips = feature_chips.child(
@@ -601,6 +583,7 @@ fn render_font_ligatures_section(
                 .size(ControlSize::Sm)
                 .active(active)
                 .disabled(!terminal.font_ligatures)
+                .tooltip(i18n.msg_shared(label_key))
                 .motion(*motion)
                 .on_click(move |window, cx| {
                     let mut next = current_features.clone();
@@ -633,7 +616,7 @@ fn render_font_ligatures_section(
         .disabled(!terminal.font_ligatures)
         .size(ControlSize::Sm)
         .clear_icon(IconName::Close)
-        .clear_tooltip(i18n.t("core.tooltip.clear").into_owned())
+        .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
         .motion(*motion)
         .on_focus(move |window, cx| {
             dispatch_advanced_action(
@@ -660,7 +643,7 @@ fn render_font_ligatures_section(
 
     let apply_features_btn = Button::new(
         "apply-font-features-btn",
-        bilingual(locale, "Apply", "应用"),
+        i18n.msg_shared(AppSettingsKey::ActionApply),
         comp,
     )
     .variant(ButtonVariant::Subtle)
@@ -695,7 +678,7 @@ fn render_font_ligatures_section(
         .child(
             ToggleRow::new(
                 "toggle-font-ligatures",
-                bilingual(locale, "Programming Font Ligatures", "编程字体连字"),
+                i18n.msg_shared(AppSettingsKey::FontLigatures),
                 terminal.font_ligatures,
                 comp,
             )
@@ -716,7 +699,7 @@ fn render_font_ligatures_section(
                 .child(
                     SettingRow::new(
                         "font-features-row",
-                        bilingual(locale, "OpenType Features", "OpenType 特性"),
+                        i18n.msg_shared(AppSettingsKey::FontOpenTypeFeatures),
                         comp,
                     )
                     .indent(true)
@@ -736,7 +719,6 @@ fn render_paste_safety_section(
     motion: &MotionPolicy,
 ) -> AnyElement {
     let comp = &theme.components;
-    let locale = i18n.locale();
     let safety = &terminal.paste_safety;
 
     let next_confirm = !safety.confirm_multiline;
@@ -758,10 +740,7 @@ fn render_paste_safety_section(
     let threshold_presets: [usize; 4] = [2, 3, 5, 10];
     let mut preset_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
     for (idx, lines) in threshold_presets.into_iter().enumerate() {
-        let label = match locale {
-            Locale::ZhCn => format!("{lines} 行"),
-            Locale::En => format!("{lines} lines"),
-        };
+        let label = i18n.fmt_shared(AppSettingsKey::paste_safety_lines(lines));
         preset_chips = preset_chips.child(
             Chip::new(("paste-threshold-preset", idx), label, comp)
                 .size(ControlSize::Sm)
@@ -778,17 +757,14 @@ fn render_paste_safety_section(
         );
     }
 
-    let threshold_display = match locale {
-        Locale::ZhCn => format!("{threshold} 行"),
-        Locale::En => format!("{threshold} lines"),
-    };
+    let threshold_display = i18n.fmt_shared(AppSettingsKey::paste_safety_lines(threshold));
 
     let group = SettingsGroup::new(comp)
         .motion(*motion)
         .child(
             ToggleRow::new(
                 "toggle-paste-confirm-multiline",
-                bilingual(locale, "Confirm Multi-Line Paste", "多行粘贴前弹窗确认"),
+                i18n.msg_shared(AppSettingsKey::PasteSafetyConfirmMultiline),
                 safety.confirm_multiline,
                 comp,
             )
@@ -830,11 +806,7 @@ fn render_paste_safety_section(
                                 } else {
                                     theme.text
                                 })
-                                .child(bilingual(
-                                    locale,
-                                    "Minimum Line Count Threshold",
-                                    "触发确认的最小行数",
-                                )),
+                                .child(i18n.msg_shared(AppSettingsKey::PasteSafetyThresholdLabel)),
                         )
                         .child(
                             div().flex_shrink_0().child(
@@ -846,8 +818,8 @@ fn render_paste_safety_section(
                                     comp,
                                 )
                                 .tooltips(
-                                    i18n.t("core.tooltip.decrease").into_owned(),
-                                    i18n.t("core.tooltip.increase").into_owned(),
+                                    i18n.msg_shared(AppSettingsKey::TooltipDecrease),
+                                    i18n.msg_shared(AppSettingsKey::TooltipIncrease),
                                 )
                                 .size(ControlSize::Sm)
                                 .min_value_width(58.0)
@@ -881,11 +853,7 @@ fn render_paste_safety_section(
         .child(
             ToggleRow::new(
                 "toggle-paste-skip-bracketed",
-                bilingual(
-                    locale,
-                    "Skip When Bracketed Paste Is Active",
-                    "启用括号粘贴模式时跳过确认",
-                ),
+                i18n.msg_shared(AppSettingsKey::PasteSafetySkipBracketed),
                 safety.skip_when_bracketed_paste,
                 comp,
             )
@@ -903,11 +871,7 @@ fn render_paste_safety_section(
         .child(
             ToggleRow::new(
                 "toggle-paste-always-protected",
-                bilingual(
-                    locale,
-                    "Always Confirm in Protected Environments",
-                    "受保护环境 (PROD/STAGING) 中始终确认",
-                ),
+                i18n.msg_shared(AppSettingsKey::PasteSafetyAlwaysProtected),
                 safety.always_confirm_in_protected_env,
                 comp,
             )
@@ -931,7 +895,7 @@ fn render_paste_safety_section(
         .flex_col()
         .gap(px(6.0))
         .child(SectionHeader::new(
-            bilingual(locale, "Multi-Line Paste Safety", "多行粘贴安全防护"),
+            i18n.msg_shared(AppSettingsKey::PasteSafetySection),
             comp,
         ))
         .child(group)
@@ -946,7 +910,6 @@ fn render_audio_bell_section(
     motion: &MotionPolicy,
 ) -> AnyElement {
     let comp = &theme.components;
-    let locale = i18n.locale();
 
     let (active_idx, current_custom_path) = match &terminal.audio_bell {
         AudioBellMode::Off => (0usize, String::new()),
@@ -955,9 +918,9 @@ fn render_audio_bell_section(
     };
 
     let bell_items = vec![
-        SegmentedItem::new(bilingual(locale, "Off", "关闭")),
-        SegmentedItem::new(bilingual(locale, "System", "系统提示音")),
-        SegmentedItem::new(bilingual(locale, "Custom", "自定义音频")),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::AudioBellModeOff)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::AudioBellModeSystem)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::AudioBellModeCustom)),
     ];
 
     let saved_path_for_switch = if !ui.audio_bell_path_input.text().trim().is_empty() {
@@ -989,7 +952,7 @@ fn render_audio_bell_section(
     let mut group = SettingsGroup::new(comp).motion(*motion).child(
         SettingRow::new(
             "term-audio-bell-row",
-            bilingual(locale, "Audio Bell", "声音响铃 (BEL)"),
+            i18n.msg_shared(AppSettingsKey::AudioBellSection),
             comp,
         )
         .control(bell_segmented)
@@ -1007,15 +970,11 @@ fn render_audio_bell_section(
         let pending_path = display_path.text().trim().to_string();
 
         let path_input = TextInput::from_state("audio-bell-path-input", &display_path, comp)
-            .placeholder(bilingual(
-                locale,
-                "/path/to/bell.wav",
-                "输入自定义 WAV / 音频文件路径",
-            ))
+            .placeholder(i18n.msg_shared(AppSettingsKey::AudioBellPathPlaceholder))
             .focused(ui.audio_bell_path_focused)
             .size(ControlSize::Sm)
             .clear_icon(IconName::Close)
-            .clear_tooltip(i18n.t("core.tooltip.clear").into_owned())
+            .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
             .motion(*motion)
             .on_focus(move |window, cx| {
                 dispatch_advanced_action(
@@ -1041,7 +1000,7 @@ fn render_audio_bell_section(
 
         let apply_path_btn = Button::new(
             "apply-audio-bell-path-btn",
-            bilingual(locale, "Apply", "应用"),
+            i18n.msg_shared(AppSettingsKey::ActionApply),
             comp,
         )
         .variant(ButtonVariant::Subtle)
@@ -1063,7 +1022,7 @@ fn render_audio_bell_section(
         group = group.child(
             SettingRow::new(
                 "audio-bell-path-row",
-                bilingual(locale, "Custom Sound File", "自定义音频文件"),
+                i18n.msg_shared(AppSettingsKey::AudioBellCustomFile),
                 comp,
             )
             .indent(true)
@@ -1087,7 +1046,7 @@ fn render_audio_bell_section(
         .flex_col()
         .gap(px(6.0))
         .child(SectionHeader::new(
-            bilingual(locale, "Audio Bell", "声音响铃 (BEL)"),
+            i18n.msg_shared(AppSettingsKey::AudioBellSection),
             comp,
         ))
         .child(group)
@@ -1113,8 +1072,8 @@ fn render_window_and_title_section(
         .position(|&b| b == ui_settings.window_close_behavior)
         .unwrap_or(0);
     let close_items = vec![
-        SegmentedItem::new(i18n.t("core.window.close_behavior.confirm").into_owned()),
-        SegmentedItem::new(i18n.t("core.window.close_behavior.exit_now").into_owned()),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorConfirm)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorExitNow)),
     ];
     let cb_close = on_action.clone();
     let close_segmented =
@@ -1139,7 +1098,7 @@ fn render_window_and_title_section(
         .child(
             SettingRow::new(
                 "term-window-close-row",
-                i18n.t("core.window.close_behavior_label").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorLabel),
                 comp,
             )
             .stacked(true)
@@ -1149,8 +1108,7 @@ fn render_window_and_title_section(
         .child(
             ToggleRow::new(
                 "toggle-show-running-command-in-title",
-                i18n.t("core.toggle.show_running_command_in_title")
-                    .into_owned(),
+                i18n.msg_shared(AppSettingsKey::ToggleShowRunningCommandInTitle),
                 terminal.show_running_command_in_title,
                 comp,
             )
@@ -1170,7 +1128,7 @@ fn render_window_and_title_section(
         .flex_col()
         .gap(px(6.0))
         .child(SectionHeader::new(
-            i18n.t("core.window.section").into_owned(),
+            i18n.msg_shared(AppSettingsKey::WindowSection),
             comp,
         ))
         .child(group)
@@ -1187,12 +1145,11 @@ fn render_language_section(
     let comp = &theme.components;
     let active_locale = ui_settings.resolved_locale();
     let badge = if ui_settings.locale.is_none() {
-        i18n.t_args(
-            "core.language.auto_hint",
-            &[("locale", active_locale.native_name())],
-        )
+        i18n.fmt_shared(AppSettingsKey::language_auto_hint(
+            active_locale.native_name(),
+        ))
     } else {
-        active_locale.native_name().to_string()
+        SharedString::new_static(active_locale.native_name())
     };
 
     let choices: [Option<Locale>; 3] = [None, Some(Locale::En), Some(Locale::ZhCn)];
@@ -1201,7 +1158,7 @@ fn render_language_section(
         .position(|&c| c == ui_settings.locale)
         .unwrap_or(0);
     let items = vec![
-        SegmentedItem::new(i18n.t("core.language.follow_system").into_owned()),
+        SegmentedItem::new(i18n.msg_shared(CoreKey::LanguageFollowSystem)),
         SegmentedItem::new(Locale::En.native_name()),
         SegmentedItem::new(Locale::ZhCn.native_name()),
     ];
@@ -1221,7 +1178,8 @@ fn render_language_section(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.t("core.language.section").into_owned(), comp).trailing(badge),
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::LanguageSection), comp)
+                .trailing(badge),
         )
         .child(
             SettingsGroup::new(comp)
@@ -1240,20 +1198,20 @@ fn render_default_profile_section(
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let count_str = catalog.profiles.len().to_string();
+    let count = catalog.profiles.len();
     let badge = if catalog.has_windows_terminal_profiles() {
-        i18n.t_args("core.profiles.source.wt", &[("count", &count_str)])
+        i18n.fmt_shared(AppSettingsKey::profiles_source_wt(count))
     } else {
-        i18n.t_args("core.profiles.source.system", &[("count", &count_str)])
+        i18n.fmt_shared(AppSettingsKey::profiles_source_system(count))
     };
 
     let cb_refresh = on_action.clone();
-    let header = SectionHeader::new(i18n.t("core.profiles.section").into_owned(), comp)
+    let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::ProfilesSection), comp)
         .badge(Badge::new(badge, comp))
         .trailing_element(
             Button::new(
                 "profiles-settings-refresh",
-                i18n.t("core.profiles.refresh").into_owned(),
+                i18n.msg_shared(AppSettingsKey::ProfilesRefresh),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -1290,7 +1248,7 @@ fn render_default_profile_section(
     } else {
         theme.control_hover_bg
     };
-    let auto_label = i18n.t("core.profiles.auto_default").into_owned();
+    let auto_label = i18n.msg_shared(AppSettingsKey::ProfilesAutoDefault);
     let auto_accent = theme.accent;
     let auto_text = theme.text;
     let auto_muted = theme.text_muted;
@@ -1364,7 +1322,7 @@ fn render_default_profile_section(
                 .border_color(theme.divider_hairline)
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(i18n.t("core.profiles.empty").into_owned()),
+                .child(i18n.msg_shared(AppSettingsKey::ProfilesEmpty)),
         );
     } else {
         for (idx, profile) in catalog.profiles.iter().enumerate() {
@@ -1494,11 +1452,11 @@ fn render_font_fallback_section(
     let comp = &theme.components;
     let cb_reset = on_action.clone();
     let is_default_chain = chain == TerminalSettings::default().font_chain().as_slice();
-    let header = SectionHeader::new(i18n.t("core.font.section").into_owned(), comp)
+    let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::FontSection), comp)
         .trailing_element(
             Button::new(
                 "font-chain-reset",
-                i18n.t("core.action.reset").into_owned(),
+                i18n.msg_shared(CoreKey::ActionReset),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -1527,9 +1485,7 @@ fn render_font_fallback_section(
         let can_up = idx > 0;
         let can_down = idx + 1 < chain_len;
         let can_remove = chain_len > 1;
-        let role_label = i18n
-            .t(classify_font_role_key(family, is_primary))
-            .into_owned();
+        let role_label = i18n.msg_shared(classify_font_role_key(family, is_primary));
 
         let cb_up = on_action.clone();
         let cb_down = on_action.clone();
@@ -1545,9 +1501,9 @@ fn render_font_fallback_section(
         let family_label = family.clone();
         let comp_copy = *comp;
         let motion_copy = *motion;
-        let move_up_tip = i18n.t("core.tooltip.font_move_up").into_owned();
-        let move_down_tip = i18n.t("core.tooltip.font_move_down").into_owned();
-        let remove_tip = i18n.t("core.tooltip.font_remove").into_owned();
+        let move_up_tip = i18n.msg_shared(AppSettingsKey::TooltipFontMoveUp);
+        let move_down_tip = i18n.msg_shared(AppSettingsKey::TooltipFontMoveDown);
+        let remove_tip = i18n.msg_shared(AppSettingsKey::TooltipFontRemove);
 
         let row = with_hover_motion(
             ("font-chain-row-hover", idx),
@@ -1714,7 +1670,7 @@ fn render_font_fallback_section(
 
     let add_btn = Button::new(
         "add-custom-font-btn",
-        i18n.t("core.font.add").into_owned(),
+        i18n.msg_shared(AppSettingsKey::FontAdd),
         comp,
     )
     .variant(ButtonVariant::Subtle)
@@ -1733,11 +1689,11 @@ fn render_font_fallback_section(
     });
 
     let font_input_field = TextInput::from_state("custom-font-input", &ui.font_input, comp)
-        .placeholder(i18n.t("core.font.input_placeholder").into_owned())
+        .placeholder(i18n.msg_shared(AppSettingsKey::FontInputPlaceholder))
         .focused(font_focused)
         .size(ControlSize::Sm)
         .clear_icon(IconName::Close)
-        .clear_tooltip(i18n.t("core.tooltip.clear").into_owned())
+        .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
         .motion(*motion)
         .on_focus(move |window, cx| {
             cb_focus(CoreTerminalAction::SetFontInputFocus(true), window, cx);
@@ -1768,7 +1724,7 @@ fn render_font_fallback_section(
         .gap(px(8.0))
         .child(render_preset_group(
             0,
-            i18n.t("core.font.group.icon").into_owned(),
+            i18n.msg_shared(AppSettingsKey::FontGroupIcon),
             TerminalSettings::ICON_FONT_PRESETS,
             chain,
             theme,
@@ -1777,7 +1733,7 @@ fn render_font_fallback_section(
         ))
         .child(render_preset_group(
             1,
-            i18n.t("core.font.group.mono").into_owned(),
+            i18n.msg_shared(AppSettingsKey::FontGroupMono),
             TerminalSettings::ENGLISH_MONO_PRESETS,
             chain,
             theme,
@@ -1786,7 +1742,7 @@ fn render_font_fallback_section(
         ))
         .child(render_preset_group(
             2,
-            i18n.t("core.font.group.cjk").into_owned(),
+            i18n.msg_shared(AppSettingsKey::FontGroupCjk),
             TerminalSettings::CJK_FONT_PRESETS,
             chain,
             theme,
@@ -1811,7 +1767,7 @@ fn render_font_fallback_section(
 
 fn render_preset_group(
     group_idx: usize,
-    title: String,
+    title: SharedString,
     presets: &[&'static str],
     active_chain: &[String],
     theme: &ResolvedTheme,
@@ -1913,7 +1869,7 @@ fn render_multi_script_specimen(
                         .text_size(px(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb_to_hsla(c.term_fg, 0.62))
-                        .child(i18n.t("core.font.specimen.title").into_owned()),
+                        .child(i18n.msg_shared(AppSettingsKey::FontSpecimenTitle)),
                 )
                 .child(
                     div()
@@ -2024,9 +1980,9 @@ fn is_icon_only_font(name: &str) -> bool {
     lower.contains("symbols nerd font") || lower.contains("nerd font symbols")
 }
 
-fn classify_font_role_key(family: &str, is_primary: bool) -> &'static str {
+fn classify_font_role_key(family: &str, is_primary: bool) -> AppSettingsKey {
     if is_primary {
-        return "core.font.role.primary";
+        return AppSettingsKey::FontRolePrimary;
     }
     if TerminalSettings::ICON_FONT_PRESETS
         .iter()
@@ -2034,7 +1990,7 @@ fn classify_font_role_key(family: &str, is_primary: bool) -> &'static str {
         || family.to_ascii_lowercase().contains("nerd")
         || family.to_ascii_lowercase().contains("symbol")
     {
-        return "core.font.role.icon";
+        return AppSettingsKey::FontRoleIcon;
     }
     if TerminalSettings::CJK_FONT_PRESETS
         .iter()
@@ -2043,12 +1999,12 @@ fn classify_font_role_key(family: &str, is_primary: bool) -> &'static str {
         || family.to_ascii_lowercase().contains("pingfang")
         || family.to_ascii_lowercase().contains("yahei")
     {
-        return "core.font.role.cjk";
+        return AppSettingsKey::FontRoleCjk;
     }
     if family.to_ascii_lowercase().contains("emoji") {
-        return "core.font.role.emoji";
+        return AppSettingsKey::FontRoleEmoji;
     }
-    "core.font.role.fallback"
+    AppSettingsKey::FontRoleFallback
 }
 
 fn render_font_size_section(
@@ -2101,7 +2057,7 @@ fn render_font_size_section(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .child(i18n.t("core.font.size_section").into_owned()),
+                        .child(i18n.msg_shared(AppSettingsKey::FontSizeSection)),
                 )
                 .child(
                     div().flex_shrink_0().child(
@@ -2113,8 +2069,8 @@ fn render_font_size_section(
                             comp,
                         )
                         .tooltips(
-                            i18n.t("core.tooltip.decrease").into_owned(),
-                            i18n.t("core.tooltip.increase").into_owned(),
+                            i18n.msg_shared(AppSettingsKey::TooltipDecrease),
+                            i18n.msg_shared(AppSettingsKey::TooltipIncrease),
                         )
                         .size(ControlSize::Sm)
                         .min_value_width(52.0)
@@ -2184,7 +2140,7 @@ fn render_line_height_section(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .child(i18n.t("core.font.line_height_section").into_owned()),
+                        .child(i18n.msg_shared(AppSettingsKey::FontLineHeightSection)),
                 )
                 .child(
                     div().flex_shrink_0().child(
@@ -2196,8 +2152,8 @@ fn render_line_height_section(
                             comp,
                         )
                         .tooltips(
-                            i18n.t("core.tooltip.decrease").into_owned(),
-                            i18n.t("core.tooltip.increase").into_owned(),
+                            i18n.msg_shared(AppSettingsKey::TooltipDecrease),
+                            i18n.msg_shared(AppSettingsKey::TooltipIncrease),
                         )
                         .size(ControlSize::Sm)
                         .min_value_width(52.0)
@@ -2231,9 +2187,9 @@ fn render_cursor_style_section(
         CursorShape::Underline,
     ];
     let labels = [
-        i18n.t("core.cursor.shape.block").into_owned(),
-        i18n.t("core.cursor.shape.beam").into_owned(),
-        i18n.t("core.cursor.shape.underline").into_owned(),
+        i18n.msg_shared(AppSettingsKey::CursorShapeBlock),
+        i18n.msg_shared(AppSettingsKey::CursorShapeBeam),
+        i18n.msg_shared(AppSettingsKey::CursorShapeUnderline),
     ];
     let active_idx = shapes
         .iter()
@@ -2290,7 +2246,7 @@ fn render_cursor_style_section(
 
     SettingRow::new(
         "cursor-style-row",
-        i18n.t("core.cursor.style_section").into_owned(),
+        i18n.msg_shared(AppSettingsKey::CursorStyleSection),
         comp,
     )
     .stacked(true)
@@ -2321,10 +2277,10 @@ fn render_cursor_blink_section(
     ];
     let active_idx = styles.iter().position(|&s| s == active_style).unwrap_or(0);
     let items = vec![
-        SegmentedItem::new(i18n.t("core.cursor.blink.solid").into_owned()),
-        SegmentedItem::new(i18n.t("core.cursor.blink.step_blink").into_owned()),
-        SegmentedItem::new(i18n.t("core.cursor.blink.smooth_fade").into_owned()),
-        SegmentedItem::new(i18n.t("core.cursor.blink.pulse").into_owned()),
+        SegmentedItem::new(i18n.msg_shared(CoreKey::CursorBlinkSolid)),
+        SegmentedItem::new(i18n.msg_shared(CoreKey::CursorBlinkStepBlink)),
+        SegmentedItem::new(i18n.msg_shared(CoreKey::CursorBlinkSmoothFade)),
+        SegmentedItem::new(i18n.msg_shared(CoreKey::CursorBlinkPulse)),
     ];
     let cb_style = on_action.clone();
     let track = SegmentedControl::new("cursor-blink-segmented", items, active_idx, comp)
@@ -2365,7 +2321,7 @@ fn render_cursor_blink_section(
         .child(
             SettingRow::new(
                 "cursor-blink-row",
-                i18n.t("core.cursor.blink_section").into_owned(),
+                i18n.msg_shared(AppSettingsKey::CursorBlinkSection),
                 comp,
             )
             .stacked(true)
@@ -2380,7 +2336,7 @@ fn render_cursor_blink_section(
                 .child(
                     SettingRow::new(
                         "cursor-blink-rate-row",
-                        i18n.t("core.cursor.blink_rate_section").into_owned(),
+                        i18n.msg_shared(AppSettingsKey::CursorBlinkRateSection),
                         comp,
                     )
                     .badge(if rate_disabled {
@@ -2431,15 +2387,15 @@ fn render_scrollback_section(
         );
     }
 
-    let count_str = terminal.scrollback_lines.to_string();
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.t("core.scrollback.section").into_owned(), comp)
-                .trailing(i18n.t_args("core.scrollback.lines", &[("count", &count_str)])),
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::ScrollbackSection), comp).trailing(
+                i18n.fmt_shared(AppSettingsKey::scrollback_lines(terminal.scrollback_lines)),
+            ),
         )
         .child(
             SettingsGroup::new(comp)
@@ -2462,11 +2418,11 @@ fn render_logging_section(
     let next_enabled = !log_config.enabled;
 
     let levels = [
-        (LogLevel::Error, "core.logging.level.error"),
-        (LogLevel::Warn, "core.logging.level.warn"),
-        (LogLevel::Info, "core.logging.level.info"),
-        (LogLevel::Debug, "core.logging.level.debug"),
-        (LogLevel::Trace, "core.logging.level.trace"),
+        (LogLevel::Error, AppSettingsKey::LoggingLevelError),
+        (LogLevel::Warn, AppSettingsKey::LoggingLevelWarn),
+        (LogLevel::Info, AppSettingsKey::LoggingLevelInfo),
+        (LogLevel::Debug, AppSettingsKey::LoggingLevelDebug),
+        (LogLevel::Trace, AppSettingsKey::LoggingLevelTrace),
     ];
 
     let mut level_chips = div()
@@ -2478,7 +2434,7 @@ fn render_logging_section(
     for (idx, (lvl, key)) in levels.into_iter().enumerate() {
         let cb = on_action.clone();
         level_chips = level_chips.child(
-            Chip::new(("log-level-preset", idx), i18n.t(key).into_owned(), comp)
+            Chip::new(("log-level-preset", idx), i18n.msg_shared(key), comp)
                 .size(ControlSize::Sm)
                 .active(log_config.level == lvl && log_config.enabled)
                 .disabled(!log_config.enabled)
@@ -2495,7 +2451,7 @@ fn render_logging_section(
         .child(
             ToggleRow::new(
                 "toggle-file-logging",
-                i18n.t("core.logging.enabled").into_owned(),
+                i18n.msg_shared(AppSettingsKey::LoggingEnabled),
                 log_config.enabled,
                 comp,
             )
@@ -2509,28 +2465,24 @@ fn render_logging_section(
             }),
         )
         .child(
-            SettingRow::new(
-                "log-level-row",
-                i18n.t("core.logging.level").into_owned(),
-                comp,
-            )
-            .indent(true)
-            .disabled(!log_config.enabled)
-            .stacked(true)
-            .control(level_chips)
-            .motion(*motion),
+            SettingRow::new("log-level-row", i18n.msg_shared(CoreKey::LoggingLevel), comp)
+                .indent(true)
+                .disabled(!log_config.enabled)
+                .stacked(true)
+                .control(level_chips)
+                .motion(*motion),
         )
         .child(
             SettingRow::new(
                 "log-dir-row",
-                i18n.t("core.logging.dir_label").into_owned(),
+                i18n.msg_shared(AppSettingsKey::LoggingDirLabel),
                 comp,
             )
             .subtitle(dir_display)
             .control(
                 Button::new(
                     "open-logs-dir-btn",
-                    i18n.t("core.logging.open_dir").into_owned(),
+                    i18n.msg_shared(CoreKey::LoggingOpenDir),
                     comp,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -2550,7 +2502,7 @@ fn render_logging_section(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.t("core.logging.section").into_owned(), comp)
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::LoggingSection), comp)
                 .trailing(log_config.level.as_filter_str().to_uppercase()),
         )
         .child(group)
@@ -2571,10 +2523,10 @@ fn render_setup_wizard_section(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.t("core.oobe.section").into_owned(), comp).trailing_element(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::OobeSection), comp).trailing_element(
                 Button::new(
                     "open-setup-wizard-btn",
-                    i18n.t("core.oobe.run_btn").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::OobeRunBtn),
                     comp,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -2691,8 +2643,22 @@ mod tests {
     }
 
     #[test]
-    fn bilingual_helper_covers_en_and_zh_cn_cleanly() {
-        assert_eq!(bilingual(Locale::En, "Prompt", "每次询问"), "Prompt");
-        assert_eq!(bilingual(Locale::ZhCn, "Prompt", "每次询问"), "每次询问");
+    fn terminal_tab_i18n_keys_cover_en_and_zh_cn_cleanly() {
+        assert_eq!(
+            AppSettingsKey::ClipboardReadPolicyPrompt.resolve(Locale::En),
+            "Prompt"
+        );
+        assert_eq!(
+            AppSettingsKey::ClipboardReadPolicyPrompt.resolve(Locale::ZhCn),
+            "每次询问"
+        );
+        assert_eq!(
+            AppSettingsKey::paste_safety_lines(1usize).format_static(Locale::En),
+            "1 line"
+        );
+        assert_eq!(
+            AppSettingsKey::paste_safety_lines(5usize).format_static(Locale::ZhCn),
+            "5 行"
+        );
     }
 }

@@ -163,6 +163,14 @@ impl UiPlugin for MinimapUiPlugin {
         40
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_SESSION_CLOSED | HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        false
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -341,7 +349,7 @@ impl UiPlugin for MinimapUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_MINIMAP.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("minimap.tab.label").into_owned(),
+            label: i18n::MinimapKey::TabLabel.key().to_string(),
             icon_path: Some(IconName::Layers.asset_path().to_string()),
             priority: 44,
         }]

@@ -10,6 +10,7 @@ use crate::config::{
     SerialProfile, StopBits, normalize_port_name, validate_baud_rate,
 };
 use crate::hex::{HexParseError, parse_hex_send};
+use crate::i18n::SerialKey;
 use crate::plugin::{SerialSharedState, serial_capabilities};
 use crate::transport::{SerialPluginEvent, SerialTransportControl};
 use crate::{
@@ -18,13 +19,13 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Styled, Window, div, px,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 use parking_lot::RwLock;
-use pawsh_core::{PluginId, SessionId};
+use pawsh_core::{CoreKey, PluginId, SessionId};
 use pawsh_plugin_api::{
-    CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsTabDescriptor,
-    StatusAlign, TerminalBarDock,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -126,8 +127,9 @@ impl SerialDraftState {
     pub fn build_profile(&mut self) -> Result<SerialProfile, &'static str> {
         let port = normalize_port_name(self.port.text());
         if port.is_empty() {
-            self.validation_error = Some("serial.panel.err_port_required");
-            return Err("serial.panel.err_port_required");
+            let key = SerialKey::PanelErrPortRequired.key();
+            self.validation_error = Some(key);
+            return Err(key);
         }
         let baud = self
             .baud
@@ -136,7 +138,7 @@ impl SerialDraftState {
             .parse::<u32>()
             .ok()
             .and_then(|b| validate_baud_rate(b).ok())
-            .ok_or("serial.panel.err_baud_invalid")
+            .ok_or(SerialKey::PanelErrBaudInvalid.key())
             .inspect_err(|err| {
                 self.validation_error = Some(*err);
             })?;
@@ -503,7 +505,7 @@ impl SerialUiPlugin {
                 div()
                     .text_size(px(11.5))
                     .text_color(ct.text_muted)
-                    .child(view.t("serial.panel.no_ports").into_owned()),
+                    .child(view.msg(SerialKey::PanelNoPorts)),
             );
         } else {
             for (idx, item) in discovered.iter().enumerate() {
@@ -612,9 +614,9 @@ impl SerialUiPlugin {
         let parity_seg = SegmentedControl::new(
             "serial-draft-parity",
             vec![
-                SegmentedItem::new(view.t("serial.panel.parity_none").into_owned()),
-                SegmentedItem::new(view.t("serial.panel.parity_odd").into_owned()),
-                SegmentedItem::new(view.t("serial.panel.parity_even").into_owned()),
+                SegmentedItem::new(view.msg(CoreKey::CommonNone)),
+                SegmentedItem::new(view.msg(SerialKey::PanelParityOdd)),
+                SegmentedItem::new(view.msg(SerialKey::PanelParityEven)),
             ],
             self.draft.parity.index(),
             ct,
@@ -636,9 +638,9 @@ impl SerialUiPlugin {
         let flow_seg = SegmentedControl::new(
             "serial-draft-flow",
             vec![
-                SegmentedItem::new(view.t("serial.panel.flow_none").into_owned()),
-                SegmentedItem::new(view.t("serial.panel.flow_hardware").into_owned()),
-                SegmentedItem::new(view.t("serial.panel.flow_software").into_owned()),
+                SegmentedItem::new(view.msg(CoreKey::CommonNone)),
+                SegmentedItem::new(view.msg(SerialKey::PanelFlowHardware)),
+                SegmentedItem::new(view.msg(SerialKey::PanelFlowSoftware)),
             ],
             self.draft.flow_control.index(),
             ct,
@@ -686,7 +688,7 @@ impl SerialUiPlugin {
                 div()
                     .text_size(px(11.5))
                     .text_color(ct.text_muted)
-                    .child(view.t("serial.panel.no_saved").into_owned()),
+                    .child(view.msg(SerialKey::PanelNoSaved)),
             );
         } else {
             for (idx, prof) in saved.into_iter().enumerate() {
@@ -721,7 +723,7 @@ impl SerialUiPlugin {
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
-                                        .tooltip(view.t("serial.panel.btn_edit").into_owned())
+                                        .tooltip(view.msg(CoreKey::CommonEdit))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
                                             e_sink(
@@ -739,7 +741,7 @@ impl SerialUiPlugin {
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
-                                        .tooltip(view.t("serial.panel.btn_delete").into_owned())
+                                        .tooltip(view.msg(CoreKey::CommonDelete))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
                                             d_sink(
@@ -767,9 +769,9 @@ impl SerialUiPlugin {
             .max_height(modal_max_h)
             .scrollable(true)
             .icon(ICON_SERIAL_PATH)
-            .title(view.t("serial.panel.title").into_owned())
+            .title(view.msg(SerialKey::PanelTitle))
             .close_icon(IconName::Close)
-            .close_tooltip(view.t("serial.tooltip.close").into_owned())
+            .close_tooltip(view.msg(CoreKey::CommonClose))
             .motion(motion)
             .on_dismiss(move |w, cx| {
                 dismiss_sink(
@@ -789,7 +791,7 @@ impl SerialUiPlugin {
                         div()
                             .text_size(px(11.0))
                             .text_color(ct.text_muted)
-                            .child(view.t("serial.panel.footer_hint").into_owned()),
+                            .child(view.msg(SerialKey::PanelFooterHint)),
                     )
                     .child(
                         div()
@@ -799,7 +801,7 @@ impl SerialUiPlugin {
                             .child(
                                 Button::new(
                                     "serial-modal-cancel",
-                                    view.t("serial.panel.btn_cancel").into_owned(),
+                                    view.msg(CoreKey::CommonCancel),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Ghost)
@@ -819,7 +821,7 @@ impl SerialUiPlugin {
                             .child(
                                 Button::new(
                                     "serial-modal-save",
-                                    view.t("serial.panel.btn_save").into_owned(),
+                                    view.msg(SerialKey::PanelBtnSave),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Secondary)
@@ -839,7 +841,7 @@ impl SerialUiPlugin {
                             .child(
                                 Button::new(
                                     "serial-modal-connect",
-                                    view.t("serial.panel.btn_connect").into_owned(),
+                                    view.msg(SerialKey::PanelBtnConnect),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -867,32 +869,31 @@ impl SerialUiPlugin {
                     .items_center()
                     .justify_between()
                     .child(SectionHeader::new(
-                        view.t("serial.panel.sec_discovered").into_owned(),
+                        view.msg(SerialKey::PanelSecDiscovered),
                         ct,
                     ))
                     .child(
-                        Button::new(
-                            "serial-refresh-ports",
-                            view.t("serial.panel.refresh").into_owned(),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Xs)
-                        .icon(IconName::RefreshCw)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            refresh_sink(
-                                HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::RefreshPorts),
-                                w,
-                                cx,
-                            );
-                        }),
+                        Button::new("serial-refresh-ports", view.msg(SerialKey::PanelRefresh), ct)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Xs)
+                            .icon(IconName::RefreshCw)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                refresh_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::RefreshPorts,
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
                     ),
             )
             .child(ports_wrap)
             .child(Divider::horizontal(ct))
             .child(SectionHeader::new(
-                view.t("serial.panel.sec_connection").into_owned(),
+                view.msg(SerialKey::PanelSecConnection),
                 ct,
             ))
             .child(
@@ -902,13 +903,13 @@ impl SerialUiPlugin {
                     .gap(px(10.0))
                     .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
                         "serial-input-port",
-                        &view.t("serial.panel.field_port"),
+                        view.msg(SerialKey::PanelFieldPort),
                         &self.draft.port,
-                        &view.t("serial.panel.placeholder_port"),
+                        view.msg(SerialKey::PanelPlaceholderPort),
                         SerialInputFocus::DraftPort,
                         self.focused_input,
                         true,
-                        self.draft.validation_error == Some("serial.panel.err_port_required"),
+                        self.draft.validation_error == Some(SerialKey::PanelErrPortRequired.key()),
                         view,
                         sink,
                     )))
@@ -918,14 +919,14 @@ impl SerialUiPlugin {
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "serial-input-baud",
-                                &view.t("serial.panel.field_baud"),
+                                view.msg(SerialKey::PanelFieldBaud),
                                 &self.draft.baud,
-                                &view.t("serial.panel.placeholder_baud"),
+                                view.msg(SerialKey::PanelPlaceholderBaud),
                                 SerialInputFocus::DraftBaud,
                                 self.focused_input,
                                 true,
                                 self.draft.validation_error
-                                    == Some("serial.panel.err_baud_invalid"),
+                                    == Some(SerialKey::PanelErrBaudInvalid.key()),
                                 view,
                                 sink,
                             )),
@@ -934,9 +935,9 @@ impl SerialUiPlugin {
             .child(baud_chips)
             .child(render_labeled_input(
                 "serial-input-name",
-                &view.t("serial.panel.field_name"),
+                view.msg(SerialKey::PanelFieldName),
                 &self.draft.name,
-                &view.t("serial.panel.placeholder_name"),
+                view.msg(SerialKey::PanelPlaceholderName),
                 SerialInputFocus::DraftName,
                 self.focused_input,
                 false,
@@ -951,12 +952,12 @@ impl SerialUiPlugin {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(labeled_box(
-                        &view.t("serial.panel.field_data_bits"),
+                        view.msg(SerialKey::PanelFieldDataBits),
                         data_bits_seg.into_any_element(),
                         ct,
                     ))
                     .child(labeled_box(
-                        &view.t("serial.panel.field_stop_bits"),
+                        view.msg(SerialKey::PanelFieldStopBits),
                         stop_bits_seg.into_any_element(),
                         ct,
                     )),
@@ -968,26 +969,23 @@ impl SerialUiPlugin {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(labeled_box(
-                        &view.t("serial.panel.field_parity"),
+                        view.msg(SerialKey::PanelFieldParity),
                         parity_seg.into_any_element(),
                         ct,
                     ))
                     .child(labeled_box(
-                        &view.t("serial.panel.field_line_ending"),
+                        view.msg(SerialKey::PanelFieldLineEnding),
                         eol_seg.into_any_element(),
                         ct,
                     )),
             )
             .child(labeled_box(
-                &view.t("serial.panel.field_flow"),
+                view.msg(SerialKey::PanelFieldFlow),
                 flow_seg.into_any_element(),
                 ct,
             ))
             .child(Divider::horizontal(ct))
-            .child(SectionHeader::new(
-                view.t("serial.panel.sec_signals").into_owned(),
-                ct,
-            ))
+            .child(SectionHeader::new(view.msg(SerialKey::PanelSecSignals), ct))
             .child(
                 div()
                     .w_full()
@@ -1006,7 +1004,7 @@ impl SerialUiPlugin {
                                     IconName::Check,
                                     ct,
                                 )
-                                .label(view.t("serial.panel.dtr_on_open").into_owned())
+                                .label(view.msg(SerialKey::PanelDtrOnOpen))
                                 .motion(motion)
                                 .on_toggle(move |w, cx| {
                                     dtr_sink(
@@ -1026,7 +1024,7 @@ impl SerialUiPlugin {
                                     IconName::Check,
                                     ct,
                                 )
-                                .label(view.t("serial.panel.rts_on_open").into_owned())
+                                .label(view.msg(SerialKey::PanelRtsOnOpen))
                                 .motion(motion)
                                 .on_toggle(move |w, cx| {
                                     rts_sink(
@@ -1042,7 +1040,7 @@ impl SerialUiPlugin {
                     )
                     .child(
                         Checkbox::new("serial-draft-hex", self.draft.hex_view, IconName::Check, ct)
-                            .label(view.t("serial.panel.hex_view").into_owned())
+                            .label(view.msg(SerialKey::PanelHexView))
                             .motion(motion)
                             .on_toggle(move |w, cx| {
                                 hex_sink(
@@ -1062,7 +1060,7 @@ impl SerialUiPlugin {
                             IconName::Check,
                             ct,
                         )
-                        .label(view.t("serial.panel.local_echo").into_owned())
+                        .label(view.msg(SerialKey::PanelLocalEcho))
                         .motion(motion)
                         .on_toggle(move |w, cx| {
                             echo_sink(
@@ -1079,7 +1077,7 @@ impl SerialUiPlugin {
 
         if let Some(err_key) = self.draft.validation_error {
             modal = modal.child(
-                Banner::new("serial-draft-err", view.t(err_key).into_owned(), ct)
+                Banner::new("serial-draft-err", view.tr(err_key), ct)
                     .tone(Tone::Danger)
                     .motion(motion),
             );
@@ -1087,10 +1085,7 @@ impl SerialUiPlugin {
 
         modal = modal
             .child(Divider::horizontal(ct))
-            .child(SectionHeader::new(
-                view.t("serial.panel.sec_saved").into_owned(),
-                ct,
-            ))
+            .child(SectionHeader::new(view.msg(SerialKey::PanelSecSaved), ct))
             .child(saved_col);
 
         modal.into_any_element()
@@ -1108,6 +1103,17 @@ impl UiPlugin for SerialUiPlugin {
 
     fn priority(&self) -> i32 {
         55
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_TRANSPORT_INTERACTION
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        view.active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_SERIAL_PANEL)
+            || (self.focused_input == Some(SerialInputFocus::HexSend)
+                && Self::active_serial_session_id(view).is_some())
     }
 
     fn handle_message(
@@ -1349,32 +1355,28 @@ impl UiPlugin for SerialUiPlugin {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        Chip::new(
-                            "serial-bar-hex",
-                            view.t("serial.bar.hex_view").into_owned(),
-                            ct,
-                        )
-                        .active(hex_on)
-                        .tone(if hex_on { Tone::Accent } else { Tone::Neutral })
-                        .size(ControlSize::Xs)
-                        .bordered(true)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            hex_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SerialUiMsg::SendControl {
-                                        session_id,
-                                        control: SerialTransportControl::ToggleHexView,
-                                    },
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
+                        Chip::new("serial-bar-hex", view.msg(SerialKey::BarHexView), ct)
+                            .active(hex_on)
+                            .tone(if hex_on { Tone::Accent } else { Tone::Neutral })
+                            .size(ControlSize::Xs)
+                            .bordered(true)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                hex_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SendControl {
+                                            session_id,
+                                            control: SerialTransportControl::ToggleHexView,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
                     )
                     .child(
-                        Chip::new("serial-bar-dtr", view.t("serial.bar.dtr").into_owned(), ct)
+                        Chip::new("serial-bar-dtr", view.msg(SerialKey::BarDtr), ct)
                             .active(dtr_on)
                             .tone(if dtr_on { Tone::Success } else { Tone::Neutral })
                             .size(ControlSize::Xs)
@@ -1395,7 +1397,7 @@ impl UiPlugin for SerialUiPlugin {
                             }),
                     )
                     .child(
-                        Chip::new("serial-bar-rts", view.t("serial.bar.rts").into_owned(), ct)
+                        Chip::new("serial-bar-rts", view.msg(SerialKey::BarRts), ct)
                             .active(rts_on)
                             .tone(if rts_on { Tone::Success } else { Tone::Neutral })
                             .size(ControlSize::Xs)
@@ -1416,28 +1418,24 @@ impl UiPlugin for SerialUiPlugin {
                             }),
                     )
                     .child(
-                        Chip::new(
-                            "serial-bar-echo",
-                            view.t("serial.bar.echo").into_owned(),
-                            ct,
-                        )
-                        .active(echo_on)
-                        .size(ControlSize::Xs)
-                        .bordered(true)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            echo_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SerialUiMsg::SendControl {
-                                        session_id,
-                                        control: SerialTransportControl::ToggleLocalEcho,
-                                    },
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
+                        Chip::new("serial-bar-echo", view.msg(SerialKey::BarEcho), ct)
+                            .active(echo_on)
+                            .size(ControlSize::Xs)
+                            .bordered(true)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                echo_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SendControl {
+                                            session_id,
+                                            control: SerialTransportControl::ToggleLocalEcho,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
                     )
                     .child(
                         Chip::new("serial-bar-eol", eol.label(), ct)
@@ -1461,27 +1459,23 @@ impl UiPlugin for SerialUiPlugin {
                             }),
                     )
                     .child(
-                        Button::new(
-                            "serial-bar-break",
-                            view.t("serial.bar.break").into_owned(),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Xs)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            brk_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SerialUiMsg::SendControl {
-                                        session_id,
-                                        control: SerialTransportControl::SendBreak,
-                                    },
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
+                        Button::new("serial-bar-break", view.msg(SerialKey::BarBreak), ct)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Xs)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                brk_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SendControl {
+                                            session_id,
+                                            control: SerialTransportControl::SendBreak,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
                     )
                     .child(
                         div().flex_1().min_w(px(140.0)).child(
@@ -1494,7 +1488,7 @@ impl UiPlugin for SerialUiPlugin {
                             .monospace(true)
                             .focused(self.focused_input == Some(SerialInputFocus::HexSend))
                             .invalid(self.hex_send_error.is_some())
-                            .placeholder(view.t("serial.bar.hex_placeholder").into_owned())
+                            .placeholder(view.msg(SerialKey::BarHexPlaceholder))
                             .clear_icon(IconName::Close)
                             .motion(motion)
                             .on_focus(move |w, cx| {
@@ -1534,24 +1528,20 @@ impl UiPlugin for SerialUiPlugin {
                         ),
                     )
                     .child(
-                        Button::new(
-                            "serial-bar-send-hex",
-                            view.t("serial.bar.send_hex").into_owned(),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Subtle)
-                        .size(ControlSize::Xs)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            send_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SerialUiMsg::SubmitHexSend { session_id },
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
+                        Button::new("serial-bar-send-hex", view.msg(SerialKey::BarSendHex), ct)
+                            .variant(ButtonVariant::Subtle)
+                            .size(ControlSize::Xs)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                send_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SubmitHexSend { session_id },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
                     ),
             );
 
@@ -1560,15 +1550,14 @@ impl UiPlugin for SerialUiPlugin {
                 div()
                     .text_size(px(11.0))
                     .text_color(ct.danger)
-                    .child(view.t(err.i18n_key()).into_owned()),
+                    .child(view.msg(err.message_key())),
             );
         } else if let Some(count) = self.hex_last_sent {
-            let count_s = count.to_string();
             bar = bar.child(
                 div()
                     .text_size(px(11.0))
                     .text_color(ct.text_muted)
-                    .child(view.t_args("serial.bar.hex_sent", &[("count", &count_s)])),
+                    .child(view.fmt(SerialKey::bar_hex_sent(count))),
             );
         }
 
@@ -1607,29 +1596,25 @@ impl UiPlugin for SerialUiPlugin {
         if status.hex_view {
             let hex_sink = Rc::clone(sink);
             segments.push(
-                Chip::new(
-                    "serial-status-hex",
-                    view.t("serial.status.hex_badge").into_owned(),
-                    ct,
-                )
-                .active(true)
-                .tone(Tone::Warning)
-                .size(ControlSize::Xs)
-                .motion(motion)
-                .on_click(move |w, cx| {
-                    hex_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SerialUiMsg::SendControl {
-                                session_id,
-                                control: SerialTransportControl::ToggleHexView,
-                            },
-                        ),
-                        w,
-                        cx,
-                    );
-                })
-                .into_any_element(),
+                Chip::new("serial-status-hex", view.msg(SerialKey::StatusHexBadge), ct)
+                    .active(true)
+                    .tone(Tone::Warning)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        hex_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SerialUiMsg::SendControl {
+                                    session_id,
+                                    control: SerialTransportControl::ToggleHexView,
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
             );
         }
 
@@ -1637,12 +1622,11 @@ impl UiPlugin for SerialUiPlugin {
         segments.push(
             Chip::new(
                 "serial-status-dtr",
-                view.t(if status.dtr {
-                    "serial.status.dtr_on"
+                view.msg(if status.dtr {
+                    SerialKey::StatusDtrOn
                 } else {
-                    "serial.status.dtr_off"
-                })
-                .into_owned(),
+                    SerialKey::StatusDtrOff
+                }),
                 ct,
             )
             .active(status.dtr)
@@ -1673,12 +1657,11 @@ impl UiPlugin for SerialUiPlugin {
         segments.push(
             Chip::new(
                 "serial-status-rts",
-                view.t(if status.rts {
-                    "serial.status.rts_on"
+                view.msg(if status.rts {
+                    SerialKey::StatusRtsOn
                 } else {
-                    "serial.status.rts_off"
-                })
-                .into_owned(),
+                    SerialKey::StatusRtsOff
+                }),
                 ct,
             )
             .active(status.rts)
@@ -1709,18 +1692,10 @@ impl UiPlugin for SerialUiPlugin {
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
-        let label = {
-            let localized = pawsh_core::t("serial.settings.tab_label");
-            if localized.as_ref() == "serial.settings.tab_label" {
-                "Serial".to_string()
-            } else {
-                localized.into_owned()
-            }
-        };
         vec![SettingsTabDescriptor {
             id: TAB_SERIAL.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label,
+            label: SerialKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(ICON_SERIAL_PATH.to_string()),
             priority: 46,
         }]
@@ -1776,7 +1751,7 @@ impl UiPlugin for SerialUiPlugin {
             .flex_col()
             .gap(px(12.0))
             .child(SectionHeader::new(
-                view.t("serial.settings.sec_defaults").into_owned(),
+                view.msg(SerialKey::SettingsSecDefaults),
                 ct,
             ))
             .child(
@@ -1785,7 +1760,7 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         SettingRow::new(
                             "serial-set-baud-row",
-                            view.t("serial.settings.default_baud").into_owned(),
+                            view.msg(SerialKey::SettingsDefaultBaud),
                             ct,
                         )
                         .stacked(true)
@@ -1795,7 +1770,7 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         SettingRow::new(
                             "serial-set-db-row",
-                            view.t("serial.panel.field_data_bits").into_owned(),
+                            view.msg(SerialKey::PanelFieldDataBits),
                             ct,
                         )
                         .control(
@@ -1827,22 +1802,16 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         SettingRow::new(
                             "serial-set-parity-row",
-                            view.t("serial.panel.field_parity").into_owned(),
+                            view.msg(SerialKey::PanelFieldParity),
                             ct,
                         )
                         .control(
                             SegmentedControl::new(
                                 "serial-set-parity",
                                 vec![
-                                    SegmentedItem::new(
-                                        view.t("serial.panel.parity_none").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("serial.panel.parity_odd").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("serial.panel.parity_even").into_owned(),
-                                    ),
+                                    SegmentedItem::new(view.msg(CoreKey::CommonNone)),
+                                    SegmentedItem::new(view.msg(SerialKey::PanelParityOdd)),
+                                    SegmentedItem::new(view.msg(SerialKey::PanelParityEven)),
                                 ],
                                 cfg.default_parity.index(),
                                 ct,
@@ -1866,7 +1835,7 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         SettingRow::new(
                             "serial-set-sb-row",
-                            view.t("serial.panel.field_stop_bits").into_owned(),
+                            view.msg(SerialKey::PanelFieldStopBits),
                             ct,
                         )
                         .control(
@@ -1898,7 +1867,7 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         SettingRow::new(
                             "serial-set-flow-row",
-                            view.t("serial.settings.default_flow").into_owned(),
+                            view.msg(SerialKey::SettingsDefaultFlow),
                             ct,
                         )
                         .stacked(true)
@@ -1906,15 +1875,9 @@ impl UiPlugin for SerialUiPlugin {
                             SegmentedControl::new(
                                 "serial-set-flow",
                                 vec![
-                                    SegmentedItem::new(
-                                        view.t("serial.panel.flow_none").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("serial.panel.flow_hardware").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("serial.panel.flow_software").into_owned(),
-                                    ),
+                                    SegmentedItem::new(view.msg(CoreKey::CommonNone)),
+                                    SegmentedItem::new(view.msg(SerialKey::PanelFlowHardware)),
+                                    SegmentedItem::new(view.msg(SerialKey::PanelFlowSoftware)),
                                 ],
                                 cfg.default_flow_control.index(),
                                 ct,
@@ -1941,7 +1904,7 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         ToggleRow::new(
                             "serial-set-dtr",
-                            view.t("serial.settings.default_dtr_title").into_owned(),
+                            view.msg(SerialKey::SettingsDefaultDtrTitle),
                             cfg.default_dtr_on_open,
                             ct,
                         )
@@ -1960,11 +1923,11 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         ToggleRow::new(
                             "serial-set-rts",
-                            view.t("serial.settings.default_rts_title").into_owned(),
+                            view.msg(SerialKey::SettingsDefaultRtsTitle),
                             cfg.default_rts_on_open,
                             ct,
                         )
-                        .subtitle(view.t("serial.settings.default_rts_desc").into_owned())
+                        .subtitle(view.msg(SerialKey::SettingsDefaultRtsDesc))
                         .motion(motion)
                         .on_toggle(move |w, cx| {
                             rts_sink(
@@ -1980,7 +1943,7 @@ impl UiPlugin for SerialUiPlugin {
                     .child(
                         ToggleRow::new(
                             "serial-set-hex",
-                            view.t("serial.settings.default_hex_title").into_owned(),
+                            view.msg(SerialKey::SettingsDefaultHexTitle),
                             cfg.default_hex_view,
                             ct,
                         )
@@ -1998,13 +1961,13 @@ impl UiPlugin for SerialUiPlugin {
                     ),
             )
             .child(SectionHeader::new(
-                view.t("serial.settings.sec_actions").into_owned(),
+                view.msg(SerialKey::SettingsSecActions),
                 ct,
             ))
             .child(
                 Button::new(
                     "serial-settings-open-panel",
-                    view.t("serial.settings.open_panel").into_owned(),
+                    view.msg(SerialKey::SettingsOpenPanel),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -2024,7 +1987,11 @@ impl UiPlugin for SerialUiPlugin {
     }
 }
 
-fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) -> AnyElement {
+fn labeled_box(
+    label: impl Into<SharedString>,
+    child: AnyElement,
+    ct: &pawsh_ui::ComponentTheme,
+) -> AnyElement {
     div()
         .flex_1()
         .min_w(px(0.0))
@@ -2036,7 +2003,7 @@ fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) ->
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(child)
         .into_any_element()
@@ -2045,9 +2012,9 @@ fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) ->
 #[allow(clippy::too_many_arguments)]
 fn render_labeled_input(
     id: &'static str,
-    label: &str,
+    label: impl Into<SharedString>,
     state: &TextEditState,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     focus: SerialInputFocus,
     active_focus: Option<SerialInputFocus>,
     monospace: bool,
@@ -2066,7 +2033,7 @@ fn render_labeled_input(
             .monospace(monospace)
             .focused(active_focus == Some(focus))
             .invalid(invalid)
-            .placeholder(placeholder.to_string())
+            .placeholder(placeholder)
             .motion(motion)
             .on_focus(move |w, cx| {
                 focus_sink(
@@ -2148,6 +2115,20 @@ mod tests {
             !send_err
                 .iter()
                 .any(|a| matches!(a, HostAction::SendTransportControl { .. }))
+        );
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, TAB_SERIAL);
+        assert_eq!(tabs[0].label, SerialKey::SettingsTabLabel.key());
+        assert_eq!(ui.subscribed_events(), HookFlags::ON_TRANSPORT_INTERACTION);
+
+        let reg = pawsh_core::I18nRegistry::with_locale(pawsh_core::Locale::ZhCn);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        assert_eq!(
+            pawsh_ui::I18nUiExt::resolve_settings_tab_label(reg.snapshot().as_ref(), &tabs[0])
+                .as_str(),
+            "串口"
         );
     }
 }

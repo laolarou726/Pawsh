@@ -1,723 +1,773 @@
 //! Bilingual `en` + `zh-CN` translation bundles for `pawsh.cloud_sync`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
 
-const EN: &[(&str, &str)] = &[
-    ("cloud_sync.tab.label", "Cloud Sync"),
-    ("cloud_sync.settings.title", "Encrypted Cloud & Vault Sync"),
-    ("cloud_sync.status.locked", "Vault Locked"),
-    ("cloud_sync.status.ready", "Vault Unlocked"),
-    ("cloud_sync.status.testing", "Testing connection…"),
-    ("cloud_sync.status.pushing", "Encrypting & pushing…"),
-    ("cloud_sync.status.pulling", "Pulling & decrypting…"),
-    ("cloud_sync.status.unlocking", "Deriving key & unlocking…"),
-    ("cloud_sync.status.merging", "Applying merged resolution…"),
-    (
-        "cloud_sync.status.rolling_back",
-        "Creating backup & rolling back…",
-    ),
-    ("cloud_sync.status.team_syncing", "Syncing team vault…"),
-    ("cloud_sync.status.synced", "Synced"),
-    ("cloud_sync.status.conflict", "Sync Conflict"),
-    ("cloud_sync.status.error", "Sync Error"),
-    ("cloud_sync.action.test", "Test Connection"),
-    ("cloud_sync.action.push", "Push Now"),
-    ("cloud_sync.action.pull", "Pull Now"),
-    ("cloud_sync.action.unlock", "Unlock Vault"),
-    ("cloud_sync.action.lock", "Lock Vault"),
-    ("cloud_sync.action.save_creds", "Save Encrypted"),
-    ("cloud_sync.action.pull_remote", "Pull Remote"),
-    ("cloud_sync.action.force_push", "Overwrite Remote"),
-    ("cloud_sync.action.dismiss", "Dismiss"),
-    (
-        "cloud_sync.action.resolve_conflicts",
-        "Review & Merge Conflicts…",
-    ),
-    ("cloud_sync.action.open_history", "Revision History…"),
-    ("cloud_sync.action.create_checkpoint", "Save Snapshot"),
-    ("cloud_sync.action.close", "Close"),
-    ("cloud_sync.action.cancel", "Cancel"),
-    ("cloud_sync.action.save", "Save"),
-    ("cloud_sync.section.encryption", "Zero-Knowledge Encryption"),
-    (
-        "cloud_sync.field.passphrase",
-        "Sync Passphrase (min 8 chars)",
-    ),
-    (
-        "cloud_sync.placeholder.passphrase",
-        "Master passphrase (never saved to config.toml)",
-    ),
-    ("cloud_sync.field.cipher", "AEAD Cipher"),
-    ("cloud_sync.cipher.aes256gcm", "AES-256-GCM"),
-    ("cloud_sync.cipher.chacha20", "ChaCha20-Poly1305"),
-    ("cloud_sync.field.kdf_profile", "Argon2id Strength"),
-    ("cloud_sync.kdf.interactive", "Interactive (64 MiB)"),
-    ("cloud_sync.kdf.sensitive", "Sensitive (128 MiB)"),
-    ("cloud_sync.tooltip.show_secret", "Show secret"),
-    ("cloud_sync.tooltip.hide_secret", "Hide secret"),
-    (
-        "cloud_sync.hint.vault_present",
-        "Local vault found. Enter passphrase to unlock.",
-    ),
-    (
-        "cloud_sync.toggle.remember_creds",
-        "Store encrypted provider & team credentials locally",
-    ),
-    (
-        "cloud_sync.toggle.remember_creds_desc",
-        "Encrypted in credentials.enc (0600); off keeps RAM-only.",
-    ),
-    ("cloud_sync.section.provider", "Storage Provider"),
-    ("cloud_sync.provider.github_gist", "GitHub Gist"),
-    ("cloud_sync.provider.webdav", "WebDAV"),
-    ("cloud_sync.provider.s3", "S3 Compatible"),
-    ("cloud_sync.provider.folder", "Sync Folder"),
-    (
-        "cloud_sync.field.github_pat",
-        "GitHub Personal Access Token (gist scope)",
-    ),
-    ("cloud_sync.placeholder.github_pat", "ghp_… or github_pat_…"),
-    ("cloud_sync.field.gist_id", "Gist ID (optional)"),
-    (
-        "cloud_sync.placeholder.gist_id",
-        "Leave empty to auto-create",
-    ),
-    ("cloud_sync.field.gist_filename", "Vault Filename"),
-    ("cloud_sync.field.webdav_url", "WebDAV Endpoint URL"),
-    (
-        "cloud_sync.placeholder.webdav_url",
-        "https://dav.example.com/remote.php/dav/files/user/Pawsh",
-    ),
-    ("cloud_sync.field.webdav_path", "Remote File Path"),
-    ("cloud_sync.field.webdav_auth", "Authentication Mode"),
-    ("cloud_sync.auth.basic", "Basic Auth"),
-    ("cloud_sync.auth.bearer", "Bearer Token"),
-    ("cloud_sync.field.webdav_username", "Username"),
-    (
-        "cloud_sync.field.webdav_password",
-        "Password / App Password",
-    ),
-    ("cloud_sync.field.webdav_token", "Bearer Token"),
-    (
-        "cloud_sync.toggle.allow_http",
-        "Allow insecure HTTP (trusted LAN only)",
-    ),
-    ("cloud_sync.field.s3_endpoint", "S3 Endpoint URL"),
-    (
-        "cloud_sync.placeholder.s3_endpoint",
-        "https://<account>.r2.cloudflarestorage.com",
-    ),
-    ("cloud_sync.field.s3_region", "Region"),
-    ("cloud_sync.field.s3_bucket", "Bucket Name"),
-    ("cloud_sync.field.s3_object_key", "Object Key"),
-    ("cloud_sync.field.s3_access_key", "Access Key ID"),
-    ("cloud_sync.field.s3_secret_key", "Secret Access Key"),
-    ("cloud_sync.toggle.s3_path_style", "Force path-style URLs"),
-    (
-        "cloud_sync.toggle.s3_path_style_desc",
-        "For R2, MinIO, B2, and custom endpoints.",
-    ),
-    ("cloud_sync.field.folder_path", "Synced Folder Path"),
-    (
-        "cloud_sync.placeholder.folder_path",
-        "e.g. C:\\Users\\you\\OneDrive\\PawshSync or ~/Library/Mobile Documents/…",
-    ),
-    ("cloud_sync.field.folder_filename", "Encrypted File Name"),
-    ("cloud_sync.section.scopes", "Sync Scopes & Automation"),
-    ("cloud_sync.scope.core", "Core & Terminal Settings"),
-    (
-        "cloud_sync.scope.core_desc",
-        "Fonts, cursor, scrollback, copy/paste, locale, and window preferences.",
-    ),
-    ("cloud_sync.scope.appearance", "Appearance & Custom Themes"),
-    (
-        "cloud_sync.scope.appearance_desc",
-        "Active theme, acrylic effects, motion, minimap, status bar, and custom themes/*.toml.",
-    ),
-    ("cloud_sync.scope.plugins", "Plugins & SSH Host Metadata"),
-    (
-        "cloud_sync.scope.plugins_desc",
-        "Enabled plugins, SSH host entries, tab groups, rules, and notifications.",
-    ),
-    (
-        "cloud_sync.section.vault",
-        "Encrypted Credential & Snippet Vault (Opt-In)",
-    ),
-    (
-        "cloud_sync.scope.encrypted_vault",
-        "Enable End-to-End Encrypted Vault Sync",
-    ),
-    (
-        "cloud_sync.scope.vault_ssh_creds",
-        "SSH Credentials & Key Passphrases",
-    ),
-    (
-        "cloud_sync.scope.vault_ssh_keys",
-        "SSH Private & Public Keys",
-    ),
-    (
-        "cloud_sync.scope.vault_plugin_scopes",
-        "Snippets, Triggers & Registered Plugin Scopes",
-    ),
-    (
-        "cloud_sync.vault.contributors_active",
-        "Active Sync Contributors ({count})",
-    ),
-    (
-        "cloud_sync.vault.contributors_none",
-        "No plugin contributors registered",
-    ),
-    (
-        "cloud_sync.toggle.auto_sync",
-        "Auto-push on settings change",
-    ),
-    (
-        "cloud_sync.conflict.banner",
-        "Remote changed on {device} (rev {rev}, {time}). Review diffs, pull, or overwrite.",
-    ),
-    ("cloud_sync.conflict.modal.title", "Resolve Sync Conflicts"),
-    (
-        "cloud_sync.conflict.modal.subtitle",
-        "{vault} · Remote rev {rev} from {device} ({time}) · {count} conflicts ({auto} auto-merged)",
-    ),
-    ("cloud_sync.conflict.accept_all_local", "Accept All Local"),
-    ("cloud_sync.conflict.accept_all_remote", "Accept All Remote"),
-    (
-        "cloud_sync.conflict.apply_merged",
-        "Apply Merged Resolution",
-    ),
-    ("cloud_sync.conflict.use_local", "Use Local"),
-    ("cloud_sync.conflict.use_remote", "Use Remote"),
-    ("cloud_sync.conflict.local_col", "Local Value"),
-    ("cloud_sync.conflict.remote_col", "Remote Value"),
-    ("cloud_sync.conflict.secret_badge", "SECRET"),
-    ("cloud_sync.conflict.reveal", "Reveal"),
-    ("cloud_sync.conflict.hide", "Hide"),
-    ("cloud_sync.conflict.filter_all", "All ({count})"),
-    ("cloud_sync.conflict.cat.settings", "Settings"),
-    ("cloud_sync.conflict.cat.ssh_host", "SSH Host"),
-    ("cloud_sync.conflict.cat.ssh_tunnel", "SSH Tunnel"),
-    ("cloud_sync.conflict.cat.credential", "Credential"),
-    ("cloud_sync.conflict.cat.ssh_key", "SSH Key"),
-    ("cloud_sync.conflict.cat.snippet", "Snippet"),
-    ("cloud_sync.conflict.cat.trigger", "Trigger"),
-    ("cloud_sync.conflict.cat.theme", "Theme"),
-    ("cloud_sync.conflict.cat.plugin_scope", "Plugin Scope"),
-    ("cloud_sync.conflict.empty", "No conflicts."),
-    (
-        "cloud_sync.conflict.summary_footer",
-        "Selected: {local} Local · {remote} Remote",
-    ),
-    ("cloud_sync.section.history", "Snapshot Revision History"),
-    (
-        "cloud_sync.history.summary",
-        "{count} snapshots stored (max {max}).",
-    ),
-    (
-        "cloud_sync.history.modal.title",
-        "Revision History & Safe Rollback",
-    ),
-    (
-        "cloud_sync.history.modal.subtitle",
-        "{vault} · {count} snapshots",
-    ),
-    (
-        "cloud_sync.history.empty",
-        "No encrypted snapshots recorded yet. Push, pull, or click Save Snapshot to create one.",
-    ),
-    ("cloud_sync.history.inspect", "Inspect"),
-    ("cloud_sync.history.rollback", "Rollback"),
-    (
-        "cloud_sync.history.confirm_rollback",
-        "Confirm Safe Rollback",
-    ),
-    (
-        "cloud_sync.history.rollback_warning",
-        "Creates a backup before rolling back to rev {rev} ({time}).",
-    ),
-    (
-        "cloud_sync.history.inspected_title",
-        "Inspected Snapshot Preview",
-    ),
-    (
-        "cloud_sync.history.item_counts",
-        "Sections: {sections} · Hosts: {hosts} · Tunnels: {tunnels} · Creds: {creds} · Keys: {keys} · Scopes: {scopes}",
-    ),
-    ("cloud_sync.history.hash_label", "SHA-256: {hash}"),
-    ("cloud_sync.history.reason.pre_push", "Pre-Push"),
-    ("cloud_sync.history.reason.post_push", "Push"),
-    ("cloud_sync.history.reason.pre_pull", "Pre-Pull"),
-    ("cloud_sync.history.reason.post_pull", "Pull"),
-    ("cloud_sync.history.reason.pre_merge", "Pre-Merge"),
-    ("cloud_sync.history.reason.pre_rollback", "Safety Backup"),
-    ("cloud_sync.history.reason.manual", "Checkpoint"),
-    ("cloud_sync.section.team_vaults", "Shared Team Vaults"),
-    ("cloud_sync.team.add", "Create / Join Team Vault"),
-    ("cloud_sync.team.empty", "No team vaults configured."),
-    ("cloud_sync.team.role.read_only", "Read-Only"),
-    ("cloud_sync.team.role.read_write", "Read-Write"),
-    ("cloud_sync.team.switch_to_rw", "Switch to Read-Write"),
-    ("cloud_sync.team.switch_to_ro", "Switch to Read-Only"),
-    ("cloud_sync.team.unlocked", "Unlocked"),
-    ("cloud_sync.team.locked", "Locked"),
-    ("cloud_sync.team.unlock", "Unlock"),
-    ("cloud_sync.team.lock", "Lock"),
-    ("cloud_sync.team.pull", "Pull"),
-    ("cloud_sync.team.push", "Push"),
-    ("cloud_sync.team.history", "History"),
-    ("cloud_sync.team.configure", "Configure"),
-    ("cloud_sync.team.remove", "Remove"),
-    (
-        "cloud_sync.team.readonly_push_blocked",
-        "Read-Only role: pushes blocked by policy",
-    ),
-    (
-        "cloud_sync.team.readonly_items_badge",
-        "{count} Read-Only Team Items",
-    ),
-    ("cloud_sync.team.synced_items_badge", "{count} Team Items"),
-    ("cloud_sync.team.cat.hosts", "Shared Hosts"),
-    (
-        "cloud_sync.team.cat.env_tags",
-        "Env Tags (PROD/STAGING/DEV)",
-    ),
-    ("cloud_sync.team.cat.tunnels", "SSH Tunnels"),
-    ("cloud_sync.team.cat.snippets", "Snippets"),
-    ("cloud_sync.team.cat.credentials", "Shared Credentials"),
-    (
-        "cloud_sync.team.editor.title_new",
-        "Create / Join Team Vault",
-    ),
-    ("cloud_sync.team.editor.title_edit", "Configure Team Vault"),
-    ("cloud_sync.team.field.name", "Team Vault Name"),
-    ("cloud_sync.team.placeholder.name", "e.g. SRE Platform Team"),
-    (
-        "cloud_sync.team.field.vault_id",
-        "Team Vault ID (namespace slug)",
-    ),
-    (
-        "cloud_sync.team.placeholder.vault_id",
-        "e.g. sre-prod (paste ID to join existing)",
-    ),
-    (
-        "cloud_sync.team.field.passphrase",
-        "Team Shared Passphrase (min 8 chars)",
-    ),
-    (
-        "cloud_sync.team.placeholder.passphrase",
-        "Team passphrase (never saved to config.toml)",
-    ),
-    ("cloud_sync.team.field.role", "Access Policy / Role"),
-    ("cloud_sync.team.field.categories", "Synced Team Categories"),
-    (
-        "cloud_sync.team.field.folder_override",
-        "Optional Folder Override (Sync Folder provider)",
-    ),
-    (
-        "cloud_sync.team.placeholder.folder_override",
-        "Leave empty to inherit personal folder",
-    ),
-    (
-        "cloud_sync.team.field.gist_override",
-        "Optional Shared Gist ID (GitHub Gist provider)",
-    ),
-    (
-        "cloud_sync.team.placeholder.gist_override",
-        "Leave empty to inherit personal gist",
-    ),
-    (
-        "cloud_sync.team.unlock_placeholder",
-        "Enter team passphrase…",
-    ),
-    ("cloud_sync.meta.last_sync", "Last sync: {time} (rev {rev})"),
-    ("cloud_sync.meta.never_synced", "Never synced yet"),
-];
+pawsh_core::define_catalog! {
+    pub catalog CloudSyncKey (namespace = "cloud_sync") {
+        TabLabel => "tab.label" {
+            en: "Cloud Sync",
+            zh_cn: "云端同步",
+        },
+        SettingsTitle => "settings.title" {
+            en: "Encrypted Cloud & Vault Sync",
+            zh_cn: "加密云端与保险库同步",
+        },
+        StatusLocked => "status.locked" {
+            en: "Vault Locked",
+            zh_cn: "保险库已锁定",
+        },
+        StatusReady => "status.ready" {
+            en: "Vault Unlocked",
+            zh_cn: "保险库已解锁",
+        },
+        StatusTesting => "status.testing" {
+            en: "Testing connection…",
+            zh_cn: "正在测试连接…",
+        },
+        StatusPushing => "status.pushing" {
+            en: "Encrypting & pushing…",
+            zh_cn: "正在加密并推送…",
+        },
+        StatusPulling => "status.pulling" {
+            en: "Pulling & decrypting…",
+            zh_cn: "正在拉取并解密…",
+        },
+        StatusUnlocking => "status.unlocking" {
+            en: "Deriving key & unlocking…",
+            zh_cn: "正在派生密钥并解锁…",
+        },
+        StatusMerging => "status.merging" {
+            en: "Applying merged resolution…",
+            zh_cn: "正在应用合并结果…",
+        },
+        StatusRollingBack => "status.rolling_back" {
+            en: "Creating backup & rolling back…",
+            zh_cn: "正在创建安全备份并回滚…",
+        },
+        StatusTeamSyncing => "status.team_syncing" {
+            en: "Syncing team vault…",
+            zh_cn: "正在同步团队保险库…",
+        },
+        StatusSynced => "status.synced" {
+            en: "Synced",
+            zh_cn: "已同步",
+        },
+        StatusConflict => "status.conflict" {
+            en: "Sync Conflict",
+            zh_cn: "同步冲突",
+        },
+        StatusError => "status.error" {
+            en: "Sync Error",
+            zh_cn: "同步失败",
+        },
+        ActionTest => "action.test" {
+            en: "Test Connection",
+            zh_cn: "测试连接",
+        },
+        ActionPush => "action.push" {
+            en: "Push Now",
+            zh_cn: "立即推送",
+        },
+        ActionPull => "action.pull" {
+            en: "Pull Now",
+            zh_cn: "立即拉取",
+        },
+        ActionUnlock => "action.unlock" {
+            en: "Unlock Vault",
+            zh_cn: "解锁保险库",
+        },
+        ActionLock => "action.lock" {
+            en: "Lock Vault",
+            zh_cn: "锁定保险库",
+        },
+        ActionSaveCreds => "action.save_creds" {
+            en: "Save Encrypted",
+            zh_cn: "加密保存凭据",
+        },
+        ActionPullRemote => "action.pull_remote" {
+            en: "Pull Remote",
+            zh_cn: "拉取远端配置",
+        },
+        ActionForcePush => "action.force_push" {
+            en: "Overwrite Remote",
+            zh_cn: "覆盖远端配置",
+        },
+        ActionDismiss => "action.dismiss" {
+            en: "Dismiss",
+            zh_cn: "忽略",
+        },
+        ActionResolveConflicts => "action.resolve_conflicts" {
+            en: "Review & Merge Conflicts…",
+            zh_cn: "查看差异并合并冲突…",
+        },
+        ActionOpenHistory => "action.open_history" {
+            en: "Revision History…",
+            zh_cn: "版本历史与回滚…",
+        },
+        ActionCreateCheckpoint => "action.create_checkpoint" {
+            en: "Save Snapshot",
+            zh_cn: "创建快照",
+        },
+        ActionClose => "action.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+        ActionCancel => "action.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        ActionSave => "action.save" {
+            en: "Save",
+            zh_cn: "保存",
+        },
+        SectionEncryption => "section.encryption" {
+            en: "Zero-Knowledge Encryption",
+            zh_cn: "零知识端到端加密",
+        },
+        FieldPassphrase => "field.passphrase" {
+            en: "Sync Passphrase (min 8 chars)",
+            zh_cn: "同步主口令（至少 8 位）",
+        },
+        PlaceholderPassphrase => "placeholder.passphrase" {
+            en: "Master passphrase (never saved to config.toml)",
+            zh_cn: "主口令（不写入 config.toml）",
+        },
+        FieldCipher => "field.cipher" {
+            en: "AEAD Cipher",
+            zh_cn: "AEAD 加密算法",
+        },
+        CipherAes256Gcm => "cipher.aes256gcm" {
+            en: "AES-256-GCM",
+            zh_cn: "AES-256-GCM",
+        },
+        CipherChaCha20 => "cipher.chacha20" {
+            en: "ChaCha20-Poly1305",
+            zh_cn: "ChaCha20-Poly1305",
+        },
+        FieldKdfProfile => "field.kdf_profile" {
+            en: "Argon2id Strength",
+            zh_cn: "Argon2id 派生强度",
+        },
+        KdfInteractive => "kdf.interactive" {
+            en: "Interactive (64 MiB)",
+            zh_cn: "标准交互（64 MiB）",
+        },
+        KdfSensitive => "kdf.sensitive" {
+            en: "Sensitive (128 MiB)",
+            zh_cn: "高强度敏感（128 MiB）",
+        },
+        TooltipShowSecret => "tooltip.show_secret" {
+            en: "Show secret",
+            zh_cn: "显示密钥",
+        },
+        TooltipHideSecret => "tooltip.hide_secret" {
+            en: "Hide secret",
+            zh_cn: "隐藏密钥",
+        },
+        HintVaultPresent => "hint.vault_present" {
+            en: "Local vault found. Enter passphrase to unlock.",
+            zh_cn: "检测到本地保险库，输入口令即可解锁。",
+        },
+        ToggleRememberCreds => "toggle.remember_creds" {
+            en: "Store encrypted provider & team credentials locally",
+            zh_cn: "在本地加密保存服务商与团队凭据",
+        },
+        ToggleRememberCredsDesc => "toggle.remember_creds_desc" {
+            en: "Encrypted in credentials.enc (0600); off keeps RAM-only.",
+            zh_cn: "加密存至 credentials.enc（0600）；关闭则仅存内存。",
+        },
+        SectionProvider => "section.provider" {
+            en: "Storage Provider",
+            zh_cn: "第三方同步服务商",
+        },
+        ProviderGithubGist => "provider.github_gist" {
+            en: "GitHub Gist",
+            zh_cn: "GitHub Gist",
+        },
+        ProviderWebDav => "provider.webdav" {
+            en: "WebDAV",
+            zh_cn: "WebDAV",
+        },
+        ProviderS3 => "provider.s3" {
+            en: "S3 Compatible",
+            zh_cn: "S3 兼容存储",
+        },
+        ProviderFolder => "provider.folder" {
+            en: "Sync Folder",
+            zh_cn: "同步文件夹",
+        },
+        FieldGithubPat => "field.github_pat" {
+            en: "GitHub Personal Access Token (gist scope)",
+            zh_cn: "GitHub 个人访问令牌（需 gist 权限）",
+        },
+        PlaceholderGithubPat => "placeholder.github_pat" {
+            en: "ghp_… or github_pat_…",
+            zh_cn: "ghp_… 或 github_pat_…",
+        },
+        FieldGistId => "field.gist_id" {
+            en: "Gist ID (optional)",
+            zh_cn: "Gist ID（可选）",
+        },
+        PlaceholderGistId => "placeholder.gist_id" {
+            en: "Leave empty to auto-create",
+            zh_cn: "留空自动创建私有 Gist",
+        },
+        FieldGistFilename => "field.gist_filename" {
+            en: "Vault Filename",
+            zh_cn: "同步文件名",
+        },
+        FieldWebDavUrl => "field.webdav_url" {
+            en: "WebDAV Endpoint URL",
+            zh_cn: "WebDAV 服务地址",
+        },
+        PlaceholderWebDavUrl => "placeholder.webdav_url" {
+            en: "https://dav.example.com/remote.php/dav/files/user/Pawsh",
+            zh_cn: "https://dav.jianguoyun.com/dav/Pawsh",
+        },
+        FieldWebDavPath => "field.webdav_path" {
+            en: "Remote File Path",
+            zh_cn: "远端文件路径",
+        },
+        FieldWebDavAuth => "field.webdav_auth" {
+            en: "Authentication Mode",
+            zh_cn: "认证方式",
+        },
+        AuthBasic => "auth.basic" {
+            en: "Basic Auth",
+            zh_cn: "Basic 认证",
+        },
+        AuthBearer => "auth.bearer" {
+            en: "Bearer Token",
+            zh_cn: "Bearer 令牌",
+        },
+        FieldWebDavUsername => "field.webdav_username" {
+            en: "Username",
+            zh_cn: "用户名",
+        },
+        FieldWebDavPassword => "field.webdav_password" {
+            en: "Password / App Password",
+            zh_cn: "密码 / 应用专用密码",
+        },
+        FieldWebDavToken => "field.webdav_token" {
+            en: "Bearer Token",
+            zh_cn: "Bearer 令牌",
+        },
+        ToggleAllowHttp => "toggle.allow_http" {
+            en: "Allow insecure HTTP (trusted LAN only)",
+            zh_cn: "允许不安全的 HTTP（仅限可信局域网）",
+        },
+        FieldS3Endpoint => "field.s3_endpoint" {
+            en: "S3 Endpoint URL",
+            zh_cn: "S3 端点 URL",
+        },
+        PlaceholderS3Endpoint => "placeholder.s3_endpoint" {
+            en: "https://<account>.r2.cloudflarestorage.com",
+            zh_cn: "https://<account>.r2.cloudflarestorage.com",
+        },
+        FieldS3Region => "field.s3_region" {
+            en: "Region",
+            zh_cn: "区域 (Region)",
+        },
+        FieldS3Bucket => "field.s3_bucket" {
+            en: "Bucket Name",
+            zh_cn: "存储桶名称 (Bucket)",
+        },
+        FieldS3ObjectKey => "field.s3_object_key" {
+            en: "Object Key",
+            zh_cn: "对象路径 (Key)",
+        },
+        FieldS3AccessKey => "field.s3_access_key" {
+            en: "Access Key ID",
+            zh_cn: "Access Key ID",
+        },
+        FieldS3SecretKey => "field.s3_secret_key" {
+            en: "Secret Access Key",
+            zh_cn: "Secret Access Key",
+        },
+        ToggleS3PathStyle => "toggle.s3_path_style" {
+            en: "Force path-style URLs",
+            zh_cn: "强制使用 Path-Style URL",
+        },
+        ToggleS3PathStyleDesc => "toggle.s3_path_style_desc" {
+            en: "For R2, MinIO, B2, and custom endpoints.",
+            zh_cn: "适用于 R2、MinIO、B2 及自定义端点。",
+        },
+        FieldFolderPath => "field.folder_path" {
+            en: "Synced Folder Path",
+            zh_cn: "本地 / 网盘同步文件夹路径",
+        },
+        PlaceholderFolderPath => "placeholder.folder_path" {
+            en: "e.g. C:\\Users\\you\\OneDrive\\PawshSync or ~/Library/Mobile Documents/…",
+            zh_cn: "例如 OneDrive、iCloud Drive、Dropbox 或 Syncthing 同步目录",
+        },
+        FieldFolderFilename => "field.folder_filename" {
+            en: "Encrypted File Name",
+            zh_cn: "加密文件名",
+        },
+        SectionScopes => "section.scopes" {
+            en: "Sync Scopes & Automation",
+            zh_cn: "同步范围与自动化",
+        },
+        ScopeCore => "scope.core" {
+            en: "Core & Terminal Settings",
+            zh_cn: "核心与终端设置",
+        },
+        ScopeCoreDesc => "scope.core_desc" {
+            en: "Fonts, cursor, scrollback, copy/paste, locale, and window preferences.",
+            zh_cn: "字体、光标、滚屏历史、复制粘贴、界面语言与窗口偏好。",
+        },
+        ScopeAppearance => "scope.appearance" {
+            en: "Appearance & Custom Themes",
+            zh_cn: "外观与自定义主题",
+        },
+        ScopeAppearanceDesc => "scope.appearance_desc" {
+            en: "Active theme, acrylic effects, motion, minimap, status bar, and custom themes/*.toml.",
+            zh_cn: "当前主题、亚克力背景、动效、小地图、状态栏及自定义 themes/*.toml。",
+        },
+        ScopePlugins => "scope.plugins" {
+            en: "Plugins & SSH Host Metadata",
+            zh_cn: "插件与 SSH 主机列表",
+        },
+        ScopePluginsDesc => "scope.plugins_desc" {
+            en: "Enabled plugins, SSH host entries, tab groups, rules, and notifications.",
+            zh_cn: "插件启用状态、SSH 主机配置、标签分组、高亮规则与通知。",
+        },
+        SectionVault => "section.vault" {
+            en: "Encrypted Credential & Snippet Vault (Opt-In)",
+            zh_cn: "加密凭据与片段保险库（可选启用）",
+        },
+        ScopeEncryptedVault => "scope.encrypted_vault" {
+            en: "Enable End-to-End Encrypted Vault Sync",
+            zh_cn: "启用端到端加密保险库同步",
+        },
+        ScopeVaultSshCreds => "scope.vault_ssh_creds" {
+            en: "SSH Credentials & Key Passphrases",
+            zh_cn: "SSH 凭据与密钥口令",
+        },
+        ScopeVaultSshKeys => "scope.vault_ssh_keys" {
+            en: "SSH Private & Public Keys",
+            zh_cn: "SSH 私钥与公钥",
+        },
+        ScopeVaultPluginScopes => "scope.vault_plugin_scopes" {
+            en: "Snippets, Triggers & Registered Plugin Scopes",
+            zh_cn: "命令片段、触发器与已注册插件同步域",
+        },
+        VaultContributorsActive => "vault.contributors_active" (fn vault_contributors_active(count)) {
+            en: "Active Sync Contributors ({count})",
+            zh_cn: "已注册同步贡献者（{count}）",
+        },
+        VaultContributorsNone => "vault.contributors_none" {
+            en: "No plugin contributors registered",
+            zh_cn: "暂无已注册的插件贡献者",
+        },
+        ToggleAutoSync => "toggle.auto_sync" {
+            en: "Auto-push on settings change",
+            zh_cn: "配置修改后自动推送",
+        },
+        ConflictBanner => "conflict.banner" (fn conflict_banner(device, rev, time)) {
+            en: "Remote changed on {device} (rev {rev}, {time}). Review diffs, pull, or overwrite.",
+            zh_cn: "远端已由 {device} 更新（版本 {rev}，{time}）。请查看差异、拉取或覆盖。",
+        },
+        ConflictModalTitle => "conflict.modal.title" {
+            en: "Resolve Sync Conflicts",
+            zh_cn: "字段级同步冲突合并",
+        },
+        ConflictModalSubtitle => "conflict.modal.subtitle" (fn conflict_modal_subtitle(vault, rev, device, time, count, auto)) {
+            en: "{vault} · Remote rev {rev} from {device} ({time}) · {count, plural, one {# conflict} other {# conflicts}} ({auto} auto-merged)",
+            zh_cn: "{vault} · 远端版本 {rev}（来自 {device}，{time}）· {count} 项冲突（已自动合并 {auto} 项）",
+        },
+        ConflictAcceptAllLocal => "conflict.accept_all_local" {
+            en: "Accept All Local",
+            zh_cn: "全部保留本地",
+        },
+        ConflictAcceptAllRemote => "conflict.accept_all_remote" {
+            en: "Accept All Remote",
+            zh_cn: "全部采用远端",
+        },
+        ConflictApplyMerged => "conflict.apply_merged" {
+            en: "Apply Merged Resolution",
+            zh_cn: "应用合并方案",
+        },
+        ConflictUseLocal => "conflict.use_local" {
+            en: "Use Local",
+            zh_cn: "使用本地",
+        },
+        ConflictUseRemote => "conflict.use_remote" {
+            en: "Use Remote",
+            zh_cn: "使用远端",
+        },
+        ConflictLocalCol => "conflict.local_col" {
+            en: "Local Value",
+            zh_cn: "本地值",
+        },
+        ConflictRemoteCol => "conflict.remote_col" {
+            en: "Remote Value",
+            zh_cn: "远端值",
+        },
+        ConflictSecretBadge => "conflict.secret_badge" {
+            en: "SECRET",
+            zh_cn: "机密",
+        },
+        ConflictReveal => "conflict.reveal" {
+            en: "Reveal",
+            zh_cn: "显示",
+        },
+        ConflictHide => "conflict.hide" {
+            en: "Hide",
+            zh_cn: "隐藏",
+        },
+        ConflictFilterAll => "conflict.filter_all" (fn conflict_filter_all(count)) {
+            en: "All ({count})",
+            zh_cn: "全部（{count}）",
+        },
+        ConflictCatSettings => "conflict.cat.settings" {
+            en: "Settings",
+            zh_cn: "系统设置",
+        },
+        ConflictCatSshHost => "conflict.cat.ssh_host" {
+            en: "SSH Host",
+            zh_cn: "SSH 主机",
+        },
+        ConflictCatSshTunnel => "conflict.cat.ssh_tunnel" {
+            en: "SSH Tunnel",
+            zh_cn: "SSH 隧道",
+        },
+        ConflictCatCredential => "conflict.cat.credential" {
+            en: "Credential",
+            zh_cn: "凭据",
+        },
+        ConflictCatSshKey => "conflict.cat.ssh_key" {
+            en: "SSH Key",
+            zh_cn: "SSH 密钥",
+        },
+        ConflictCatSnippet => "conflict.cat.snippet" {
+            en: "Snippet",
+            zh_cn: "命令片段",
+        },
+        ConflictCatTrigger => "conflict.cat.trigger" {
+            en: "Trigger",
+            zh_cn: "输出触发器",
+        },
+        ConflictCatTheme => "conflict.cat.theme" {
+            en: "Theme",
+            zh_cn: "主题",
+        },
+        ConflictCatPluginScope => "conflict.cat.plugin_scope" {
+            en: "Plugin Scope",
+            zh_cn: "插件域",
+        },
+        ConflictEmpty => "conflict.empty" {
+            en: "No conflicts.",
+            zh_cn: "无冲突。",
+        },
+        ConflictSummaryFooter => "conflict.summary_footer" (fn conflict_summary_footer(local, remote)) {
+            en: "Selected: {local} Local · {remote} Remote",
+            zh_cn: "已选择：{local} 项本地 · {remote} 项远端",
+        },
+        SectionHistory => "section.history" {
+            en: "Snapshot Revision History",
+            zh_cn: "快照版本历史",
+        },
+        HistorySummary => "history.summary" (fn history_summary(count, max)) {
+            en: "{count, plural, one {# snapshot} other {# snapshots}} stored (max {max}).",
+            zh_cn: "本地保留 {count} 个快照（上限 {max} 个）。",
+        },
+        HistoryModalTitle => "history.modal.title" {
+            en: "Revision History & Safe Rollback",
+            zh_cn: "历史快照与安全回滚",
+        },
+        HistoryModalSubtitle => "history.modal.subtitle" (fn history_modal_subtitle(vault, count)) {
+            en: "{vault} · {count, plural, one {# snapshot} other {# snapshots}}",
+            zh_cn: "{vault} · {count} 个快照",
+        },
+        HistoryEmpty => "history.empty" {
+            en: "No encrypted snapshots recorded yet. Push, pull, or click Save Snapshot to create one.",
+            zh_cn: "暂无历史加密快照。执行推送、拉取或点击“创建快照”后将在此展示。",
+        },
+        HistoryInspect => "history.inspect" {
+            en: "Inspect",
+            zh_cn: "查看详情",
+        },
+        HistoryRollback => "history.rollback" {
+            en: "Rollback",
+            zh_cn: "回滚至此版本",
+        },
+        HistoryConfirmRollback => "history.confirm_rollback" {
+            en: "Confirm Safe Rollback",
+            zh_cn: "确认安全回滚",
+        },
+        HistoryRollbackWarning => "history.rollback_warning" (fn history_rollback_warning(rev, time)) {
+            en: "Creates a backup before rolling back to rev {rev} ({time}).",
+            zh_cn: "回滚至版本 {rev}（{time}）前会自动创建备份。",
+        },
+        HistoryInspectedTitle => "history.inspected_title" {
+            en: "Inspected Snapshot Preview",
+            zh_cn: "快照内容预览",
+        },
+        HistoryItemCounts => "history.item_counts" (fn history_item_counts(sections, hosts, tunnels, creds, keys, scopes)) {
+            en: "Sections: {sections} · Hosts: {hosts} · Tunnels: {tunnels} · Creds: {creds} · Keys: {keys} · Scopes: {scopes}",
+            zh_cn: "配置节：{sections} · 主机：{hosts} · 隧道：{tunnels} · 凭据：{creds} · 密钥：{keys} · 插件域：{scopes}",
+        },
+        HistoryHashLabel => "history.hash_label" (fn history_hash_label(hash)) {
+            en: "SHA-256: {hash}",
+            zh_cn: "SHA-256：{hash}",
+        },
+        HistoryReasonPrePush => "history.reason.pre_push" {
+            en: "Pre-Push",
+            zh_cn: "推送前",
+        },
+        HistoryReasonPostPush => "history.reason.post_push" {
+            en: "Push",
+            zh_cn: "推送",
+        },
+        HistoryReasonPrePull => "history.reason.pre_pull" {
+            en: "Pre-Pull",
+            zh_cn: "拉取前",
+        },
+        HistoryReasonPostPull => "history.reason.post_pull" {
+            en: "Pull",
+            zh_cn: "拉取",
+        },
+        HistoryReasonPreMerge => "history.reason.pre_merge" {
+            en: "Pre-Merge",
+            zh_cn: "合并前",
+        },
+        HistoryReasonPreRollback => "history.reason.pre_rollback" {
+            en: "Safety Backup",
+            zh_cn: "安全备份",
+        },
+        HistoryReasonManual => "history.reason.manual" {
+            en: "Checkpoint",
+            zh_cn: "手动快照",
+        },
+        SectionTeamVaults => "section.team_vaults" {
+            en: "Shared Team Vaults",
+            zh_cn: "共享团队保险库",
+        },
+        TeamAdd => "team.add" {
+            en: "Create / Join Team Vault",
+            zh_cn: "创建 / 加入团队保险库",
+        },
+        TeamEmpty => "team.empty" {
+            en: "No team vaults configured.",
+            zh_cn: "尚未配置团队保险库。",
+        },
+        TeamRoleReadOnly => "team.role.read_only" {
+            en: "Read-Only",
+            zh_cn: "只读 (Read-Only)",
+        },
+        TeamRoleReadWrite => "team.role.read_write" {
+            en: "Read-Write",
+            zh_cn: "读写 (Read-Write)",
+        },
+        TeamSwitchToRw => "team.switch_to_rw" {
+            en: "Switch to Read-Write",
+            zh_cn: "切换为读写",
+        },
+        TeamSwitchToRo => "team.switch_to_ro" {
+            en: "Switch to Read-Only",
+            zh_cn: "切换为只读",
+        },
+        TeamUnlocked => "team.unlocked" {
+            en: "Unlocked",
+            zh_cn: "已解锁",
+        },
+        TeamLocked => "team.locked" {
+            en: "Locked",
+            zh_cn: "已锁定",
+        },
+        TeamUnlock => "team.unlock" {
+            en: "Unlock",
+            zh_cn: "解锁",
+        },
+        TeamLock => "team.lock" {
+            en: "Lock",
+            zh_cn: "锁定",
+        },
+        TeamPull => "team.pull" {
+            en: "Pull",
+            zh_cn: "拉取",
+        },
+        TeamPush => "team.push" {
+            en: "Push",
+            zh_cn: "推送",
+        },
+        TeamHistory => "team.history" {
+            en: "History",
+            zh_cn: "历史",
+        },
+        TeamConfigure => "team.configure" {
+            en: "Configure",
+            zh_cn: "配置",
+        },
+        TeamRemove => "team.remove" {
+            en: "Remove",
+            zh_cn: "移除",
+        },
+        TeamReadonlyPushBlocked => "team.readonly_push_blocked" {
+            en: "Read-Only role: pushes blocked by policy",
+            zh_cn: "只读权限策略：已禁止向远端推送",
+        },
+        TeamReadonlyItemsBadge => "team.readonly_items_badge" (fn team_readonly_items_badge(count)) {
+            en: "{count, plural, one {# Read-Only Team Item} other {# Read-Only Team Items}}",
+            zh_cn: "{count} 项只读团队条目",
+        },
+        TeamSyncedItemsBadge => "team.synced_items_badge" (fn team_synced_items_badge(count)) {
+            en: "{count, plural, one {# Team Item} other {# Team Items}}",
+            zh_cn: "{count} 项团队条目",
+        },
+        TeamCatHosts => "team.cat.hosts" {
+            en: "Shared Hosts",
+            zh_cn: "共享主机",
+        },
+        TeamCatEnvTags => "team.cat.env_tags" {
+            en: "Env Tags (PROD/STAGING/DEV)",
+            zh_cn: "环境标签 (PROD/STAGING/DEV)",
+        },
+        TeamCatTunnels => "team.cat.tunnels" {
+            en: "SSH Tunnels",
+            zh_cn: "SSH 隧道",
+        },
+        TeamCatSnippets => "team.cat.snippets" {
+            en: "Snippets",
+            zh_cn: "命令片段",
+        },
+        TeamCatCredentials => "team.cat.credentials" {
+            en: "Shared Credentials",
+            zh_cn: "共享凭据",
+        },
+        TeamEditorTitleNew => "team.editor.title_new" {
+            en: "Create / Join Team Vault",
+            zh_cn: "创建 / 加入共享团队保险库",
+        },
+        TeamEditorTitleEdit => "team.editor.title_edit" {
+            en: "Configure Team Vault",
+            zh_cn: "配置共享团队保险库",
+        },
+        TeamFieldName => "team.field.name" {
+            en: "Team Vault Name",
+            zh_cn: "团队保险库名称",
+        },
+        TeamPlaceholderName => "team.placeholder.name" {
+            en: "e.g. SRE Platform Team",
+            zh_cn: "例如：SRE 平台运维团队",
+        },
+        TeamFieldVaultId => "team.field.vault_id" {
+            en: "Team Vault ID (namespace slug)",
+            zh_cn: "团队 Vault ID（命名空间标识）",
+        },
+        TeamPlaceholderVaultId => "team.placeholder.vault_id" {
+            en: "e.g. sre-prod (paste ID to join existing)",
+            zh_cn: "例如：sre-prod（粘贴已有 ID 即可加入）",
+        },
+        TeamFieldPassphrase => "team.field.passphrase" {
+            en: "Team Shared Passphrase (min 8 chars)",
+            zh_cn: "团队共享主口令（至少 8 位）",
+        },
+        TeamPlaceholderPassphrase => "team.placeholder.passphrase" {
+            en: "Team passphrase (never saved to config.toml)",
+            zh_cn: "团队口令（不写入 config.toml）",
+        },
+        TeamFieldRole => "team.field.role" {
+            en: "Access Policy / Role",
+            zh_cn: "访问权限角色",
+        },
+        TeamFieldCategories => "team.field.categories" {
+            en: "Synced Team Categories",
+            zh_cn: "团队同步类别",
+        },
+        TeamFieldFolderOverride => "team.field.folder_override" {
+            en: "Optional Folder Override (Sync Folder provider)",
+            zh_cn: "可选文件夹覆盖（同步文件夹服务商）",
+        },
+        TeamPlaceholderFolderOverride => "team.placeholder.folder_override" {
+            en: "Leave empty to inherit personal folder",
+            zh_cn: "留空则复用个人同步目录",
+        },
+        TeamFieldGistOverride => "team.field.gist_override" {
+            en: "Optional Shared Gist ID (GitHub Gist provider)",
+            zh_cn: "可选共享 Gist ID（GitHub Gist 服务商）",
+        },
+        TeamPlaceholderGistOverride => "team.placeholder.gist_override" {
+            en: "Leave empty to inherit personal gist",
+            zh_cn: "留空则复用个人 Gist",
+        },
+        TeamUnlockPlaceholder => "team.unlock_placeholder" {
+            en: "Enter team passphrase…",
+            zh_cn: "输入团队保险库口令…",
+        },
+        MetaLastSync => "meta.last_sync" (fn meta_last_sync(time, rev)) {
+            en: "Last sync: {time} (rev {rev})",
+            zh_cn: "上次同步：{time}（版本 {rev}）",
+        },
+        MetaNeverSynced => "meta.never_synced" {
+            en: "Never synced yet",
+            zh_cn: "尚未同步",
+        },
+    }
+}
 
-const ZH_CN: &[(&str, &str)] = &[
-    ("cloud_sync.tab.label", "云端同步"),
-    ("cloud_sync.settings.title", "加密云端与保险库同步"),
-    ("cloud_sync.status.locked", "保险库已锁定"),
-    ("cloud_sync.status.ready", "保险库已解锁"),
-    ("cloud_sync.status.testing", "正在测试连接…"),
-    ("cloud_sync.status.pushing", "正在加密并推送…"),
-    ("cloud_sync.status.pulling", "正在拉取并解密…"),
-    ("cloud_sync.status.unlocking", "正在派生密钥并解锁…"),
-    ("cloud_sync.status.merging", "正在应用合并结果…"),
-    ("cloud_sync.status.rolling_back", "正在创建安全备份并回滚…"),
-    ("cloud_sync.status.team_syncing", "正在同步团队保险库…"),
-    ("cloud_sync.status.synced", "已同步"),
-    ("cloud_sync.status.conflict", "同步冲突"),
-    ("cloud_sync.status.error", "同步失败"),
-    ("cloud_sync.action.test", "测试连接"),
-    ("cloud_sync.action.push", "立即推送"),
-    ("cloud_sync.action.pull", "立即拉取"),
-    ("cloud_sync.action.unlock", "解锁保险库"),
-    ("cloud_sync.action.lock", "锁定保险库"),
-    ("cloud_sync.action.save_creds", "加密保存凭据"),
-    ("cloud_sync.action.pull_remote", "拉取远端配置"),
-    ("cloud_sync.action.force_push", "覆盖远端配置"),
-    ("cloud_sync.action.dismiss", "忽略"),
-    ("cloud_sync.action.resolve_conflicts", "查看差异并合并冲突…"),
-    ("cloud_sync.action.open_history", "版本历史与回滚…"),
-    ("cloud_sync.action.create_checkpoint", "创建快照"),
-    ("cloud_sync.action.close", "关闭"),
-    ("cloud_sync.action.cancel", "取消"),
-    ("cloud_sync.action.save", "保存"),
-    ("cloud_sync.section.encryption", "零知识端到端加密"),
-    ("cloud_sync.field.passphrase", "同步主口令（至少 8 位）"),
-    (
-        "cloud_sync.placeholder.passphrase",
-        "主口令（不写入 config.toml）",
-    ),
-    ("cloud_sync.field.cipher", "AEAD 加密算法"),
-    ("cloud_sync.cipher.aes256gcm", "AES-256-GCM"),
-    ("cloud_sync.cipher.chacha20", "ChaCha20-Poly1305"),
-    ("cloud_sync.field.kdf_profile", "Argon2id 派生强度"),
-    ("cloud_sync.kdf.interactive", "标准交互（64 MiB）"),
-    ("cloud_sync.kdf.sensitive", "高强度敏感（128 MiB）"),
-    ("cloud_sync.tooltip.show_secret", "显示密钥"),
-    ("cloud_sync.tooltip.hide_secret", "隐藏密钥"),
-    (
-        "cloud_sync.hint.vault_present",
-        "检测到本地保险库，输入口令即可解锁。",
-    ),
-    (
-        "cloud_sync.toggle.remember_creds",
-        "在本地加密保存服务商与团队凭据",
-    ),
-    (
-        "cloud_sync.toggle.remember_creds_desc",
-        "加密存至 credentials.enc（0600）；关闭则仅存内存。",
-    ),
-    ("cloud_sync.section.provider", "第三方同步服务商"),
-    ("cloud_sync.provider.github_gist", "GitHub Gist"),
-    ("cloud_sync.provider.webdav", "WebDAV"),
-    ("cloud_sync.provider.s3", "S3 兼容存储"),
-    ("cloud_sync.provider.folder", "同步文件夹"),
-    (
-        "cloud_sync.field.github_pat",
-        "GitHub 个人访问令牌（需 gist 权限）",
-    ),
-    ("cloud_sync.placeholder.github_pat", "ghp_… 或 github_pat_…"),
-    ("cloud_sync.field.gist_id", "Gist ID（可选）"),
-    ("cloud_sync.placeholder.gist_id", "留空自动创建私有 Gist"),
-    ("cloud_sync.field.gist_filename", "同步文件名"),
-    ("cloud_sync.field.webdav_url", "WebDAV 服务地址"),
-    (
-        "cloud_sync.placeholder.webdav_url",
-        "https://dav.jianguoyun.com/dav/Pawsh",
-    ),
-    ("cloud_sync.field.webdav_path", "远端文件路径"),
-    ("cloud_sync.field.webdav_auth", "认证方式"),
-    ("cloud_sync.auth.basic", "Basic 认证"),
-    ("cloud_sync.auth.bearer", "Bearer 令牌"),
-    ("cloud_sync.field.webdav_username", "用户名"),
-    ("cloud_sync.field.webdav_password", "密码 / 应用专用密码"),
-    ("cloud_sync.field.webdav_token", "Bearer 令牌"),
-    (
-        "cloud_sync.toggle.allow_http",
-        "允许不安全的 HTTP（仅限可信局域网）",
-    ),
-    ("cloud_sync.field.s3_endpoint", "S3 端点 URL"),
-    (
-        "cloud_sync.placeholder.s3_endpoint",
-        "https://<account>.r2.cloudflarestorage.com",
-    ),
-    ("cloud_sync.field.s3_region", "区域 (Region)"),
-    ("cloud_sync.field.s3_bucket", "存储桶名称 (Bucket)"),
-    ("cloud_sync.field.s3_object_key", "对象路径 (Key)"),
-    ("cloud_sync.field.s3_access_key", "Access Key ID"),
-    ("cloud_sync.field.s3_secret_key", "Secret Access Key"),
-    ("cloud_sync.toggle.s3_path_style", "强制使用 Path-Style URL"),
-    (
-        "cloud_sync.toggle.s3_path_style_desc",
-        "适用于 R2、MinIO、B2 及自定义端点。",
-    ),
-    ("cloud_sync.field.folder_path", "本地 / 网盘同步文件夹路径"),
-    (
-        "cloud_sync.placeholder.folder_path",
-        "例如 OneDrive、iCloud Drive、Dropbox 或 Syncthing 同步目录",
-    ),
-    ("cloud_sync.field.folder_filename", "加密文件名"),
-    ("cloud_sync.section.scopes", "同步范围与自动化"),
-    ("cloud_sync.scope.core", "核心与终端设置"),
-    (
-        "cloud_sync.scope.core_desc",
-        "字体、光标、滚屏历史、复制粘贴、界面语言与窗口偏好。",
-    ),
-    ("cloud_sync.scope.appearance", "外观与自定义主题"),
-    (
-        "cloud_sync.scope.appearance_desc",
-        "当前主题、亚克力背景、动效、小地图、状态栏及自定义 themes/*.toml。",
-    ),
-    ("cloud_sync.scope.plugins", "插件与 SSH 主机列表"),
-    (
-        "cloud_sync.scope.plugins_desc",
-        "插件启用状态、SSH 主机配置、标签分组、高亮规则与通知。",
-    ),
-    (
-        "cloud_sync.section.vault",
-        "加密凭据与片段保险库（可选启用）",
-    ),
-    (
-        "cloud_sync.scope.encrypted_vault",
-        "启用端到端加密保险库同步",
-    ),
-    ("cloud_sync.scope.vault_ssh_creds", "SSH 凭据与密钥口令"),
-    ("cloud_sync.scope.vault_ssh_keys", "SSH 私钥与公钥"),
-    (
-        "cloud_sync.scope.vault_plugin_scopes",
-        "命令片段、触发器与已注册插件同步域",
-    ),
-    (
-        "cloud_sync.vault.contributors_active",
-        "已注册同步贡献者（{count}）",
-    ),
-    (
-        "cloud_sync.vault.contributors_none",
-        "暂无已注册的插件贡献者",
-    ),
-    ("cloud_sync.toggle.auto_sync", "配置修改后自动推送"),
-    (
-        "cloud_sync.conflict.banner",
-        "远端已由 {device} 更新（版本 {rev}，{time}）。请查看差异、拉取或覆盖。",
-    ),
-    ("cloud_sync.conflict.modal.title", "字段级同步冲突合并"),
-    (
-        "cloud_sync.conflict.modal.subtitle",
-        "{vault} · 远端版本 {rev}（来自 {device}，{time}）· {count} 项冲突（已自动合并 {auto} 项）",
-    ),
-    ("cloud_sync.conflict.accept_all_local", "全部保留本地"),
-    ("cloud_sync.conflict.accept_all_remote", "全部采用远端"),
-    ("cloud_sync.conflict.apply_merged", "应用合并方案"),
-    ("cloud_sync.conflict.use_local", "使用本地"),
-    ("cloud_sync.conflict.use_remote", "使用远端"),
-    ("cloud_sync.conflict.local_col", "本地值"),
-    ("cloud_sync.conflict.remote_col", "远端值"),
-    ("cloud_sync.conflict.secret_badge", "机密"),
-    ("cloud_sync.conflict.reveal", "显示"),
-    ("cloud_sync.conflict.hide", "隐藏"),
-    ("cloud_sync.conflict.filter_all", "全部（{count}）"),
-    ("cloud_sync.conflict.cat.settings", "系统设置"),
-    ("cloud_sync.conflict.cat.ssh_host", "SSH 主机"),
-    ("cloud_sync.conflict.cat.ssh_tunnel", "SSH 隧道"),
-    ("cloud_sync.conflict.cat.credential", "凭据"),
-    ("cloud_sync.conflict.cat.ssh_key", "SSH 密钥"),
-    ("cloud_sync.conflict.cat.snippet", "命令片段"),
-    ("cloud_sync.conflict.cat.trigger", "输出触发器"),
-    ("cloud_sync.conflict.cat.theme", "主题"),
-    ("cloud_sync.conflict.cat.plugin_scope", "插件域"),
-    ("cloud_sync.conflict.empty", "无冲突。"),
-    (
-        "cloud_sync.conflict.summary_footer",
-        "已选择：{local} 项本地 · {remote} 项远端",
-    ),
-    ("cloud_sync.section.history", "快照版本历史"),
-    (
-        "cloud_sync.history.summary",
-        "本地保留 {count} 个快照（上限 {max} 个）。",
-    ),
-    ("cloud_sync.history.modal.title", "历史快照与安全回滚"),
-    (
-        "cloud_sync.history.modal.subtitle",
-        "{vault} · {count} 个快照",
-    ),
-    (
-        "cloud_sync.history.empty",
-        "暂无历史加密快照。执行推送、拉取或点击“创建快照”后将在此展示。",
-    ),
-    ("cloud_sync.history.inspect", "查看详情"),
-    ("cloud_sync.history.rollback", "回滚至此版本"),
-    ("cloud_sync.history.confirm_rollback", "确认安全回滚"),
-    (
-        "cloud_sync.history.rollback_warning",
-        "回滚至版本 {rev}（{time}）前会自动创建备份。",
-    ),
-    ("cloud_sync.history.inspected_title", "快照内容预览"),
-    (
-        "cloud_sync.history.item_counts",
-        "配置节：{sections} · 主机：{hosts} · 隧道：{tunnels} · 凭据：{creds} · 密钥：{keys} · 插件域：{scopes}",
-    ),
-    ("cloud_sync.history.hash_label", "SHA-256：{hash}"),
-    ("cloud_sync.history.reason.pre_push", "推送前"),
-    ("cloud_sync.history.reason.post_push", "推送"),
-    ("cloud_sync.history.reason.pre_pull", "拉取前"),
-    ("cloud_sync.history.reason.post_pull", "拉取"),
-    ("cloud_sync.history.reason.pre_merge", "合并前"),
-    ("cloud_sync.history.reason.pre_rollback", "安全备份"),
-    ("cloud_sync.history.reason.manual", "手动快照"),
-    ("cloud_sync.section.team_vaults", "共享团队保险库"),
-    ("cloud_sync.team.add", "创建 / 加入团队保险库"),
-    ("cloud_sync.team.empty", "尚未配置团队保险库。"),
-    ("cloud_sync.team.role.read_only", "只读 (Read-Only)"),
-    ("cloud_sync.team.role.read_write", "读写 (Read-Write)"),
-    ("cloud_sync.team.switch_to_rw", "切换为读写"),
-    ("cloud_sync.team.switch_to_ro", "切换为只读"),
-    ("cloud_sync.team.unlocked", "已解锁"),
-    ("cloud_sync.team.locked", "已锁定"),
-    ("cloud_sync.team.unlock", "解锁"),
-    ("cloud_sync.team.lock", "锁定"),
-    ("cloud_sync.team.pull", "拉取"),
-    ("cloud_sync.team.push", "推送"),
-    ("cloud_sync.team.history", "历史"),
-    ("cloud_sync.team.configure", "配置"),
-    ("cloud_sync.team.remove", "移除"),
-    (
-        "cloud_sync.team.readonly_push_blocked",
-        "只读权限策略：已禁止向远端推送",
-    ),
-    (
-        "cloud_sync.team.readonly_items_badge",
-        "{count} 项只读团队条目",
-    ),
-    ("cloud_sync.team.synced_items_badge", "{count} 项团队条目"),
-    ("cloud_sync.team.cat.hosts", "共享主机"),
-    (
-        "cloud_sync.team.cat.env_tags",
-        "环境标签 (PROD/STAGING/DEV)",
-    ),
-    ("cloud_sync.team.cat.tunnels", "SSH 隧道"),
-    ("cloud_sync.team.cat.snippets", "命令片段"),
-    ("cloud_sync.team.cat.credentials", "共享凭据"),
-    (
-        "cloud_sync.team.editor.title_new",
-        "创建 / 加入共享团队保险库",
-    ),
-    ("cloud_sync.team.editor.title_edit", "配置共享团队保险库"),
-    ("cloud_sync.team.field.name", "团队保险库名称"),
-    ("cloud_sync.team.placeholder.name", "例如：SRE 平台运维团队"),
-    (
-        "cloud_sync.team.field.vault_id",
-        "团队 Vault ID（命名空间标识）",
-    ),
-    (
-        "cloud_sync.team.placeholder.vault_id",
-        "例如：sre-prod（粘贴已有 ID 即可加入）",
-    ),
-    (
-        "cloud_sync.team.field.passphrase",
-        "团队共享主口令（至少 8 位）",
-    ),
-    (
-        "cloud_sync.team.placeholder.passphrase",
-        "团队口令（不写入 config.toml）",
-    ),
-    ("cloud_sync.team.field.role", "访问权限角色"),
-    ("cloud_sync.team.field.categories", "团队同步类别"),
-    (
-        "cloud_sync.team.field.folder_override",
-        "可选文件夹覆盖（同步文件夹服务商）",
-    ),
-    (
-        "cloud_sync.team.placeholder.folder_override",
-        "留空则复用个人同步目录",
-    ),
-    (
-        "cloud_sync.team.field.gist_override",
-        "可选共享 Gist ID（GitHub Gist 服务商）",
-    ),
-    (
-        "cloud_sync.team.placeholder.gist_override",
-        "留空则复用个人 Gist",
-    ),
-    ("cloud_sync.team.unlock_placeholder", "输入团队保险库口令…"),
-    (
-        "cloud_sync.meta.last_sync",
-        "上次同步：{time}（版本 {rev}）",
-    ),
-    ("cloud_sync.meta.never_synced", "尚未同步"),
-];
-
-const CMD_EN: &[(&str, &str)] = &[
-    ("cloud_sync.push.title", "Cloud Sync: Push Settings Now"),
-    (
-        "cloud_sync.push.desc",
-        "Encrypt and upload Pawsh settings and opted-in vault scopes to the configured cloud sync provider",
-    ),
-    ("cloud_sync.pull.title", "Cloud Sync: Pull Settings Now"),
-    (
-        "cloud_sync.pull.desc",
-        "Download, decrypt, and live-apply Pawsh settings and vault scopes from the cloud sync provider",
-    ),
-    ("cloud_sync.open_settings.title", "Open Cloud Sync Settings"),
-    (
-        "cloud_sync.open_settings.desc",
-        "Configure zero-knowledge encrypted settings sync, credential vault, revision history, and team vaults",
-    ),
-    (
-        "cloud_sync.open_history.title",
-        "Cloud Sync: Revision History & Rollback",
-    ),
-    (
-        "cloud_sync.open_history.desc",
-        "Inspect bounded encrypted revision snapshots and perform one-click safe rollback",
-    ),
-    (
-        "cloud_sync.open_conflict_diff.title",
-        "Cloud Sync: Resolve Sync Conflicts",
-    ),
-    (
-        "cloud_sync.open_conflict_diff.desc",
-        "Open the interactive side-by-side field-level conflict resolution diff modal",
-    ),
-];
-
-const CMD_ZH_CN: &[(&str, &str)] = &[
-    ("cloud_sync.push.title", "云端同步：立即推送配置"),
-    (
-        "cloud_sync.push.desc",
-        "将当前 Pawsh 配置及已启用的加密保险库范围加密并上传至第三方同步服务商",
-    ),
-    ("cloud_sync.pull.title", "云端同步：立即拉取配置"),
-    (
-        "cloud_sync.pull.desc",
-        "从第三方同步服务商拉取、解密并即时应用 Pawsh 配置与保险库数据",
-    ),
-    ("cloud_sync.open_settings.title", "打开云端同步设置"),
-    (
-        "cloud_sync.open_settings.desc",
-        "配置零知识加密云端同步、加密凭据保险库、历史版本与共享团队保险库",
-    ),
-    ("cloud_sync.open_history.title", "云端同步：历史快照与回滚"),
-    (
-        "cloud_sync.open_history.desc",
-        "查看本地加密历史快照并执行带安全备份的一键回滚",
-    ),
-    (
-        "cloud_sync.open_conflict_diff.title",
-        "云端同步：解决同步冲突",
-    ),
-    (
-        "cloud_sync.open_conflict_diff.desc",
-        "打开交互式字段级本地/远端冲突对比与合并窗口",
-    ),
-];
+pawsh_core::define_catalog! {
+    pub catalog CloudSyncCmdKey (namespace = "cmd") {
+        PushTitle => "cloud_sync.push.title" {
+            en: "Cloud Sync: Push Settings Now",
+            zh_cn: "云端同步：立即推送配置",
+        },
+        PushDesc => "cloud_sync.push.desc" {
+            en: "Encrypt and upload Pawsh settings and opted-in vault scopes to the configured cloud sync provider",
+            zh_cn: "将当前 Pawsh 配置及已启用的加密保险库范围加密并上传至第三方同步服务商",
+        },
+        PullTitle => "cloud_sync.pull.title" {
+            en: "Cloud Sync: Pull Settings Now",
+            zh_cn: "云端同步：立即拉取配置",
+        },
+        PullDesc => "cloud_sync.pull.desc" {
+            en: "Download, decrypt, and live-apply Pawsh settings and vault scopes from the cloud sync provider",
+            zh_cn: "从第三方同步服务商拉取、解密并即时应用 Pawsh 配置与保险库数据",
+        },
+        OpenSettingsTitle => "cloud_sync.open_settings.title" {
+            en: "Open Cloud Sync Settings",
+            zh_cn: "打开云端同步设置",
+        },
+        OpenSettingsDesc => "cloud_sync.open_settings.desc" {
+            en: "Configure zero-knowledge encrypted settings sync, credential vault, revision history, and team vaults",
+            zh_cn: "配置零知识加密云端同步、加密凭据保险库、历史版本与共享团队保险库",
+        },
+        OpenHistoryTitle => "cloud_sync.open_history.title" {
+            en: "Cloud Sync: Revision History & Rollback",
+            zh_cn: "云端同步：历史快照与回滚",
+        },
+        OpenHistoryDesc => "cloud_sync.open_history.desc" {
+            en: "Inspect bounded encrypted revision snapshots and perform one-click safe rollback",
+            zh_cn: "查看本地加密历史快照并执行带安全备份的一键回滚",
+        },
+        OpenConflictDiffTitle => "cloud_sync.open_conflict_diff.title" {
+            en: "Cloud Sync: Resolve Sync Conflicts",
+            zh_cn: "云端同步：解决同步冲突",
+        },
+        OpenConflictDiffDesc => "cloud_sync.open_conflict_diff.desc" {
+            en: "Open the interactive side-by-side field-level conflict resolution diff modal",
+            zh_cn: "打开交互式字段级本地/远端冲突对比与合并窗口",
+        },
+    }
+}
 
 pub const BUNDLES: &[TranslationBundle] = &[
-    TranslationBundle::new("cloud_sync", Locale::En, EN),
-    TranslationBundle::new("cloud_sync", Locale::ZhCn, ZH_CN),
-    TranslationBundle::new("cmd", Locale::En, CMD_EN),
-    TranslationBundle::new("cmd", Locale::ZhCn, CMD_ZH_CN),
+    CloudSyncKey::BUNDLE_EN,
+    CloudSyncKey::BUNDLE_ZH_CN,
+    CloudSyncCmdKey::BUNDLE_EN,
+    CloudSyncCmdKey::BUNDLE_ZH_CN,
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use pawsh_core::Locale;
 
     #[test]
-    fn en_and_zh_cn_have_exact_key_parity_and_resolve() {
-        let en_keys: BTreeSet<&str> = EN.iter().map(|(k, _)| *k).collect();
-        let zh_keys: BTreeSet<&str> = ZH_CN.iter().map(|(k, _)| *k).collect();
-        assert_eq!(en_keys.len(), EN.len(), "duplicate EN keys");
-        assert_eq!(zh_keys.len(), ZH_CN.len(), "duplicate zh-CN keys");
-        assert_eq!(en_keys, zh_keys, "EN and zh-CN key mismatch");
-
-        let cmd_en: BTreeSet<&str> = CMD_EN.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: BTreeSet<&str> = CMD_ZH_CN.iter().map(|(k, _)| *k).collect();
-        assert_eq!(cmd_en.len(), CMD_EN.len(), "duplicate CMD_EN keys");
-        assert_eq!(cmd_zh.len(), CMD_ZH_CN.len(), "duplicate CMD_ZH_CN keys");
-        assert_eq!(cmd_en, cmd_zh, "CMD EN and zh-CN key mismatch");
+    fn cloud_sync_catalogs_are_valid_and_plurals_format() {
+        pawsh_core::assert_catalog_valid!(CloudSyncKey);
+        pawsh_core::assert_catalog_valid!(CloudSyncCmdKey);
 
         let reg = pawsh_core::I18nRegistry::new();
         reg.register_bundles(&pawsh_core::PluginId::new("pawsh.cloud_sync"), BUNDLES);
@@ -736,6 +786,23 @@ mod tests {
             en_snap.t("cmd.cloud_sync.open_history.title"),
             "Cloud Sync: Revision History & Rollback"
         );
+        assert_eq!(
+            en_snap.fmt(CloudSyncKey::history_summary(1usize, 32usize)),
+            "1 snapshot stored (max 32)."
+        );
+        assert_eq!(
+            en_snap.fmt(CloudSyncKey::history_summary(3usize, 32usize)),
+            "3 snapshots stored (max 32)."
+        );
+        assert_eq!(
+            en_snap.fmt(CloudSyncKey::team_readonly_items_badge(1usize)),
+            "1 Read-Only Team Item"
+        );
+        assert_eq!(
+            en_snap.fmt(CloudSyncKey::team_readonly_items_badge(4usize)),
+            "4 Read-Only Team Items"
+        );
+
         reg.set_locale(Locale::ZhCn);
         let zh_snap = reg.snapshot();
         assert_eq!(zh_snap.t("cloud_sync.tab.label"), "云端同步");
@@ -754,6 +821,10 @@ mod tests {
         assert_eq!(
             zh_snap.t("cmd.cloud_sync.open_history.title"),
             "云端同步：历史快照与回滚"
+        );
+        assert_eq!(
+            zh_snap.fmt(CloudSyncKey::history_summary(1usize, 32usize)),
+            "本地保留 1 个快照（上限 32 个）。"
         );
     }
 }

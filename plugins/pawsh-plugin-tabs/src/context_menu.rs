@@ -3,13 +3,14 @@
 
 use crate::PLUGIN_ID;
 use crate::config::TAB_COLOR_PRESETS;
+use crate::i18n::TabsKey;
 use crate::state::{
     ContextMenuState, RenameDialogState, RenameTarget, TabsMessage, TabsState,
     WatermarkDialogState, WatermarkField, strip_running_command_from_title,
 };
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, transparent_black,
+    SharedString, StatefulInteractiveElement, Styled, div, px, transparent_black,
 };
 use pawsh_core::{SessionWatermark, format_hex_color, parse_hex_color};
 use pawsh_plugin_api::HostAction;
@@ -106,7 +107,7 @@ pub fn render_context_menu_popover(
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-rename",
                 IconName::Edit.asset_path(),
-                view.t("tabs.menu.rename").into_owned(),
+                view.msg(TabsKey::MenuRename),
                 false,
                 ct,
                 dispatch_msg(
@@ -122,7 +123,7 @@ pub fn render_context_menu_popover(
                 pop_body = pop_body.child(menu_row(
                     "tabs-ctx-reset-title",
                     IconName::RotateCcw.asset_path(),
-                    view.t("tabs.menu.reset_title").into_owned(),
+                    view.msg(TabsKey::MenuResetTitle),
                     false,
                     ct,
                     dispatch_msg(sink, TabsMessage::ResetTabTitle(*tab_id)),
@@ -134,9 +135,9 @@ pub fn render_context_menu_popover(
                 "tabs-ctx-pin",
                 crate::ICON_TAB_PIN,
                 if is_pinned {
-                    view.t("tabs.menu.unpin").into_owned()
+                    view.msg(TabsKey::MenuUnpin)
                 } else {
-                    view.t("tabs.menu.pin").into_owned()
+                    view.msg(TabsKey::MenuPin)
                 },
                 false,
                 ct,
@@ -147,7 +148,7 @@ pub fn render_context_menu_popover(
             pop_body = pop_body
                 .child(Divider::horizontal(ct))
                 .child(render_color_picker_row(
-                    view.t("tabs.menu.color").into_owned(),
+                    view.msg(TabsKey::MenuColor),
                     tab.color_tag.as_deref(),
                     true,
                     view,
@@ -170,9 +171,9 @@ pub fn render_context_menu_popover(
                         "tabs-ctx-wm-toggle",
                         crate::ICON_TAB_WATERMARK,
                         if wm_enabled {
-                            view.t("tabs.menu.watermark_disable").into_owned()
+                            view.msg(TabsKey::MenuWatermarkDisable)
                         } else {
-                            view.t("tabs.menu.watermark_enable").into_owned()
+                            view.msg(TabsKey::MenuWatermarkEnable)
                         },
                         false,
                         ct,
@@ -188,7 +189,7 @@ pub fn render_context_menu_popover(
                     .child(menu_row(
                         "tabs-ctx-wm-config",
                         IconName::Sliders.asset_path(),
-                        view.t("tabs.menu.watermark_configure").into_owned(),
+                        view.msg(TabsKey::MenuWatermarkConfigure),
                         false,
                         ct,
                         dispatch_msg(
@@ -209,7 +210,7 @@ pub fn render_context_menu_popover(
                     .child(menu_row(
                         "tabs-ctx-duplicate",
                         IconName::Copy.asset_path(),
-                        view.t("tabs.menu.duplicate").into_owned(),
+                        view.msg(TabsKey::MenuDuplicate),
                         false,
                         ct,
                         dispatch_msg(sink, TabsMessage::DuplicateTab(*tab_id)),
@@ -217,7 +218,7 @@ pub fn render_context_menu_popover(
                     .child(menu_row(
                         "tabs-ctx-detach",
                         IconName::Maximize.asset_path(),
-                        view.t("tabs.menu.detach_window").into_owned(),
+                        view.msg(TabsKey::MenuDetachWindow),
                         false,
                         ct,
                         dispatch_msg(sink, TabsMessage::DetachTabToNewWindow(*tab_id)),
@@ -226,7 +227,7 @@ pub fn render_context_menu_popover(
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-reopen-closed",
                 IconName::RotateCcw.asset_path(),
-                view.t("tabs.menu.reopen_closed").into_owned(),
+                view.msg(TabsKey::MenuReopenClosed),
                 false,
                 ct,
                 dispatch_msg(sink, TabsMessage::ReopenClosedTab),
@@ -235,7 +236,7 @@ pub fn render_context_menu_popover(
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-new-group",
                 IconName::Layers.asset_path(),
-                view.t("tabs.menu.new_group").into_owned(),
+                view.msg(TabsKey::MenuNewGroup),
                 false,
                 ct,
                 dispatch_msg(sink, TabsMessage::CreateGroupWithTab(*tab_id)),
@@ -257,11 +258,10 @@ pub fn render_context_menu_popover(
                         resolve_color_tag(Some(g.color.as_str()), theme).unwrap_or(theme.accent);
                     let assign_sink = Rc::clone(sink);
                     let tid = *tab_id;
-                    let label = if g.name.trim().is_empty() {
-                        let n = gid.to_string();
-                        view.t_args("tabs.group.default_name", &[("n", n.as_str())])
+                    let label: SharedString = if g.name.trim().is_empty() {
+                        view.fmt(TabsKey::group_default_name(gid))
                     } else {
-                        g.name.clone()
+                        SharedString::from(g.name.clone())
                     };
                     let rest_bg = gcolor.alpha(if is_member { 0.30 } else { 0.14 });
                     let hover_bg = gcolor.alpha(0.32);
@@ -321,7 +321,7 @@ pub fn render_context_menu_popover(
                 pop_body = pop_body.child(menu_row(
                     "tabs-ctx-ungroup",
                     IconName::ChevronLeft.asset_path(),
-                    view.t("tabs.menu.remove_from_group").into_owned(),
+                    view.msg(TabsKey::MenuRemoveFromGroup),
                     false,
                     ct,
                     dispatch_msg(sink, TabsMessage::RemoveTabFromGroup(*tab_id)),
@@ -342,7 +342,7 @@ pub fn render_context_menu_popover(
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-close",
                 IconName::Close.asset_path(),
-                view.t("tabs.menu.close").into_owned(),
+                view.msg(TabsKey::MenuClose),
                 true,
                 ct,
                 move |window, cx| {
@@ -359,7 +359,7 @@ pub fn render_context_menu_popover(
                 pop_body = pop_body.child(menu_row(
                     "tabs-ctx-close-others",
                     IconName::Trash.asset_path(),
-                    view.t("tabs.menu.close_others").into_owned(),
+                    view.msg(TabsKey::MenuCloseOthers),
                     true,
                     ct,
                     dispatch_msg(sink, TabsMessage::CloseOtherTabs(*tab_id)),
@@ -369,7 +369,7 @@ pub fn render_context_menu_popover(
                 pop_body = pop_body.child(menu_row(
                     "tabs-ctx-close-right",
                     IconName::ChevronRight.asset_path(),
-                    view.t("tabs.menu.close_right").into_owned(),
+                    view.msg(TabsKey::MenuCloseRight),
                     true,
                     ct,
                     dispatch_msg(sink, TabsMessage::CloseTabsToRight(*tab_id)),
@@ -410,7 +410,7 @@ pub fn render_context_menu_popover(
                 .child(menu_row(
                     "tabs-gctx-rename",
                     IconName::Edit.asset_path(),
-                    view.t("tabs.group.rename").into_owned(),
+                    view.msg(TabsKey::GroupRename),
                     false,
                     ct,
                     dispatch_msg(sink, TabsMessage::OpenRenameGroup(*group_id)),
@@ -423,9 +423,9 @@ pub fn render_context_menu_popover(
                         IconName::ChevronUp.asset_path()
                     },
                     if group.collapsed {
-                        view.t("tabs.group.expand").into_owned()
+                        view.msg(TabsKey::GroupExpand)
                     } else {
-                        view.t("tabs.group.collapse").into_owned()
+                        view.msg(TabsKey::GroupCollapse)
                     },
                     false,
                     ct,
@@ -433,7 +433,7 @@ pub fn render_context_menu_popover(
                 ))
                 .child(Divider::horizontal(ct))
                 .child(render_color_picker_row(
-                    view.t("tabs.group.color").into_owned(),
+                    view.msg(TabsKey::GroupColor),
                     Some(group.color.as_str()),
                     false,
                     view,
@@ -451,7 +451,7 @@ pub fn render_context_menu_popover(
                 .child(menu_row(
                     "tabs-gctx-ungroup",
                     IconName::Layers.asset_path(),
-                    view.t("tabs.group.ungroup_all").into_owned(),
+                    view.msg(TabsKey::GroupUngroupAll),
                     false,
                     ct,
                     dispatch_msg(sink, TabsMessage::UngroupAll(*group_id)),
@@ -459,7 +459,7 @@ pub fn render_context_menu_popover(
                 .child(menu_row(
                     "tabs-gctx-close",
                     IconName::Trash.asset_path(),
-                    view.t("tabs.group.close_group").into_owned(),
+                    view.msg(TabsKey::GroupCloseGroup),
                     true,
                     ct,
                     dispatch_msg(sink, TabsMessage::CloseGroup(*group_id)),
@@ -492,18 +492,18 @@ pub fn render_rename_modal(
 
     let (title_key, placeholder_key, icon) = match dialog.target {
         RenameTarget::Tab(_) => (
-            "tabs.rename.tab_title",
-            "tabs.rename.placeholder",
+            TabsKey::RenameTabTitle,
+            TabsKey::RenamePlaceholder,
             IconName::Edit,
         ),
         RenameTarget::Group(_) => (
-            "tabs.rename.group_title",
-            "tabs.rename.placeholder",
+            TabsKey::RenameGroupTitle,
+            TabsKey::RenamePlaceholder,
             IconName::Layers,
         ),
         RenameTarget::TabCustomColor(_) | RenameTarget::GroupCustomColor(_) => (
-            "tabs.rename.custom_hex_title",
-            "tabs.rename.custom_hex_placeholder",
+            TabsKey::RenameCustomHexTitle,
+            TabsKey::RenameCustomHexPlaceholder,
             IconName::Palette,
         ),
     };
@@ -515,7 +515,7 @@ pub fn render_rename_modal(
         ct,
     )
     .selection(dialog.input.selection_anchor(), dialog.input.cursor())
-    .placeholder(view.t(placeholder_key).into_owned())
+    .placeholder(view.msg(placeholder_key))
     .focused(true)
     .motion(motion)
     .on_selection_change(move |anchor, cursor, window, cx| {
@@ -532,36 +532,24 @@ pub fn render_rename_modal(
     let mut footer = div().flex().items_center().gap(px(8.0));
     if matches!(dialog.target, RenameTarget::Tab(_)) && dialog.has_custom_title {
         footer = footer.child(
-            Button::new(
-                "tabs-rename-reset",
-                view.t("tabs.rename.reset").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .icon(IconName::RotateCcw)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, TabsMessage::ResetRenameTabTitle)),
+            Button::new("tabs-rename-reset", view.msg(TabsKey::RenameReset), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .icon(IconName::RotateCcw)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, TabsMessage::ResetRenameTabTitle)),
         );
     }
     footer = footer
         .child(
-            Button::new(
-                "tabs-rename-cancel",
-                view.t("tabs.rename.cancel").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, TabsMessage::CancelRenameModal)),
+            Button::new("tabs-rename-cancel", view.msg(TabsKey::RenameCancel), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, TabsMessage::CancelRenameModal)),
         )
         .child(
-            Button::new(
-                "tabs-rename-save",
-                view.t("tabs.rename.save").into_owned(),
-                ct,
-            )
+            Button::new("tabs-rename-save", view.msg(TabsKey::RenameSave), ct)
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
             .icon(IconName::Check)
@@ -603,7 +591,7 @@ pub fn render_rename_modal(
 
     Modal::new("tabs-rename-modal", ct)
         .width(380.0)
-        .title(view.t(title_key).into_owned())
+        .title(view.msg(title_key))
         .icon(icon)
         .close_icon(IconName::Close)
         .motion(motion)
@@ -634,7 +622,7 @@ pub fn render_watermark_modal(
         dialog.text_input.selection_anchor(),
         dialog.text_input.cursor(),
     )
-    .placeholder(view.t("tabs.watermark.text_placeholder").into_owned())
+    .placeholder(view.msg(TabsKey::WatermarkTextPlaceholder))
     .focused(dialog.focused_field == WatermarkField::Text)
     .motion(motion)
     .on_focus(move |window, cx| {
@@ -673,7 +661,7 @@ pub fn render_watermark_modal(
         dialog.color_hex_input.selection_anchor(),
         dialog.color_hex_input.cursor(),
     )
-    .placeholder(view.t("tabs.rename.custom_hex_placeholder").into_owned())
+    .placeholder(view.msg(TabsKey::RenameCustomHexPlaceholder))
     .focused(dialog.focused_field == WatermarkField::ColorHex)
     .motion(motion)
     .on_focus(move |window, cx| {
@@ -719,10 +707,10 @@ pub fn render_watermark_modal(
     let op_presets = SegmentedControl::new(
         "tabs-wm-op-presets",
         vec![
-            SegmentedItem::new(view.t("tabs.watermark.opacity_subtle").into_owned()),
-            SegmentedItem::new(view.t("tabs.watermark.opacity_default").into_owned()),
-            SegmentedItem::new(view.t("tabs.watermark.opacity_clear").into_owned()),
-            SegmentedItem::new(view.t("tabs.watermark.opacity_bold").into_owned()),
+            SegmentedItem::new(view.msg(TabsKey::WatermarkOpacitySubtle)),
+            SegmentedItem::new(view.msg(TabsKey::WatermarkOpacityDefault)),
+            SegmentedItem::new(view.msg(TabsKey::WatermarkOpacityClear)),
+            SegmentedItem::new(view.msg(TabsKey::WatermarkOpacityBold)),
         ],
         op_preset_idx,
         ct,
@@ -814,7 +802,7 @@ pub fn render_watermark_modal(
         .child(
             Button::new(
                 "tabs-wm-clear-override",
-                view.t("tabs.watermark.clear_override").into_owned(),
+                view.msg(TabsKey::WatermarkClearOverride),
                 ct,
             )
             .variant(ButtonVariant::Ghost)
@@ -829,18 +817,14 @@ pub fn render_watermark_modal(
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    Button::new(
-                        "tabs-wm-cancel",
-                        view.t("tabs.rename.cancel").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(dispatch_msg(sink, TabsMessage::CancelWatermarkModal)),
+                    Button::new("tabs-wm-cancel", view.msg(TabsKey::RenameCancel), ct)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(dispatch_msg(sink, TabsMessage::CancelWatermarkModal)),
                 )
                 .child(
-                    Button::new("tabs-wm-save", view.t("tabs.rename.save").into_owned(), ct)
+                    Button::new("tabs-wm-save", view.msg(TabsKey::RenameSave), ct)
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
                         .icon(IconName::Check)
@@ -854,7 +838,7 @@ pub fn render_watermark_modal(
         .width(440.0)
         .max_height(modal_max_h)
         .scrollable(true)
-        .title(view.t("tabs.watermark.modal_title").into_owned())
+        .title(view.msg(TabsKey::WatermarkModalTitle))
         .icon(IconName::Type)
         .close_icon(IconName::Close)
         .motion(motion)
@@ -868,7 +852,7 @@ pub fn render_watermark_modal(
                 .child(
                     ToggleRow::new(
                         "tabs-wm-enabled-toggle",
-                        view.t("tabs.watermark.enabled_label").into_owned(),
+                        view.msg(TabsKey::WatermarkEnabledLabel),
                         dialog.enabled,
                         ct,
                     )
@@ -883,14 +867,11 @@ pub fn render_watermark_modal(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(SectionHeader::new(
-                            view.t("tabs.watermark.text_label").into_owned(),
-                            ct,
-                        ))
+                        .child(SectionHeader::new(view.msg(TabsKey::WatermarkTextLabel), ct))
                         .child(text_input),
                 )
                 .child(render_color_picker_row(
-                    view.t("tabs.watermark.color_label").into_owned(),
+                    view.msg(TabsKey::WatermarkColorLabel),
                     dialog.selected_color.as_deref(),
                     true,
                     view,
@@ -905,11 +886,8 @@ pub fn render_watermark_modal(
                         .flex_col()
                         .gap(px(6.0))
                         .child(
-                            SectionHeader::new(
-                                view.t("tabs.watermark.opacity_label").into_owned(),
-                                ct,
-                            )
-                            .trailing(op_pct),
+                            SectionHeader::new(view.msg(TabsKey::WatermarkOpacityLabel), ct)
+                                .trailing(op_pct),
                         )
                         .child(
                             Slider::new("tabs-wm-op-slider", op_norm, ct, op_pick).motion(motion),
@@ -922,7 +900,7 @@ pub fn render_watermark_modal(
                         .flex_col()
                         .gap(px(6.0))
                         .child(SectionHeader::new(
-                            view.t("tabs.watermark.scale_label").into_owned(),
+                            view.msg(TabsKey::WatermarkScaleLabel),
                             ct,
                         ))
                         .child(scale_seg),
@@ -933,7 +911,7 @@ pub fn render_watermark_modal(
                         .flex_col()
                         .gap(px(4.0))
                         .child(SectionHeader::new(
-                            view.t("tabs.watermark.preview_label").into_owned(),
+                            view.msg(TabsKey::WatermarkPreviewLabel),
                             ct,
                         ))
                         .child(preview_box),
@@ -945,11 +923,12 @@ pub fn render_watermark_modal(
 fn menu_row(
     id: &'static str,
     icon_path: &'static str,
-    label: String,
+    label: impl Into<SharedString>,
     danger: bool,
     ct: &pawsh_ui::ComponentTheme,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let label = label.into();
     let fg = if danger { ct.danger } else { ct.text };
     let icon_fg = if danger { ct.danger } else { ct.text_muted };
     let hover_bg = if danger {
@@ -990,7 +969,7 @@ fn menu_row(
 }
 
 fn render_color_picker_row(
-    title: String,
+    title: impl Into<SharedString>,
     active_hex: Option<&str>,
     allow_clear: bool,
     view: &WorkspaceRenderView<'_>,
@@ -998,6 +977,7 @@ fn render_color_picker_row(
     make_msg: impl Fn(Option<String>) -> TabsMessage,
     custom_hex_msg: Option<TabsMessage>,
 ) -> AnyElement {
+    let title = title.into();
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
@@ -1016,7 +996,7 @@ fn render_color_picker_row(
         });
         let msg = make_msg(Some(preset.hex.to_string()));
         let click_sink = Rc::clone(sink);
-        let tip = view.t(preset.label_key).into_owned();
+        let tip = view.msg(preset.message_key());
         swatches = swatches.child(
             div()
                 .id(("tabs-color-swatch", idx))
@@ -1054,7 +1034,7 @@ fn render_color_picker_row(
             ct.border_subtle
         };
         let icon_fg = ct.text_muted;
-        let tip = view.t("tabs.menu.clear_color").into_owned();
+        let tip = view.msg(TabsKey::MenuClearColor);
         let comp_copy = *ct;
         swatches = swatches.child(with_hover_motion(
             "tabs-color-swatch-clear-hover",
@@ -1093,7 +1073,7 @@ fn render_color_picker_row(
         let rest_bg = ct.pill_bg;
         let border_col = ct.border_subtle;
         let text_fg = ct.text_muted;
-        let tip = view.t("tabs.menu.custom_color").into_owned();
+        let tip = view.msg(TabsKey::MenuCustomColor);
         let comp_copy = *ct;
         swatches = swatches.child(with_hover_motion(
             "tabs-color-swatch-custom-hover",

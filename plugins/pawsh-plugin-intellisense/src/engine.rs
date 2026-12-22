@@ -2,6 +2,7 @@
 //! math, and unified IntelliSense completion engine.
 
 use crate::history::{HistoryEntry, HistoryStore};
+use crate::i18n::IntellisenseKey;
 use crate::paths::{PathProvider, escape_path_if_needed};
 use crate::remote::{RemoteIntelliSenseProvider, should_suggest_remote_paths};
 use crate::specs::{
@@ -133,12 +134,18 @@ impl CompletionKind {
     /// Localized translation key for this kind's compact badge label.
     #[inline]
     pub const fn badge_i18n_key(self) -> &'static str {
+        self.badge_msg_key().key()
+    }
+
+    /// Compile-time typed translation key for this kind's compact badge label.
+    #[inline]
+    pub const fn badge_msg_key(self) -> IntellisenseKey {
         match self {
-            Self::Command => "intellisense.kind.cmd",
-            Self::Subcommand => "intellisense.kind.sub",
-            Self::Flag => "intellisense.kind.flag",
-            Self::History => "intellisense.kind.hist",
-            Self::Path => "intellisense.kind.path",
+            Self::Command => IntellisenseKey::KindCmd,
+            Self::Subcommand => IntellisenseKey::KindSub,
+            Self::Flag => IntellisenseKey::KindFlag,
+            Self::History => IntellisenseKey::KindHist,
+            Self::Path => IntellisenseKey::KindPath,
         }
     }
 }

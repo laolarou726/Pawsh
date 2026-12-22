@@ -1,5 +1,6 @@
 //! Compact Z4 Quick Theme Switcher popover anchored above the bottom status bar.
 
+use crate::i18n::ThemesKey;
 use crate::state::{ThemesMessage, ThemesSharedState};
 use crate::themes_tab::swatch_dot_border;
 use crate::{PLUGIN_ID, effective_motion};
@@ -7,14 +8,15 @@ use gpui::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, div, px,
 };
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SM, IconName, PopoverEdge, ResolvedTheme, STATUSBAR_HEIGHT,
-    Tone, WorkspaceRenderView, render_icon, rgb_to_hsla,
+    ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge, ResolvedTheme,
+    STATUSBAR_HEIGHT, Tone, WorkspaceRenderView, render_icon, rgb_to_hsla,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -128,9 +130,9 @@ pub fn render_theme_popover_with_scroll(
             );
 
         let tone_label = if preset.is_light {
-            i18n.t("themes.tone.light").into_owned()
+            i18n.msg_shared(ThemesKey::ToneLight)
         } else {
-            i18n.t("themes.tone.dark").into_owned()
+            i18n.msg_shared(ThemesKey::ToneDark)
         };
 
         let trailing = div()
@@ -173,14 +175,14 @@ pub fn render_theme_popover_with_scroll(
     let sink_follow = Rc::clone(sink);
     let sink_accent = Rc::clone(sink);
 
-    let header = SectionHeader::new(i18n.t("themes.popover.title").into_owned(), ct)
+    let header = SectionHeader::new(i18n.msg_shared(ThemesKey::PopoverTitle), ct)
         .icon(IconName::Palette)
         .trailing_element(
             IconButton::new("theme-popover-close", IconName::Close, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(i18n.t("themes.tooltip.close").into_owned())
+                .tooltip(i18n.msg_shared(CoreKey::CommonClose))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     sink_close(HostAction::ClosePopover, window, cx);
@@ -188,12 +190,11 @@ pub fn render_theme_popover_with_scroll(
         );
 
     let follow_badge = Badge::new(
-        i18n.t(if follow_system {
-            "themes.popover.on"
+        i18n.msg_shared(if follow_system {
+            ThemesKey::PopoverOn
         } else {
-            "themes.popover.off"
-        })
-        .into_owned(),
+            ThemesKey::PopoverOff
+        }),
         ct,
     )
     .size(ControlSize::Xs)
@@ -205,7 +206,7 @@ pub fn render_theme_popover_with_scroll(
 
     let follow_row = ListRow::new(
         "theme-popover-follow-system",
-        i18n.t("themes.popover.follow_system").into_owned(),
+        i18n.msg_shared(ThemesKey::PopoverFollowSystem),
         ct,
     )
     .icon(IconName::Layers)
@@ -241,12 +242,11 @@ pub fn render_theme_popover_with_scroll(
     }
     accent_right = accent_right.child(
         Badge::new(
-            i18n.t(if use_system_accent {
-                "themes.popover.on"
+            i18n.msg_shared(if use_system_accent {
+                ThemesKey::PopoverOn
             } else {
-                "themes.popover.off"
-            })
-            .into_owned(),
+                ThemesKey::PopoverOff
+            }),
             ct,
         )
         .size(ControlSize::Xs)
@@ -259,7 +259,7 @@ pub fn render_theme_popover_with_scroll(
 
     let system_accent_row = ListRow::new(
         "theme-popover-system-accent",
-        i18n.t("themes.popover.system_accent").into_owned(),
+        i18n.msg_shared(ThemesKey::PopoverSystemAccent),
         ct,
     )
     .icon(IconName::Palette)
@@ -280,7 +280,7 @@ pub fn render_theme_popover_with_scroll(
 
     let customize_btn = Button::new(
         "theme-popover-open-settings",
-        i18n.t("themes.popover.customize_colors").into_owned(),
+        i18n.msg_shared(ThemesKey::PopoverCustomizeColors),
         ct,
     )
     .variant(ButtonVariant::Subtle)

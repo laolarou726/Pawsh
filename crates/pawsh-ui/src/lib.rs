@@ -8,6 +8,7 @@
 pub mod a11y;
 pub mod assets;
 pub mod extension;
+pub mod i18n;
 pub mod icons;
 pub mod motion;
 pub mod system_accent;
@@ -20,8 +21,8 @@ pub use pawsh_components as components;
 
 pub use a11y::{
     A11Y_BUNDLE_EN, A11Y_BUNDLE_ZH_CN, A11Y_BUNDLES, A11yAnnouncement, A11yBounds, A11yController,
-    A11yIdGenerator, A11yLivePoliteness, A11yNode, A11yNodeId, A11yRole, A11yState, A11yTree,
-    A11yTreeError, A11yTreeUpdate, AnnouncementQueueConfig, FocusDirection, FocusEntry,
+    A11yIdGenerator, A11yKey, A11yLivePoliteness, A11yNode, A11yNodeId, A11yRole, A11yState,
+    A11yTree, A11yTreeError, A11yTreeUpdate, AnnouncementQueueConfig, FocusDirection, FocusEntry,
     FocusKeyEvent, FocusMoveOutcome, FocusScopeId, FocusTrapManager, NativeWindowHandle,
     NoopA11yBridge, PlatformA11yBackend, PlatformA11yBridge, PlatformA11yEvent, RovingKey,
     TerminalA11yAdapter, TerminalA11yModeState, TerminalCursorA11ySummary, TerminalTextIndex,
@@ -32,7 +33,9 @@ pub use extension::{
     ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
     ModifierCancelReason, PaneOverlayContext, SessionSummary, SidebarRenderOutput, TabSummary,
     UiExtensionRegistry, UiPlugin, WorkspaceRenderView, host_action_sink,
+    spawn_notify_refresh_task, spawn_notify_window_refresh,
 };
+pub use i18n::{I18nUiExt, LocalizedTextExt, looks_like_i18n_key};
 pub use icons::{
     ICON_EMPTY, ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, ICON_TOOLBAR_LG, IconName,
     render_icon, render_icon_path,
@@ -55,14 +58,15 @@ pub use pawsh_components::{
     roving_direction_for_key, step_roving_index,
 };
 pub use system_accent::{
-    MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,
-    parse_kde_globals_accent, parse_macos_accent_id, parse_windows_abgr_accent,
-    parse_windows_accent_palette, parse_windows_argb_colorization, parse_xdg_portal_accent,
+    MACOS_DEFAULT_ACCENT, SystemAccentWatcher, cached_system_accent, detect_system_accent,
+    detect_system_accent_cached, parse_gnome_accent_name, parse_kde_globals_accent,
+    parse_macos_accent_id, parse_windows_abgr_accent, parse_windows_accent_palette,
+    parse_windows_argb_colorization, parse_xdg_portal_accent, refresh_system_accent_cache,
     spawn_system_accent_watcher,
 };
 pub use theme_runtime::{
     GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui, rgb_to_hsla,
-    status_dot_color, status_label, status_label_i18n,
+    status_dot_color, status_label, status_label_i18n, status_label_shared,
 };
 pub use ui_font::{
     CjkRegion, linux_variable_only_families, parse_cjk_region_from_locale_str,

@@ -732,3 +732,212 @@ fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut
         }
     }
 }
+
+#[cfg(feature = "plugin-snippets")]
+#[gpui::test]
+fn snippets_drawer_renders_cleanly_across_locales_themes_and_widths(cx: &mut TestAppContext) {
+    use pawsh_core::PluginId;
+    use pawsh_plugin_snippets::drawer::{render_snippet_card, render_snippets_drawer};
+    use pawsh_plugin_snippets::model::{DEFAULT_DRAWER_WIDTH_PX, SnippetEntry};
+    use pawsh_plugin_snippets::state::SnippetsRuntime;
+
+    struct SnippetsDrawerHarness {
+        locale: Locale,
+        theme: Arc<ResolvedTheme>,
+        vp_w: f32,
+        vp_h: f32,
+        state: SnippetsRuntime,
+        long_snippet: SnippetEntry,
+        commands: CommandRegistry,
+        services: ServiceRegistry,
+        drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        card_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for SnippetsDrawerHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let i18n = make_i18n(self.locale);
+            let motion = MotionPolicy::instant();
+            let sink = host_action_sink(|_, _, _| {});
+            let term_cfg = TerminalSettings::default();
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &self.theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: if self.theme.palette.is_light {
+                    ThemeTone::Light
+                } else {
+                    ThemeTone::Dark
+                },
+                system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                terminal_settings: &term_cfg,
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &self.services,
+            };
+
+            let db = Rc::clone(&self.drawer_bounds);
+            let drawer = div()
+                .relative()
+                .h(px(self.vp_h))
+                .child(render_snippets_drawer(&self.state, 1.0, &view, &sink))
+                .child(
+                    canvas(
+                        move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+
+            let cb = Rc::clone(&self.card_bounds);
+            let card_probe = div()
+                .relative()
+                .w(px(308.0))
+                .child(render_snippet_card(
+                    99,
+                    &self.long_snippet,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    &view,
+                    &sink,
+                ))
+                .child(
+                    canvas(
+                        move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+
+            div()
+                .w(px(self.vp_w))
+                .h(px(self.vp_h))
+                .flex()
+                .flex_row()
+                .items_start()
+                .justify_between()
+                .child(card_probe)
+                .child(drawer)
+        }
+    }
+
+    global_i18n().register_bundles(
+        &PluginId::from(pawsh_plugin_snippets::PLUGIN_ID),
+        pawsh_plugin_snippets::i18n::BUNDLES,
+    );
+
+    let long_cmd = format!(
+        "kubectl get pods -n {{{{namespace|Kubernetes namespace|default}}}} --selector app=web-frontend --output=wide {}",
+        " --field-selector=status.phase=Running".repeat(3)
+    );
+    let long_snippet = SnippetEntry {
+        id: "audit.long".to_string(),
+        title: "Extremely Long Snippet Title For Layout Truncation Verification".to_string(),
+        command: long_cmd,
+        description: "Very long description explaining what this command snippet does in production clusters without overflowing card width".to_string(),
+        folder: Some("Kubernetes/Production/Clusters".to_string()),
+        tags: vec![
+            "k8s".to_string(),
+            "kubectl".to_string(),
+            "prod".to_string(),
+            "debug".to_string(),
+            "pods".to_string(),
+        ],
+        favorite: true,
+        ..SnippetEntry::default()
+    };
+
+    let mut state = SnippetsRuntime::default();
+    state.activate_with(None);
+    state.drawer_open = true;
+    state.config.drawer_open = true;
+    state.config.snippets.push(long_snippet.clone());
+    state.config.snippets.push(SnippetEntry {
+        id: "audit.multiline".to_string(),
+        title: "Multiline Deploy Check".to_string(),
+        command: "git status -s\ndocker ps --format '{{.Names}}'".to_string(),
+        description: "Check working tree and running containers".to_string(),
+        folder: Some("System".to_string()),
+        tags: vec!["deploy".to_string()],
+        favorite: false,
+        ..SnippetEntry::default()
+    });
+
+    for (theme_name, theme) in make_all_themes() {
+        for locale in [Locale::En, Locale::ZhCn] {
+            for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                let drawer_bounds = Rc::new(RefCell::new(None));
+                let card_bounds = Rc::new(RefCell::new(None));
+                let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                    let theme = Arc::clone(&theme);
+                    let state = state.clone();
+                    let long_snippet = long_snippet.clone();
+                    let db = Rc::clone(&drawer_bounds);
+                    let cb = Rc::clone(&card_bounds);
+                    move |_, _| SnippetsDrawerHarness {
+                        locale,
+                        theme,
+                        vp_w,
+                        vp_h,
+                        state,
+                        long_snippet,
+                        commands: CommandRegistry::new(),
+                        services: ServiceRegistry::new(),
+                        drawer_bounds: db,
+                        card_bounds: cb,
+                    }
+                });
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+
+                let db = drawer_bounds.borrow().expect("drawer should prepaint");
+                let cb = card_bounds.borrow().expect("card should prepaint");
+                let expected_max_w = (vp_w * 0.45).clamp(240.0, 520.0);
+                assert!(
+                    f32::from(db.size.width) <= expected_max_w + 1.0
+                        && f32::from(db.size.width) <= vp_w + 1.0
+                        && f32::from(db.size.height) <= vp_h + 1.0,
+                    "[snippets-drawer {theme_name} {locale:?} {vp_w}x{vp_h}] drawer bounds out of range: {:?} (expected max_w {expected_max_w})",
+                    db.size
+                );
+                if vp_w >= 1000.0 {
+                    assert!(
+                        (f32::from(db.size.width) - DEFAULT_DRAWER_WIDTH_PX).abs() <= 1.0,
+                        "[snippets-drawer {theme_name} {locale:?} {vp_w}x{vp_h}] expected default width {DEFAULT_DRAWER_WIDTH_PX}, got {:?}",
+                        db.size.width
+                    );
+                }
+                let card_w = f32::from(cb.size.width);
+                let card_h = f32::from(cb.size.height);
+                assert!(
+                    card_w <= 308.5 && (115.0..=195.0).contains(&card_h),
+                    "[snippets-card {theme_name} {locale:?} {vp_w}x{vp_h}] unexpected card bounds: {card_w}x{card_h}"
+                );
+            }
+        }
+    }
+}

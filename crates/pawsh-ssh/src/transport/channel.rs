@@ -1287,8 +1287,16 @@ pub(crate) async fn establish_authenticated_generation(
             silent_banner: true,
         };
 
+        let hop_config = tokio::select! {
+            cfg = build_russh_config(hop_profile, known_hosts) => cfg,
+            () = wait_cancelled(cancel_rx) => {
+                disconnect_handles_lifo(&jump_handles).await;
+                return Err(TransportError::Closed);
+            }
+        };
+
         let mut hop_handle = tokio::select! {
-            res = client::connect_stream(build_russh_config(hop_profile, known_hosts), stream, hop_handler) => {
+            res = client::connect_stream(hop_config, stream, hop_handler) => {
                 match res {
                     Ok(h) => h,
                     Err(err) => {
@@ -1428,8 +1436,16 @@ pub(crate) async fn establish_authenticated_generation(
         silent_banner: silent_mode,
     };
 
+    let target_config = tokio::select! {
+        cfg = build_russh_config(profile, known_hosts) => cfg,
+        () = wait_cancelled(cancel_rx) => {
+            disconnect_handles_lifo(&jump_handles).await;
+            return Err(TransportError::Closed);
+        }
+    };
+
     let mut target_handle = tokio::select! {
-        res = client::connect_stream(build_russh_config(profile, known_hosts), target_stream, target_handler) => {
+        res = client::connect_stream(target_config, target_stream, target_handler) => {
             match res {
                 Ok(h) => h,
                 Err(err) => {
@@ -1495,7 +1511,10 @@ async fn disconnect_handles_lifo(handles: &[Handle<PawshClientHandler>]) {
     }
 }
 
-fn build_russh_config(profile: &SshProfile, known_hosts: &KnownHostsStore) -> Arc<RusshConfig> {
+async fn build_russh_config(
+    profile: &SshProfile,
+    known_hosts: &KnownHostsStore,
+) -> Arc<RusshConfig> {
     let keepalive_interval = profile
         .keepalive_interval_secs
         .filter(|&secs| secs > 0)
@@ -1503,7 +1522,10 @@ fn build_russh_config(profile: &SshProfile, known_hosts: &KnownHostsStore) -> Ar
     let keepalive_max = profile.keepalive_max.unwrap_or(3).max(1);
 
     let mut preferred = russh::Preferred::default();
-    if known_hosts.has_cert_authority_for(&profile.host, profile.port) {
+    if known_hosts
+        .has_cert_authority_for_async(&profile.host, profile.port)
+        .await
+    {
         preferred.host_key_certificates.clone_from(&preferred.key);
     }
 

@@ -1,6 +1,7 @@
 //! Preferences -> IntelliSense settings tab renderer (100% localized EN & zh-CN).
 
 use crate::engine::IntelliSenseConfig;
+use crate::i18n::IntellisenseKey;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
@@ -47,18 +48,12 @@ pub fn render_intellisense_settings_tab(
     let trigger_seg = SegmentedControl::new(
         "intellisense-trigger-mode-seg",
         vec![
-            SegmentedItem::new(
-                view.t("intellisense.settings.trigger_mode.auto")
-                    .into_owned(),
-            )
-            .icon(IconName::Zap)
-            .on_select(save_cfg(cfg_auto, sink)),
-            SegmentedItem::new(
-                view.t("intellisense.settings.trigger_mode.manual")
-                    .into_owned(),
-            )
-            .icon(IconName::Command)
-            .on_select(save_cfg(cfg_manual, sink)),
+            SegmentedItem::new(view.msg(IntellisenseKey::SettingsTriggerModeAuto))
+                .icon(IconName::Zap)
+                .on_select(save_cfg(cfg_auto, sink)),
+            SegmentedItem::new(view.msg(IntellisenseKey::SettingsTriggerModeManual))
+                .icon(IconName::Command)
+                .on_select(save_cfg(cfg_manual, sink)),
         ],
         usize::from(!config.auto_trigger),
         ct,
@@ -125,11 +120,7 @@ pub fn render_intellisense_settings_tab(
         .map(|&secs| {
             let mut next = *config;
             next.remote_path_cache_ttl_secs = secs;
-            let secs_str = secs.to_string();
-            let label = view.t_args(
-                "intellisense.settings.remote_path_ttl.seconds",
-                &[("secs", &secs_str)],
-            );
+            let label = view.fmt(IntellisenseKey::remote_path_ttl_seconds(secs));
             SegmentedItem::new(label).on_select(save_cfg(next, sink))
         })
         .collect();
@@ -171,11 +162,7 @@ pub fn render_intellisense_settings_tab(
 
     let reload_sink = Rc::clone(sink);
     let clear_sink = Rc::clone(sink);
-    let count_str = history_count.to_string();
-    let indexed_label = view.t_args(
-        "intellisense.settings.history_count",
-        &[("count", &count_str)],
-    );
+    let indexed_label = view.fmt(IntellisenseKey::history_count(history_count));
 
     div()
         .w_full()
@@ -184,11 +171,8 @@ pub fn render_intellisense_settings_tab(
         .gap(px(14.0))
         // Section 1: General Behavior
         .child(
-            SectionHeader::new(
-                view.t("intellisense.settings.section.general").into_owned(),
-                ct,
-            )
-            .icon(IconName::Sparkles),
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionGeneral), ct)
+                .icon(IconName::Sparkles),
         )
         .child(
             SettingsGroup::new(ct)
@@ -196,7 +180,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-enable-toggle",
-                        view.t("intellisense.settings.enabled.label").into_owned(),
+                        view.msg(IntellisenseKey::SettingsEnabledLabel),
                         config.enabled,
                         ct,
                     )
@@ -206,8 +190,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     SettingRow::new(
                         "intellisense-trigger-mode-row",
-                        view.t("intellisense.settings.trigger_mode.label")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsTriggerModeLabel),
                         ct,
                     )
                     .indent(true)
@@ -219,8 +202,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     SettingRow::new(
                         "intellisense-min-prefix-row",
-                        view.t("intellisense.settings.min_prefix.label")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsMinPrefixLabel),
                         ct,
                     )
                     .indent(true)
@@ -231,7 +213,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     SettingRow::new(
                         "intellisense-max-items-row",
-                        view.t("intellisense.settings.max_items.label").into_owned(),
+                        view.msg(IntellisenseKey::SettingsMaxItemsLabel),
                         ct,
                     )
                     .indent(true)
@@ -242,8 +224,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-show-desc-toggle",
-                        view.t("intellisense.settings.show_descriptions.label")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsShowDescriptionsLabel),
                         config.show_descriptions,
                         ct,
                     )
@@ -255,11 +236,8 @@ pub fn render_intellisense_settings_tab(
         )
         // Section 2: Suggestion Sources
         .child(
-            SectionHeader::new(
-                view.t("intellisense.settings.section.sources").into_owned(),
-                ct,
-            )
-            .icon(IconName::Sliders),
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionSources), ct)
+                .icon(IconName::Sliders),
         )
         .child(
             SettingsGroup::new(ct)
@@ -267,7 +245,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-specs-toggle",
-                        view.t("intellisense.settings.specs.label").into_owned(),
+                        view.msg(IntellisenseKey::SettingsSpecsLabel),
                         config.enable_specs,
                         ct,
                     )
@@ -278,7 +256,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-history-toggle",
-                        view.t("intellisense.settings.history.label").into_owned(),
+                        view.msg(IntellisenseKey::SettingsHistoryLabel),
                         config.enable_history,
                         ct,
                     )
@@ -289,7 +267,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-paths-toggle",
-                        view.t("intellisense.settings.paths.label").into_owned(),
+                        view.msg(IntellisenseKey::SettingsPathsLabel),
                         config.enable_paths,
                         ct,
                     )
@@ -300,11 +278,8 @@ pub fn render_intellisense_settings_tab(
         )
         // Section 3: Remote SSH IntelliSense
         .child(
-            SectionHeader::new(
-                view.t("intellisense.settings.section.remote").into_owned(),
-                ct,
-            )
-            .icon(IconName::Server),
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionRemote), ct)
+                .icon(IconName::Server),
         )
         .child(
             SettingsGroup::new(ct)
@@ -312,15 +287,11 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-remote-paths-toggle",
-                        view.t("intellisense.settings.remote_paths.label")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsRemotePathsLabel),
                         config.enable_remote_paths,
                         ct,
                     )
-                    .subtitle(
-                        view.t("intellisense.settings.remote_paths.desc")
-                            .into_owned(),
-                    )
+                    .subtitle(view.msg(IntellisenseKey::SettingsRemotePathsDesc))
                     .disabled(child_disabled)
                     .motion(motion)
                     .on_toggle(on_remote_paths),
@@ -328,8 +299,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     SettingRow::new(
                         "intellisense-remote-ttl-row",
-                        view.t("intellisense.settings.remote_path_ttl.label")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsRemotePathTtlLabel),
                         ct,
                     )
                     .indent(true)
@@ -340,15 +310,11 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     ToggleRow::new(
                         "intellisense-remote-history-toggle",
-                        view.t("intellisense.settings.remote_history.label")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsRemoteHistoryLabel),
                         config.enable_remote_history,
                         ct,
                     )
-                    .subtitle(
-                        view.t("intellisense.settings.remote_history.desc")
-                            .into_owned(),
-                    )
+                    .subtitle(view.msg(IntellisenseKey::SettingsRemoteHistoryDesc))
                     .disabled(child_disabled)
                     .motion(motion)
                     .on_toggle(on_remote_hist),
@@ -357,13 +323,9 @@ pub fn render_intellisense_settings_tab(
         .child(Divider::horizontal(ct))
         // Section 4: History Maintenance
         .child(
-            SectionHeader::new(
-                view.t("intellisense.settings.section.maintenance")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::RotateCcw)
-            .trailing(indexed_label),
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionMaintenance), ct)
+                .icon(IconName::RotateCcw)
+                .trailing(indexed_label),
         )
         .child(
             div()
@@ -376,8 +338,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     Button::new(
                         "intellisense-reload-history",
-                        view.t("intellisense.settings.action.reload_history")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsActionReloadHistory),
                         ct,
                     )
                     .variant(ButtonVariant::Subtle)
@@ -395,8 +356,7 @@ pub fn render_intellisense_settings_tab(
                 .child(
                     Button::new(
                         "intellisense-clear-history",
-                        view.t("intellisense.settings.action.clear_history")
-                            .into_owned(),
+                        view.msg(IntellisenseKey::SettingsActionClearHistory),
                         ct,
                     )
                     .variant(ButtonVariant::DangerOutline)

@@ -9,6 +9,7 @@
 //! 4. Seamless reconnect policy controls (enable, wake probe, network change, max attempts).
 
 use crate::PLUGIN_ID;
+use crate::i18n::SshKey;
 use crate::plugin::{SshConfigSyncSettings, SshConfigSyncStatus, SshCredentialSettings};
 use crate::state::SshUiMessage;
 use gpui::{
@@ -76,11 +77,11 @@ pub fn render_ssh_settings_tab(
     let agents_refresh_sink = Rc::clone(sink);
 
     let (badge_text, badge_tone) = if !vault_status.available {
-        (view.t("ssh.settings.badge_unavailable"), Tone::Danger)
+        (view.msg(SshKey::SettingsBadgeUnavailable), Tone::Danger)
     } else if vault_status.user_verification_available {
-        (view.t("ssh.settings.badge_active"), Tone::Success)
+        (view.msg(SshKey::SettingsBadgeActive), Tone::Success)
     } else {
-        (view.t("ssh.settings.badge_dpapi_only"), Tone::Warning)
+        (view.msg(SshKey::SettingsBadgeDpapiOnly), Tone::Warning)
     };
 
     let status_card = Card::new(ct).padding(12.0).motion(motion).child(
@@ -126,13 +127,13 @@ pub fn render_ssh_settings_tab(
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .child(Badge::new(badge_text.into_owned(), ct).tone(badge_tone))
+                            .child(Badge::new(badge_text, ct).tone(badge_tone))
                             .child(
                                 IconButton::new("ssh-vault-refresh", IconName::RefreshCw, ct)
                                     .variant(ButtonVariant::Ghost)
                                     .box_size(24.0)
                                     .icon_size(ICON_SM)
-                                    .tooltip(view.t("ssh.tooltip.refresh_vault").into_owned())
+                                    .tooltip(view.msg(SshKey::TooltipRefreshVault))
                                     .motion(motion)
                                     .on_click(move |window, cx| {
                                         refresh_sink(
@@ -157,13 +158,13 @@ pub fn render_ssh_settings_tab(
 
     #[cfg(target_os = "windows")]
     let (verify_title, verify_desc) = (
-        view.t("ssh.settings.verify_windows_title"),
-        view.t("ssh.settings.verify_windows_desc"),
+        view.msg(SshKey::SettingsVerifyWindowsTitle),
+        view.msg(SshKey::SettingsVerifyWindowsDesc),
     );
     #[cfg(not(target_os = "windows"))]
     let (verify_title, verify_desc) = (
-        view.t("ssh.settings.verify_other_title"),
-        view.t("ssh.settings.verify_other_desc"),
+        view.msg(SshKey::SettingsVerifyOtherTitle),
+        view.msg(SshKey::SettingsVerifyOtherDesc),
     );
 
     // Discovered SSH agents card (OpenSSH pipe, 1Password, Pageant, Unix SSH_AUTH_SOCK)
@@ -191,7 +192,7 @@ pub fn render_ssh_settings_tab(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .truncate()
-                            .child(view.t("ssh.settings.agents_heading").into_owned()),
+                            .child(view.msg(SshKey::SettingsAgentsHeading)),
                     ),
             )
             .child(
@@ -199,7 +200,7 @@ pub fn render_ssh_settings_tab(
                     .variant(ButtonVariant::Ghost)
                     .box_size(24.0)
                     .icon_size(ICON_SM)
-                    .tooltip(view.t("ssh.tooltip.refresh_agents").into_owned())
+                    .tooltip(view.msg(SshKey::TooltipRefreshAgents))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         agents_refresh_sink(
@@ -219,14 +220,14 @@ pub fn render_ssh_settings_tab(
             div()
                 .text_size(px(11.5))
                 .text_color(theme.text_muted)
-                .child(view.t("ssh.settings.agents_empty").into_owned()),
+                .child(view.msg(SshKey::SettingsAgentsEmpty)),
         );
     } else {
         for (idx, agent) in discovered_agents.iter().enumerate() {
             let (st_label, st_tone) = if agent.available {
-                (view.t("ssh.settings.badge_available"), Tone::Success)
+                (view.msg(SshKey::SettingsBadgeAvailable), Tone::Success)
             } else {
-                (view.t("ssh.settings.badge_unavailable"), Tone::Neutral)
+                (view.msg(SshKey::SettingsBadgeUnavailable), Tone::Neutral)
             };
             agents_body = agents_body.child(
                 div()
@@ -278,7 +279,7 @@ pub fn render_ssh_settings_tab(
                                     ),
                             ),
                     )
-                    .child(Badge::new(st_label.into_owned(), ct).tone(st_tone)),
+                    .child(Badge::new(st_label, ct).tone(st_tone)),
             );
         }
     }
@@ -298,7 +299,7 @@ pub fn render_ssh_settings_tab(
         SegmentedItem::new("5"),
         SegmentedItem::new("10"),
         SegmentedItem::new("20"),
-        SegmentedItem::new(view.t("ssh.settings.reconnect_unlimited").into_owned()),
+        SegmentedItem::new(view.msg(SshKey::SettingsReconnectUnlimited)),
     ];
     let attempts_sink = Rc::clone(sink);
     let attempt_segmented = SegmentedControl::new(
@@ -323,7 +324,7 @@ pub fn render_ssh_settings_tab(
 
     let attempts_row = SettingRow::new(
         "ssh-reconn-attempts-row",
-        view.t("ssh.settings.reconnect_attempts_title").into_owned(),
+        view.msg(SshKey::SettingsReconnectAttemptsTitle),
         ct,
     )
     .indent(true)
@@ -336,23 +337,17 @@ pub fn render_ssh_settings_tab(
         .as_deref()
         .map_or_else(|| "~/.ssh/config".to_string(), |p| p.display().to_string());
     let (sync_badge_text, sync_badge_tone) = if !sync_settings.enabled {
-        (view.t("ssh.settings.sync_status_disabled"), Tone::Neutral)
+        (view.msg(SshKey::SettingsSyncStatusDisabled), Tone::Neutral)
     } else if sync_status.last_error.is_some() {
-        (view.t("ssh.settings.sync_status_error"), Tone::Danger)
+        (view.msg(SshKey::SettingsSyncStatusError), Tone::Danger)
     } else {
-        (view.t("ssh.settings.badge_active"), Tone::Success)
+        (view.msg(SshKey::SettingsBadgeActive), Tone::Success)
     };
-    let files_str = sync_status.watched_file_count.to_string();
-    let synced_str = sync_status.synced_saved_count.to_string();
-    let imported_str = sync_status.imported_only_count.to_string();
-    let sync_counts = view.t_args(
-        "ssh.settings.sync_counts",
-        &[
-            ("files", &files_str),
-            ("synced", &synced_str),
-            ("imported", &imported_str),
-        ],
-    );
+    let sync_counts = view.fmt(SshKey::sync_counts(
+        sync_status.watched_file_count,
+        sync_status.synced_saved_count,
+        sync_status.imported_only_count,
+    ));
     let sync_now_sink = Rc::clone(sink);
     let push_all_sink = Rc::clone(sink);
 
@@ -391,7 +386,7 @@ pub fn render_ssh_settings_tab(
                                 .child(sync_path_str),
                         ),
                 )
-                .child(Badge::new(sync_badge_text.into_owned(), ct).tone(sync_badge_tone)),
+                .child(Badge::new(sync_badge_text, ct).tone(sync_badge_tone)),
         )
         .child(
             div()
@@ -416,7 +411,7 @@ pub fn render_ssh_settings_tab(
             .child(
                 Button::new(
                     "ssh-sync-now-btn",
-                    view.t("ssh.settings.sync_now").into_owned(),
+                    view.msg(SshKey::SettingsSyncNow),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -434,7 +429,7 @@ pub fn render_ssh_settings_tab(
             .child(
                 Button::new(
                     "ssh-sync-push-all-btn",
-                    view.t("ssh.settings.sync_push_all").into_owned(),
+                    view.msg(SshKey::SettingsSyncPushAll),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -460,23 +455,17 @@ pub fn render_ssh_settings_tab(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(SectionHeader::new(
-            view.t("ssh.settings.sec_vault").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshKey::SettingsSecVault), ct))
         .child(status_card)
         .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(
-            view.t("ssh.settings.sec_policy").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshKey::SettingsSecPolicy), ct))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     ToggleRow::new(
                         "ssh-pref-use-system-store",
-                        view.t("ssh.settings.use_system_store_title").into_owned(),
+                        view.msg(SshKey::SettingsUseSystemStoreTitle),
                         settings.use_system_store,
                         ct,
                     )
@@ -489,7 +478,7 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-save-by-default",
-                        view.t("ssh.settings.save_by_default_title").into_owned(),
+                        view.msg(SshKey::SettingsSaveByDefaultTitle),
                         settings.save_by_default,
                         ct,
                     )
@@ -504,11 +493,11 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-require-os-verification",
-                        verify_title.into_owned(),
+                        verify_title,
                         settings.require_os_verification,
                         ct,
                     )
-                    .subtitle(verify_desc.into_owned())
+                    .subtitle(verify_desc)
                     .indent(true)
                     .disabled(!settings.use_system_store)
                     .motion(motion)
@@ -519,10 +508,7 @@ pub fn render_ssh_settings_tab(
                 ),
         )
         .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(
-            view.t("ssh.settings.sec_sync").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshKey::SettingsSecSync), ct))
         .child(sync_card)
         .child(
             SettingsGroup::new(ct)
@@ -530,11 +516,11 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-sync-enabled",
-                        view.t("ssh.settings.sync_enable_title").into_owned(),
+                        view.msg(SshKey::SettingsSyncEnableTitle),
                         sync_settings.enabled,
                         ct,
                     )
-                    .subtitle(view.t("ssh.settings.sync_enable_desc").into_owned())
+                    .subtitle(view.msg(SshKey::SettingsSyncEnableDesc))
                     .motion(motion)
                     .on_toggle(dispatch_msg(
                         sink,
@@ -544,7 +530,7 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-sync-watch",
-                        view.t("ssh.settings.sync_watch_title").into_owned(),
+                        view.msg(SshKey::SettingsSyncWatchTitle),
                         sync_settings.auto_watch,
                         ct,
                     )
@@ -559,7 +545,7 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-sync-new-hosts",
-                        view.t("ssh.settings.sync_new_hosts_title").into_owned(),
+                        view.msg(SshKey::SettingsSyncNewHostsTitle),
                         sync_settings.sync_new_hosts,
                         ct,
                     )
@@ -573,14 +559,11 @@ pub fn render_ssh_settings_tab(
                 ),
         )
         .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(
-            view.t("ssh.settings.sec_agents").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshKey::SettingsSecAgents), ct))
         .child(agents_card)
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
-            view.t("ssh.settings.sec_reconnect").into_owned(),
+            view.msg(SshKey::SettingsSecReconnect),
             ct,
         ))
         .child(
@@ -589,7 +572,7 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-reconnect-enabled",
-                        view.t("ssh.settings.reconnect_enable_title").into_owned(),
+                        view.msg(SshKey::SettingsReconnectEnableTitle),
                         reconnect.enabled,
                         ct,
                     )
@@ -602,7 +585,7 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-reconnect-wake",
-                        view.t("ssh.settings.reconnect_wake_title").into_owned(),
+                        view.msg(SshKey::SettingsReconnectWakeTitle),
                         reconnect.reconnect_on_wake,
                         ct,
                     )
@@ -617,7 +600,7 @@ pub fn render_ssh_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-pref-reconnect-net",
-                        view.t("ssh.settings.reconnect_net_title").into_owned(),
+                        view.msg(SshKey::SettingsReconnectNetTitle),
                         reconnect.reconnect_on_network_change,
                         ct,
                     )

@@ -1,130 +1,171 @@
-//! Bilingual `en` + `zh-CN` translation bundles for `pawsh.search`.
+//! Bilingual `en` + `zh-CN` translation catalogs for `pawsh.search`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
 
-const EN: &[(&str, &str)] = &[
-    ("search.tab.label", "Console Search"),
-    ("search.bar.placeholder", "Find in terminal…"),
-    ("search.bar.no_results", "No results"),
-    ("search.bar.searching", "Searching…"),
-    ("search.bar.regex_error", "Invalid regex"),
-    ("search.bar.clear", "Clear query"),
-    ("search.bar.case_tooltip", "Match Case (Alt+C)"),
-    ("search.bar.word_tooltip", "Match Whole Word (Alt+W)"),
-    ("search.bar.regex_tooltip", "Use Regular Expression (Alt+R)"),
-    (
-        "search.bar.prev_tooltip",
-        "Previous Match (Shift+Enter / Shift+F3)",
-    ),
-    ("search.bar.next_tooltip", "Next Match (Enter / F3)"),
-    ("search.bar.close_tooltip", "Close Search (Esc)"),
-    ("search.settings.title", "Console Search"),
-    ("search.settings.defaults_section", "Default Search Options"),
-    ("search.settings.case_default", "Match case by default"),
-    (
-        "search.settings.word_default",
-        "Match whole word by default",
-    ),
-    (
-        "search.settings.regex_default",
-        "Regular expression by default",
-    ),
-    ("search.settings.behavior_section", "Navigation & Behavior"),
-    ("search.settings.wrap_around", "Wrap around search"),
-    (
-        "search.settings.auto_jump",
-        "Jump to nearest match while typing",
-    ),
-    ("search.settings.shortcuts_section", "Keyboard Shortcuts"),
-    ("search.settings.shortcut_open", "Open / focus search bar"),
-    ("search.settings.shortcut_next", "Next match"),
-    ("search.settings.shortcut_prev", "Previous match"),
-    ("search.settings.shortcut_close", "Close search bar"),
-    ("search.settings.reset", "Reset Defaults"),
-];
+pawsh_core::define_catalog! {
+    /// Typed UI translation keys for `pawsh.search` (`search.*`).
+    pub catalog SearchKey (namespace = "search") {
+        TabLabel => "tab.label" {
+            en: "Console Search",
+            zh_cn: "控制台搜索",
+        },
+        BarPlaceholder => "bar.placeholder" {
+            en: "Find in terminal…",
+            zh_cn: "在终端中查找…",
+        },
+        BarNoResults => "bar.no_results" {
+            en: "No results",
+            zh_cn: "无匹配项",
+        },
+        BarSearching => "bar.searching" {
+            en: "Searching…",
+            zh_cn: "搜索中…",
+        },
+        BarRegexError => "bar.regex_error" {
+            en: "Invalid regex",
+            zh_cn: "正则表达式无效",
+        },
+        BarClear => "bar.clear" {
+            en: "Clear query",
+            zh_cn: "清空搜索词",
+        },
+        BarCaseTooltip => "bar.case_tooltip" {
+            en: "Match Case (Alt+C)",
+            zh_cn: "区分大小写 (Alt+C)",
+        },
+        BarWordTooltip => "bar.word_tooltip" {
+            en: "Match Whole Word (Alt+W)",
+            zh_cn: "全字匹配 (Alt+W)",
+        },
+        BarRegexTooltip => "bar.regex_tooltip" {
+            en: "Use Regular Expression (Alt+R)",
+            zh_cn: "使用正则表达式 (Alt+R)",
+        },
+        BarPrevTooltip => "bar.prev_tooltip" {
+            en: "Previous Match (Shift+Enter / Shift+F3)",
+            zh_cn: "上一个匹配项 (Shift+Enter / Shift+F3)",
+        },
+        BarNextTooltip => "bar.next_tooltip" {
+            en: "Next Match (Enter / F3)",
+            zh_cn: "下一个匹配项 (Enter / F3)",
+        },
+        BarCloseTooltip => "bar.close_tooltip" {
+            en: "Close Search (Esc)",
+            zh_cn: "关闭搜索栏 (Esc)",
+        },
+        SettingsTitle => "settings.title" {
+            en: "Console Search",
+            zh_cn: "控制台搜索",
+        },
+        SettingsDefaultsSection => "settings.defaults_section" {
+            en: "Default Search Options",
+            zh_cn: "默认搜索选项",
+        },
+        SettingsCaseDefault => "settings.case_default" {
+            en: "Match case by default",
+            zh_cn: "默认区分大小写",
+        },
+        SettingsWordDefault => "settings.word_default" {
+            en: "Match whole word by default",
+            zh_cn: "默认全字匹配",
+        },
+        SettingsRegexDefault => "settings.regex_default" {
+            en: "Regular expression by default",
+            zh_cn: "默认使用正则表达式",
+        },
+        SettingsBehaviorSection => "settings.behavior_section" {
+            en: "Navigation & Behavior",
+            zh_cn: "导航与交互",
+        },
+        SettingsWrapAround => "settings.wrap_around" {
+            en: "Wrap around search",
+            zh_cn: "循环跳转匹配项",
+        },
+        SettingsAutoJump => "settings.auto_jump" {
+            en: "Jump to nearest match while typing",
+            zh_cn: "输入时自动定位到最近匹配项",
+        },
+        SettingsShortcutsSection => "settings.shortcuts_section" {
+            en: "Keyboard Shortcuts",
+            zh_cn: "快捷键",
+        },
+        SettingsShortcutOpen => "settings.shortcut_open" {
+            en: "Open / focus search bar",
+            zh_cn: "打开 / 聚焦搜索栏",
+        },
+        SettingsShortcutNext => "settings.shortcut_next" {
+            en: "Next match",
+            zh_cn: "下一个匹配项",
+        },
+        SettingsShortcutPrev => "settings.shortcut_prev" {
+            en: "Previous match",
+            zh_cn: "上一个匹配项",
+        },
+        SettingsShortcutClose => "settings.shortcut_close" {
+            en: "Close search bar",
+            zh_cn: "关闭搜索栏",
+        },
+        SettingsReset => "settings.reset" {
+            en: "Reset Defaults",
+            zh_cn: "恢复默认",
+        },
+    }
+}
 
-const ZH_CN: &[(&str, &str)] = &[
-    ("search.tab.label", "控制台搜索"),
-    ("search.bar.placeholder", "在终端中查找…"),
-    ("search.bar.no_results", "无匹配项"),
-    ("search.bar.searching", "搜索中…"),
-    ("search.bar.regex_error", "正则表达式无效"),
-    ("search.bar.clear", "清空搜索词"),
-    ("search.bar.case_tooltip", "区分大小写 (Alt+C)"),
-    ("search.bar.word_tooltip", "全字匹配 (Alt+W)"),
-    ("search.bar.regex_tooltip", "使用正则表达式 (Alt+R)"),
-    (
-        "search.bar.prev_tooltip",
-        "上一个匹配项 (Shift+Enter / Shift+F3)",
-    ),
-    ("search.bar.next_tooltip", "下一个匹配项 (Enter / F3)"),
-    ("search.bar.close_tooltip", "关闭搜索栏 (Esc)"),
-    ("search.settings.title", "控制台搜索"),
-    ("search.settings.defaults_section", "默认搜索选项"),
-    ("search.settings.case_default", "默认区分大小写"),
-    ("search.settings.word_default", "默认全字匹配"),
-    ("search.settings.regex_default", "默认使用正则表达式"),
-    ("search.settings.behavior_section", "导航与交互"),
-    ("search.settings.wrap_around", "循环跳转匹配项"),
-    ("search.settings.auto_jump", "输入时自动定位到最近匹配项"),
-    ("search.settings.shortcuts_section", "快捷键"),
-    ("search.settings.shortcut_open", "打开 / 聚焦搜索栏"),
-    ("search.settings.shortcut_next", "下一个匹配项"),
-    ("search.settings.shortcut_prev", "上一个匹配项"),
-    ("search.settings.shortcut_close", "关闭搜索栏"),
-    ("search.settings.reset", "恢复默认"),
-];
-
-const CMD_EN: &[(&str, &str)] = &[
-    ("search.open.title", "Find in Terminal"),
-    ("search.open.desc", "Open or focus the search bar"),
-    ("search.next.title", "Find Next Match"),
-    ("search.next.desc", "Jump to the next console search match"),
-    ("search.prev.title", "Find Previous Match"),
-    (
-        "search.prev.desc",
-        "Jump to the previous console search match",
-    ),
-    ("search.close.title", "Close Console Search"),
-    ("search.close.desc", "Close the search bar"),
-];
-
-const CMD_ZH_CN: &[(&str, &str)] = &[
-    ("search.open.title", "在终端中查找"),
-    ("search.open.desc", "打开或聚焦搜索栏"),
-    ("search.next.title", "查找下一个匹配项"),
-    ("search.next.desc", "跳转到控制台搜索的下一个匹配项"),
-    ("search.prev.title", "查找上一个匹配项"),
-    ("search.prev.desc", "跳转到控制台搜索的上一个匹配项"),
-    ("search.close.title", "关闭控制台搜索"),
-    ("search.close.desc", "关闭搜索栏"),
-];
+pawsh_core::define_catalog! {
+    /// Typed command metadata translation keys for `pawsh.search` (`cmd.*`).
+    pub catalog SearchCmdKey (namespace = "cmd") {
+        OpenTitle => "search.open.title" {
+            en: "Find in Terminal",
+            zh_cn: "在终端中查找",
+        },
+        OpenDesc => "search.open.desc" {
+            en: "Open or focus the search bar",
+            zh_cn: "打开或聚焦搜索栏",
+        },
+        NextTitle => "search.next.title" {
+            en: "Find Next Match",
+            zh_cn: "查找下一个匹配项",
+        },
+        NextDesc => "search.next.desc" {
+            en: "Jump to the next console search match",
+            zh_cn: "跳转到控制台搜索的下一个匹配项",
+        },
+        PrevTitle => "search.prev.title" {
+            en: "Find Previous Match",
+            zh_cn: "查找上一个匹配项",
+        },
+        PrevDesc => "search.prev.desc" {
+            en: "Jump to the previous console search match",
+            zh_cn: "跳转到控制台搜索的上一个匹配项",
+        },
+        CloseTitle => "search.close.title" {
+            en: "Close Console Search",
+            zh_cn: "关闭控制台搜索",
+        },
+        CloseDesc => "search.close.desc" {
+            en: "Close the search bar",
+            zh_cn: "关闭搜索栏",
+        },
+    }
+}
 
 pub const BUNDLES: &[TranslationBundle] = &[
-    TranslationBundle::new("search", Locale::En, EN),
-    TranslationBundle::new("search", Locale::ZhCn, ZH_CN),
-    TranslationBundle::new("cmd", Locale::En, CMD_EN),
-    TranslationBundle::new("cmd", Locale::ZhCn, CMD_ZH_CN),
+    SearchKey::BUNDLE_EN,
+    SearchKey::BUNDLE_ZH_CN,
+    SearchCmdKey::BUNDLE_EN,
+    SearchCmdKey::BUNDLE_ZH_CN,
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use pawsh_core::Locale;
 
     #[test]
     fn en_and_zh_cn_have_exact_key_parity() {
-        let en_keys: BTreeSet<&str> = EN.iter().map(|(k, _)| *k).collect();
-        let zh_keys: BTreeSet<&str> = ZH_CN.iter().map(|(k, _)| *k).collect();
-        assert_eq!(en_keys.len(), EN.len(), "duplicate EN keys");
-        assert_eq!(zh_keys.len(), ZH_CN.len(), "duplicate zh-CN keys");
-        assert_eq!(en_keys, zh_keys, "EN and zh-CN key mismatch");
-
-        let cmd_en: BTreeSet<&str> = CMD_EN.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: BTreeSet<&str> = CMD_ZH_CN.iter().map(|(k, _)| *k).collect();
-        assert_eq!(cmd_en.len(), CMD_EN.len(), "duplicate CMD_EN keys");
-        assert_eq!(cmd_zh.len(), CMD_ZH_CN.len(), "duplicate CMD_ZH_CN keys");
-        assert_eq!(cmd_en, cmd_zh, "CMD EN and zh-CN key mismatch");
+        pawsh_core::assert_catalog_valid!(SearchKey);
+        pawsh_core::assert_catalog_valid!(SearchCmdKey);
 
         let reg = pawsh_core::I18nRegistry::new();
         reg.register_bundles(&pawsh_core::PluginId::new("pawsh.search"), BUNDLES);

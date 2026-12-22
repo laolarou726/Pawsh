@@ -6,7 +6,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+static GLOBAL_HISTORY_STORE: OnceLock<Arc<RwLock<HistoryStore>>> = OnceLock::new();
+static GLOBAL_HISTORY_LOAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Hard upper bound on bytes read from the tail of any single shell history file (2 MiB).
 const MAX_HISTORY_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -242,9 +246,31 @@ impl HistoryStore {
         }
     }
 
-    /// Spawns a low-priority background thread that reads shell history files without blocking UI.
+    /// Returns the process-wide shared [`HistoryStore`] reused across all Pawsh windows so
+    /// secondary windows avoid duplicating shell history parsing and memory.
+    pub fn global() -> Arc<RwLock<HistoryStore>> {
+        Arc::clone(
+            GLOBAL_HISTORY_STORE.get_or_init(|| Arc::new(RwLock::new(HistoryStore::default()))),
+        )
+    }
+
+    /// Ensures the process-wide shared [`HistoryStore`] has been loaded at least once on a
+    /// background blocking worker, preferring Core's shared Tokio runtime when available.
+    pub fn ensure_global_loaded_on(
+        runtime: Option<&tokio::runtime::Handle>,
+        notify: Option<Arc<tokio::sync::Notify>>,
+    ) {
+        if GLOBAL_HISTORY_LOAD_STARTED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Self::spawn_background_load_on(Self::global(), runtime, notify);
+        }
+    }
+
+    /// Spawns a low-priority background load that reads shell history files without blocking UI.
     pub fn spawn_background_load(shared: Arc<RwLock<HistoryStore>>) {
-        Self::spawn_background_load_with_notify(shared, None);
+        Self::spawn_background_load_on(shared, None, None);
     }
 
     /// Variant of [`Self::spawn_background_load`] that notifies `notify` once indexing completes.
@@ -252,34 +278,50 @@ impl HistoryStore {
         shared: Arc<RwLock<HistoryStore>>,
         notify: Option<Arc<tokio::sync::Notify>>,
     ) {
-        let _ = std::thread::Builder::new()
-            .name("pawsh-intellisense-hist".to_string())
-            .spawn(move || {
-                let mut loaded = HistoryStore::default();
-                loaded.load_default_shell_histories();
-                let count = loaded.len();
-                let prev_rev = {
-                    let mut guard = shared.write();
-                    let prev_rev = guard.revision;
-                    // Preserve any commands learned interactively during startup by replaying them last.
-                    let learned: Vec<String> =
-                        guard.entries.iter().map(|e| e.command.clone()).collect();
-                    *guard = loaded;
-                    for cmd in learned {
-                        guard.record(&cmd);
-                    }
-                    guard.revision = prev_rev.max(guard.revision).wrapping_add(1);
-                    guard.revision
-                };
-                if let Some(n) = notify {
-                    n.notify_one();
+        Self::spawn_background_load_on(shared, None, notify);
+    }
+
+    /// Loads shell history files asynchronously on Core's shared Tokio blocking pool when
+    /// `runtime` is provided, falling back to a lightweight OS thread only in standalone tests.
+    pub fn spawn_background_load_on(
+        shared: Arc<RwLock<HistoryStore>>,
+        runtime: Option<&tokio::runtime::Handle>,
+        notify: Option<Arc<tokio::sync::Notify>>,
+    ) {
+        let task = move || {
+            let mut loaded = HistoryStore::default();
+            loaded.load_default_shell_histories();
+            let count = loaded.len();
+            let prev_rev = {
+                let mut guard = shared.write();
+                let prev_rev = guard.revision;
+                // Preserve any commands learned interactively during startup by replaying them last.
+                let learned: Vec<String> =
+                    guard.entries.iter().map(|e| e.command.clone()).collect();
+                *guard = loaded;
+                for cmd in learned {
+                    guard.record(&cmd);
                 }
-                tracing::debug!(
-                    entries = count,
-                    revision = prev_rev,
-                    "loaded shell history for intellisense"
-                );
-            });
+                guard.revision = prev_rev.max(guard.revision).wrapping_add(1);
+                guard.revision
+            };
+            if let Some(n) = notify {
+                n.notify_one();
+            }
+            tracing::debug!(
+                entries = count,
+                revision = prev_rev,
+                "loaded shell history for intellisense"
+            );
+        };
+
+        if let Some(handle) = runtime {
+            handle.spawn_blocking(task);
+        } else {
+            let _ = std::thread::Builder::new()
+                .name("pawsh-intellisense-hist".to_string())
+                .spawn(task);
+        }
     }
 
     fn rebuild_indexes(&mut self) {

@@ -7,9 +7,11 @@
 
 use crate::PLUGIN_ID;
 use crate::conflict::{ConflictCategory, ConflictSession, FieldChoice, FieldConflict};
+use crate::i18n::CloudSyncKey;
 use crate::state::CloudSyncMessage;
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -71,19 +73,16 @@ pub fn render_conflict_diff_modal(
         return Modal::new("cloud-sync-conflict-modal", comp)
             .width(empty_modal_w)
             .max_height(empty_modal_max_h)
-            .title(view.t("cloud_sync.conflict.modal.title").into_owned())
+            .title(view.msg(CloudSyncKey::ConflictModalTitle))
             .icon(IconName::ShieldAlert)
             .close_icon(IconName::Close)
             .motion(motion)
             .on_dismiss(dispatch(sink, CloudSyncMessage::CloseConflictDiff))
-            .child(
-                EmptyState::new(view.t("cloud_sync.conflict.empty").into_owned(), comp)
-                    .icon(IconName::Check),
-            )
+            .child(EmptyState::new(view.msg(CloudSyncKey::ConflictEmpty), comp).icon(IconName::Check))
             .footer(
                 Button::new(
                     "conflict-empty-close",
-                    view.t("cloud_sync.action.close").into_owned(),
+                    view.msg(CloudSyncKey::ActionClose),
                     comp,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -94,17 +93,14 @@ pub fn render_conflict_diff_modal(
             .into_any_element();
     };
 
-    let subtitle = view.t_args(
-        "cloud_sync.conflict.modal.subtitle",
-        &[
-            ("vault", session.meta.vault_label.as_str()),
-            ("rev", &session.meta.remote_revision.to_string()),
-            ("device", session.meta.remote_device.as_str()),
-            ("time", session.meta.remote_updated_at.as_str()),
-            ("count", &session.conflicts.len().to_string()),
-            ("auto", &session.auto_merged_count.to_string()),
-        ],
-    );
+    let subtitle = view.fmt(CloudSyncKey::conflict_modal_subtitle(
+        session.meta.vault_label.as_str(),
+        session.meta.remote_revision,
+        session.meta.remote_device.as_str(),
+        session.meta.remote_updated_at.as_str(),
+        session.conflicts.len(),
+        session.auto_merged_count,
+    ));
 
     // Bulk action toolbar + category filters
     let mut categories = BTreeSet::new();
@@ -115,10 +111,7 @@ pub fn render_conflict_diff_modal(
     let mut filter_bar = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
         Button::new(
             "conflict-filter-all",
-            view.t_args(
-                "cloud_sync.conflict.filter_all",
-                &[("count", &session.conflicts.len().to_string())],
-            ),
+            view.fmt(CloudSyncKey::conflict_filter_all(session.conflicts.len())),
             comp,
         )
         .variant(if session.filter_category.is_none() {
@@ -133,9 +126,9 @@ pub fn render_conflict_diff_modal(
 
     for (idx, cat) in categories.into_iter().enumerate() {
         let is_selected = session.filter_category.as_ref() == Some(&cat);
-        let label = match &cat {
-            ConflictCategory::PluginScope(scope) => scope.clone(),
-            other => view.t(other.i18n_key()).into_owned(),
+        let label: SharedString = match &cat {
+            ConflictCategory::PluginScope(scope) => SharedString::from(scope.clone()),
+            other => view.msg(other.message_key()),
         };
         filter_bar = filter_bar.child(
             Button::new(("conflict-filter-cat", idx), label, comp)
@@ -169,7 +162,7 @@ pub fn render_conflict_diff_modal(
                 .child(
                     Button::new(
                         "conflict-accept-all-local",
-                        view.t("cloud_sync.conflict.accept_all_local").into_owned(),
+                        view.msg(CloudSyncKey::ConflictAcceptAllLocal),
                         comp,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -180,7 +173,7 @@ pub fn render_conflict_diff_modal(
                 .child(
                     Button::new(
                         "conflict-accept-all-remote",
-                        view.t("cloud_sync.conflict.accept_all_remote").into_owned(),
+                        view.msg(CloudSyncKey::ConflictAcceptAllRemote),
                         comp,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -200,8 +193,7 @@ pub fn render_conflict_diff_modal(
 
     if visible.is_empty() {
         list = list.child(
-            EmptyState::new(view.t("cloud_sync.conflict.empty").into_owned(), comp)
-                .icon(IconName::Check),
+            EmptyState::new(view.msg(CloudSyncKey::ConflictEmpty), comp).icon(IconName::Check),
         );
     } else {
         for (idx, conflict) in visible.into_iter().enumerate() {
@@ -217,13 +209,10 @@ pub fn render_conflict_diff_modal(
         }
     }
 
-    let footer_summary = view.t_args(
-        "cloud_sync.conflict.summary_footer",
-        &[
-            ("local", &session.local_selected_count().to_string()),
-            ("remote", &session.remote_selected_count().to_string()),
-        ],
-    );
+    let footer_summary = view.fmt(CloudSyncKey::conflict_summary_footer(
+        session.local_selected_count(),
+        session.remote_selected_count(),
+    ));
 
     let footer = div()
         .w_full()
@@ -250,7 +239,7 @@ pub fn render_conflict_diff_modal(
                 .child(
                     Button::new(
                         "conflict-cancel-btn",
-                        view.t("cloud_sync.action.cancel").into_owned(),
+                        view.msg(CloudSyncKey::ActionCancel),
                         comp,
                     )
                     .variant(ButtonVariant::Ghost)
@@ -261,7 +250,7 @@ pub fn render_conflict_diff_modal(
                 .child(
                     Button::new(
                         "conflict-apply-merged-btn",
-                        view.t("cloud_sync.conflict.apply_merged").into_owned(),
+                        view.msg(CloudSyncKey::ConflictApplyMerged),
                         comp,
                     )
                     .variant(ButtonVariant::Primary)
@@ -276,7 +265,7 @@ pub fn render_conflict_diff_modal(
         .width(modal_w)
         .max_height(modal_max_h)
         .scrollable(true)
-        .title(view.t("cloud_sync.conflict.modal.title").into_owned())
+        .title(view.msg(CloudSyncKey::ConflictModalTitle))
         .subtitle(subtitle)
         .icon(IconName::ShieldAlert)
         .close_icon(IconName::Close)
@@ -298,9 +287,9 @@ fn render_field_conflict_row(
     sink: &HostActionSink,
 ) -> AnyElement {
     let comp = &theme.components;
-    let cat_label = match &conflict.category {
-        ConflictCategory::PluginScope(s) => s.clone(),
-        other => view.t(other.i18n_key()).into_owned(),
+    let cat_label: SharedString = match &conflict.category {
+        ConflictCategory::PluginScope(s) => SharedString::from(s.clone()),
+        other => view.msg(other.message_key()),
     };
 
     let mut header_left = div()
@@ -325,11 +314,7 @@ fn render_field_conflict_row(
 
     if conflict.is_secret {
         header_left = header_left.child(
-            Badge::new(
-                view.t("cloud_sync.conflict.secret_badge").into_owned(),
-                comp,
-            )
-            .tone(Tone::Warning),
+            Badge::new(view.msg(CloudSyncKey::ConflictSecretBadge), comp).tone(Tone::Warning),
         );
     }
 
@@ -343,9 +328,9 @@ fn render_field_conflict_row(
 
     if conflict.is_secret {
         let reveal_label = if conflict.revealed {
-            view.t("cloud_sync.conflict.hide").into_owned()
+            view.msg(CloudSyncKey::ConflictHide)
         } else {
-            view.t("cloud_sync.conflict.reveal").into_owned()
+            view.msg(CloudSyncKey::ConflictReveal)
         };
         let reveal_icon = if conflict.revealed {
             IconName::EyeOff
@@ -391,12 +376,12 @@ fn render_field_conflict_row(
                         } else {
                             theme.text_muted
                         })
-                        .child(view.t("cloud_sync.conflict.local_col").into_owned()),
+                        .child(view.msg(CloudSyncKey::ConflictLocalCol)),
                 )
                 .child(
                     Button::new(
                         ("conflict-use-local", idx),
-                        view.t("cloud_sync.conflict.use_local").into_owned(),
+                        view.msg(CloudSyncKey::ConflictUseLocal),
                         comp,
                     )
                     .variant(if local_chosen {
@@ -446,12 +431,12 @@ fn render_field_conflict_row(
                         } else {
                             theme.text_muted
                         })
-                        .child(view.t("cloud_sync.conflict.remote_col").into_owned()),
+                        .child(view.msg(CloudSyncKey::ConflictRemoteCol)),
                 )
                 .child(
                     Button::new(
                         ("conflict-use-remote", idx),
-                        view.t("cloud_sync.conflict.use_remote").into_owned(),
+                        view.msg(CloudSyncKey::ConflictUseRemote),
                         comp,
                     )
                     .variant(if remote_chosen {

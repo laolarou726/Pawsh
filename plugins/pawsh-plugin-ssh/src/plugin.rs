@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -260,6 +261,23 @@ pub struct SshSharedState {
     pub ssh_watched_dirs: Vec<PathBuf>,
     /// Shared live SSH session registry (defaults to `SshSessionRegistry::global()`).
     pub session_registry: Arc<SshSessionRegistry>,
+    /// Shared snapshot of all known SSH profiles (saved + `~/.ssh/config`) published via
+    /// `ServiceRegistry` (`Arc<RwLock<Vec<SshProfile>>>`) so peer plugins (`pawsh.sftp`,
+    /// `pawsh.ssh_tunnels`) reuse parsed profiles with zero redundant disk I/O.
+    pub shared_profiles_snapshot: Arc<RwLock<Vec<SshProfile>>>,
+    /// Monotonically incremented whenever UI-visible SSH state changes (profiles, agents, vault,
+    /// sync status), paired with [`Self::ui_notify`] for zero-polling event-driven repaints.
+    pub ui_revision: Arc<AtomicU64>,
+    /// Event-driven wakeup channel consumed by `pawsh_ui::spawn_notify_refresh_task`.
+    pub ui_notify: Arc<tokio::sync::Notify>,
+    /// Whether lazy SSH agent discovery (`AgentDiscovery::probe_all`) has completed at least once.
+    pub agents_probed: Arc<AtomicBool>,
+    /// Guards against overlapping background SSH agent discovery probes.
+    pub agents_probing: Arc<AtomicBool>,
+    /// Wakes the background `~/.ssh/config` watcher when sync/watch settings or active state change.
+    pub watcher_wake: Arc<tokio::sync::Notify>,
+    /// Ensures at most one background Tokio `~/.ssh/config` watcher task runs per shared state.
+    pub watcher_running: Arc<AtomicBool>,
     /// Thread-safe background runtime state for the Built-in SSH Key Manager modal.
     pub key_manager_runtime: Arc<RwLock<KeyManagerRuntime>>,
     /// Core `"pawsh-io"` Tokio runtime handle synced from [`AsyncRuntimeService`].
@@ -308,6 +326,13 @@ impl Default for SshSharedState {
             ssh_watched_files: Vec::new(),
             ssh_watched_dirs: Vec::new(),
             session_registry: Arc::clone(SshSessionRegistry::global()),
+            shared_profiles_snapshot: Arc::new(RwLock::new(Vec::new())),
+            ui_revision: Arc::new(AtomicU64::new(0)),
+            ui_notify: Arc::new(tokio::sync::Notify::new()),
+            agents_probed: Arc::new(AtomicBool::new(false)),
+            agents_probing: Arc::new(AtomicBool::new(false)),
+            watcher_wake: Arc::new(tokio::sync::Notify::new()),
+            watcher_running: Arc::new(AtomicBool::new(false)),
             key_manager_runtime: Arc::new(RwLock::new(KeyManagerRuntime::default())),
             runtime_handle: None,
             fallback_runtime: OnceLock::new(),
@@ -391,6 +416,33 @@ impl SshSharedState {
     /// Probes local system & 1Password SSH agents into `discovered_agents`.
     pub fn refresh_discovered_agents(&mut self) {
         self.discovered_agents = AgentDiscovery::probe_all();
+        self.agents_probed.store(true, Ordering::Release);
+        self.bump_ui_revision();
+    }
+
+    /// Returns the event-driven UI repaint notify handle.
+    #[inline]
+    pub fn ui_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.ui_notify)
+    }
+
+    /// Returns the atomic UI revision counter handle.
+    #[inline]
+    pub fn ui_revision_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.ui_revision)
+    }
+
+    /// Increments the UI revision and wakes any attached `spawn_notify_refresh_task`.
+    #[inline]
+    pub fn bump_ui_revision(&self) {
+        self.ui_revision.fetch_add(1, Ordering::AcqRel);
+        self.ui_notify.notify_waiters();
+    }
+
+    /// Wakes the background `~/.ssh/config` watcher (e.g. after toggling `auto_watch` or deactivate).
+    #[inline]
+    pub fn notify_watcher(&self) {
+        self.watcher_wake.notify_waiters();
     }
 
     /// Returns all known profiles (saved + imported `~/.ssh/config`) for `ProxyJump` alias resolution.
@@ -433,12 +485,26 @@ impl SshSharedState {
             return false;
         };
 
-        let result = match SshConfigLoader::load_with_metadata_if_exists(&main_path) {
-            Ok(res) => res,
+        let loaded = load_ssh_config_snapshot_blocking(main_path);
+        self.apply_loaded_ssh_config(loaded)
+    }
+
+    /// Applies an already-loaded `~/.ssh/config` snapshot (produced off-UI-thread via
+    /// [`load_ssh_config_snapshot_blocking`]) to in-memory state. Returns `true` when
+    /// `saved_profiles` changed and should be persisted.
+    pub fn apply_loaded_ssh_config(&mut self, data: LoadedSshConfigData) -> bool {
+        let LoadedSshConfigData {
+            main_path,
+            load_result,
+        } = data;
+
+        let (result, watch_snapshot) = match load_result {
+            Ok(pair) => pair,
             Err(err) => {
-                tracing::warn!(?err, "failed to load ~/.ssh/config");
+                tracing::warn!(%err, "failed to load ~/.ssh/config");
                 self.ssh_config_sync_status.config_path = Some(main_path);
-                self.ssh_config_sync_status.last_error = Some(err.to_string());
+                self.ssh_config_sync_status.last_error = Some(err);
+                self.bump_ui_revision();
                 return false;
             }
         };
@@ -504,11 +570,7 @@ impl SshSharedState {
 
         self.ssh_watched_files = result.watched_files;
         self.ssh_watched_dirs = result.watched_dirs;
-        self.ssh_watch_snapshot = SshConfigWatchSnapshot::capture(
-            &main_path,
-            &self.ssh_watched_files,
-            &self.ssh_watched_dirs,
-        );
+        self.ssh_watch_snapshot = watch_snapshot;
         self.ssh_config_sync_status = SshConfigSyncStatus {
             config_path: Some(main_path),
             watched_file_count: self.ssh_watched_files.len(),
@@ -695,11 +757,14 @@ impl SshSharedState {
         self.saved_credential_hints.shrink_to_fit();
         self.discovered_agents.clear();
         self.discovered_agents.shrink_to_fit();
+        self.agents_probed.store(false, Ordering::Release);
+        self.agents_probing.store(false, Ordering::Release);
         self.ssh_watched_files.clear();
         self.ssh_watched_dirs.clear();
         self.ssh_watch_snapshot = SshConfigWatchSnapshot::default();
         self.ssh_config_sync_status = SshConfigSyncStatus::default();
         self.key_manager_runtime.write().clear_ephemeral();
+        self.watcher_wake.notify_waiters();
         self.bump_version();
     }
 
@@ -740,7 +805,207 @@ impl SshSharedState {
     #[inline]
     fn bump_version(&mut self) {
         self.profiles_version = self.profiles_version.wrapping_add(1);
+        *self.shared_profiles_snapshot.write() = self.all_profiles_for_jump_resolution();
+        self.bump_ui_revision();
     }
+}
+
+/// Off-thread `~/.ssh/config` load payload applied via [`SshSharedState::apply_loaded_ssh_config`].
+pub struct LoadedSshConfigData {
+    pub main_path: PathBuf,
+    pub load_result: Result<(pawsh_ssh::SshConfigLoadResult, SshConfigWatchSnapshot), String>,
+}
+
+/// Performs `~/.ssh/config` + `Include` parsing and watch-snapshot capture without holding any
+/// `SshSharedState` lock (safe for `tokio::task::spawn_blocking`).
+pub fn load_ssh_config_snapshot_blocking(main_path: PathBuf) -> LoadedSshConfigData {
+    let load_result = match SshConfigLoader::load_with_metadata_if_exists(&main_path) {
+        Ok(res) => {
+            let snap = SshConfigWatchSnapshot::capture(
+                &main_path,
+                &res.watched_files,
+                &res.watched_dirs,
+            );
+            Ok((res, snap))
+        }
+        Err(err) => Err(err.to_string()),
+    };
+    LoadedSshConfigData {
+        main_path,
+        load_result,
+    }
+}
+
+/// Lazily triggers off-UI-thread SSH agent discovery (`AgentDiscovery::probe_all`) on first
+/// settings tab render, first SSH connect, or explicit user refresh.
+pub fn ensure_agents_probed_async(
+    shared: &Arc<RwLock<SshSharedState>>,
+    handle_override: Option<tokio::runtime::Handle>,
+    force: bool,
+) {
+    let (agents_probed, agents_probing, handle) = {
+        let st = shared.read();
+        if !force && st.agents_probed.load(Ordering::Acquire) {
+            return;
+        }
+        (
+            Arc::clone(&st.agents_probed),
+            Arc::clone(&st.agents_probing),
+            handle_override
+                .or_else(|| st.runtime_handle.clone())
+                .or_else(|| tokio::runtime::Handle::try_current().ok()),
+        )
+    };
+
+    if agents_probing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    if let Some(handle) = handle {
+        let shared_bg = Arc::clone(shared);
+        handle.spawn(async move {
+            struct ProbingGuard(Arc<AtomicBool>);
+            impl Drop for ProbingGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = ProbingGuard(agents_probing);
+            let agents = tokio::task::spawn_blocking(AgentDiscovery::probe_all)
+                .await
+                .unwrap_or_default();
+            let mut st = shared_bg.write();
+            if st.active || force {
+                st.discovered_agents = agents;
+                agents_probed.store(true, Ordering::Release);
+                st.bump_ui_revision();
+            }
+        });
+    } else {
+        agents_probing.store(false, Ordering::Release);
+        if force {
+            shared.write().refresh_discovered_agents();
+        }
+    }
+}
+
+/// Starts or wakes the background Tokio `~/.ssh/config` watcher.
+///
+/// Runs completely off the GPUI executor with zero `shared.write()` locks while files are
+/// unchanged, and parks idle on `Notify` when two-way sync or auto-watch is disabled.
+pub fn ensure_ssh_config_watcher_task(shared: &Arc<RwLock<SshSharedState>>) {
+    let (handle, wake, running, active, watch_on) = {
+        let st = shared.read();
+        (
+            st.runtime_handle.clone(),
+            Arc::clone(&st.watcher_wake),
+            Arc::clone(&st.watcher_running),
+            st.active,
+            st.ssh_config_sync.enabled && st.ssh_config_sync.auto_watch,
+        )
+    };
+
+    wake.notify_waiters();
+
+    if !active || !watch_on {
+        return;
+    }
+    let Some(handle) = handle else {
+        return;
+    };
+    if running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let shared_bg = Arc::clone(shared);
+    handle.spawn(async move {
+        struct RunningGuard(Arc<AtomicBool>);
+        impl Drop for RunningGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = RunningGuard(running);
+
+        loop {
+            let (active, watch_on, inputs) = {
+                let st = shared_bg.read();
+                let watch_on = st.ssh_config_sync.enabled && st.ssh_config_sync.auto_watch;
+                let inputs = if st.active && watch_on {
+                    st.effective_ssh_config_path().map(|main_path| {
+                        (
+                            main_path,
+                            st.ssh_watched_files.clone(),
+                            st.ssh_watched_dirs.clone(),
+                            st.ssh_watch_snapshot.clone(),
+                        )
+                    })
+                } else {
+                    None
+                };
+                (st.active, watch_on, inputs)
+            };
+
+            if !active {
+                break;
+            }
+            if !watch_on {
+                let notified = wake.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let still_paused = {
+                    let st = shared_bg.read();
+                    st.active && !(st.ssh_config_sync.enabled && st.ssh_config_sync.auto_watch)
+                };
+                if still_paused {
+                    notified.await;
+                }
+                continue;
+            }
+
+            if let Some((main_path, watched_files, watched_dirs, prev_snapshot)) = inputs {
+                let changed_data = tokio::task::spawn_blocking(move || {
+                    let current = SshConfigWatchSnapshot::capture(
+                        &main_path,
+                        &watched_files,
+                        &watched_dirs,
+                    );
+                    if current == prev_snapshot {
+                        None
+                    } else {
+                        Some(load_ssh_config_snapshot_blocking(main_path))
+                    }
+                })
+                .await
+                .ok()
+                .flatten();
+
+                if let Some(loaded) = changed_data {
+                    let mut st = shared_bg.write();
+                    if st.active && st.ssh_config_sync.enabled && st.ssh_config_sync.auto_watch {
+                        let _ = st.apply_loaded_ssh_config(loaded);
+                    }
+                }
+            }
+
+            let notified = wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !shared_bg.read().active {
+                break;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                () = notified => {}
+            }
+        }
+    });
 }
 
 /// [`TransportProvider`] constructing pure-Rust [`SshTransport`] instances for scheme `"ssh"`.
@@ -765,6 +1030,7 @@ impl TransportProvider for SshTransportProvider {
         session_id: SessionId,
         target: &SessionTarget,
     ) -> Result<Box<dyn SessionTransport>, TransportError> {
+        ensure_agents_probed_async(&self.shared, None, false);
         let (store, policy, default_reconnect, jump_profiles, session_registry) = {
             let st = self.shared.read();
             (
@@ -839,23 +1105,56 @@ impl PawshPlugin for SshPlugin {
             .services()
             .get::<AsyncRuntimeService>()
             .map(|svc| svc.handle().clone());
-        let registry = {
+        let (registry, shared_profiles, async_config_path) = {
             let mut st = self.shared.write();
-            if let Some(handle) = async_handle {
-                st.set_runtime_handle(handle);
+            if let Some(ref handle) = async_handle {
+                st.set_runtime_handle(handle.clone());
             }
             st.apply_config(cfg);
-            st.reload_ssh_config();
-            st.refresh_discovered_agents();
             st.active = true;
-            Arc::clone(&st.session_registry)
+            let async_path = if async_handle.is_some() {
+                st.effective_ssh_config_path()
+            } else {
+                // Headless sync fallback when no Tokio AsyncRuntimeService is registered.
+                st.reload_ssh_config();
+                None
+            };
+            (
+                Arc::clone(&st.session_registry),
+                Arc::clone(&st.shared_profiles_snapshot),
+                async_path,
+            )
         };
+
+        // Offload initial ~/.ssh/config + Include parsing off the UI thread when Tokio is active,
+        // then start the background lock-free watcher once the initial snapshot is populated.
+        if let Some(handle) = async_handle {
+            let shared = Arc::clone(&self.shared);
+            if let Some(main_path) = async_config_path {
+                handle.spawn(async move {
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        load_ssh_config_snapshot_blocking(main_path)
+                    })
+                    .await;
+                    if let Ok(data) = loaded {
+                        let mut st = shared.write();
+                        if st.active {
+                            let _ = st.apply_loaded_ssh_config(data);
+                        }
+                    }
+                    ensure_ssh_config_watcher_task(&shared);
+                });
+            } else {
+                ensure_ssh_config_watcher_task(&shared);
+            }
+        }
 
         // Publish cross-plugin SSH services (consumed by telemetry, SFTP, SCP, Tunnels).
         let runner: Arc<dyn RemoteCommandRunner> =
             Arc::new(SshRemoteCommandRunner::new(Arc::clone(&registry)));
         ctx.register_service::<Arc<dyn RemoteCommandRunner>>(Arc::new(runner))?;
         ctx.register_service::<SshSessionRegistry>(registry)?;
+        ctx.register_service::<RwLock<Vec<SshProfile>>>(shared_profiles)?;
 
         ctx.register_transport(Arc::new(SshTransportProvider::new(Arc::clone(
             &self.shared,
@@ -1168,6 +1467,7 @@ auth = { type = "password" }
                 .is_none()
         );
         assert!(host.services().get::<SshSessionRegistry>().is_none());
+        assert!(host.services().get::<RwLock<Vec<SshProfile>>>().is_none());
 
         host.activate_plugin(&id, &pawsh_plugin_api::PluginsConfig::default(), &dir)
             .unwrap();
@@ -1177,6 +1477,11 @@ auth = { type = "password" }
             .expect("RemoteCommandRunner must be registered");
         assert!(!runner.supports_session(SessionId::new()));
         assert!(host.services().get::<SshSessionRegistry>().is_some());
+        let shared_profiles = host
+            .services()
+            .get::<RwLock<Vec<SshProfile>>>()
+            .expect("shared SSH profiles service must be registered");
+        assert!(shared_profiles.read().is_empty());
 
         // Missing or detached/disconnected parent session fails cleanly with ConnectionFailed.
         let dummy_target = SessionTarget::local_default();
@@ -1215,6 +1520,7 @@ auth = { type = "password" }
                 .is_none()
         );
         assert!(host.services().get::<SshSessionRegistry>().is_none());
+        assert!(host.services().get::<RwLock<Vec<SshProfile>>>().is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1364,5 +1670,58 @@ sidebar_width = 264.0
         let encoded = cfg.to_toml_value();
         let roundtripped = SshPluginConfig::from_toml_value(Some(&encoded));
         assert_eq!(roundtripped.ssh_config_sync, cfg.ssh_config_sync);
+    }
+
+    #[tokio::test]
+    async fn activate_defers_agent_probe_offloads_ssh_config_and_publishes_shared_profiles() {
+        let dir = unique_temp_dir("async-activate");
+        let ssh_cfg_path = dir.join("config");
+        fs::write(
+            &ssh_cfg_path,
+            "Host async-node\n    HostName 10.77.0.2\n    User ops\n",
+        )
+        .unwrap();
+
+        let shared = Arc::new(RwLock::new(SshSharedState {
+            ssh_config_path_override: Some(ssh_cfg_path),
+            ..Default::default()
+        }));
+
+        let mut host = PluginHost::new();
+        host.services().register(
+            PluginId::from("pawsh.core"),
+            Arc::new(AsyncRuntimeService(tokio::runtime::Handle::current())),
+        );
+        let id = host
+            .register(Box::new(SshPlugin::new(Arc::clone(&shared))))
+            .unwrap();
+        host.activate_plugin(&id, &pawsh_plugin_api::PluginsConfig::default(), &dir)
+            .unwrap();
+
+        // Agent discovery must NOT run eagerly during activate().
+        assert!(!shared.read().agents_probed.load(Ordering::Acquire));
+
+        let published = host
+            .services()
+            .get::<RwLock<Vec<SshProfile>>>()
+            .expect("shared SSH profiles service must be registered");
+
+        // Background spawn_blocking task parses ~/.ssh/config and populates shared_profiles_snapshot.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if published.read().iter().any(|p| p.name == "async-node") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for async ~/.ssh/config load"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(shared.read().imported_profiles.len(), 1);
+        assert!(!shared.read().agents_probed.load(Ordering::Acquire));
+
+        host.deactivate_plugin(&id).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

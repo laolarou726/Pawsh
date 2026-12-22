@@ -27,6 +27,7 @@ pub use discovery::{
     parse_kubectl_contexts, parse_kubectl_pods_json, parse_remote_kube_contexts_probe,
     parse_remote_kube_pods_probe, parse_remote_oci_probe,
 };
+pub use i18n::{ContainersCmdKey, ContainersKey};
 pub use model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainerTargetSpec,
     ContainersPluginConfig, DEFAULT_LOG_TAIL_LINES, DiscoverySource, KubeContainerStatus,

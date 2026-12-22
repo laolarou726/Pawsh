@@ -15,9 +15,9 @@ pub use layout::{
 use gpui::{AnyElement, App, Window};
 use pawsh_core::{LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, KeybindingSpec, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginInitContext, PluginManifest, PluginResult,
-    TitlebarSlot,
+    CommandId, CommandSpec, HookFlags, HostAction, KeybindingSpec, PawshPlugin,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext, PluginManifest,
+    PluginResult, TitlebarSlot,
 };
 use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, IconName, TabSummary, UiPlugin, WorkspaceRenderView,
@@ -431,6 +431,14 @@ impl UiPlugin for SplitPanesUiPlugin {
 
     fn priority(&self) -> i32 {
         20
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        false
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
@@ -863,11 +871,11 @@ mod tests {
         // Every registered command ID must have both `.title` and `.desc` i18n keys.
         for cmd_id in ALL_COMMAND_IDS {
             assert!(
-                cmd_en.contains(format!("{cmd_id}.title").as_str()),
+                cmd_en.contains(format!("cmd.{cmd_id}.title").as_str()),
                 "missing EN title for {cmd_id}"
             );
             assert!(
-                cmd_en.contains(format!("{cmd_id}.desc").as_str()),
+                cmd_en.contains(format!("cmd.{cmd_id}.desc").as_str()),
                 "missing EN desc for {cmd_id}"
             );
         }

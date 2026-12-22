@@ -25,7 +25,7 @@ use crate::terminal_pane::prep::{
     CachedRowVisual, DecorationKind, FramePrepStats, RowTextShaper, SegmentStride,
     TerminalCanvasCache,
 };
-use crate::terminal_pane::vector_glyphs::paint_vector_glyph;
+use crate::terminal_pane::vector_glyphs::{VectorPrimitive, paint_vector_glyph_row};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseUpEvent, PaintQuad,
@@ -318,7 +318,7 @@ impl TerminalCanvas {
 struct WatermarkPaint {
     origin: Point<Pixels>,
     line_height: Pixels,
-    line: Box<ShapedLine>,
+    line: Arc<ShapedLine>,
 }
 
 #[doc(hidden)]
@@ -409,7 +409,7 @@ impl Element for TerminalCanvas {
 
         let allow_tier1 = self.font_bundle.ascii_atlas_ready && !self.font_bundle.ligatures_enabled;
 
-        let (mut prep_stats, overscan_top_visual) = {
+        let (mut prep_stats, overscan_top_visual, watermark) = {
             let mut shaper = GpuiWindowShaper {
                 window,
                 font_size: px(metrics.font_size),
@@ -444,7 +444,81 @@ impl Element for TerminalCanvas {
             } else {
                 None
             };
-            (stats, overscan_visual)
+
+            // Cache deduplicated 2px scrollbar search ticks (eliminates per-frame O(100k) scans).
+            if !self.hide_scrollbar
+                && let Some(search_snap) = &self.search_matches
+                && !search_snap.matches.is_empty()
+            {
+                let vis_rows = self.snapshot.size.rows.max(1) as usize;
+                let total_lines = self.snapshot.history_size.saturating_add(vis_rows);
+                let track_h = (bounds_h - 12.0).max(24.0);
+                let abs_line_zero = self
+                    .snapshot
+                    .abs_top_line
+                    .saturating_add(self.snapshot.display_offset as u64);
+                let oldest_abs = abs_line_zero.saturating_sub(self.snapshot.history_size as u64);
+                let _ = cache.ensure_search_tick_offsets(
+                    search_snap,
+                    total_lines,
+                    oldest_abs,
+                    track_h,
+                );
+            } else {
+                cache.clear_search_ticks();
+            }
+
+            // Cache shaped watermark line (eliminates per-frame `shape_line` & Font clones).
+            let watermark = if let Some((text, color)) = self.watermark.as_ref()
+                && !text.is_empty()
+                && bounds_w >= 80.0
+                && bounds_h >= 40.0
+            {
+                let char_count = text.chars().count().max(1) as f32;
+                let max_by_width = (bounds_w * 0.72) / (char_count * 0.62);
+                let max_by_height = bounds_h * 0.36;
+                let wm_px = (bounds_w * 0.085 * self.watermark_scale)
+                    .clamp(14.0, 96.0)
+                    .min(max_by_width)
+                    .min(max_by_height)
+                    .max(12.0);
+                let font_bundle = &self.font_bundle;
+                let line = cache.get_or_build_watermark(
+                    text,
+                    *color,
+                    font_bundle.font_gen,
+                    wm_px,
+                    || {
+                        let mut wm_font = font_bundle.font_for(true, false).clone();
+                        wm_font.weight = FontWeight::BOLD;
+                        let run = TextRun {
+                            len: text.len(),
+                            font: wm_font,
+                            color: *color,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), px(wm_px), &[run], None)
+                    },
+                );
+                let line_h = px(wm_px * 1.15);
+                let line_w = f32::from(line.width);
+                let wm_x = origin_x + ((bounds_w - line_w) * 0.5).max(8.0);
+                let wm_y = origin_y + ((bounds_h - f32::from(line_h)) * 0.5).max(4.0);
+                Some(WatermarkPaint {
+                    origin: point(px(wm_x), px(wm_y)),
+                    line_height: line_h,
+                    line,
+                })
+            } else {
+                cache.clear_watermark();
+                None
+            };
+
+            (stats, overscan_visual, watermark)
         };
 
         // Fast-path inline graphics prep (0 ns / 0 allocs when no inline images are visible).
@@ -527,42 +601,6 @@ impl Element for TerminalCanvas {
                     .unwrap_or(self.snapshot.display_offset as f32),
             )
         };
-
-        let watermark = self.watermark.as_ref().and_then(|(text, color)| {
-            if text.is_empty() || bounds_w < 80.0 || bounds_h < 40.0 {
-                return None;
-            }
-            let char_count = text.chars().count().max(1) as f32;
-            let max_by_width = (bounds_w * 0.72) / (char_count * 0.62);
-            let max_by_height = bounds_h * 0.36;
-            let wm_px = (bounds_w * 0.085 * self.watermark_scale)
-                .clamp(14.0, 96.0)
-                .min(max_by_width)
-                .min(max_by_height)
-                .max(12.0);
-            let mut wm_font = self.font_bundle.font_for(true, false).clone();
-            wm_font.weight = FontWeight::BOLD;
-            let run = TextRun {
-                len: text.len(),
-                font: wm_font,
-                color: *color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window
-                .text_system()
-                .shape_line(text.clone(), px(wm_px), &[run], None);
-            let line_h = px(wm_px * 1.15);
-            let line_w = f32::from(line.width);
-            let wm_x = origin_x + ((bounds_w - line_w) * 0.5).max(8.0);
-            let wm_y = origin_y + ((bounds_h - f32::from(line_h)) * 0.5).max(4.0);
-            Some(WatermarkPaint {
-                origin: point(px(wm_x), px(wm_y)),
-                line_height: line_h,
-                line: Box::new(line),
-            })
-        });
 
         if let Some(start) = t_start {
             let elapsed_us = start.elapsed().as_micros();
@@ -713,6 +751,7 @@ impl Element for TerminalCanvas {
                 }
 
                 // 2) Glyphs + decorations (Tier 1 direct glyph painting & Tier 2 shaped segments)
+                let mut vector_scratch = cache.borrow_vector_scratch();
                 if let Some(over) = overscan_visual {
                     paint_row_foreground(
                         over,
@@ -725,6 +764,7 @@ impl Element for TerminalCanvas {
                         underline_y_offset,
                         strikethrough_y_offset,
                         &self.font_bundle,
+                        &mut vector_scratch,
                         window,
                         cx,
                     );
@@ -742,10 +782,12 @@ impl Element for TerminalCanvas {
                         underline_y_offset,
                         strikethrough_y_offset,
                         &self.font_bundle,
+                        &mut vector_scratch,
                         window,
                         cx,
                     );
                 }
+                drop(vector_scratch);
 
                 // 2.5) Hovered clickable hyperlink underline (zero row-cache invalidation!)
                 if let Some((link_row, start_col, end_col, mod_active)) = self.hovered_link
@@ -848,6 +890,7 @@ impl Element for TerminalCanvas {
             {
                 paint_scrollbar_search_ticks(
                     search_snap,
+                    cache.cached_search_tick_offsets(),
                     &self.snapshot,
                     bounds,
                     self.scrollbar_right_inset,
@@ -905,6 +948,7 @@ fn paint_row_foreground(
     underline_y_offset: Pixels,
     strikethrough_y_offset: Pixels,
     font_bundle: &ResolvedFontBundle,
+    vector_scratch: &mut Vec<VectorPrimitive>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -997,38 +1041,17 @@ fn paint_row_foreground(
             }
             if !vector_glyphs.is_empty() {
                 let cell_h = f32::from(line_height_px);
-                let row_y_px = px(row_y);
-                let cell_w_px = px(cell_width);
-                for vg in vector_glyphs {
-                    let gx = grid_left + vg.col as f32 * cell_width;
-                    paint_vector_glyph(vg.ch, gx, row_y, cell_width, cell_h, vg.fg, window);
-                    if vg.underline_kind != 0 {
-                        let (thickness, wavy) = match vg.underline_kind {
-                            2 => (2.0, false),
-                            3 => (1.5, true),
-                            _ => (1.0, false),
-                        };
-                        window.paint_underline(
-                            point(px(gx), row_y_px + underline_y_offset),
-                            cell_w_px,
-                            &UnderlineStyle {
-                                thickness: px(thickness),
-                                color: Some(vg.underline_color),
-                                wavy,
-                            },
-                        );
-                    }
-                    if vg.strikeout {
-                        window.paint_strikethrough(
-                            point(px(gx), row_y_px + strikethrough_y_offset),
-                            cell_w_px,
-                            &StrikethroughStyle {
-                                thickness: px(1.0),
-                                color: Some(vg.fg),
-                            },
-                        );
-                    }
-                }
+                paint_vector_glyph_row(
+                    vector_glyphs,
+                    grid_left,
+                    row_y,
+                    cell_width,
+                    cell_h,
+                    underline_y_offset,
+                    strikethrough_y_offset,
+                    vector_scratch,
+                    window,
+                );
             }
         }
     }
@@ -1402,8 +1425,12 @@ fn paint_search_highlights(
 }
 
 /// Paints deduplicated 2px amber tick marks along the standard scrollbar track when search is active.
+///
+/// Uses pre-bucketed relative tick offsets cached in [`TerminalCanvasCache`] during `prepaint`
+/// so large search result sets (up to 100k matches) never scan every frame.
 fn paint_scrollbar_search_ticks(
     search: &SearchMatchSnapshot,
+    cached_offsets: &[f32],
     snapshot: &TerminalSnapshot,
     bounds: Bounds<Pixels>,
     right_inset_px: f32,
@@ -1442,16 +1469,8 @@ fn paint_scrollbar_search_ticks(
         a: 0.96,
     };
 
-    let mut last_bucket: i32 = i32::MIN;
-    for m in search.matches.iter() {
-        let rel = m.abs_line.saturating_sub(oldest_abs) as f32;
-        let frac = (rel / denom).clamp(0.0, 1.0);
-        let y = track_top + frac * (track_h - 2.0).max(0.0);
-        let bucket = (y * 0.5).floor() as i32;
-        if bucket == last_bucket {
-            continue;
-        }
-        last_bucket = bucket;
+    for &rel_y in cached_offsets {
+        let y = track_top + rel_y;
         window.paint_quad(fill(
             Bounds::new(point(px(tick_x), px(y)), size(px(tick_w), px(2.0))),
             tick_color,

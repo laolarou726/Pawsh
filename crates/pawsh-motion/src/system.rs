@@ -9,6 +9,11 @@
 //! - **Linux**: GNOME `gsettings get org.gnome.desktop.interface enable-animations` and
 //!   KDE Plasma `kdeglobals` (`[KDE] AnimationDurationFactor=0`).
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Process-wide cached reduced-motion state (`0` = uninitialized, `1` = false, `2` = true).
+static CACHED_REDUCE_MOTION: AtomicU8 = AtomicU8::new(0);
+
 /// Decodes the Win32 `SPI_GETCLIENTAREAANIMATION` `BOOL` output (`0` => reduced motion active).
 #[inline]
 #[must_use]
@@ -71,24 +76,50 @@ pub fn parse_kde_animation_duration_factor(contents: &str) -> Option<bool> {
 }
 
 /// Detects whether the current operating system has reduced motion / disabled animations enabled.
+///
+/// Updates the process-wide atomic cache read by [`detect_os_reduce_motion_cached`].
 #[must_use]
 pub fn detect_os_reduce_motion() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        windows_impl::detect()
+    let reduced = {
+        #[cfg(target_os = "windows")]
+        {
+            windows_impl::detect()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos_impl::detect()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux_impl::detect()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            false
+        }
+    };
+    CACHED_REDUCE_MOTION.store(if reduced { 2 } else { 1 }, Ordering::Release);
+    reduced
+}
+
+/// Lock-free read of the cached OS reduced-motion preference (1 atomic load when populated;
+/// falls back to [`detect_os_reduce_motion`] only on the very first call).
+#[inline]
+#[must_use]
+pub fn detect_os_reduce_motion_cached() -> bool {
+    match CACHED_REDUCE_MOTION.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => detect_os_reduce_motion(),
     }
-    #[cfg(target_os = "macos")]
-    {
-        macos_impl::detect()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_impl::detect()
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        false
-    }
+}
+
+/// Refreshes and returns the cached OS reduced-motion preference (intended for background tasks
+/// on window focus/activation so macOS `defaults` / Linux `gsettings` never block the UI thread).
+#[inline]
+#[must_use]
+pub fn refresh_os_reduce_motion_cache() -> bool {
+    detect_os_reduce_motion()
 }
 
 #[cfg(target_os = "windows")]
@@ -219,6 +250,8 @@ mod tests {
 
     #[test]
     fn detect_os_reduce_motion_runs_without_panicking() {
-        let _ = detect_os_reduce_motion();
+        let live = detect_os_reduce_motion();
+        assert_eq!(detect_os_reduce_motion_cached(), live);
+        assert_eq!(refresh_os_reduce_motion_cache(), live);
     }
 }

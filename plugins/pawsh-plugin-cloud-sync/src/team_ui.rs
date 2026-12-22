@@ -4,11 +4,12 @@
 use crate::PLUGIN_ID;
 use crate::config::{TeamVaultConfig, TeamVaultRole};
 use crate::crypto::VaultCipher;
+use crate::i18n::CloudSyncKey;
 use crate::state::{
     CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, TeamCategoryKind, TeamVaultEditorState,
 };
 use crate::team::TeamSyncedItemRecord;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, Modal, SecretInput,
@@ -61,13 +62,13 @@ pub fn render_team_vaults_section(
         .justify_between()
         .gap(px(8.0))
         .child(SectionHeader::new(
-            view.t("cloud_sync.section.team_vaults").into_owned(),
+            view.msg(CloudSyncKey::SectionTeamVaults),
             comp,
         ))
         .child(
             Button::new(
                 "cloud-sync-team-add",
-                view.t("cloud_sync.team.add").into_owned(),
+                view.msg(CloudSyncKey::TeamAdd),
                 comp,
             )
             .variant(ButtonVariant::Secondary)
@@ -82,8 +83,7 @@ pub fn render_team_vaults_section(
 
     if snap.team_vaults.is_empty() {
         root = root.child(
-            EmptyState::new(view.t("cloud_sync.team.empty").into_owned(), comp)
-                .icon(IconName::Layers),
+            EmptyState::new(view.msg(CloudSyncKey::TeamEmpty), comp).icon(IconName::Layers),
         );
         return root.into_any_element();
     }
@@ -134,58 +134,50 @@ fn render_team_vault_card(
     let is_read_only = team.role == TeamVaultRole::ReadOnly;
 
     let role_badge = if is_read_only {
-        Badge::new(view.t("cloud_sync.team.role.read_only").into_owned(), comp).tone(Tone::Warning)
+        Badge::new(view.msg(CloudSyncKey::TeamRoleReadOnly), comp).tone(Tone::Warning)
     } else {
-        Badge::new(view.t("cloud_sync.team.role.read_write").into_owned(), comp).tone(Tone::Success)
+        Badge::new(view.msg(CloudSyncKey::TeamRoleReadWrite), comp).tone(Tone::Success)
     };
     let lock_badge = if is_unlocked {
-        Badge::new(view.t("cloud_sync.team.unlocked").into_owned(), comp).tone(Tone::Accent)
+        Badge::new(view.msg(CloudSyncKey::TeamUnlocked), comp).tone(Tone::Accent)
     } else {
-        Badge::new(view.t("cloud_sync.team.locked").into_owned(), comp).tone(Tone::Neutral)
+        Badge::new(view.msg(CloudSyncKey::TeamLocked), comp).tone(Tone::Neutral)
     };
 
     let mut cat_badges = div().flex().items_center().flex_wrap().gap(px(4.0));
     if team.categories.shared_hosts {
         cat_badges = cat_badges.child(
-            Badge::new(view.t("cloud_sync.team.cat.hosts").into_owned(), comp).tone(Tone::Neutral),
+            Badge::new(view.msg(CloudSyncKey::TeamCatHosts), comp).tone(Tone::Neutral),
         );
     }
     if team.categories.environment_tags {
         cat_badges = cat_badges.child(
-            Badge::new(view.t("cloud_sync.team.cat.env_tags").into_owned(), comp)
-                .tone(Tone::Neutral),
+            Badge::new(view.msg(CloudSyncKey::TeamCatEnvTags), comp).tone(Tone::Neutral),
         );
     }
     if team.categories.ssh_tunnels {
         cat_badges = cat_badges.child(
-            Badge::new(view.t("cloud_sync.team.cat.tunnels").into_owned(), comp)
-                .tone(Tone::Neutral),
+            Badge::new(view.msg(CloudSyncKey::TeamCatTunnels), comp).tone(Tone::Neutral),
         );
     }
     if team.categories.snippets {
         cat_badges = cat_badges.child(
-            Badge::new(view.t("cloud_sync.team.cat.snippets").into_owned(), comp)
-                .tone(Tone::Neutral),
+            Badge::new(view.msg(CloudSyncKey::TeamCatSnippets), comp).tone(Tone::Neutral),
         );
     }
     if team.categories.shared_credentials {
         cat_badges = cat_badges.child(
-            Badge::new(view.t("cloud_sync.team.cat.credentials").into_owned(), comp)
-                .tone(Tone::Warning),
+            Badge::new(view.msg(CloudSyncKey::TeamCatCredentials), comp).tone(Tone::Warning),
         );
     }
     if !synced_items.is_empty() {
-        let key = if is_read_only {
-            "cloud_sync.team.readonly_items_badge"
+        let badge_msg = if is_read_only {
+            CloudSyncKey::team_readonly_items_badge(synced_items.len())
         } else {
-            "cloud_sync.team.synced_items_badge"
+            CloudSyncKey::team_synced_items_badge(synced_items.len())
         };
         cat_badges = cat_badges.child(
-            Badge::new(
-                view.t_args(key, &[("count", &synced_items.len().to_string())]),
-                comp,
-            )
-            .tone(if is_read_only {
+            Badge::new(view.fmt(badge_msg), comp).tone(if is_read_only {
                 Tone::Warning
             } else {
                 Tone::Accent
@@ -199,9 +191,9 @@ fn render_team_vault_card(
         TeamVaultRole::ReadOnly
     };
     let switch_label = if is_read_only {
-        view.t("cloud_sync.team.switch_to_rw").into_owned()
+        view.msg(CloudSyncKey::TeamSwitchToRw)
     } else {
-        view.t("cloud_sync.team.switch_to_ro").into_owned()
+        view.msg(CloudSyncKey::TeamSwitchToRo)
     };
 
     let mut actions = div()
@@ -210,39 +202,31 @@ fn render_team_vault_card(
         .flex_wrap()
         .gap(px(6.0))
         .child(
-            Button::new(
-                ("team-pull", idx),
-                view.t("cloud_sync.team.pull").into_owned(),
-                comp,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Xs)
-            .icon(IconName::Download)
-            .disabled(busy || !is_unlocked)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                CloudSyncMessage::TeamPull(team.vault_id.clone()),
-            )),
+            Button::new(("team-pull", idx), view.msg(CloudSyncKey::TeamPull), comp)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .icon(IconName::Download)
+                .disabled(busy || !is_unlocked)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    CloudSyncMessage::TeamPull(team.vault_id.clone()),
+                )),
         )
         .child(
-            Button::new(
-                ("team-push", idx),
-                view.t("cloud_sync.team.push").into_owned(),
-                comp,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Xs)
-            .icon(IconName::ArrowUp)
-            .disabled(busy || !is_unlocked || is_read_only)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                CloudSyncMessage::TeamPush {
-                    vault_id: team.vault_id.clone(),
-                    force: false,
-                },
-            )),
+            Button::new(("team-push", idx), view.msg(CloudSyncKey::TeamPush), comp)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Xs)
+                .icon(IconName::ArrowUp)
+                .disabled(busy || !is_unlocked || is_read_only)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    CloudSyncMessage::TeamPush {
+                        vault_id: team.vault_id.clone(),
+                        force: false,
+                    },
+                )),
         )
         .child(
             Button::new(("team-role-switch", idx), switch_label, comp)
@@ -261,7 +245,7 @@ fn render_team_vault_card(
         .child(
             Button::new(
                 ("team-history", idx),
-                view.t("cloud_sync.team.history").into_owned(),
+                view.msg(CloudSyncKey::TeamHistory),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -279,7 +263,7 @@ fn render_team_vault_card(
         .child(
             Button::new(
                 ("team-edit", idx),
-                view.t("cloud_sync.team.configure").into_owned(),
+                view.msg(CloudSyncKey::TeamConfigure),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -293,43 +277,35 @@ fn render_team_vault_card(
             )),
         )
         .child(
-            Button::new(
-                ("team-remove", idx),
-                view.t("cloud_sync.team.remove").into_owned(),
-                comp,
-            )
-            .variant(ButtonVariant::Danger)
-            .size(ControlSize::Xs)
-            .icon(IconName::Trash)
-            .disabled(busy)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                CloudSyncMessage::TeamRemove(team.vault_id.clone()),
-            )),
+            Button::new(("team-remove", idx), view.msg(CloudSyncKey::TeamRemove), comp)
+                .variant(ButtonVariant::Danger)
+                .size(ControlSize::Xs)
+                .icon(IconName::Trash)
+                .disabled(busy)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    CloudSyncMessage::TeamRemove(team.vault_id.clone()),
+                )),
         );
 
     if is_unlocked {
         actions = actions.child(
-            Button::new(
-                ("team-lock", idx),
-                view.t("cloud_sync.team.lock").into_owned(),
-                comp,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Xs)
-            .icon(IconName::Lock)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                CloudSyncMessage::TeamLock(team.vault_id.clone()),
-            )),
+            Button::new(("team-lock", idx), view.msg(CloudSyncKey::TeamLock), comp)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::Lock)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    CloudSyncMessage::TeamLock(team.vault_id.clone()),
+                )),
         );
     } else {
         actions = actions.child(
             Button::new(
                 ("team-unlock-open", idx),
-                view.t("cloud_sync.team.unlock").into_owned(),
+                view.msg(CloudSyncKey::TeamUnlock),
                 comp,
             )
             .variant(ButtonVariant::Secondary)
@@ -391,7 +367,7 @@ fn render_team_vault_card(
             div()
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
-                .child(view.t("cloud_sync.team.readonly_push_blocked").into_owned()),
+                .child(view.msg(CloudSyncKey::TeamReadonlyPushBlocked)),
         );
     }
 
@@ -431,7 +407,7 @@ fn render_team_vault_card(
                             comp,
                         )
                         .selection(field.selection_anchor(), field.cursor())
-                        .placeholder(view.t("cloud_sync.team.unlock_placeholder").into_owned())
+                        .placeholder(view.msg(CloudSyncKey::TeamUnlockPlaceholder))
                         .focused(is_focused)
                         .size(ControlSize::Sm)
                         .motion(motion)
@@ -478,7 +454,7 @@ fn render_team_vault_card(
                 .child(
                     Button::new(
                         ("team-unlock-submit", idx),
-                        view.t("cloud_sync.team.unlock").into_owned(),
+                        view.msg(CloudSyncKey::TeamUnlock),
                         comp,
                     )
                     .variant(ButtonVariant::Primary)
@@ -512,14 +488,14 @@ pub fn render_team_vault_editor_modal(
     };
 
     let title = if editor.editing_vault_id.is_some() {
-        view.t("cloud_sync.team.editor.title_edit").into_owned()
+        view.msg(CloudSyncKey::TeamEditorTitleEdit)
     } else {
-        view.t("cloud_sync.team.editor.title_new").into_owned()
+        view.msg(CloudSyncKey::TeamEditorTitleNew)
     };
 
     let role_items = vec![
-        SegmentedItem::new(view.t("cloud_sync.team.role.read_only").into_owned()),
-        SegmentedItem::new(view.t("cloud_sync.team.role.read_write").into_owned()),
+        SegmentedItem::new(view.msg(CloudSyncKey::TeamRoleReadOnly)),
+        SegmentedItem::new(view.msg(CloudSyncKey::TeamRoleReadWrite)),
     ];
     let s_role = Rc::clone(sink);
     let role_seg = SegmentedControl::new("team-editor-role", role_items, editor.role.index(), comp)
@@ -538,8 +514,8 @@ pub fn render_team_vault_editor_modal(
         });
 
     let cipher_items = vec![
-        SegmentedItem::new(view.t("cloud_sync.cipher.aes256gcm").into_owned()),
-        SegmentedItem::new(view.t("cloud_sync.cipher.chacha20").into_owned()),
+        SegmentedItem::new(view.msg(CloudSyncKey::CipherAes256Gcm)),
+        SegmentedItem::new(view.msg(CloudSyncKey::CipherChaCha20)),
     ];
     let s_cipher = Rc::clone(sink);
     let cipher_seg = SegmentedControl::new(
@@ -572,27 +548,27 @@ pub fn render_team_vault_editor_modal(
 
     body = body
         .child(render_modal_text_field(
-            &view.t("cloud_sync.team.field.name"),
+            view.msg(CloudSyncKey::TeamFieldName),
             CloudSyncInputFocus::TeamName,
-            &view.t("cloud_sync.team.placeholder.name"),
+            view.msg(CloudSyncKey::TeamPlaceholderName),
             inputs,
             theme,
             motion,
             sink,
         ))
         .child(render_modal_text_field(
-            &view.t("cloud_sync.team.field.vault_id"),
+            view.msg(CloudSyncKey::TeamFieldVaultId),
             CloudSyncInputFocus::TeamVaultId,
-            &view.t("cloud_sync.team.placeholder.vault_id"),
+            view.msg(CloudSyncKey::TeamPlaceholderVaultId),
             inputs,
             theme,
             motion,
             sink,
         ))
         .child(render_modal_secret_field(
-            &view.t("cloud_sync.team.field.passphrase"),
+            view.msg(CloudSyncKey::TeamFieldPassphrase),
             CloudSyncInputFocus::TeamPassphrase,
-            &view.t("cloud_sync.team.placeholder.passphrase"),
+            view.msg(CloudSyncKey::TeamPlaceholderPassphrase),
             inputs,
             view,
             theme,
@@ -605,7 +581,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     SettingRow::new(
                         "team-editor-role-row",
-                        view.t("cloud_sync.team.field.role").into_owned(),
+                        view.msg(CloudSyncKey::TeamFieldRole),
                         comp,
                     )
                     .control(role_seg)
@@ -614,7 +590,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     SettingRow::new(
                         "team-editor-cipher-row",
-                        view.t("cloud_sync.field.cipher").into_owned(),
+                        view.msg(CloudSyncKey::FieldCipher),
                         comp,
                     )
                     .stacked(true)
@@ -623,7 +599,7 @@ pub fn render_team_vault_editor_modal(
                 ),
         )
         .child(SectionHeader::new(
-            view.t("cloud_sync.team.field.categories").into_owned(),
+            view.msg(CloudSyncKey::TeamFieldCategories),
             comp,
         ))
         .child(
@@ -632,7 +608,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     ToggleRow::new(
                         "team-cat-hosts",
-                        view.t("cloud_sync.team.cat.hosts").into_owned(),
+                        view.msg(CloudSyncKey::TeamCatHosts),
                         editor.categories.shared_hosts,
                         comp,
                     )
@@ -645,7 +621,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     ToggleRow::new(
                         "team-cat-env",
-                        view.t("cloud_sync.team.cat.env_tags").into_owned(),
+                        view.msg(CloudSyncKey::TeamCatEnvTags),
                         editor.categories.environment_tags,
                         comp,
                     )
@@ -660,7 +636,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     ToggleRow::new(
                         "team-cat-tunnels",
-                        view.t("cloud_sync.team.cat.tunnels").into_owned(),
+                        view.msg(CloudSyncKey::TeamCatTunnels),
                         editor.categories.ssh_tunnels,
                         comp,
                     )
@@ -673,7 +649,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     ToggleRow::new(
                         "team-cat-snippets",
-                        view.t("cloud_sync.team.cat.snippets").into_owned(),
+                        view.msg(CloudSyncKey::TeamCatSnippets),
                         editor.categories.snippets,
                         comp,
                     )
@@ -686,7 +662,7 @@ pub fn render_team_vault_editor_modal(
                 .child(
                     ToggleRow::new(
                         "team-cat-creds",
-                        view.t("cloud_sync.team.cat.credentials").into_owned(),
+                        view.msg(CloudSyncKey::TeamCatCredentials),
                         editor.categories.shared_credentials,
                         comp,
                     )
@@ -700,18 +676,18 @@ pub fn render_team_vault_editor_modal(
                 ),
         )
         .child(render_modal_text_field(
-            &view.t("cloud_sync.team.field.folder_override"),
+            view.msg(CloudSyncKey::TeamFieldFolderOverride),
             CloudSyncInputFocus::TeamFolderOverride,
-            &view.t("cloud_sync.team.placeholder.folder_override"),
+            view.msg(CloudSyncKey::TeamPlaceholderFolderOverride),
             inputs,
             theme,
             motion,
             sink,
         ))
         .child(render_modal_text_field(
-            &view.t("cloud_sync.team.field.gist_override"),
+            view.msg(CloudSyncKey::TeamFieldGistOverride),
             CloudSyncInputFocus::TeamGistOverride,
-            &view.t("cloud_sync.team.placeholder.gist_override"),
+            view.msg(CloudSyncKey::TeamPlaceholderGistOverride),
             inputs,
             theme,
             motion,
@@ -725,7 +701,7 @@ pub fn render_team_vault_editor_modal(
         .child(
             Button::new(
                 "team-editor-cancel",
-                view.t("cloud_sync.action.cancel").into_owned(),
+                view.msg(CloudSyncKey::ActionCancel),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -736,7 +712,7 @@ pub fn render_team_vault_editor_modal(
         .child(
             Button::new(
                 "team-editor-save",
-                view.t("cloud_sync.action.save").into_owned(),
+                view.msg(CloudSyncKey::ActionSave),
                 comp,
             )
             .variant(ButtonVariant::Primary)
@@ -775,9 +751,9 @@ pub fn render_team_vault_editor_modal(
 
 #[allow(clippy::too_many_arguments)]
 fn render_modal_text_field(
-    label: &str,
+    label: impl Into<SharedString>,
     focus: CloudSyncInputFocus,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     inputs: &CloudSyncInputs,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -803,7 +779,7 @@ fn render_modal_text_field(
                 } else {
                     theme.text_muted
                 })
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             TextInput::new(
@@ -812,7 +788,7 @@ fn render_modal_text_field(
                 ct,
             )
             .selection(field.selection_anchor(), field.cursor())
-            .placeholder(placeholder.to_string())
+            .placeholder(placeholder.into())
             .focused(is_focused)
             .size(ControlSize::Md)
             .motion(motion)
@@ -846,9 +822,9 @@ fn render_modal_text_field(
 
 #[allow(clippy::too_many_arguments)]
 fn render_modal_secret_field(
-    label: &str,
+    label: impl Into<SharedString>,
     focus: CloudSyncInputFocus,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     inputs: &CloudSyncInputs,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
@@ -877,7 +853,7 @@ fn render_modal_secret_field(
                 } else {
                     theme.text_muted
                 })
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             SecretInput::new(
@@ -889,12 +865,12 @@ fn render_modal_secret_field(
                 ct,
             )
             .selection(field.selection_anchor(), field.cursor())
-            .placeholder(placeholder.to_string())
+            .placeholder(placeholder.into())
             .focused(is_focused)
             .size(ControlSize::Md)
             .reveal_tooltips(
-                view.t("cloud_sync.tooltip.show_secret").into_owned(),
-                view.t("cloud_sync.tooltip.hide_secret").into_owned(),
+                view.msg(CloudSyncKey::TooltipShowSecret),
+                view.msg(CloudSyncKey::TooltipHideSecret),
             )
             .motion(motion)
             .on_focus(move |w, cx| {

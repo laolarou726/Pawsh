@@ -2045,3 +2045,102 @@ fn osc9_progress_and_osc9_99_777_desktop_notifications() {
     assert_eq!(osc99[0].urgency, TerminalNotificationUrgency::Critical);
     assert_eq!(osc99[0].occasion.as_deref(), Some("unfocused"));
 }
+
+#[test]
+fn osc_scanner_single_pass_handles_consecutive_esc_split_csi16t_and_dense_osc_stream() {
+    let mut engine = TerminalEngine::new(TerminalSize::with_cell_px(80, 12, 9, 18), 500);
+
+    // Consecutive ESC before OSC (`\x1b\x1b]7;...`), false CSI 16t prefix followed by ESC
+    // (`\x1b[1\x1b]9;4;1;55\x07`), and chunk-split CSI 16t (`\x1b[1` + `6t`).
+    engine.process_bytes(b"\x1b\x1b]7;file://host/srv/app\x07\x1b[1\x1b]9;4;1;55\x07\x1b[1");
+    engine.process_bytes(b"6t");
+    assert_eq!(engine.cwd(), Some("/srv/app"));
+    assert_eq!(
+        engine.progress(),
+        TerminalProgress::new(pawsh_core::TerminalProgressState::Normal, Some(55))
+    );
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[6;18;9t".to_vec()]);
+
+    // Dense stream of 200 OSC 8 hyperlinks + OSC 133 blocks + SGR escapes in one chunk.
+    let mut dense = String::with_capacity(32 * 1024);
+    for i in 0..200 {
+        use std::fmt::Write;
+        let _ = write!(
+            dense,
+            "\x1b]133;A\x07$ \x1b]133;B\x07cmd_{i}\x1b]133;C\x07\r\n\
+             \x1b[32m\x1b]8;;https://example.com/{i}\x1b\\link_{i}\x1b]8;;\x1b\\\x1b[0m\r\n\
+             \x1b]133;D;0\x07"
+        );
+    }
+    engine.process_bytes(dense.as_bytes());
+    assert_eq!(engine.command_blocks().len(), 200);
+    assert_eq!(engine.command_blocks()[199].command_text, "cmd_199");
+    let snap = engine.sync_snapshot();
+    assert!(
+        (0..snap.rows.len()).any(|r| row_text(&snap, r).contains("link_199")),
+        "expected final hyperlinked output row on screen"
+    );
+}
+
+#[test]
+fn live_scroll_up_rotates_cached_rows_and_handles_cursor_up_decstbm_and_tall_viewport() {
+    // 1. Live scroll-up at bottom reuses untouched row Arc pointers and rebuilds dirty + new rows.
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 8), 100);
+    for i in 0..10 {
+        engine.process_bytes(format!("line_{i:02}\r\n").as_bytes());
+    }
+    let snap1 = engine.sync_snapshot();
+    assert_eq!(row_text(&snap1, 0), "line_03");
+    assert_eq!(row_text(&snap1, 6), "line_09");
+    assert_eq!(row_text(&snap1, 7), "");
+
+    // Write on bottom row (7) then scroll up by 2 lines (`line_10`, `line_11`, cursor on blank 12).
+    engine.process_bytes(b"line_10\r\nline_11\r\n");
+    let snap2 = engine.sync_snapshot();
+    // Old rows 2..7 (`line_05`..`line_09`) shifted to 0..5 and must reuse exact Arc pointers!
+    for new_r in 0..5 {
+        assert!(
+            Arc::ptr_eq(&snap1.rows[new_r + 2], &snap2.rows[new_r]),
+            "row {new_r} should reuse shifted Arc<TerminalRow> from row {}",
+            new_r + 2
+        );
+    }
+    assert_eq!(row_text(&snap2, 0), "line_05");
+    assert_eq!(row_text(&snap2, 4), "line_09");
+    assert_eq!(row_text(&snap2, 5), "line_10");
+    assert_eq!(row_text(&snap2, 6), "line_11");
+    assert_eq!(row_text(&snap2, 7), "");
+
+    // 2. Cursor jumps up to row 3, edits it, jumps to bottom and scrolls up 1 -> edited row MUST update!
+    engine.process_bytes(b"\x1b[3;1HEDITED_ROW\x1b[8;1Hline_12\r\n");
+    let snap3 = engine.sync_snapshot();
+    // Row 0 (`line_06`) is above edited row 2 -> reused from snap2[1].
+    assert!(Arc::ptr_eq(&snap2.rows[1], &snap3.rows[0]));
+    // Row 2 (`EDITED_ROW`) shifted to row 1 and MUST reflect the edit!
+    assert_eq!(row_text(&snap3, 0), "line_06");
+    assert!(row_text(&snap3, 1).starts_with("EDITED_ROW"));
+    assert_eq!(row_text(&snap3, 6), "line_12");
+
+    // 3. DECSTBM partial scroll region (`\x1b[2;6r`) invalidates live-scroll rotation cleanly.
+    engine.process_bytes(b"\x1b[2;6r\x1b[6;1Hregion_a\r\nregion_b\r\n\x1b[r");
+    let snap4 = engine.sync_snapshot();
+    // Top fixed header row 0 stays `line_06` and bottom fixed row 6 stays `line_12`!
+    assert_eq!(row_text(&snap4, 0), "line_06");
+    assert_eq!(row_text(&snap4, 6), "line_12");
+    assert_eq!(row_text(&snap4, 4), "region_b");
+
+    // 4. Tall terminal (`rows = 70 > 64`): mutating row 5 sets exact low-64 bitmask (not u64::MAX),
+    // while mutating row 65 sets u64::MAX.
+    let mut tall = TerminalEngine::new(TerminalSize::new(40, 70), 100);
+    let _ = tall.sync_snapshot();
+    tall.process_bytes(b"\x1b[6;1Hrow_five");
+    let tall_snap1 = tall.sync_snapshot();
+    // Old cursor row (0) + written row (5) are both damaged; rows 6..70 remain untouched.
+    assert_eq!(tall_snap1.damaged_rows_hint, (1u64 << 0) | (1u64 << 5));
+    assert_eq!(row_text(&tall_snap1, 5), "row_five");
+
+    tall.process_bytes(b"\x1b[66;1Hrow_sixty_five");
+    let tall_snap2 = tall.sync_snapshot();
+    assert_eq!(tall_snap2.damaged_rows_hint, u64::MAX);
+    assert_eq!(row_text(&tall_snap2, 65), "row_sixty_five");
+}

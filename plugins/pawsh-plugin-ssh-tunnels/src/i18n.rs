@@ -1,331 +1,414 @@
-//! Complete 1:1 English (`en`) and Simplified Chinese (`zh-CN`) localization bundles for
+//! Compile-time checked bilingual (`en` + `zh-CN`) translation catalogs for
 //! `pawsh.ssh_tunnels`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
 
-pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "",
-    Locale::En,
-    &[
-        // Commands & titles
-        ("ssh_tunnels.title", "SSH Tunnels"),
-        ("ssh_tunnels.settings_tab", "SSH Tunnels"),
-        ("cmd.pawsh.ssh_tunnels.open.title", "Open SSH Tunnels"),
-        (
-            "cmd.pawsh.ssh_tunnels.open.desc",
-            "Manage Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) port forwards",
-        ),
-        (
-            "cmd.pawsh.ssh_tunnels.stop_all.title",
-            "Stop All SSH Tunnels",
-        ),
-        (
-            "cmd.pawsh.ssh_tunnels.stop_all.desc",
-            "Stop every active SSH port-forwarding tunnel",
-        ),
-        (
-            "cmd.pawsh.ssh_tunnels.import_config.title",
-            "Import Tunnels from ~/.ssh/config",
-        ),
-        (
-            "cmd.pawsh.ssh_tunnels.import_config.desc",
-            "Import LocalForward, RemoteForward, and DynamicForward rules",
-        ),
-        ("cmd.category.network", "Network"),
+pawsh_core::define_catalog! {
+    /// Typed UI & message translation keys (`ssh_tunnels.*` namespace).
+    pub catalog SshTunnelsKey (namespace = "ssh_tunnels") {
+        // Titles & settings tab
+        Title => "title" {
+            en: "SSH Tunnels",
+            zh_cn: "SSH 隧道",
+        },
+        SettingsTab => "settings_tab" {
+            en: "SSH Tunnels",
+            zh_cn: "SSH 隧道",
+        },
+
         // KPIs
-        ("ssh_tunnels.kpi.active", "Active"),
-        ("ssh_tunnels.kpi.total", "Configured"),
-        ("ssh_tunnels.kpi.upload", "Upload (TX)"),
-        ("ssh_tunnels.kpi.download", "Download (RX)"),
-        ("ssh_tunnels.kpi.connections", "Connections"),
-        ("ssh_tunnels.kpi.conflicts", "{count} port conflict(s)"),
-        // Filters
-        ("ssh_tunnels.filter.all", "All"),
-        ("ssh_tunnels.filter.local", "Local -L"),
-        ("ssh_tunnels.filter.remote", "Remote -R"),
-        ("ssh_tunnels.filter.dynamic", "Dynamic -D"),
-        ("ssh_tunnels.filter.active", "Active"),
-        // Toolbar & card actions
-        ("ssh_tunnels.action.new", "New Tunnel"),
-        ("ssh_tunnels.action.import", "Import ~/.ssh/config"),
-        ("ssh_tunnels.action.stop_all", "Stop All"),
-        ("ssh_tunnels.action.reprobe", "Check Ports"),
-        ("ssh_tunnels.action.enable", "Enable"),
-        ("ssh_tunnels.action.disable", "Disable"),
-        ("ssh_tunnels.action.edit", "Edit"),
-        ("ssh_tunnels.action.delete", "Delete"),
-        ("ssh_tunnels.action.save", "Save Tunnel"),
-        ("ssh_tunnels.action.cancel", "Cancel"),
-        ("ssh_tunnels.action.switch_port", "Switch to :{port}"),
-        ("ssh_tunnels.action.open_page", "Open SSH Tunnels Page"),
-        // Statuses
-        ("ssh_tunnels.status.stopped", "Stopped"),
-        ("ssh_tunnels.status.starting", "Starting…"),
-        ("ssh_tunnels.status.active", "Active"),
-        ("ssh_tunnels.status.active_port", "Active :{port}"),
-        ("ssh_tunnels.status.reconnecting", "Reconnecting…"),
-        ("ssh_tunnels.status.error", "Error"),
-        // Badges & metadata
-        ("ssh_tunnels.badge.live_session", "Live Session"),
-        ("ssh_tunnels.badge.standalone", "Standalone"),
-        ("ssh_tunnels.badge.auto_start", "Auto-start"),
-        ("ssh_tunnels.badge.unassigned_host", "No SSH Host"),
-        ("ssh_tunnels.stats.tx", "TX"),
-        ("ssh_tunnels.stats.rx", "RX"),
-        ("ssh_tunnels.stats.conns", "Conns"),
-        ("ssh_tunnels.stats.failed", "Failed"),
-        ("ssh_tunnels.conflict.title", "Local Port Conflict"),
-        // Form fields
-        ("ssh_tunnels.form.title_new", "New SSH Tunnel"),
-        ("ssh_tunnels.form.title_edit", "Edit SSH Tunnel"),
-        ("ssh_tunnels.form.mode", "Forwarding Mode"),
-        ("ssh_tunnels.form.name", "Tunnel Name"),
-        ("ssh_tunnels.form.name_placeholder", "e.g. Prod PostgreSQL"),
-        ("ssh_tunnels.form.host_profile", "SSH Host Profile"),
-        (
-            "ssh_tunnels.form.no_hosts",
-            "No SSH profiles discovered yet. Add one in the SSH sidebar or ~/.ssh/config.",
-        ),
-        ("ssh_tunnels.form.bind_host", "Local Bind Host"),
-        ("ssh_tunnels.form.local_port", "Local Port"),
-        ("ssh_tunnels.form.remote_bind_host", "Remote Bind Host"),
-        ("ssh_tunnels.form.remote_port", "Remote Port (0 = auto)"),
-        ("ssh_tunnels.form.target_host", "Target Host"),
-        ("ssh_tunnels.form.target_port", "Target Port"),
-        ("ssh_tunnels.form.local_target_host", "Local Target Host"),
-        ("ssh_tunnels.form.local_target_port", "Local Target Port"),
-        ("ssh_tunnels.form.notes", "Notes (optional)"),
-        (
-            "ssh_tunnels.form.auto_start",
-            "Auto-start when SSH session connects",
-        ),
-        // Validation & notices
-        (
-            "ssh_tunnels.err.name_required",
-            "Tunnel name cannot be empty.",
-        ),
-        (
-            "ssh_tunnels.err.host_required",
-            "Please select an SSH host profile.",
-        ),
-        (
-            "ssh_tunnels.err.invalid_local_port",
-            "Local port must be between 0 and 65535.",
-        ),
-        (
-            "ssh_tunnels.err.invalid_target_host",
-            "Target host cannot be empty.",
-        ),
-        (
-            "ssh_tunnels.err.invalid_target_port",
-            "Target port must be between 1 and 65535.",
-        ),
-        (
-            "ssh_tunnels.err.profile_missing",
-            "Matching SSH host profile not found.",
-        ),
-        (
-            "ssh_tunnels.notice.imported",
-            "Imported {count} tunnel(s) from SSH config & profiles.",
-        ),
-        (
-            "ssh_tunnels.notice.import_none",
-            "No new port forwards found in ~/.ssh/config or saved SSH profiles.",
-        ),
-        (
-            "ssh_tunnels.notice.port_switched",
-            "Switched tunnel port to :{port}.",
-        ),
-        (
-            "ssh_tunnels.notice.stopped_all",
-            "Stopped all active SSH tunnels.",
-        ),
-        // Empty states
-        ("ssh_tunnels.empty.title", "No SSH Tunnels Configured"),
-        (
-            "ssh_tunnels.empty.filtered",
-            "No tunnels match the selected filter.",
-        ),
-        // Status bar & settings
-        ("ssh_tunnels.status_bar.active", "Tunnels: {count}"),
-        ("ssh_tunnels.status_bar.idle", "Tunnels"),
-        ("ssh_tunnels.settings.section_behavior", "Tunnel Behavior"),
-        (
-            "ssh_tunnels.settings.auto_start_title",
-            "Auto-start Host Tunnels",
-        ),
-        (
-            "ssh_tunnels.settings.conflict_title",
-            "Port Conflict Detection",
-        ),
-        (
-            "ssh_tunnels.settings.conflict_desc",
-            "Suggest free ports for -L and -D tunnels",
-        ),
-        (
-            "ssh_tunnels.settings.status_bar_title",
-            "Show Status Bar Indicator",
-        ),
-        (
-            "ssh_tunnels.settings.refresh_title",
-            "Traffic Sampler Interval",
-        ),
-        ("ssh_tunnels.tooltip.close", "Close"),
-    ],
-);
+        KpiActive => "kpi.active" {
+            en: "Active",
+            zh_cn: "运行中",
+        },
+        KpiTotal => "kpi.total" {
+            en: "Configured",
+            zh_cn: "已配置",
+        },
+        KpiUpload => "kpi.upload" {
+            en: "Upload (TX)",
+            zh_cn: "上传速率 (TX)",
+        },
+        KpiDownload => "kpi.download" {
+            en: "Download (RX)",
+            zh_cn: "下载速率 (RX)",
+        },
+        KpiConnections => "kpi.connections" {
+            en: "Connections",
+            zh_cn: "活跃连接",
+        },
+        KpiConflicts => "kpi.conflicts" (fn kpi_conflicts(count)) {
+            en: "{count, plural, one {# port conflict} other {# port conflicts}}",
+            zh_cn: "{count} 个端口冲突",
+        },
 
-pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "",
-    Locale::ZhCn,
-    &[
-        // Commands & titles
-        ("ssh_tunnels.title", "SSH 隧道"),
-        ("ssh_tunnels.settings_tab", "SSH 隧道"),
-        ("cmd.pawsh.ssh_tunnels.open.title", "打开 SSH 隧道"),
-        (
-            "cmd.pawsh.ssh_tunnels.open.desc",
-            "管理本地 (-L)、远程 (-R) 与动态 SOCKS5 (-D) 端口转发",
-        ),
-        ("cmd.pawsh.ssh_tunnels.stop_all.title", "停止所有 SSH 隧道"),
-        (
-            "cmd.pawsh.ssh_tunnels.stop_all.desc",
-            "停止当前全部活跃的 SSH 端口转发隧道",
-        ),
-        (
-            "cmd.pawsh.ssh_tunnels.import_config.title",
-            "从 ~/.ssh/config 导入隧道",
-        ),
-        (
-            "cmd.pawsh.ssh_tunnels.import_config.desc",
-            "导入 LocalForward、RemoteForward 与 DynamicForward 规则",
-        ),
-        ("cmd.category.network", "网络"),
-        // KPIs
-        ("ssh_tunnels.kpi.active", "运行中"),
-        ("ssh_tunnels.kpi.total", "已配置"),
-        ("ssh_tunnels.kpi.upload", "上传速率 (TX)"),
-        ("ssh_tunnels.kpi.download", "下载速率 (RX)"),
-        ("ssh_tunnels.kpi.connections", "活跃连接"),
-        ("ssh_tunnels.kpi.conflicts", "{count} 个端口冲突"),
         // Filters
-        ("ssh_tunnels.filter.all", "全部"),
-        ("ssh_tunnels.filter.local", "本地 -L"),
-        ("ssh_tunnels.filter.remote", "远程 -R"),
-        ("ssh_tunnels.filter.dynamic", "动态 -D"),
-        ("ssh_tunnels.filter.active", "运行中"),
-        // Toolbar & card actions
-        ("ssh_tunnels.action.new", "新建隧道"),
-        ("ssh_tunnels.action.import", "导入 ~/.ssh/config"),
-        ("ssh_tunnels.action.stop_all", "全部停止"),
-        ("ssh_tunnels.action.reprobe", "检测端口"),
-        ("ssh_tunnels.action.enable", "启用"),
-        ("ssh_tunnels.action.disable", "停用"),
-        ("ssh_tunnels.action.edit", "编辑"),
-        ("ssh_tunnels.action.delete", "删除"),
-        ("ssh_tunnels.action.save", "保存隧道"),
-        ("ssh_tunnels.action.cancel", "取消"),
-        ("ssh_tunnels.action.switch_port", "切换至 :{port}"),
-        ("ssh_tunnels.action.open_page", "打开 SSH 隧道页面"),
-        // Statuses
-        ("ssh_tunnels.status.stopped", "已停止"),
-        ("ssh_tunnels.status.starting", "启动中…"),
-        ("ssh_tunnels.status.active", "运行中"),
-        ("ssh_tunnels.status.active_port", "运行中 :{port}"),
-        ("ssh_tunnels.status.reconnecting", "重连中…"),
-        ("ssh_tunnels.status.error", "异常"),
-        // Badges & metadata
-        ("ssh_tunnels.badge.live_session", "复用活跃会话"),
-        ("ssh_tunnels.badge.standalone", "独立连接"),
-        ("ssh_tunnels.badge.auto_start", "自动启动"),
-        ("ssh_tunnels.badge.unassigned_host", "未绑定主机"),
-        ("ssh_tunnels.stats.tx", "发送"),
-        ("ssh_tunnels.stats.rx", "接收"),
-        ("ssh_tunnels.stats.conns", "连接数"),
-        ("ssh_tunnels.stats.failed", "失败"),
-        ("ssh_tunnels.conflict.title", "本地端口冲突"),
-        // Form fields
-        ("ssh_tunnels.form.title_new", "新建 SSH 隧道"),
-        ("ssh_tunnels.form.title_edit", "编辑 SSH 隧道"),
-        ("ssh_tunnels.form.mode", "转发模式"),
-        ("ssh_tunnels.form.name", "隧道名称"),
-        (
-            "ssh_tunnels.form.name_placeholder",
-            "例如：生产环境 PostgreSQL",
-        ),
-        ("ssh_tunnels.form.host_profile", "SSH 主机配置"),
-        (
-            "ssh_tunnels.form.no_hosts",
-            "尚未发现 SSH 主机，请在 SSH 侧边栏或 ~/.ssh/config 中添加。",
-        ),
-        ("ssh_tunnels.form.bind_host", "本地绑定地址"),
-        ("ssh_tunnels.form.local_port", "本地端口"),
-        ("ssh_tunnels.form.remote_bind_host", "远程绑定地址"),
-        ("ssh_tunnels.form.remote_port", "远程端口 (0 = 自动分配)"),
-        ("ssh_tunnels.form.target_host", "目标主机"),
-        ("ssh_tunnels.form.target_port", "目标端口"),
-        ("ssh_tunnels.form.local_target_host", "本地目标主机"),
-        ("ssh_tunnels.form.local_target_port", "本地目标端口"),
-        ("ssh_tunnels.form.notes", "备注（可选）"),
-        ("ssh_tunnels.form.auto_start", "SSH 会话连接时自动启动"),
-        // Validation & notices
-        ("ssh_tunnels.err.name_required", "隧道名称不能为空。"),
-        ("ssh_tunnels.err.host_required", "请选择一个 SSH 主机配置。"),
-        (
-            "ssh_tunnels.err.invalid_local_port",
-            "本地端口必须在 0 到 65535 之间。",
-        ),
-        ("ssh_tunnels.err.invalid_target_host", "目标主机不能为空。"),
-        (
-            "ssh_tunnels.err.invalid_target_port",
-            "目标端口必须在 1 到 65535 之间。",
-        ),
-        (
-            "ssh_tunnels.err.profile_missing",
-            "未找到匹配的 SSH 主机配置。",
-        ),
-        (
-            "ssh_tunnels.notice.imported",
-            "已从 SSH 配置导入 {count} 条隧道。",
-        ),
-        (
-            "ssh_tunnels.notice.import_none",
-            "在 ~/.ssh/config 和已保存主机中未发现新的端口转发规则。",
-        ),
-        (
-            "ssh_tunnels.notice.port_switched",
-            "已将隧道端口切换至 :{port}。",
-        ),
-        (
-            "ssh_tunnels.notice.stopped_all",
-            "已停止全部活跃的 SSH 隧道。",
-        ),
-        // Empty states
-        ("ssh_tunnels.empty.title", "尚未配置 SSH 隧道"),
-        (
-            "ssh_tunnels.empty.filtered",
-            "当前筛选条件下没有匹配的隧道。",
-        ),
-        // Status bar & settings
-        ("ssh_tunnels.status_bar.active", "隧道: {count}"),
-        ("ssh_tunnels.status_bar.idle", "隧道"),
-        ("ssh_tunnels.settings.section_behavior", "隧道行为"),
-        (
-            "ssh_tunnels.settings.auto_start_title",
-            "连接时自动启动隧道",
-        ),
-        ("ssh_tunnels.settings.conflict_title", "端口冲突检测"),
-        (
-            "ssh_tunnels.settings.conflict_desc",
-            "为 -L 与 -D 隧道建议空闲端口",
-        ),
-        (
-            "ssh_tunnels.settings.status_bar_title",
-            "显示状态栏隧道指示器",
-        ),
-        ("ssh_tunnels.settings.refresh_title", "流量统计采样间隔"),
-        ("ssh_tunnels.tooltip.close", "关闭"),
-    ],
-);
+        FilterAll => "filter.all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        FilterLocal => "filter.local" {
+            en: "Local -L",
+            zh_cn: "本地 -L",
+        },
+        FilterRemote => "filter.remote" {
+            en: "Remote -R",
+            zh_cn: "远程 -R",
+        },
+        FilterDynamic => "filter.dynamic" {
+            en: "Dynamic -D",
+            zh_cn: "动态 -D",
+        },
+        FilterActive => "filter.active" {
+            en: "Active",
+            zh_cn: "运行中",
+        },
 
-pub const SSH_TUNNELS_BUNDLES: &[TranslationBundle] =
-    &[SSH_TUNNELS_BUNDLE_EN, SSH_TUNNELS_BUNDLE_ZH_CN];
+        // Toolbar & card actions
+        ActionNew => "action.new" {
+            en: "New Tunnel",
+            zh_cn: "新建隧道",
+        },
+        ActionImport => "action.import" {
+            en: "Import ~/.ssh/config",
+            zh_cn: "导入 ~/.ssh/config",
+        },
+        ActionStopAll => "action.stop_all" {
+            en: "Stop All",
+            zh_cn: "全部停止",
+        },
+        ActionReprobe => "action.reprobe" {
+            en: "Check Ports",
+            zh_cn: "检测端口",
+        },
+        ActionEnable => "action.enable" {
+            en: "Enable",
+            zh_cn: "启用",
+        },
+        ActionDisable => "action.disable" {
+            en: "Disable",
+            zh_cn: "停用",
+        },
+        ActionEdit => "action.edit" {
+            en: "Edit",
+            zh_cn: "编辑",
+        },
+        ActionDelete => "action.delete" {
+            en: "Delete",
+            zh_cn: "删除",
+        },
+        ActionSave => "action.save" {
+            en: "Save Tunnel",
+            zh_cn: "保存隧道",
+        },
+        ActionCancel => "action.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        ActionSwitchPort => "action.switch_port" (fn action_switch_port(port)) {
+            en: "Switch to :{port}",
+            zh_cn: "切换至 :{port}",
+        },
+        ActionOpenPage => "action.open_page" {
+            en: "Open SSH Tunnels Page",
+            zh_cn: "打开 SSH 隧道页面",
+        },
+
+        // Statuses
+        StatusStopped => "status.stopped" {
+            en: "Stopped",
+            zh_cn: "已停止",
+        },
+        StatusStarting => "status.starting" {
+            en: "Starting…",
+            zh_cn: "启动中…",
+        },
+        StatusActive => "status.active" {
+            en: "Active",
+            zh_cn: "运行中",
+        },
+        StatusActivePort => "status.active_port" (fn status_active_port(port)) {
+            en: "Active :{port}",
+            zh_cn: "运行中 :{port}",
+        },
+        StatusReconnecting => "status.reconnecting" {
+            en: "Reconnecting…",
+            zh_cn: "重连中…",
+        },
+        StatusError => "status.error" {
+            en: "Error",
+            zh_cn: "异常",
+        },
+
+        // Badges & metadata
+        BadgeLiveSession => "badge.live_session" {
+            en: "Live Session",
+            zh_cn: "复用活跃会话",
+        },
+        BadgeStandalone => "badge.standalone" {
+            en: "Standalone",
+            zh_cn: "独立连接",
+        },
+        BadgeAutoStart => "badge.auto_start" {
+            en: "Auto-start",
+            zh_cn: "自动启动",
+        },
+        BadgeUnassignedHost => "badge.unassigned_host" {
+            en: "No SSH Host",
+            zh_cn: "未绑定主机",
+        },
+        StatsTx => "stats.tx" {
+            en: "TX",
+            zh_cn: "发送",
+        },
+        StatsRx => "stats.rx" {
+            en: "RX",
+            zh_cn: "接收",
+        },
+        StatsConns => "stats.conns" {
+            en: "Conns",
+            zh_cn: "连接数",
+        },
+        StatsFailed => "stats.failed" {
+            en: "Failed",
+            zh_cn: "失败",
+        },
+        ConflictTitle => "conflict.title" {
+            en: "Local Port Conflict",
+            zh_cn: "本地端口冲突",
+        },
+
+        // Form fields
+        FormTitleNew => "form.title_new" {
+            en: "New SSH Tunnel",
+            zh_cn: "新建 SSH 隧道",
+        },
+        FormTitleEdit => "form.title_edit" {
+            en: "Edit SSH Tunnel",
+            zh_cn: "编辑 SSH 隧道",
+        },
+        FormMode => "form.mode" {
+            en: "Forwarding Mode",
+            zh_cn: "转发模式",
+        },
+        FormName => "form.name" {
+            en: "Tunnel Name",
+            zh_cn: "隧道名称",
+        },
+        FormNamePlaceholder => "form.name_placeholder" {
+            en: "e.g. Prod PostgreSQL",
+            zh_cn: "例如：生产环境 PostgreSQL",
+        },
+        FormHostProfile => "form.host_profile" {
+            en: "SSH Host Profile",
+            zh_cn: "SSH 主机配置",
+        },
+        FormNoHosts => "form.no_hosts" {
+            en: "No SSH profiles discovered yet. Add one in the SSH sidebar or ~/.ssh/config.",
+            zh_cn: "尚未发现 SSH 主机，请在 SSH 侧边栏或 ~/.ssh/config 中添加。",
+        },
+        FormBindHost => "form.bind_host" {
+            en: "Local Bind Host",
+            zh_cn: "本地绑定地址",
+        },
+        FormLocalPort => "form.local_port" {
+            en: "Local Port",
+            zh_cn: "本地端口",
+        },
+        FormRemoteBindHost => "form.remote_bind_host" {
+            en: "Remote Bind Host",
+            zh_cn: "远程绑定地址",
+        },
+        FormRemotePort => "form.remote_port" {
+            en: "Remote Port (0 = auto)",
+            zh_cn: "远程端口 (0 = 自动分配)",
+        },
+        FormTargetHost => "form.target_host" {
+            en: "Target Host",
+            zh_cn: "目标主机",
+        },
+        FormTargetPort => "form.target_port" {
+            en: "Target Port",
+            zh_cn: "目标端口",
+        },
+        FormLocalTargetHost => "form.local_target_host" {
+            en: "Local Target Host",
+            zh_cn: "本地目标主机",
+        },
+        FormLocalTargetPort => "form.local_target_port" {
+            en: "Local Target Port",
+            zh_cn: "本地目标端口",
+        },
+        FormNotes => "form.notes" {
+            en: "Notes (optional)",
+            zh_cn: "备注（可选）",
+        },
+        FormAutoStart => "form.auto_start" {
+            en: "Auto-start when SSH session connects",
+            zh_cn: "SSH 会话连接时自动启动",
+        },
+
+        // Validation & notices
+        ErrNameRequired => "err.name_required" {
+            en: "Tunnel name cannot be empty.",
+            zh_cn: "隧道名称不能为空。",
+        },
+        ErrHostRequired => "err.host_required" {
+            en: "Please select an SSH host profile.",
+            zh_cn: "请选择一个 SSH 主机配置。",
+        },
+        ErrInvalidLocalPort => "err.invalid_local_port" {
+            en: "Local port must be between 0 and 65535.",
+            zh_cn: "本地端口必须在 0 到 65535 之间。",
+        },
+        ErrInvalidTargetHost => "err.invalid_target_host" {
+            en: "Target host cannot be empty.",
+            zh_cn: "目标主机不能为空。",
+        },
+        ErrInvalidTargetPort => "err.invalid_target_port" {
+            en: "Target port must be between 1 and 65535.",
+            zh_cn: "目标端口必须在 1 到 65535 之间。",
+        },
+        ErrProfileMissing => "err.profile_missing" {
+            en: "Matching SSH host profile not found.",
+            zh_cn: "未找到匹配的 SSH 主机配置。",
+        },
+        NoticeImported => "notice.imported" (fn notice_imported(count)) {
+            en: "Imported {count, plural, one {# tunnel} other {# tunnels}} from SSH config & profiles.",
+            zh_cn: "已从 SSH 配置导入 {count} 条隧道。",
+        },
+        NoticeImportNone => "notice.import_none" {
+            en: "No new port forwards found in ~/.ssh/config or saved SSH profiles.",
+            zh_cn: "在 ~/.ssh/config 和已保存主机中未发现新的端口转发规则。",
+        },
+        NoticePortSwitched => "notice.port_switched" (fn notice_port_switched(port)) {
+            en: "Switched tunnel port to :{port}.",
+            zh_cn: "已将隧道端口切换至 :{port}。",
+        },
+        NoticeStoppedAll => "notice.stopped_all" {
+            en: "Stopped all active SSH tunnels.",
+            zh_cn: "已停止全部活跃的 SSH 隧道。",
+        },
+
+        // Empty states
+        EmptyTitle => "empty.title" {
+            en: "No SSH Tunnels Configured",
+            zh_cn: "尚未配置 SSH 隧道",
+        },
+        EmptyFiltered => "empty.filtered" {
+            en: "No tunnels match the selected filter.",
+            zh_cn: "当前筛选条件下没有匹配的隧道。",
+        },
+
+        // Status bar & settings
+        StatusBarActive => "status_bar.active" (fn status_bar_active(count)) {
+            en: "Tunnels: {count}",
+            zh_cn: "隧道: {count}",
+        },
+        StatusBarIdle => "status_bar.idle" {
+            en: "Tunnels",
+            zh_cn: "隧道",
+        },
+        SettingsSectionBehavior => "settings.section_behavior" {
+            en: "Tunnel Behavior",
+            zh_cn: "隧道行为",
+        },
+        SettingsAutoStartTitle => "settings.auto_start_title" {
+            en: "Auto-start Host Tunnels",
+            zh_cn: "连接时自动启动隧道",
+        },
+        SettingsConflictTitle => "settings.conflict_title" {
+            en: "Port Conflict Detection",
+            zh_cn: "端口冲突检测",
+        },
+        SettingsConflictDesc => "settings.conflict_desc" {
+            en: "Suggest free ports for -L and -D tunnels",
+            zh_cn: "为 -L 与 -D 隧道建议空闲端口",
+        },
+        SettingsStatusBarTitle => "settings.status_bar_title" {
+            en: "Show Status Bar Indicator",
+            zh_cn: "显示状态栏隧道指示器",
+        },
+        SettingsRefreshTitle => "settings.refresh_title" {
+            en: "Traffic Sampler Interval",
+            zh_cn: "流量统计采样间隔",
+        },
+        TooltipClose => "tooltip.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+    }
+}
+
+pawsh_core::define_catalog! {
+    /// Typed command palette & category translation keys (`cmd.*` namespace).
+    pub catalog SshTunnelsCmdKey (namespace = "cmd") {
+        OpenTitle => "pawsh.ssh_tunnels.open.title" {
+            en: "Open SSH Tunnels",
+            zh_cn: "打开 SSH 隧道",
+        },
+        OpenDesc => "pawsh.ssh_tunnels.open.desc" {
+            en: "Manage Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) port forwards",
+            zh_cn: "管理本地 (-L)、远程 (-R) 与动态 SOCKS5 (-D) 端口转发",
+        },
+        StopAllTitle => "pawsh.ssh_tunnels.stop_all.title" {
+            en: "Stop All SSH Tunnels",
+            zh_cn: "停止所有 SSH 隧道",
+        },
+        StopAllDesc => "pawsh.ssh_tunnels.stop_all.desc" {
+            en: "Stop every active SSH port-forwarding tunnel",
+            zh_cn: "停止当前全部活跃的 SSH 端口转发隧道",
+        },
+        ImportConfigTitle => "pawsh.ssh_tunnels.import_config.title" {
+            en: "Import Tunnels from ~/.ssh/config",
+            zh_cn: "从 ~/.ssh/config 导入隧道",
+        },
+        ImportConfigDesc => "pawsh.ssh_tunnels.import_config.desc" {
+            en: "Import LocalForward, RemoteForward, and DynamicForward rules",
+            zh_cn: "导入 LocalForward、RemoteForward 与 DynamicForward 规则",
+        },
+        CategoryNetwork => "category.network" {
+            en: "Network",
+            zh_cn: "网络",
+        },
+    }
+}
+
+pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = SshTunnelsKey::BUNDLE_EN;
+pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = SshTunnelsKey::BUNDLE_ZH_CN;
+
+pub const SSH_TUNNELS_BUNDLES: &[TranslationBundle] = &[
+    SshTunnelsKey::BUNDLE_EN,
+    SshTunnelsKey::BUNDLE_ZH_CN,
+    SshTunnelsCmdKey::BUNDLE_EN,
+    SshTunnelsCmdKey::BUNDLE_ZH_CN,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::Locale;
+
+    #[test]
+    fn catalogs_are_valid_and_pluralize_cleanly() {
+        pawsh_core::assert_catalog_valid!(SshTunnelsKey);
+        pawsh_core::assert_catalog_valid!(SshTunnelsCmdKey);
+
+        assert_eq!(
+            SshTunnelsKey::kpi_conflicts(1usize).format_static(Locale::En),
+            "1 port conflict"
+        );
+        assert_eq!(
+            SshTunnelsKey::kpi_conflicts(3usize).format_static(Locale::En),
+            "3 port conflicts"
+        );
+        assert_eq!(
+            SshTunnelsKey::notice_imported(1usize).format_static(Locale::En),
+            "Imported 1 tunnel from SSH config & profiles."
+        );
+        assert_eq!(
+            SshTunnelsKey::notice_imported(2usize).format_static(Locale::En),
+            "Imported 2 tunnels from SSH config & profiles."
+        );
+    }
+}

@@ -1,5 +1,6 @@
 //! Persistent configuration model for `pawsh.shortcuts_hud`.
 
+use crate::i18n::ShortcutsHudKey;
 use gpui::Modifiers;
 use serde::{Deserialize, Serialize};
 
@@ -87,27 +88,32 @@ impl HoldTriggerKey {
         }
     }
 
-    /// Translation key for this trigger option's label in Preferences.
-    pub const fn label_key(self) -> &'static str {
+    /// Compile-time typed translation key for this trigger option's label in Preferences.
+    pub const fn i18n_key(self) -> ShortcutsHudKey {
         match self {
-            Self::Ctrl => "shortcuts_hud.trigger.ctrl",
-            Self::Alt => "shortcuts_hud.trigger.alt",
+            Self::Ctrl => ShortcutsHudKey::TriggerCtrl,
+            Self::Alt => ShortcutsHudKey::TriggerAlt,
             Self::Super => {
                 #[cfg(target_os = "macos")]
                 {
-                    "shortcuts_hud.trigger.cmd"
+                    ShortcutsHudKey::TriggerCmd
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    "shortcuts_hud.trigger.win"
+                    ShortcutsHudKey::TriggerWin
                 }
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 {
-                    "shortcuts_hud.trigger.super"
+                    ShortcutsHudKey::TriggerSuper
                 }
             }
-            Self::CtrlShift => "shortcuts_hud.trigger.ctrl_shift",
+            Self::CtrlShift => ShortcutsHudKey::TriggerCtrlShift,
         }
+    }
+
+    /// Translation key for this trigger option's label in Preferences.
+    pub const fn label_key(self) -> &'static str {
+        self.i18n_key().key()
     }
 
     /// Tactile keycap tokens representing this trigger on the current operating system.

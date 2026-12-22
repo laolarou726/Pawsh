@@ -1,11 +1,16 @@
 //! Sandboxed host API contributions, capability enforcement bridge, and error types shared
 //! by both the pure-Rust WASM and Lua plugin runtimes.
 
-use pawsh_core::{PluginId, RgbColor, parse_hex_color};
+use pawsh_core::{I18nRegistry, I18nScopeId, Locale, PluginId, RgbColor, parse_hex_color};
 use pawsh_plugin_api::{PluginCapabilities, StatusAlign};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use thiserror::Error;
+
+/// Maximum number of dynamic translation entries accepted in a single `i18n_register` call.
+const MAX_DYNAMIC_I18N_ENTRIES_PER_CALL: usize = 1024;
 
 /// Unified runtime error covering manifest validation, capability enforcement, VM traps,
 /// resource exhaustion, and lifecycle isolation.
@@ -289,16 +294,34 @@ pub struct PluginHostBridge {
     contributions: ExternalPluginContributions,
     event_json: String,
     result_json: Option<String>,
+    i18n: Arc<I18nRegistry>,
+    i18n_scope: I18nScopeId,
+    has_registered_i18n: bool,
 }
 
 impl PluginHostBridge {
     pub fn new(plugin_id: PluginId, capabilities: PluginCapabilities) -> Self {
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        let i18n_scope = i18n.alloc_scope();
+        Self::with_i18n(plugin_id, capabilities, i18n, i18n_scope)
+    }
+
+    /// Creates a host bridge wired to a shared [`I18nRegistry`] and isolated [`I18nScopeId`].
+    pub fn with_i18n(
+        plugin_id: PluginId,
+        capabilities: PluginCapabilities,
+        i18n: Arc<I18nRegistry>,
+        i18n_scope: I18nScopeId,
+    ) -> Self {
         Self {
             plugin_id,
             capabilities,
             contributions: ExternalPluginContributions::default(),
             event_json: String::new(),
             result_json: None,
+            i18n,
+            i18n_scope,
+            has_registered_i18n: false,
         }
     }
 
@@ -312,6 +335,82 @@ impl PluginHostBridge {
 
     pub fn contributions(&self) -> &ExternalPluginContributions {
         &self.contributions
+    }
+
+    pub fn i18n(&self) -> &Arc<I18nRegistry> {
+        &self.i18n
+    }
+
+    pub const fn i18n_scope(&self) -> I18nScopeId {
+        self.i18n_scope
+    }
+
+    pub const fn has_registered_i18n(&self) -> bool {
+        self.has_registered_i18n
+    }
+
+    /// Returns the active UI locale BCP-47 tag (`"en"` or `"zh-CN"`).
+    pub fn i18n_locale(&self) -> &'static str {
+        self.i18n.locale().code()
+    }
+
+    /// Looks up `key` in the host [`I18nRegistry`] using `active_locale -> Locale::En -> key` fallback.
+    pub fn i18n_t(&self, key: &str) -> String {
+        self.i18n.t(key).into_owned()
+    }
+
+    /// Looks up `key` and interpolates `{name}` / `{count, plural, ...}` arguments.
+    pub fn i18n_t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.t_args(key, args)
+    }
+
+    /// Registers dynamic owned translations for `locale_str` and `namespace` under this plugin's
+    /// scoped owner ID (automatically purged on unload, fault, or reload).
+    pub fn i18n_register(
+        &mut self,
+        locale_str: &str,
+        namespace: &str,
+        entries: Vec<(String, String)>,
+    ) -> Result<(), RuntimeError> {
+        let locale = Locale::parse(locale_str).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("unsupported i18n locale '{locale_str}'"))
+        })?;
+        if entries.len() > MAX_DYNAMIC_I18N_ENTRIES_PER_CALL {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "i18n_register exceeded maximum of {MAX_DYNAMIC_I18N_ENTRIES_PER_CALL} entries per call"
+            )));
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.i18n
+            .register_scoped_dynamic_bundle(
+                self.i18n_scope,
+                &self.plugin_id,
+                locale,
+                namespace,
+                entries,
+            )
+            .map_err(|err| RuntimeError::InvalidArgument(err.to_string()))?;
+        self.has_registered_i18n = true;
+        Ok(())
+    }
+
+    /// Parses a JSON payload for `i18n_register` (used by the WASM host import ABI).
+    ///
+    /// Expected format: `{"locale":"en","namespace":"myplugin","entries":{"k":"v"}}` (also accepts
+    /// `"ns"` as an alias for `"namespace"`).
+    pub fn i18n_register_json(&mut self, json: &str) -> Result<(), RuntimeError> {
+        #[derive(Deserialize)]
+        struct Payload {
+            locale: String,
+            #[serde(default, alias = "ns")]
+            namespace: String,
+            entries: BTreeMap<String, String>,
+        }
+        let p: Payload = serde_json::from_str(json)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("i18n_register JSON: {err}")))?;
+        self.i18n_register(&p.locale, &p.namespace, p.entries.into_iter().collect())
     }
 
     pub fn set_event_json(&mut self, json: impl Into<String>) {

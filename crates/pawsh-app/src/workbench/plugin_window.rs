@@ -6,6 +6,7 @@
 //! [`PawshWorkbench`] via `WeakEntity<PawshWorkbench>` and observes [`AppSharedContext`] for
 //! cross-window UI updates.
 
+use crate::i18n::WorkbenchKey;
 use crate::workbench::PawshWorkbench;
 use crate::workbench::actions::{CopySelection, PasteClipboard};
 use crate::workbench::input::{
@@ -36,7 +37,7 @@ use pawsh_ui::window_chrome::{
     TITLEBAR_HEIGHT, apply_surface_backdrop, handle_titlebar_drag_mouse_down,
     render_client_resize_handles, toggle_window_maximize,
 };
-use pawsh_ui::{AcrylicBackdrop, AcrylicSurfaceKind, WhenExt, host_action_sink};
+use pawsh_ui::{AcrylicBackdrop, AcrylicSurfaceKind, I18nUiExt, WhenExt, host_action_sink};
 use std::ops::Range;
 
 /// Standalone window mounting a plugin's `UiPlugin::render_workspace_view` full-bleed.
@@ -352,9 +353,9 @@ impl Render for PluginWindowView {
         );
 
         let body = content.unwrap_or_else(|| {
-            let i18n = global_i18n();
-            let msg = i18n.t("core.plugin_view.unavailable").into_owned();
-            let close_label = i18n.t("core.tooltip.close_window").into_owned();
+            let i18n = global_i18n().snapshot();
+            let msg = i18n.msg_shared(WorkbenchKey::PluginViewUnavailable);
+            let close_label = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
             div()
                 .size_full()
                 .bg(theme.window_bg)
@@ -539,9 +540,9 @@ fn render_standalone_titlebar(
         };
 
         let comp_copy = theme.components;
-        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
-        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
-        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+        let min_tip = i18n.msg_shared(WorkbenchKey::TooltipMinimize);
+        let max_tip = i18n.msg_shared(WorkbenchKey::TooltipMaximize);
+        let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
 
         bar = bar.child(
             div()
@@ -653,9 +654,9 @@ fn render_standalone_titlebar(
         };
 
         let comp_copy = theme.components;
-        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
-        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
-        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+        let min_tip = i18n.msg_shared(WorkbenchKey::TooltipMinimize);
+        let max_tip = i18n.msg_shared(WorkbenchKey::TooltipMaximize);
+        let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
 
         bar = bar.child(
             div()

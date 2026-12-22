@@ -6,6 +6,7 @@
 //! - Window Modes (`always_on_top`, `minimize_to_tray`, Quake drop-down visor edge/height/blur)
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
+use crate::i18n::AppSettingsKey;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
     ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
@@ -14,8 +15,8 @@ use pawsh_components::{
 use pawsh_config::{AudioBellMode, QuakeEdge, WindowSettings, WorkspaceSettings};
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
-use pawsh_ui::ResolvedTheme;
 use pawsh_ui::icons::IconName;
+use pawsh_ui::{I18nUiExt, ResolvedTheme};
 use std::rc::Rc;
 
 /// Canonical slug for Core's built-in `Workspace & Window` preferences tab.
@@ -124,10 +125,10 @@ pub fn render_workspace_tab(
     let edge_seg = SegmentedControl::new(
         "ws-quake-edge-seg",
         vec![
-            SegmentedItem::new(i18n.t("core.workspace.quake.edge.top").into_owned()),
-            SegmentedItem::new(i18n.t("core.workspace.quake.edge.bottom").into_owned()),
-            SegmentedItem::new(i18n.t("core.workspace.quake.edge.left").into_owned()),
-            SegmentedItem::new(i18n.t("core.workspace.quake.edge.right").into_owned()),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeTop)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeBottom)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeLeft)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeRight)),
         ],
         edge_idx,
         ct,
@@ -173,7 +174,7 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-restore-workspace",
-                i18n.t("core.workspace.restore.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceRestoreTitle),
                 workspace.restore_workspace,
                 ct,
             )
@@ -189,7 +190,7 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-restore-bounds",
-                i18n.t("core.workspace.restore_bounds.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceRestoreBoundsTitle),
                 workspace.restore_window_bounds,
                 ct,
             )
@@ -207,7 +208,7 @@ pub fn render_workspace_tab(
         .child(
             SettingRow::new(
                 "ws-closed-history-row",
-                i18n.t("core.workspace.closed_history.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceClosedHistoryTitle),
                 ct,
             )
             .control(hist_seg)
@@ -219,7 +220,7 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-always-on-top",
-                i18n.t("core.workspace.always_on_top.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceAlwaysOnTopTitle),
                 window_cfg.always_on_top,
                 ct,
             )
@@ -235,7 +236,7 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-minimize-to-tray",
-                i18n.t("core.workspace.minimize_to_tray.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceMinimizeToTrayTitle),
                 window_cfg.minimize_to_tray,
                 ct,
             )
@@ -251,7 +252,7 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-audio-bell",
-                i18n.t("core.workspace.audio_bell.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceAudioBellTitle),
                 bell_enabled,
                 ct,
             )
@@ -270,11 +271,11 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-quake-enabled",
-                i18n.t("core.workspace.quake.enabled.title").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledTitle),
                 quake.enabled,
                 ct,
             )
-            .subtitle(i18n.t("core.workspace.quake.enabled.subtitle").into_owned())
+            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledSubtitle))
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 quake_en_cb(
@@ -287,7 +288,7 @@ pub fn render_workspace_tab(
         .child(
             SettingRow::new(
                 "ws-quake-edge-row",
-                i18n.t("core.workspace.quake.edge.label").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeLabel),
                 ct,
             )
             .indent(true)
@@ -298,7 +299,7 @@ pub fn render_workspace_tab(
         .child(
             SettingRow::new(
                 "ws-quake-height-row",
-                i18n.t("core.workspace.quake.height.label").into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHeightLabel),
                 ct,
             )
             .indent(true)
@@ -309,8 +310,7 @@ pub fn render_workspace_tab(
         .child(
             ToggleRow::new(
                 "ws-quake-hide-blur",
-                i18n.t("core.workspace.quake.hide_on_blur.title")
-                    .into_owned(),
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideOnBlurTitle),
                 quake.hide_on_blur,
                 ct,
             )
@@ -338,8 +338,11 @@ pub fn render_workspace_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(i18n.t("core.workspace.section.session").into_owned(), ct)
-                        .icon(IconName::Layers),
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession),
+                        ct,
+                    )
+                    .icon(IconName::Layers),
                 )
                 .child(session_group),
         )
@@ -350,8 +353,11 @@ pub fn render_workspace_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(i18n.t("core.workspace.section.window").into_owned(), ct)
-                        .icon(IconName::Maximize),
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow),
+                        ct,
+                    )
+                    .icon(IconName::Maximize),
                 )
                 .child(window_group),
         )
@@ -362,8 +368,11 @@ pub fn render_workspace_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(i18n.t("core.workspace.section.quake").into_owned(), ct)
-                        .icon(IconName::Terminal),
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake),
+                        ct,
+                    )
+                    .icon(IconName::Terminal),
                 )
                 .child(quake_group),
         )

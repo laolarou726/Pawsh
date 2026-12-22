@@ -3,6 +3,9 @@
 //! All motion primitives, spring physics, presets, policy resolution, and controllers live in
 //! the standalone [`pawsh_motion`] crate (`Layer 2a`).
 
+pub use pawsh_motion::system::{
+    detect_os_reduce_motion_cached, refresh_os_reduce_motion_cache,
+};
 pub use pawsh_motion::*;
 
 /// Backward-compatible alias for [`PresenceController`].

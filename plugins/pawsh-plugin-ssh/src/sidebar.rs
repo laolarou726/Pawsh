@@ -7,6 +7,7 @@
 //! - Interactive controls use zero-allocation tuple `ElementId`s (`(&'static str, usize)`).
 
 use crate::PLUGIN_ID;
+use crate::i18n::SshKey;
 use crate::quick_connect::parse_quick_connect_target;
 use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
@@ -93,9 +94,9 @@ pub fn render_ssh_sidebar(
         ct,
     )
     .selection(filter_anchor, filter_cursor)
-    .placeholder(view.t("ssh.sidebar.filter_placeholder").into_owned())
+    .placeholder(view.msg(SshKey::SidebarFilterPlaceholder))
     .clear_icon(IconName::Close)
-    .clear_tooltip(view.t("ssh.tooltip.clear").into_owned())
+    .clear_tooltip(view.msg(SshKey::TooltipClear))
     .focused(search_focused)
     .size(ControlSize::Sm)
     .motion(motion)
@@ -139,7 +140,7 @@ pub fn render_ssh_sidebar(
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Sm)
         .icon_size(ICON_SM)
-        .tooltip(view.t("ssh.tooltip.key_manager").into_owned())
+        .tooltip(view.msg(SshKey::TooltipKeyManager))
         .motion(motion)
         .on_click(move |window, cx| {
             keymgr_sink(
@@ -153,7 +154,7 @@ pub fn render_ssh_sidebar(
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Sm)
         .icon_size(ICON_SM)
-        .tooltip(view.t("ssh.tooltip.import_hosts").into_owned())
+        .tooltip(view.msg(SshKey::TooltipImportHosts))
         .motion(motion)
         .on_click(move |window, cx| {
             import_sink(
@@ -168,7 +169,7 @@ pub fn render_ssh_sidebar(
         .size(ControlSize::Sm)
         .icon_size(ICON_TOOLBAR)
         .tooltip_with_shortcut(
-            view.t("ssh.tooltip.add_host").into_owned(),
+            view.msg(SshKey::TooltipAddHost),
             if cfg!(target_os = "macos") {
                 "⌘⇧H"
             } else {
@@ -216,7 +217,7 @@ pub fn render_ssh_sidebar(
     // Optional dismissible SSH config sync error banner
     if let Some(err) = sync_error {
         let dismiss_sink = Rc::clone(sink);
-        let msg = view.t_args("ssh.sidebar.sync_error_prefix", &[("error", err)]);
+        let msg = view.fmt(SshKey::sync_error_prefix(err));
         scroll = scroll.child(
             div().mx(px(8.0)).child(
                 Banner::new("ssh-sidebar-sync-error", msg, ct)
@@ -245,15 +246,15 @@ pub fn render_ssh_sidebar(
         let tree_mode =
             tab_org_provider.is_some() && ACTIVE_SESSIONS_TREE_MODE.load(Ordering::Relaxed);
 
-        let mut header = SectionHeader::new(view.t("ssh.sidebar.active_sessions").into_owned(), ct)
+        let mut header = SectionHeader::new(view.msg(SshKey::SidebarActiveSessions), ct)
             .trailing(format!("{}", filtered_sessions.len()));
 
         if tab_org_provider.is_some() {
             let toggle_sink = Rc::clone(sink);
             let tooltip = if tree_mode {
-                view.t("tabs.sidebar.view_flat").into_owned()
+                view.tr("tabs.sidebar.view_flat")
             } else {
-                view.t("tabs.sidebar.view_tree").into_owned()
+                view.tr("tabs.sidebar.view_tree")
             };
             let tree_btn =
                 IconButton::new("ssh-sidebar-sessions-tree-toggle", IconName::Layers, ct)
@@ -301,7 +302,7 @@ pub fn render_ssh_sidebar(
     if !saved_indices.is_empty() {
         let mut sec = div().flex().flex_col().gap(px(2.0)).child(
             div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.t("ssh.sidebar.saved_hosts").into_owned(), ct)
+                SectionHeader::new(view.msg(SshKey::SidebarSavedHosts), ct)
                     .trailing(format!("{}", saved_indices.len())),
             ),
         );
@@ -327,9 +328,9 @@ pub fn render_ssh_sidebar(
     if !imported_indices.is_empty() || (query.is_empty() && !imported_profiles.is_empty()) {
         let reload_sink = Rc::clone(sink);
         let reload_tip = if sync_enabled {
-            view.t("ssh.tooltip.sync_config").into_owned()
+            view.msg(SshKey::TooltipSyncConfig)
         } else {
-            view.t("ssh.tooltip.reload_config").into_owned()
+            view.msg(SshKey::TooltipReloadConfig)
         };
         let reload_btn = IconButton::new("ssh-sidebar-reload-config", IconName::RefreshCw, ct)
             .variant(ButtonVariant::Ghost)
@@ -358,7 +359,7 @@ pub fn render_ssh_sidebar(
             .trailing_element(reload_btn);
         if sync_enabled {
             ssh_header = ssh_header.badge(
-                Badge::new(view.t("ssh.sidebar.sync_badge").into_owned(), ct).tone(Tone::Accent),
+                Badge::new(view.msg(SshKey::SidebarSyncBadge), ct).tone(Tone::Accent),
             );
         }
 
@@ -436,7 +437,7 @@ pub fn render_ssh_sidebar(
             div().flex_1().min_w_0().child(
                 Button::new(
                     "ssh-sidebar-open-sftp",
-                    view.t("ssh.sidebar.quick_sftp").into_owned(),
+                    view.msg(SshKey::SidebarQuickSftp),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -463,7 +464,7 @@ pub fn render_ssh_sidebar(
             div().flex_1().min_w_0().child(
                 Button::new(
                     "ssh-sidebar-open-tunnels",
-                    view.t("ssh.sidebar.quick_tunnels").into_owned(),
+                    view.msg(SshKey::SidebarQuickTunnels),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -544,7 +545,7 @@ fn render_active_sessions_tree(
                         .text_size(px(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text_muted)
-                        .child(view.t("tabs.sidebar.pinned").into_owned()),
+                        .child(view.tr("tabs.sidebar.pinned")),
                 ),
         );
         for tab_id in pinned_tabs {
@@ -921,7 +922,7 @@ fn render_active_session_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
-                    .tooltip(view.t("ssh.tooltip.open_sftp").into_owned())
+                    .tooltip(view.msg(SshKey::TooltipOpenSftp))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -943,7 +944,7 @@ fn render_active_session_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
-                    .tooltip(view.t("ssh.tooltip.open_tunnels").into_owned())
+                    .tooltip(view.msg(SshKey::TooltipOpenTunnels))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -967,7 +968,7 @@ fn render_active_session_row(
             .danger_hover(true)
             .box_size(22.0)
             .icon_size(ICON_SM)
-            .tooltip(view.t("ssh.tooltip.close_session").into_owned())
+            .tooltip(view.msg(SshKey::TooltipCloseSession))
             .motion(motion)
             .on_click(move |window, cx| {
                 cx.stop_propagation();
@@ -1069,7 +1070,7 @@ fn render_profile_row(
         has_trailing = true;
         let fav_hover_bg = theme.control_hover_bg;
         let fav_active_bg = theme.control_active_bg;
-        let fav_tip = view.t("ssh.tooltip.favorite_remove").into_owned();
+        let fav_tip = view.msg(SshKey::TooltipFavoriteRemove);
         let comp_copy = *ct;
         let warn_fg = theme.warning;
         trailing = trailing.child(with_hover_motion(
@@ -1140,9 +1141,9 @@ fn render_profile_row(
     }
 
     let edit_tip = if is_imported {
-        view.t("ssh.tooltip.clone_host").into_owned()
+        view.msg(SshKey::TooltipCloneHost)
     } else {
-        view.t("ssh.tooltip.edit_host").into_owned()
+        view.msg(SshKey::TooltipEditHost)
     };
 
     let mut action_pill = div()
@@ -1161,9 +1162,9 @@ fn render_profile_row(
 
     if !is_imported {
         let fav_tip = if profile.favorite {
-            view.t("ssh.tooltip.favorite_remove").into_owned()
+            view.msg(SshKey::TooltipFavoriteRemove)
         } else {
-            view.t("ssh.tooltip.favorite_add").into_owned()
+            view.msg(SshKey::TooltipFavoriteAdd)
         };
         action_pill = action_pill.child(
             IconButton::new(("ssh-sav-pill-fav", key), IconName::Star, ct)
@@ -1193,7 +1194,7 @@ fn render_profile_row(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.t("ssh.tooltip.connect_split").into_owned())
+                .tooltip(view.msg(SshKey::TooltipConnectSplit))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -1239,7 +1240,7 @@ fn render_profile_row(
                 .danger_hover(true)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.t("ssh.tooltip.delete_host").into_owned())
+                .tooltip(view.msg(SshKey::TooltipDeleteHost))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -1345,11 +1346,11 @@ fn render_empty_hosts_state(
         .flex_col()
         .gap(px(6.0))
         .child(
-            EmptyState::new(view.t("ssh.sidebar.empty_title").into_owned(), ct)
+            EmptyState::new(view.msg(SshKey::SidebarEmptyTitle), ct)
                 .icon(IconName::Server)
-                .description(view.t("ssh.sidebar.empty_subtitle").into_owned())
+                .description(view.msg(SshKey::SidebarEmptySubtitle))
                 .action(
-                    view.t("ssh.sidebar.add_host").into_owned(),
+                    view.msg(SshKey::SidebarAddHost),
                     move |window, cx| {
                         add_sink(
                             HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
@@ -1363,7 +1364,7 @@ fn render_empty_hosts_state(
         .child(
             Button::new(
                 "ssh-sidebar-empty-import",
-                view.t("ssh.sidebar.import_hosts").into_owned(),
+                view.msg(SshKey::SidebarImportHosts),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -1395,12 +1396,9 @@ fn render_zero_match_state(
         .flex_col()
         .gap(px(8.0))
         .child(
-            EmptyState::new(
-                view.t_args("ssh.sidebar.no_matches", &[("query", query)]),
-                ct,
-            )
-            .icon(IconName::Search)
-            .motion(motion),
+            EmptyState::new(view.fmt(SshKey::no_matches(query)), ct)
+                .icon(IconName::Search)
+                .motion(motion),
         );
 
     if let Some(target) = parse_quick_connect_target(query) {
@@ -1409,7 +1407,7 @@ fn render_zero_match_state(
         box_el = box_el.child(
             Button::new(
                 "ssh-sidebar-quick-connect-match",
-                view.t_args("ssh.sidebar.connect_to", &[("target", &target)]),
+                view.fmt(SshKey::connect_to(target.as_str())),
                 ct,
             )
             .variant(ButtonVariant::Subtle)

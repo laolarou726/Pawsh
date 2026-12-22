@@ -2,17 +2,22 @@
 //! `DispatchPluginCommand` action, read-only `WorkspaceRenderView`, and active-only
 //! indexed `UiExtensionRegistry`.
 
+use crate::i18n::I18nUiExt;
 use crate::motion::MotionPolicy;
 use crate::theme_runtime::ResolvedTheme;
-use gpui::{Action, AnyElement, App, Bounds, Keystroke, Modifiers, Pixels, Size, Window};
+use gpui::{
+    Action, AnyElement, App, AsyncWindowContext, Bounds, Keystroke, Modifiers, Pixels,
+    SharedString, Size, Task, Window,
+};
 use pawsh_config::TerminalSettings;
 use pawsh_core::{
-    CommandBlockVisualSpan, ConnectionState, EnvironmentVisualStyle, I18nSnapshot, LayoutNode,
-    PaneId, PluginId, RgbColor, RowHighlighter, SessionId, SessionTarget, SessionWatermark,
-    SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone, WindowId,
+    CommandBlockVisualSpan, ConnectionState, EnvironmentVisualStyle, FormatArg, FormattedMessage,
+    I18nSnapshot, LayoutNode, MessageKey, PaneId, PluginId, RgbColor, RowHighlighter, SessionId,
+    SessionTarget, SessionWatermark, SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone,
+    WindowId,
 };
 use pawsh_plugin_api::{
-    CommandId, CommandRegistry, HostAction, HostEvent, OverlayId, PluginCapabilities,
+    CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
     PluginDescriptor, QuickConnectProvider, ServiceRegistry, SettingsTabDescriptor, StatusAlign,
     TerminalBarDock, TitlebarSlot,
 };
@@ -179,6 +184,54 @@ pub struct WorkspaceRenderView<'a> {
 }
 
 impl WorkspaceRenderView<'_> {
+    /// Zero-allocation compile-time typed translation returning a GPUI [`SharedString`].
+    #[inline]
+    pub fn msg<K: MessageKey>(&self, key: K) -> SharedString {
+        I18nUiExt::msg(self.i18n.as_ref(), key)
+    }
+
+    /// Formats a compile-time typed [`FormattedMessage`] into a GPUI [`SharedString`].
+    #[inline]
+    pub fn fmt<K: MessageKey, const N: usize>(&self, msg: FormattedMessage<'_, K, N>) -> SharedString {
+        I18nUiExt::fmt(self.i18n.as_ref(), msg)
+    }
+
+    /// Zero-allocation `'static` key lookup returning a GPUI [`SharedString`] (`new_static` on static hits).
+    #[inline]
+    pub fn tr(&self, key: &'static str) -> SharedString {
+        self.i18n.tr(key)
+    }
+
+    /// Dynamic `&str` key lookup returning a GPUI [`SharedString`] (`new_static` on static hits).
+    #[inline]
+    pub fn tr_dyn(&self, key: &str) -> SharedString {
+        self.i18n.tr_dyn(key)
+    }
+
+    /// Zero-allocation composite key lookup concatenating `parts` on the stack.
+    #[inline]
+    pub fn tr_parts(&self, parts: &[&str]) -> SharedString {
+        self.i18n.tr_parts(parts)
+    }
+
+    /// Formatted string-slice lookup returning a GPUI [`SharedString`].
+    #[inline]
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> SharedString {
+        self.i18n.tr_args(key, args)
+    }
+
+    /// Formatted typed-argument lookup returning a GPUI [`SharedString`].
+    #[inline]
+    pub fn tr_format(&self, key: &str, args: &[(&str, FormatArg<'_>)]) -> SharedString {
+        self.i18n.tr_format(key, args)
+    }
+
+    /// Resolves a [`SettingsTabDescriptor`] label without hashing already-translated literal labels.
+    #[inline]
+    pub fn resolve_settings_tab_label(&self, tab: &SettingsTabDescriptor) -> SharedString {
+        self.i18n.resolve_settings_tab_label(tab)
+    }
+
     /// Lock-free translation lookup against the frame's [`I18nSnapshot`].
     #[inline]
     pub fn t<'b>(&'b self, key: &'b str) -> Cow<'b, str> {
@@ -201,6 +254,126 @@ impl WorkspaceRenderView<'_> {
             *self.motion
         }
     }
+}
+
+fn spawn_notify_revision_task<F, R>(
+    notify: Arc<tokio::sync::Notify>,
+    mut poll_revision: F,
+    mut on_refresh: R,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()>
+where
+    F: FnMut() -> Option<u64> + 'static,
+    R: FnMut(&mut Window, &mut App) + 'static,
+{
+    // Under GPUI's deterministic `TestScheduler` (`#[gpui::test]`), waking a foreground
+    // `window.spawn` task's `Waker` from an external OS or Tokio thread trips
+    // `TestScheduler::assert_correct_thread()`. Tests drive renders explicitly, so skip
+    // attaching an external `Notify` waiter when running under `TestScheduler`.
+    if cx.is_test() {
+        return Task::ready(());
+    }
+    window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+        let Some(mut last_rev) = poll_revision() else {
+            return;
+        };
+        loop {
+            let mut fut = std::pin::pin!(notify.notified());
+            fut.as_mut().enable();
+            let Some(cur_rev) = poll_revision() else {
+                break;
+            };
+            if cur_rev != last_rev {
+                last_rev = cur_rev;
+                if cx.update(|window, app| on_refresh(window, app)).is_err() {
+                    break;
+                }
+                continue;
+            }
+            fut.await;
+        }
+    })
+}
+
+/// Spawns an event-driven GPUI window refresh task driven by a [`tokio::sync::Notify`] and a
+/// revision polling closure (0% idle CPU, zero periodic polling, race-free against both
+/// `notify_one` and `notify_waiters`).
+///
+/// `poll_revision` should return `Some(current_revision)` while the plugin remains active, or
+/// `None` to terminate the task cleanly. The window refreshes only when the revision advances.
+/// Under GPUI `TestScheduler` (`cx.is_test()`), returns an immediately completed task so
+/// external OS/Tokio producer threads cannot trip `TestScheduler::assert_correct_thread()`.
+pub fn spawn_notify_refresh_task<F>(
+    notify: Arc<tokio::sync::Notify>,
+    poll_revision: F,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()>
+where
+    F: FnMut() -> Option<u64> + 'static,
+{
+    spawn_notify_revision_task(
+        notify,
+        poll_revision,
+        |window, _app| window.refresh(),
+        window,
+        cx,
+    )
+}
+
+/// Variant of [`spawn_notify_refresh_task`] that refreshes **all** open GPUI windows
+/// (`app.refresh_windows()`) whenever the revision advances (for plugins that also render
+/// standalone OS windows such as `PluginWindowView` alongside the main workbench).
+///
+/// Under GPUI `TestScheduler` (`cx.is_test()`), returns an immediately completed task so
+/// external OS/Tokio producer threads cannot trip `TestScheduler::assert_correct_thread()`.
+pub fn spawn_notify_all_windows_refresh_task<F>(
+    notify: Arc<tokio::sync::Notify>,
+    poll_revision: F,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()>
+where
+    F: FnMut() -> Option<u64> + 'static,
+{
+    spawn_notify_revision_task(
+        notify,
+        poll_revision,
+        |_window, app| app.refresh_windows(),
+        window,
+        cx,
+    )
+}
+
+/// Event-driven GPUI window refresh task for plugins without an explicit revision counter:
+/// refreshes the window whenever `notify` fires while `is_active()` returns `true`.
+///
+/// Under GPUI `TestScheduler` (`cx.is_test()`), returns an immediately completed task so
+/// external OS/Tokio producer threads cannot trip `TestScheduler::assert_correct_thread()`.
+pub fn spawn_notify_window_refresh<F>(
+    notify: Arc<tokio::sync::Notify>,
+    is_active: F,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()>
+where
+    F: Fn() -> bool + 'static,
+{
+    if cx.is_test() {
+        return Task::ready(());
+    }
+    window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+        loop {
+            notify.notified().await;
+            if !is_active() {
+                break;
+            }
+            if cx.update(|window, _cx| window.refresh()).is_err() {
+                break;
+            }
+        }
+    })
 }
 
 /// Complete GPUI 0.3 UI plugin trait covering all visual & interactive extension points.
@@ -252,6 +425,24 @@ pub trait UiPlugin: 'static {
         _cx: &mut App,
     ) -> Vec<HostAction> {
         Vec::new()
+    }
+
+    /// Declares the exact [`HookFlags`] subset of [`HostEvent`]s this UI plugin handles.
+    ///
+    /// Defaults to [`HookFlags::all()`] for backwards compatibility; plugins overriding this to
+    /// `HookFlags::empty()` or their exact interest bits avoid virtual `handle_event` dispatch
+    /// overhead on unrelated events.
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::all()
+    }
+
+    /// Fast pre-check queried before [`Self::handle_key_down`], [`Self::handle_text_input`],
+    /// [`Self::handle_copy`], and [`Self::handle_paste`].
+    ///
+    /// Defaults to `true` for backwards compatibility; plugins whose modals/inputs are closed
+    /// can return `false` to skip keyboard & clipboard dispatch on every terminal keystroke.
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        true
     }
 
     /// Execute a command owned by this plugin (from keybinding, titlebar button, or command palette).
@@ -603,6 +794,8 @@ pub struct UiExtensionRegistry {
 
     // Active-only pre-sorted index lists (empty when all plugins are disabled -> 1ns branch check)
     active_all: Vec<usize>,
+    active_event_mask: HookFlags,
+    active_event_slots: Vec<(usize, HookFlags)>,
     active_titlebar: Vec<usize>,
     active_tab_strip: Vec<usize>,
     active_sidebar: Vec<usize>,
@@ -646,6 +839,13 @@ impl UiExtensionRegistry {
         });
     }
 
+    /// Registers multiple UI plugins in a single call.
+    pub fn register_batch(&mut self, plugins: impl IntoIterator<Item = Box<dyn UiPlugin>>) {
+        for plugin in plugins {
+            self.register(plugin);
+        }
+    }
+
     pub fn activate(
         &mut self,
         id: &PluginId,
@@ -668,6 +868,38 @@ impl UiExtensionRegistry {
         actions
     }
 
+    /// Activates multiple UI plugins and rebuilds all active dispatch indices **once** at the end
+    /// (avoiding O(P²) startup index rebuilds).
+    pub fn activate_batch<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = (&'a PluginId, Option<&'a toml::Value>)>,
+        config_root: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        let mut actions = Vec::new();
+        let mut changed = false;
+        for (id, config) in entries {
+            let Some(&idx) = self.index_by_id.get(id) else {
+                continue;
+            };
+            if self.slots[idx].active {
+                continue;
+            }
+            actions.extend(
+                self.slots[idx]
+                    .plugin
+                    .on_activate(config, config_root, window, cx),
+            );
+            self.slots[idx].active = true;
+            changed = true;
+        }
+        if changed {
+            self.rebuild_indices();
+        }
+        actions
+    }
+
     pub fn deactivate(
         &mut self,
         id: &PluginId,
@@ -683,6 +915,32 @@ impl UiExtensionRegistry {
         let actions = self.slots[idx].plugin.on_deactivate(window, cx);
         self.slots[idx].active = false;
         self.rebuild_indices();
+        actions
+    }
+
+    /// Deactivates multiple UI plugins and rebuilds active indices **once** at the end.
+    pub fn deactivate_batch<'a>(
+        &mut self,
+        ids: impl IntoIterator<Item = &'a PluginId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        let mut actions = Vec::new();
+        let mut changed = false;
+        for id in ids {
+            let Some(&idx) = self.index_by_id.get(id) else {
+                continue;
+            };
+            if !self.slots[idx].active {
+                continue;
+            }
+            actions.extend(self.slots[idx].plugin.on_deactivate(window, cx));
+            self.slots[idx].active = false;
+            changed = true;
+        }
+        if changed {
+            self.rebuild_indices();
+        }
         actions
     }
 
@@ -857,8 +1115,22 @@ impl UiExtensionRegistry {
         if self.active_all.is_empty() {
             return Vec::new();
         }
+        if let Some(flag) = ui_event_hook_flag(event) {
+            if !self.active_event_mask.contains(flag) {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for i in 0..self.active_event_slots.len() {
+                let (idx, mask) = self.active_event_slots[i];
+                if mask.contains(flag) {
+                    out.extend(self.slots[idx].plugin.handle_event(event, window, cx));
+                }
+            }
+            return out;
+        }
         let mut out = Vec::new();
-        for &idx in &self.active_all {
+        for i in 0..self.active_all.len() {
+            let idx = self.active_all[i];
             out.extend(self.slots[idx].plugin.handle_event(event, window, cx));
         }
         out
@@ -894,6 +1166,9 @@ impl UiExtensionRegistry {
             return None;
         }
         for &idx in &self.active_all {
+            if !self.slots[idx].plugin.wants_input(view) {
+                continue;
+            }
             if let Some(actions) = self.slots[idx]
                 .plugin
                 .handle_key_down(keystroke, view, window, cx)
@@ -926,6 +1201,9 @@ impl UiExtensionRegistry {
             return None;
         }
         for &idx in &self.active_all {
+            if !self.slots[idx].plugin.wants_input(view) {
+                continue;
+            }
             if let Some(copied) = self.slots[idx].plugin.handle_copy(view) {
                 return Some(copied);
             }
@@ -954,6 +1232,9 @@ impl UiExtensionRegistry {
             return None;
         }
         for &idx in &self.active_all {
+            if !self.slots[idx].plugin.wants_input(view) {
+                continue;
+            }
             if let Some(actions) = self.slots[idx].plugin.handle_paste(text, view) {
                 return Some(actions);
             }
@@ -983,6 +1264,9 @@ impl UiExtensionRegistry {
             return None;
         }
         for &idx in &self.active_all {
+            if !self.slots[idx].plugin.wants_input(view) {
+                continue;
+            }
             if let Some(actions) = self.slots[idx].plugin.handle_text_input(text, view) {
                 return Some(actions);
             }
@@ -1464,6 +1748,8 @@ impl UiExtensionRegistry {
 
     fn rebuild_indices(&mut self) {
         self.active_all.clear();
+        self.active_event_mask = HookFlags::empty();
+        self.active_event_slots.clear();
         self.active_titlebar.clear();
         self.active_tab_strip.clear();
         self.active_sidebar.clear();
@@ -1495,6 +1781,11 @@ impl UiExtensionRegistry {
         for (_, idx) in active_sorted {
             let caps = self.slots[idx].caps;
             self.active_all.push(idx);
+            let ev_hooks = self.slots[idx].plugin.subscribed_events();
+            if !ev_hooks.is_empty() {
+                self.active_event_mask |= ev_hooks;
+                self.active_event_slots.push((idx, ev_hooks));
+            }
             if caps.contains(PluginCapabilities::TITLEBAR_UI) {
                 self.active_titlebar.push(idx);
                 if self.slots[idx].plugin.provides_tab_strip() {
@@ -1550,6 +1841,55 @@ impl UiExtensionRegistry {
             }
         }
         self.cached_settings_tabs.sort_by_key(|t| t.priority);
+    }
+}
+
+/// Maps a [`HostEvent`] variant to its corresponding [`HookFlags`] subscription bit for
+/// `O(1)` bitmask-gated UI event dispatch.
+#[inline]
+const fn ui_event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
+    match event {
+        HostEvent::SessionOpened { .. } => Some(HookFlags::ON_SESSION_OPENED),
+        HostEvent::SessionClosed { .. } => Some(HookFlags::ON_SESSION_CLOSED),
+        HostEvent::SessionStateChanged { .. } => Some(HookFlags::ON_STATE_CHANGED),
+        HostEvent::SessionTitleChanged { .. } => Some(HookFlags::ON_TITLE_CHANGED),
+        HostEvent::SessionResized { .. } => Some(HookFlags::ON_RESIZE),
+        HostEvent::SessionBell { .. } => Some(HookFlags::ON_BELL),
+        HostEvent::SessionTransportEvent(_) => Some(HookFlags::ON_TRANSPORT_INTERACTION),
+        HostEvent::ActiveTabChanged(_) => Some(HookFlags::ON_ACTIVE_TAB_CHANGED),
+        HostEvent::ActivePaneChanged(_) => Some(HookFlags::ON_ACTIVE_PANE_CHANGED),
+        HostEvent::TabOpened { .. } | HostEvent::TabClosed { .. } => {
+            Some(HookFlags::ON_TAB_LIFECYCLE)
+        }
+        HostEvent::SessionBackgroundActivity { .. } => Some(HookFlags::ON_OUTPUT_BURST),
+        HostEvent::CommandFinished { .. } => Some(HookFlags::ON_COMMAND_FINISHED),
+        HostEvent::AppearanceChanged => Some(HookFlags::ON_APPEARANCE_CHANGED),
+        HostEvent::TerminalConfigChanged => Some(HookFlags::ON_TERMINAL_CONFIG),
+        HostEvent::LocaleChanged(_) => Some(HookFlags::ON_LOCALE_CHANGED),
+        HostEvent::SystemAppearanceChanged { .. } | HostEvent::SystemAccentChanged { .. } => {
+            Some(HookFlags::ON_SYSTEM_APPEARANCE_CHANGED)
+        }
+        HostEvent::CwdChanged { .. } | HostEvent::SessionCwdUpdated(_) => {
+            Some(HookFlags::ON_CWD_CHANGED)
+        }
+        HostEvent::CommandBlockUpdated { .. } => Some(HookFlags::ON_COMMAND_BLOCK),
+        HostEvent::ExternalFilesHover { .. } | HostEvent::ExternalFilesDropped { .. } => {
+            Some(HookFlags::ON_FILE_DROP)
+        }
+        HostEvent::SystemWake | HostEvent::NetworkChanged { .. } => {
+            Some(HookFlags::ON_SYSTEM_POWER_NET)
+        }
+        HostEvent::TerminalInputActivity { .. } => Some(HookFlags::ON_INTELLISENSE),
+        HostEvent::ConfigSaved { .. } => Some(HookFlags::ON_CONFIG_SAVED),
+        HostEvent::TerminalProgressChanged { .. } => Some(HookFlags::ON_TERMINAL_PROGRESS),
+        HostEvent::TerminalNotification { .. } => Some(HookFlags::ON_TERMINAL_NOTIFICATION),
+        HostEvent::TerminalLineOutput(_) => Some(HookFlags::ON_LINE_OUTPUT),
+        HostEvent::ConfigReloadedExternally { .. } | HostEvent::ThemesChangedExternally { .. } => {
+            Some(HookFlags::ON_CONFIG_RELOADED)
+        }
+        HostEvent::PluginEnabled(_) | HostEvent::PluginDisabled(_) | HostEvent::CliFlag { .. } => {
+            None
+        }
     }
 }
 
@@ -2103,5 +2443,107 @@ mod tests {
 
         activate_slot_for_test(&mut reg, "test.modifier_observer");
         assert!(reg.has_modifier_observers());
+    }
+
+    #[test]
+    fn registry_gates_input_on_wants_input_and_tracks_event_subscriptions() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct GatedPlugin {
+            id: &'static str,
+            wants: Arc<AtomicBool>,
+            paste_calls: Arc<AtomicUsize>,
+            events: HookFlags,
+        }
+
+        impl UiPlugin for GatedPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from(self.id)
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::OVERLAY_UI
+            }
+
+            fn subscribed_events(&self) -> HookFlags {
+                self.events
+            }
+
+            fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+                self.wants.load(Ordering::Relaxed)
+            }
+
+            fn handle_paste(
+                &mut self,
+                _text: &str,
+                _view: &WorkspaceRenderView<'_>,
+            ) -> Option<Vec<HostAction>> {
+                self.paste_calls.fetch_add(1, Ordering::Relaxed);
+                Some(Vec::new())
+            }
+        }
+
+        let wants = Arc::new(AtomicBool::new(false));
+        let paste_calls = Arc::new(AtomicUsize::new(0));
+        let mut reg = UiExtensionRegistry::new();
+        reg.register_batch(vec![Box::new(GatedPlugin {
+            id: "test.gated",
+            wants: Arc::clone(&wants),
+            paste_calls: Arc::clone(&paste_calls),
+            events: HookFlags::ON_LOCALE_CHANGED,
+        }) as Box<dyn UiPlugin>]);
+        activate_slot_for_test(&mut reg, "test.gated");
+
+        assert!(reg.active_event_mask.contains(HookFlags::ON_LOCALE_CHANGED));
+        assert!(!reg.active_event_mask.contains(HookFlags::ON_BELL));
+
+        let theme = ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let motion = MotionPolicy::instant();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui::size(gpui::px(800.0), gpui::px(600.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        // Zero-alloc WorkspaceRenderView i18n bridge methods
+        assert_eq!(view.msg(pawsh_core::CoreKey::Preferences).as_str(), "Preferences");
+        assert_eq!(view.tr("core.common.save").as_str(), "Save");
+
+        // `wants_input == false` skips `handle_paste` completely
+        assert!(reg.handle_paste("hello", &view).is_none());
+        assert_eq!(paste_calls.load(Ordering::Relaxed), 0);
+
+        // `wants_input == true` delivers `handle_paste`
+        wants.store(true, Ordering::Relaxed);
+        assert!(reg.handle_paste("hello", &view).is_some());
+        assert_eq!(paste_calls.load(Ordering::Relaxed), 1);
     }
 }

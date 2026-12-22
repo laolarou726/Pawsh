@@ -2,6 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::discovery::DiscoverySnapshot;
+use crate::i18n::ContainersKey;
 use crate::model::{ContainersPluginConfig, DiscoverySource};
 use crate::ui_plugin::ContainersUiMsg;
 use gpui::{
@@ -28,11 +29,8 @@ pub fn render_containers_settings_tab(
     let motion = view.effective_motion();
     let refresh_sink = Rc::clone(sink);
     let scope_badge = match active_source {
-        DiscoverySource::Local => view.t("containers.sidebar.source_local").into_owned(),
-        DiscoverySource::Remote(r) => view.t_args(
-            "containers.sidebar.remote_banner",
-            &[("host", r.label.as_str())],
-        ),
+        DiscoverySource::Local => view.msg(ContainersKey::SidebarSourceLocal),
+        DiscoverySource::Remote(r) => view.fmt(ContainersKey::sidebar_remote_banner(&r.label)),
     };
 
     let runtime_rows = [
@@ -59,11 +57,11 @@ pub fn render_containers_settings_tab(
     let mut runtimes_col = div().w_full().flex().flex_col().gap(px(8.0));
     for (idx, (label, binary, available, error)) in runtime_rows.into_iter().enumerate() {
         let (badge_key, tone) = if !available {
-            ("containers.settings.badge_missing", Tone::Neutral)
+            (ContainersKey::SettingsBadgeMissing, Tone::Neutral)
         } else if error.is_some() {
-            ("containers.settings.badge_error", Tone::Warning)
+            (ContainersKey::SettingsBadgeError, Tone::Warning)
         } else {
-            ("containers.settings.badge_available", Tone::Success)
+            (ContainersKey::SettingsBadgeAvailable, Tone::Success)
         };
         runtimes_col = runtimes_col.child(
             div()
@@ -110,7 +108,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .child(Badge::new(view.t(badge_key).into_owned(), ct).tone(tone)),
+                        .child(Badge::new(view.msg(badge_key), ct).tone(tone)),
                 ),
         );
     }
@@ -119,7 +117,7 @@ pub fn render_containers_settings_tab(
         div().pt(px(4.0)).flex().justify_end().child(
             Button::new(
                 "containers-settings-refresh",
-                view.t("containers.settings.refresh_now").into_owned(),
+                view.msg(ContainersKey::SettingsRefreshNow),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -203,7 +201,7 @@ pub fn render_containers_settings_tab(
         .position(|&s| s == config.auto_refresh_secs)
         .unwrap_or(2);
     let interval_sink = Rc::clone(sink);
-    let off_label = view.t("containers.settings.auto_refresh_off").into_owned();
+    let off_label = view.msg(ContainersKey::SettingsAutoRefreshOff);
     let refresh_seg = SegmentedControl::new(
         "containers-settings-interval",
         refresh_options
@@ -243,7 +241,7 @@ pub fn render_containers_settings_tab(
         .flex_col()
         .gap(px(14.0))
         .child(
-            SectionHeader::new(view.t("containers.settings.sec_runtimes").into_owned(), ct)
+            SectionHeader::new(view.msg(ContainersKey::SettingsSecRuntimes), ct)
                 .trailing(scope_badge),
         )
         .child(
@@ -253,7 +251,7 @@ pub fn render_containers_settings_tab(
                 .child(runtimes_col),
         )
         .child(SectionHeader::new(
-            view.t("containers.settings.sec_exec").into_owned(),
+            view.msg(ContainersKey::SettingsSecExec),
             ct,
         ))
         .child(
@@ -262,8 +260,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     SettingRow::new(
                         "containers-settings-shell-row",
-                        view.t("containers.settings.default_shell_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsDefaultShellTitle),
                         ct,
                     )
                     .stacked(true)
@@ -273,7 +270,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     SettingRow::new(
                         "containers-settings-tail-row",
-                        view.t("containers.settings.log_tail_title").into_owned(),
+                        view.msg(ContainersKey::SettingsLogTailTitle),
                         ct,
                     )
                     .stacked(true)
@@ -283,8 +280,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     ToggleRow::new(
                         "containers-settings-timestamps",
-                        view.t("containers.settings.log_timestamps_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsLogTimestampsTitle),
                         config.log_timestamps,
                         ct,
                     )
@@ -302,7 +298,7 @@ pub fn render_containers_settings_tab(
                 ),
         )
         .child(SectionHeader::new(
-            view.t("containers.settings.sec_discovery").into_owned(),
+            view.msg(ContainersKey::SettingsSecDiscovery),
             ct,
         ))
         .child(
@@ -311,8 +307,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     SettingRow::new(
                         "containers-settings-interval-row",
-                        view.t("containers.settings.auto_refresh_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsAutoRefreshTitle),
                         ct,
                     )
                     .stacked(true)
@@ -322,8 +317,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     ToggleRow::new(
                         "containers-settings-stopped",
-                        view.t("containers.settings.show_stopped_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsShowStoppedTitle),
                         config.show_stopped_containers,
                         ct,
                     )
@@ -342,8 +336,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     ToggleRow::new(
                         "containers-settings-all-ns",
-                        view.t("containers.settings.all_namespaces_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsAllNamespacesTitle),
                         config.all_namespaces,
                         ct,
                     )
@@ -362,8 +355,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     ToggleRow::new(
                         "containers-settings-remote-discovery",
-                        view.t("containers.settings.remote_discovery_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsRemoteDiscoveryTitle),
                         config.remote_discovery_enabled,
                         ct,
                     )
@@ -382,8 +374,7 @@ pub fn render_containers_settings_tab(
                 .child(
                     ToggleRow::new(
                         "containers-settings-follow-remote",
-                        view.t("containers.settings.follow_remote_title")
-                            .into_owned(),
+                        view.msg(ContainersKey::SettingsFollowRemoteTitle),
                         config.follow_active_remote,
                         ct,
                     )

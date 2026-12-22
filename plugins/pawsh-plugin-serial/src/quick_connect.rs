@@ -5,6 +5,7 @@ use crate::ICON_SERIAL_PATH;
 use crate::config::{
     SERIAL_TRANSPORT_ID, SerialProfile, is_unix_serial_path, is_windows_com_name, parse_serial_uri,
 };
+use crate::i18n::SerialKey;
 use crate::plugin::SerialSharedState;
 use parking_lot::RwLock;
 use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
@@ -42,12 +43,13 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
         let profile = parse_serial_uri(trimmed).ok()?;
         let subtitle = profile.display_subtitle();
         let target = profile.to_session_target();
+        let i18n = pawsh_core::global_i18n().snapshot();
         Some(QuickConnectEntry {
             id: format!("serial:direct:{}:{}", profile.port, profile.baud_rate),
             provider_id: SERIAL_TRANSPORT_ID.to_string(),
-            title: pawsh_core::t_args("serial.qc.connect_to", &[("port", &profile.port)]),
+            title: i18n.fmt(SerialKey::qc_connect_to(&profile.port)),
             subtitle,
-            badge: Some(pawsh_core::t("serial.qc.badge_direct").into_owned()),
+            badge: Some(i18n.msg(SerialKey::QcBadgeDirect).into_owned()),
             icon_path: Some(ICON_SERIAL_PATH.to_string()),
             color_tag: None,
             favorite: false,
@@ -63,10 +65,25 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
         }
         let q = trimmed.to_ascii_lowercase();
 
+        let needs_discovery = {
+            let state = self.shared.read();
+            if !state.active {
+                return Vec::new();
+            }
+            !state.ports_discovered && state.discovered_ports.is_empty()
+        };
+        if needs_discovery {
+            let mut st = self.shared.write();
+            if st.active && !st.ports_discovered && st.discovered_ports.is_empty() {
+                st.refresh_ports();
+            }
+        }
+
         let state = self.shared.read();
         if !state.active {
             return Vec::new();
         }
+        let i18n = pawsh_core::global_i18n().snapshot();
 
         let mut entries = Vec::new();
         let mut seen_ports = std::collections::HashSet::new();
@@ -97,7 +114,7 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
                 provider_id: SERIAL_TRANSPORT_ID.to_string(),
                 title: profile.display_name(),
                 subtitle: profile.display_subtitle(),
-                badge: Some(pawsh_core::t("serial.qc.badge_saved").into_owned()),
+                badge: Some(i18n.msg(SerialKey::QcBadgeSaved).into_owned()),
                 icon_path: Some(ICON_SERIAL_PATH.to_string()),
                 color_tag: profile.color_tag.clone(),
                 favorite: profile.favorite,
@@ -127,7 +144,7 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
                 provider_id: SERIAL_TRANSPORT_ID.to_string(),
                 title: discovered.port.clone(),
                 subtitle,
-                badge: Some(pawsh_core::t("serial.qc.badge_port").into_owned()),
+                badge: Some(i18n.msg(SerialKey::QcBadgePort).into_owned()),
                 icon_path: Some(ICON_SERIAL_PATH.to_string()),
                 color_tag: None,
                 favorite: false,

@@ -4,6 +4,7 @@
 use crate::daemon::{
     DEFAULT_SCROLLBACK_BYTES, MuxClient, MuxClientEvent, MuxEndpoint, MuxServer, MuxServerConfig,
 };
+use crate::i18n::MuxKey;
 use crate::plugin::{MuxSessionRuntimeInfo, MuxSharedState};
 use crate::tmux_adapter::{NativeMuxSyncEvent, TmuxControlAdapter};
 use crate::{SCHEME_MUX, SCHEME_TMUX_CC};
@@ -46,11 +47,15 @@ pub enum MuxMode {
 impl MuxMode {
     pub const ALL: [Self; 2] = [Self::TmuxCc, Self::PawshMux];
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn message_key(self) -> MuxKey {
         match self {
-            Self::TmuxCc => "mux.mode.tmux_cc",
-            Self::PawshMux => "mux.mode.pawsh_mux",
+            Self::TmuxCc => MuxKey::ModeTmuxCc,
+            Self::PawshMux => MuxKey::ModePawshMux,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
     }
 }
 

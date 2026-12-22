@@ -20,6 +20,7 @@ use engine::{
 };
 use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px};
 use history::HistoryStore;
+use i18n::IntellisenseKey;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{ConnectionState, Osc133Marker, PaneId, PluginId, SessionId};
 use pawsh_plugin_api::{
@@ -73,8 +74,10 @@ pub(crate) enum IntelliSenseMsg {
 /// Shared state coordinated between the zero-UI [`IntelliSensePlugin`] and GPUI [`IntelliSenseUiPlugin`].
 struct SharedState {
     config: RwLock<IntelliSenseConfig>,
+    enabled: AtomicBool,
     config_rev: AtomicU64,
     engine: IntelliSenseEngine,
+    uses_global_history: bool,
     history_loaded: Mutex<bool>,
     bg_ready_notify: Arc<tokio::sync::Notify>,
 }
@@ -82,28 +85,67 @@ struct SharedState {
 impl SharedState {
     fn new() -> Self {
         let history = Arc::new(RwLock::new(HistoryStore::default()));
+        Self::with_history(history, false)
+    }
+
+    fn new_with_shared_history() -> Self {
+        Self::with_history(HistoryStore::global(), true)
+    }
+
+    fn with_history(history: Arc<RwLock<HistoryStore>>, uses_global_history: bool) -> Self {
+        let default_cfg = IntelliSenseConfig::default();
         Self {
-            config: RwLock::new(IntelliSenseConfig::default()),
+            enabled: AtomicBool::new(default_cfg.enabled),
+            config: RwLock::new(default_cfg),
             config_rev: AtomicU64::new(0),
             engine: IntelliSenseEngine::new(history),
+            uses_global_history,
             history_loaded: Mutex::new(false),
             bg_ready_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
+    #[inline]
+    fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
     fn ensure_history_loaded_async(&self) {
+        let rt = self.engine.remote().runtime_handle_if_synced();
+        if self.uses_global_history {
+            HistoryStore::ensure_global_loaded_on(
+                rt.as_ref(),
+                Some(Arc::clone(&self.bg_ready_notify)),
+            );
+            return;
+        }
         let mut loaded = self.history_loaded.lock();
         if !*loaded {
             *loaded = true;
-            HistoryStore::spawn_background_load_with_notify(
+            HistoryStore::spawn_background_load_on(
                 Arc::clone(self.engine.history()),
+                rt.as_ref(),
                 Some(Arc::clone(&self.bg_ready_notify)),
             );
         }
     }
 
+    fn reload_history_async(&self) {
+        let rt = self.engine.remote().runtime_handle_if_synced();
+        HistoryStore::spawn_background_load_on(
+            Arc::clone(self.engine.history()),
+            rt.as_ref(),
+            Some(Arc::clone(&self.bg_ready_notify)),
+        );
+    }
+
     fn sync_services(&self, services: &ServiceRegistry) {
         self.engine.remote().sync_services(services);
+    }
+
+    #[inline]
+    fn sync_services_if_needed(&self, services: &ServiceRegistry) {
+        self.engine.remote().sync_services_if_needed(services);
     }
 
     fn apply_config(&self, parsed: IntelliSenseConfig) {
@@ -113,6 +155,7 @@ impl SharedState {
         if !parsed.enable_remote_paths {
             self.engine.remote().clear_path_cache();
         }
+        self.enabled.store(parsed.enabled, Ordering::Release);
         *self.config.write() = parsed;
         self.config_rev.fetch_add(1, Ordering::Release);
     }
@@ -121,7 +164,7 @@ impl SharedState {
 /// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
 /// `pawsh.intellisense`.
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
-    let shared = Arc::new(SharedState::new());
+    let shared = Arc::new(SharedState::new_with_shared_history());
     (
         Box::new(IntelliSensePlugin {
             shared: Arc::clone(&shared),
@@ -927,8 +970,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         cx: &mut App,
     ) -> Vec<HostAction> {
         let cfg = IntelliSenseConfig::from_toml(config);
-        *self.shared.config.write() = cfg;
-        self.shared.config_rev.fetch_add(1, Ordering::Release);
+        self.shared.apply_config(cfg);
         self.ensure_wakeup_task(window, cx);
         if cfg.enable_history {
             self.shared.ensure_history_loaded_async();
@@ -988,10 +1030,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 ]
             }
             IntelliSenseMsg::ReloadHistory => {
-                HistoryStore::spawn_background_load_with_notify(
-                    Arc::clone(self.shared.engine.history()),
-                    Some(Arc::clone(&self.shared.bg_ready_notify)),
-                );
+                self.shared.reload_history_async();
                 self.shared.engine.remote().clear_all_remote_history();
                 let active_remote_session = {
                     let popup = self.popup.lock();
@@ -1018,6 +1057,28 @@ impl UiPlugin for IntelliSenseUiPlugin {
         }
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_INTELLISENSE
+            | HookFlags::ON_SESSION_OPENED
+            | HookFlags::ON_STATE_CHANGED
+            | HookFlags::ON_CWD_CHANGED
+            | HookFlags::ON_COMMAND_BLOCK
+            | HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !self.shared.is_enabled()
+            || view.settings_open
+            || view.active_overlay.is_some()
+            || view.active_popover.is_some()
+        {
+            return false;
+        }
+        view.active_cursor.is_some_and(|c| !c.in_alt_screen)
+    }
+
     fn handle_event(
         &mut self,
         event: &HostEvent,
@@ -1025,17 +1086,22 @@ impl UiPlugin for IntelliSenseUiPlugin {
         _cx: &mut App,
     ) -> Vec<HostAction> {
         match event {
+            HostEvent::PluginEnabled(id) if id.as_str() == "pawsh.ssh" => {
+                self.shared.engine.remote().invalidate_services_sync();
+                Vec::new()
+            }
             HostEvent::TerminalInputActivity { pane_id, kind, .. } => {
                 self.notify_input_activity(*pane_id, *kind)
             }
             HostEvent::SessionOpened { session_id, target } => {
-                if pawsh_ssh::is_ssh_target(target)
-                    && self.shared.config.read().enable_remote_history
-                {
-                    self.shared.engine.remote().ensure_remote_history_loading(
-                        *session_id,
-                        Some(Arc::clone(&self.shared.bg_ready_notify)),
-                    );
+                if pawsh_ssh::is_ssh_target(target) {
+                    self.shared.engine.remote().invalidate_services_sync();
+                    if self.shared.config.read().enable_remote_history {
+                        self.shared.engine.remote().ensure_remote_history_loading(
+                            *session_id,
+                            Some(Arc::clone(&self.shared.bg_ready_notify)),
+                        );
+                    }
                 }
                 Vec::new()
             }
@@ -1178,6 +1244,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     cfg.enabled = !cfg.enabled;
                     *cfg
                 };
+                self.shared.enabled.store(next.enabled, Ordering::Release);
                 self.shared.config_rev.fetch_add(1, Ordering::Release);
                 if !next.enabled {
                     self.popup.lock().disarm_and_hide();
@@ -1191,10 +1258,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 ]
             }
             CMD_RELOAD_HISTORY => {
-                HistoryStore::spawn_background_load_with_notify(
-                    Arc::clone(self.shared.engine.history()),
-                    Some(Arc::clone(&self.shared.bg_ready_notify)),
-                );
+                self.shared.reload_history_async();
                 self.shared.engine.remote().clear_all_remote_history();
                 if self.shared.config.read().enable_remote_history
                     && let Some(cur) = view.active_cursor
@@ -1218,7 +1282,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        self.shared.sync_services(view.services);
+        self.shared.sync_services_if_needed(view.services);
         let blocked =
             view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some();
         self.process_keystroke(keystroke, view.active_cursor, blocked)
@@ -1230,7 +1294,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
-        self.shared.sync_services(view.services);
+        self.shared.sync_services_if_needed(view.services);
         if !ctx.is_focused
             || !view.window_focused
             || view.settings_open
@@ -1287,7 +1351,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_INTELLISENSE.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("intellisense.settings.tab_label").into_owned(),
+            label: IntellisenseKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(IconName::Sparkles.asset_path().to_string()),
             priority: 45,
         }]

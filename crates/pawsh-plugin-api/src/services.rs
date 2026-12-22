@@ -9,7 +9,9 @@ use crate::events::{
     CommandExecutionContext, CommandInterceptDecision, HostAction, TerminalLineEvent,
     TerminalRawChunkEvent,
 };
-use parking_lot::RwLock;
+use arc_swap::ArcSwap;
+use bitflags::bitflags;
+use parking_lot::{Mutex, RwLock};
 use pawsh_config::{KeybindingConflict, KeybindingsConfig};
 use pawsh_core::{
     MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery, SessionId,
@@ -25,8 +27,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// Owner ID used for built-in Core services registered in [`ServiceRegistry`].
 pub const CORE_SERVICE_OWNER: &str = "pawsh.core";
@@ -321,9 +324,63 @@ pub trait KeybindingsSnapshotProvider: Send + Sync {
     }
 }
 
+bitflags! {
+    /// Dynamic stream-interest bitmask declared by [`TerminalOutputObserver::interest`].
+    ///
+    /// Allows [`TerminalOutputObserverRegistry`] and `SessionObserverBridge` to attach or detach
+    /// line, raw-output, and raw-input subscriptions independently — keeping `pawsh-term` on its
+    /// ~1ns zero-overhead fast path whenever active observers currently want no streams (for
+    /// example, an idle recorder or triggers with zero enabled rules).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct ObserverInterest: u8 {
+        /// Observer is currently idle and requires no terminal I/O subscriptions.
+        const EMPTY      = 0;
+        /// Observer wants bounded completed output lines (`on_line_output`).
+        const LINE       = 1 << 0;
+        /// Observer wants raw PTY output byte chunks (`on_raw_chunk` with `is_output == true`).
+        const RAW_OUTPUT = 1 << 1;
+        /// Observer wants raw terminal input byte chunks (`on_raw_chunk` with `is_output == false`).
+        const RAW_INPUT  = 1 << 2;
+        /// Observer wants all terminal I/O streams.
+        const ALL        = Self::LINE.bits() | Self::RAW_OUTPUT.bits() | Self::RAW_INPUT.bits();
+    }
+}
+
+impl ObserverInterest {
+    #[inline]
+    pub const fn wants_line(self) -> bool {
+        self.contains(Self::LINE)
+    }
+
+    #[inline]
+    pub const fn wants_raw_output(self) -> bool {
+        self.contains(Self::RAW_OUTPUT)
+    }
+
+    #[inline]
+    pub const fn wants_raw_input(self) -> bool {
+        self.contains(Self::RAW_INPUT)
+    }
+
+    #[inline]
+    pub const fn wants_any_raw(self) -> bool {
+        self.intersects(Self::RAW_OUTPUT.union(Self::RAW_INPUT))
+    }
+}
+
 /// Non-blocking observer trait implemented by plugins such as `pawsh.triggers` and
 /// `pawsh.recorder` to consume bounded terminal line and raw I/O events without stalling VTE.
 pub trait TerminalOutputObserver: Send + Sync + 'static {
+    /// Declares which terminal I/O streams this observer currently wants to receive.
+    ///
+    /// Defaults to [`ObserverInterest::ALL`] for backwards compatibility. Observers whose
+    /// interest toggles at runtime (e.g. starting/stopping a recording or enabling a trigger
+    /// rule) should call [`TerminalOutputObserverRegistry::refresh_interest`] after mutating
+    /// their internal state.
+    fn interest(&self) -> ObserverInterest {
+        ObserverInterest::ALL
+    }
+
     /// Invoked when a bounded terminal line completes (default no-op).
     fn on_line_output(&self, _event: &TerminalLineEvent) -> Vec<HostAction> {
         Vec::new()
@@ -336,52 +393,159 @@ pub trait TerminalOutputObserver: Send + Sync + 'static {
     fn on_session_resize(&self, _session_id: SessionId, _size: TerminalSize) {}
 }
 
-/// Thread-safe registry of active [`TerminalOutputObserver`] instances managed by [`crate::PluginHost`].
+type ObserverEntries = Vec<(PluginId, Arc<dyn TerminalOutputObserver>)>;
+
+/// Lock-free-read registry of active [`TerminalOutputObserver`] instances managed by
+/// [`crate::PluginHost`].
 ///
-/// Automatically purges observers when their owning plugin deactivates and isolates observer
-/// panics so terminal output never crashes the workbench.
-#[derive(Default)]
+/// Uses [`ArcSwap`] on the read path so high-frequency PTY output, line, and input dispatch
+/// never acquires a lock or clones `Vec`s / `PluginId`s. Automatically purges observers when
+/// their owning plugin deactivates, isolates panics, and publishes dynamic [`ObserverInterest`]
+/// updates via `interest_notify()` / `wait_interest_change()`.
 pub struct TerminalOutputObserverRegistry {
-    observers: RwLock<Vec<(PluginId, Arc<dyn TerminalOutputObserver>)>>,
+    observers: ArcSwap<ObserverEntries>,
+    write_lock: Mutex<()>,
+    interest_mask: AtomicU8,
+    interest_revision: AtomicU64,
+    interest_notify: Arc<Notify>,
+}
+
+impl Default for TerminalOutputObserverRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl fmt::Debug for TerminalOutputObserverRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TerminalOutputObserverRegistry")
-            .field("count", &self.observers.read().len())
-            .finish()
+            .field("count", &self.len())
+            .field("interest", &self.interest())
+            .field("interest_revision", &self.interest_revision())
+            .finish_non_exhaustive()
     }
 }
 
 impl TerminalOutputObserverRegistry {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            observers: ArcSwap::from_pointee(Vec::new()),
+            write_lock: Mutex::new(()),
+            interest_mask: AtomicU8::new(ObserverInterest::EMPTY.bits()),
+            interest_revision: AtomicU64::new(0),
+            interest_notify: Arc::new(Notify::new()),
+        }
     }
 
     pub fn register(&self, owner: PluginId, observer: Arc<dyn TerminalOutputObserver>) {
-        self.observers.write().push((owner, observer));
+        let _guard = self.write_lock.lock();
+        let current = self.observers.load();
+        let mut next = Vec::with_capacity(current.len() + 1);
+        next.extend(current.iter().cloned());
+        next.push((owner, observer));
+        let next_arc = Arc::new(next);
+        self.observers.store(Arc::clone(&next_arc));
+        self.publish_interest_locked(&next_arc);
     }
 
     pub fn unregister_owner(&self, owner: &PluginId) {
-        self.observers.write().retain(|(o, _)| o != owner);
+        let _guard = self.write_lock.lock();
+        let current = self.observers.load();
+        if !current.iter().any(|(o, _)| o == owner) {
+            return;
+        }
+        let next: ObserverEntries = current
+            .iter()
+            .filter(|(o, _)| o != owner)
+            .cloned()
+            .collect();
+        let next_arc = Arc::new(next);
+        self.observers.store(Arc::clone(&next_arc));
+        self.publish_interest_locked(&next_arc);
+    }
+
+    /// Re-queries [`TerminalOutputObserver::interest`] across all registered observers, updates
+    /// the lock-free aggregated bitmask, and wakes bridge tasks if the mask changed.
+    pub fn refresh_interest(&self) -> ObserverInterest {
+        let _guard = self.write_lock.lock();
+        let current = self.observers.load();
+        self.publish_interest_locked(&current)
+    }
+
+    fn publish_interest_locked(&self, entries: &ObserverEntries) -> ObserverInterest {
+        let mut combined = ObserverInterest::EMPTY;
+        for (owner, observer) in entries {
+            combined |= observer_interest_safe(owner, observer.as_ref());
+        }
+        let prev = self.interest_mask.swap(combined.bits(), Ordering::AcqRel);
+        if prev != combined.bits() {
+            self.interest_revision.fetch_add(1, Ordering::Release);
+            self.interest_notify.notify_waiters();
+        }
+        combined
+    }
+
+    /// Lock-free aggregated [`ObserverInterest`] bitmask across all registered observers.
+    #[inline]
+    pub fn interest(&self) -> ObserverInterest {
+        ObserverInterest::from_bits_truncate(self.interest_mask.load(Ordering::Acquire))
+    }
+
+    /// Returns `true` when at least one active observer wants any stream bit in `mask`.
+    #[inline]
+    pub fn has_interest(&self, mask: ObserverInterest) -> bool {
+        self.interest().intersects(mask)
+    }
+
+    /// Monotonic counter incremented whenever [`Self::interest`] changes.
+    #[inline]
+    pub fn interest_revision(&self) -> u64 {
+        self.interest_revision.load(Ordering::Acquire)
+    }
+
+    /// Shared async wakeup signal notified whenever [`Self::interest`] transitions.
+    #[inline]
+    pub fn interest_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.interest_notify)
+    }
+
+    /// Suspends until [`Self::interest_revision`] differs from `last_revision`, returning
+    /// `(new_revision, current_interest)` with zero missed wakeups and zero polling.
+    pub async fn wait_interest_change(&self, last_revision: u64) -> (u64, ObserverInterest) {
+        loop {
+            let notified = self.interest_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let rev = self.interest_revision();
+            if rev != last_revision {
+                return (rev, self.interest());
+            }
+            notified.await;
+        }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.observers.read().len()
+        self.observers.load().len()
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.observers.read().is_empty()
+        self.observers.load().is_empty()
     }
 
-    /// Dispatches a bounded line event to every active observer inside panic isolation.
+    /// Lock-free dispatch of a bounded line event to observers interested in
+    /// [`ObserverInterest::LINE`] inside panic isolation (zero `Vec`/`PluginId` clones).
     pub fn notify_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
-        let snapshot: Vec<(PluginId, Arc<dyn TerminalOutputObserver>)> =
-            self.observers.read().clone();
+        if !self.has_interest(ObserverInterest::LINE) {
+            return Vec::new();
+        }
+        let snapshot = self.observers.load();
         let mut actions = Vec::new();
-        for (owner, observer) in snapshot {
+        for (owner, observer) in snapshot.iter() {
+            if !observer_interest_safe(owner, observer.as_ref()).wants_line() {
+                continue;
+            }
             match catch_unwind(AssertUnwindSafe(|| observer.on_line_output(event))) {
                 Ok(mut emitted) => actions.append(&mut emitted),
                 Err(_) => {
@@ -395,11 +559,22 @@ impl TerminalOutputObserverRegistry {
         actions
     }
 
-    /// Dispatches a bounded raw I/O chunk to every active observer inside panic isolation.
+    /// Lock-free dispatch of a bounded raw terminal output or input chunk to observers
+    /// interested in the matching direction inside panic isolation (zero clones).
     pub fn notify_raw_chunk(&self, event: &TerminalRawChunkEvent) {
-        let snapshot: Vec<(PluginId, Arc<dyn TerminalOutputObserver>)> =
-            self.observers.read().clone();
-        for (owner, observer) in snapshot {
+        let needed = if event.is_output {
+            ObserverInterest::RAW_OUTPUT
+        } else {
+            ObserverInterest::RAW_INPUT
+        };
+        if !self.has_interest(needed) {
+            return;
+        }
+        let snapshot = self.observers.load();
+        for (owner, observer) in snapshot.iter() {
+            if !observer_interest_safe(owner, observer.as_ref()).contains(needed) {
+                continue;
+            }
             if catch_unwind(AssertUnwindSafe(|| observer.on_raw_chunk(event))).is_err() {
                 tracing::error!(
                     plugin = %owner,
@@ -409,11 +584,34 @@ impl TerminalOutputObserverRegistry {
         }
     }
 
-    /// Dispatches a terminal resize event to every active observer inside panic isolation.
+    /// Lock-free dispatch of a bounded raw terminal input chunk to observers interested in
+    /// [`ObserverInterest::RAW_INPUT`] inside panic isolation (zero clones).
+    pub fn notify_raw_input(&self, event: &TerminalRawChunkEvent) {
+        if !self.has_interest(ObserverInterest::RAW_INPUT) {
+            return;
+        }
+        let snapshot = self.observers.load();
+        for (owner, observer) in snapshot.iter() {
+            if !observer_interest_safe(owner, observer.as_ref()).wants_raw_input() {
+                continue;
+            }
+            if catch_unwind(AssertUnwindSafe(|| observer.on_raw_chunk(event))).is_err() {
+                tracing::error!(
+                    plugin = %owner,
+                    "terminal output observer panicked in on_raw_chunk"
+                );
+            }
+        }
+    }
+
+    /// Lock-free dispatch of a terminal resize event to every active observer inside panic
+    /// isolation (zero clones).
     pub fn notify_session_resize(&self, session_id: SessionId, size: TerminalSize) {
-        let snapshot: Vec<(PluginId, Arc<dyn TerminalOutputObserver>)> =
-            self.observers.read().clone();
-        for (owner, observer) in snapshot {
+        let snapshot = self.observers.load();
+        if snapshot.is_empty() {
+            return;
+        }
+        for (owner, observer) in snapshot.iter() {
             if catch_unwind(AssertUnwindSafe(|| {
                 observer.on_session_resize(session_id, size);
             }))
@@ -425,6 +623,18 @@ impl TerminalOutputObserverRegistry {
                 );
             }
         }
+    }
+}
+
+fn observer_interest_safe(owner: &PluginId, observer: &dyn TerminalOutputObserver) -> ObserverInterest {
+    if let Ok(mask) = catch_unwind(AssertUnwindSafe(|| observer.interest())) {
+        mask
+    } else {
+        tracing::error!(
+            plugin = %owner,
+            "terminal output observer panicked in interest()"
+        );
+        ObserverInterest::EMPTY
     }
 }
 
@@ -623,9 +833,9 @@ mod tests {
     }
 
     struct RecordingObserver {
-        lines: parking_lot::Mutex<Vec<String>>,
-        raw_bytes: parking_lot::Mutex<usize>,
-        resizes: parking_lot::Mutex<Vec<TerminalSize>>,
+        lines: Mutex<Vec<String>>,
+        raw_bytes: Mutex<usize>,
+        resizes: Mutex<Vec<TerminalSize>>,
     }
 
     impl TerminalOutputObserver for RecordingObserver {
@@ -647,9 +857,9 @@ mod tests {
     fn output_observer_registry_dispatches_and_purges_by_owner() {
         let reg = TerminalOutputObserverRegistry::new();
         let obs = Arc::new(RecordingObserver {
-            lines: parking_lot::Mutex::new(Vec::new()),
-            raw_bytes: parking_lot::Mutex::new(0),
-            resizes: parking_lot::Mutex::new(Vec::new()),
+            lines: Mutex::new(Vec::new()),
+            raw_bytes: Mutex::new(0),
+            resizes: Mutex::new(Vec::new()),
         });
         let owner = PluginId::new("pawsh.triggers");
         reg.register(owner.clone(), obs.clone());
@@ -675,6 +885,102 @@ mod tests {
 
         reg.unregister_owner(&owner);
         assert!(reg.is_empty());
+        assert_eq!(reg.interest(), ObserverInterest::EMPTY);
+    }
+
+    #[test]
+    fn output_observer_registry_tracks_dynamic_interest_filters_and_notifies() {
+        struct DynamicObserver {
+            mask: AtomicU8,
+            lines: Mutex<usize>,
+            raw_out: Mutex<usize>,
+            raw_in: Mutex<usize>,
+        }
+
+        impl TerminalOutputObserver for DynamicObserver {
+            fn interest(&self) -> ObserverInterest {
+                ObserverInterest::from_bits_truncate(self.mask.load(Ordering::Acquire))
+            }
+
+            fn on_line_output(&self, _event: &TerminalLineEvent) -> Vec<HostAction> {
+                *self.lines.lock() += 1;
+                Vec::new()
+            }
+
+            fn on_raw_chunk(&self, event: &TerminalRawChunkEvent) {
+                if event.is_output {
+                    *self.raw_out.lock() += event.bytes.len();
+                } else {
+                    *self.raw_in.lock() += event.bytes.len();
+                }
+            }
+        }
+
+        let reg = Arc::new(TerminalOutputObserverRegistry::new());
+        let obs = Arc::new(DynamicObserver {
+            mask: AtomicU8::new(ObserverInterest::EMPTY.bits()),
+            lines: Mutex::new(0),
+            raw_out: Mutex::new(0),
+            raw_in: Mutex::new(0),
+        });
+        reg.register(PluginId::new("pawsh.recorder"), Arc::clone(&obs) as _);
+
+        assert_eq!(reg.len(), 1);
+        assert_eq!(reg.interest(), ObserverInterest::EMPTY);
+        assert_eq!(reg.interest_revision(), 0);
+
+        let sid = SessionId::new();
+        let line_ev = TerminalLineEvent::new_bounded(sid, None, 1, "idle", None, 1);
+        let raw_out_ev = TerminalRawChunkEvent {
+            session_id: sid,
+            is_output: true,
+            bytes: b"abc".to_vec(),
+            timestamp_ms: 2,
+        };
+        let raw_in_ev = TerminalRawChunkEvent {
+            session_id: sid,
+            is_output: false,
+            bytes: b"xy".to_vec(),
+            timestamp_ms: 3,
+        };
+
+        // Idle observer receives zero dispatches.
+        reg.notify_line_output(&line_ev);
+        reg.notify_raw_chunk(&raw_out_ev);
+        reg.notify_raw_input(&raw_in_ev);
+        assert_eq!(*obs.lines.lock(), 0);
+        assert_eq!(*obs.raw_out.lock(), 0);
+        assert_eq!(*obs.raw_in.lock(), 0);
+
+        // Toggle on RAW_OUTPUT + RAW_INPUT dynamically -> wakes async waiter and routes only raw.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let prev_rev = reg.interest_revision();
+        let reg_wait = Arc::clone(&reg);
+        let (new_rev, new_interest) = rt.block_on(async {
+            let waiter = tokio::spawn(async move { reg_wait.wait_interest_change(prev_rev).await });
+            tokio::task::yield_now().await;
+            obs.mask.store(
+                (ObserverInterest::RAW_OUTPUT | ObserverInterest::RAW_INPUT).bits(),
+                Ordering::Release,
+            );
+            reg.refresh_interest();
+            waiter.await.unwrap()
+        });
+        assert!(new_rev > prev_rev);
+        assert_eq!(
+            new_interest,
+            ObserverInterest::RAW_OUTPUT | ObserverInterest::RAW_INPUT
+        );
+
+        reg.notify_line_output(&line_ev);
+        reg.notify_raw_chunk(&raw_out_ev);
+        reg.notify_raw_input(&raw_in_ev);
+        assert_eq!(*obs.lines.lock(), 0);
+        assert_eq!(*obs.raw_out.lock(), 3);
+        assert_eq!(*obs.raw_in.lock(), 2);
     }
 
     struct DummySyncContributor {

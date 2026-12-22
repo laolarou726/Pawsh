@@ -2,9 +2,10 @@
 //! `Minimal`, `Off`), live interactive preview sandbox, OS reduced-motion mode, animation
 //! speed & FPS cap controls, granular low-end switches, and Acrylic cross-link.
 
+use crate::i18n::MotionKey;
 use crate::{MotionMessage, MotionPreviewState, PLUGIN_ID};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::I18nSnapshot;
+use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::{
     MAX_DURATION_SCALE, MIN_DURATION_SCALE, MotionExt, MotionPolicy, MotionPreset, MotionSettings,
     ReducedMotionMode, TransitionDirection, TransitionPreset,
@@ -15,7 +16,7 @@ use pawsh_ui::components::{
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, Slider,
     SliderPickHandler, Switch, ToggleRow, Tone,
 };
-use pawsh_ui::{ControlSize, HostActionSink, IconName, ResolvedTheme};
+use pawsh_ui::{ControlSize, HostActionSink, I18nUiExt, IconName, ResolvedTheme};
 use std::rc::Rc;
 
 const FPS_CHOICES: [Option<u16>; 4] = [None, Some(60), Some(30), Some(20)];
@@ -31,32 +32,32 @@ fn dispatch_msg(
     }
 }
 
-fn preset_copy_keys(preset: MotionPreset) -> (&'static str, &'static str, &'static str) {
+fn preset_copy_keys(preset: MotionPreset) -> (MotionKey, MotionKey, MotionKey) {
     match preset {
         MotionPreset::Ultra => (
-            "motion.preset.ultra.name",
-            "motion.preset.ultra.tag",
-            "motion.preset.ultra.desc",
+            MotionKey::PresetUltraName,
+            MotionKey::PresetUltraTag,
+            MotionKey::PresetUltraDesc,
         ),
         MotionPreset::Balanced => (
-            "motion.preset.balanced.name",
-            "motion.preset.balanced.tag",
-            "motion.preset.balanced.desc",
+            MotionKey::PresetBalancedName,
+            MotionKey::PresetBalancedTag,
+            MotionKey::PresetBalancedDesc,
         ),
         MotionPreset::LowEnd => (
-            "motion.preset.low_end.name",
-            "motion.preset.low_end.tag",
-            "motion.preset.low_end.desc",
+            MotionKey::PresetLowEndName,
+            MotionKey::PresetLowEndTag,
+            MotionKey::PresetLowEndDesc,
         ),
         MotionPreset::Minimal => (
-            "motion.preset.minimal.name",
-            "motion.preset.minimal.tag",
-            "motion.preset.minimal.desc",
+            MotionKey::PresetMinimalName,
+            MotionKey::PresetMinimalTag,
+            MotionKey::PresetMinimalDesc,
         ),
         MotionPreset::Off => (
-            "motion.preset.off.name",
-            "motion.preset.off.tag",
-            "motion.preset.off.desc",
+            MotionKey::PresetOffName,
+            MotionKey::PresetOffTag,
+            MotionKey::PresetOffDesc,
         ),
     }
 }
@@ -150,25 +151,25 @@ fn render_presets_section(
             MotionPreset::Off => Tone::Warning,
             MotionPreset::Ultra | MotionPreset::Balanced => Tone::Accent,
         };
-        Badge::new(i18n.t(name_key).into_owned(), ct).tone(tone)
+        Badge::new(i18n.msg_shared(name_key), ct).tone(tone)
     } else {
-        Badge::new(i18n.t("motion.badge.custom").into_owned(), ct).tone(Tone::Warning)
+        Badge::new(i18n.msg_shared(CoreKey::CommonCustom), ct).tone(Tone::Warning)
     };
 
     let reset_btn = Button::new(
         "motion-reset-defaults",
-        i18n.t("motion.action.reset").into_owned(),
+        i18n.msg_shared(MotionKey::ActionReset),
         ct,
     )
     .variant(ButtonVariant::Secondary)
     .size(ControlSize::Xs)
     .icon(IconName::RotateCcw)
     .disabled(is_default)
-    .tooltip(i18n.t("motion.tooltip.reset_defaults").into_owned())
+    .tooltip(i18n.msg_shared(MotionKey::TooltipResetDefaults))
     .motion(policy)
     .on_click(dispatch_msg(sink, MotionMessage::ResetDefaults));
 
-    let header_row = SectionHeader::new(i18n.t("motion.section.presets").into_owned(), ct)
+    let header_row = SectionHeader::new(i18n.msg_shared(MotionKey::SectionPresets), ct)
         .badge(status_badge)
         .trailing_element(reset_btn);
 
@@ -216,10 +217,10 @@ fn render_presets_section(
                                     .text_color(ct.text)
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(i18n.t(name_key).into_owned()),
+                                    .child(i18n.msg_shared(name_key)),
                             )
                             .child(
-                                Badge::new(i18n.t(tag_key).into_owned(), ct)
+                                Badge::new(i18n.msg_shared(tag_key), ct)
                                     .size(ControlSize::Xs)
                                     .tone(if selected { tone } else { Tone::Neutral }),
                             ),
@@ -231,7 +232,7 @@ fn render_presets_section(
                             .text_size(px(11.0))
                             .line_height(px(15.5))
                             .text_color(ct.text_muted)
-                            .child(i18n.t(desc_key).into_owned()),
+                            .child(i18n.msg_shared(desc_key)),
                     ),
             )
     };
@@ -269,32 +270,31 @@ fn render_preview_sandbox(
     let ct = &theme.components;
 
     let fps_badge = if !policy.enabled {
-        Badge::new(i18n.t("motion.badge.instant").into_owned(), ct).tone(Tone::Warning)
+        Badge::new(i18n.msg_shared(MotionKey::BadgeInstant), ct).tone(Tone::Warning)
     } else if let Some(fps) = policy.max_fps() {
-        let fps_str = (fps.round() as u32).to_string();
         Badge::new(
-            i18n.t_args("motion.badge.fps_cap", &[("fps", &fps_str)]),
+            i18n.fmt_shared(MotionKey::badge_fps_cap(fps.round() as u32)),
             ct,
         )
         .tone(Tone::Success)
     } else {
-        Badge::new(i18n.t("motion.badge.native_hz").into_owned(), ct).tone(Tone::Accent)
+        Badge::new(i18n.msg_shared(MotionKey::BadgeNativeHz), ct).tone(Tone::Accent)
     };
 
     let engine_badge = if !policy.enabled {
         None
     } else if policy.allows_springs() {
-        Some(Badge::new(i18n.t("motion.badge.springs").into_owned(), ct).tone(Tone::Accent))
+        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeSprings), ct).tone(Tone::Accent))
     } else {
-        Some(Badge::new(i18n.t("motion.badge.eased").into_owned(), ct).tone(Tone::Neutral))
+        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeEased), ct).tone(Tone::Neutral))
     };
 
     let page_badge = if !policy.enabled {
         None
     } else if policy.page_slide_motion {
-        Some(Badge::new(i18n.t("motion.badge.slide").into_owned(), ct).tone(Tone::Neutral))
+        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeSlide), ct).tone(Tone::Neutral))
     } else {
-        Some(Badge::new(i18n.t("motion.badge.fade_only").into_owned(), ct).tone(Tone::Success))
+        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeFadeOnly), ct).tone(Tone::Success))
     };
 
     let speed_badge = policy
@@ -302,12 +302,11 @@ fn render_preview_sandbox(
         .then(|| Badge::new(format!("{:.2}×", policy.duration_scale), ct).tone(Tone::Neutral));
 
     let os_badge = Badge::new(
-        i18n.t(if os_reduce_motion {
-            "motion.badge.os_reduced"
+        i18n.msg_shared(if os_reduce_motion {
+            MotionKey::BadgeOsReduced
         } else {
-            "motion.badge.os_normal"
-        })
-        .into_owned(),
+            MotionKey::BadgeOsNormal
+        }),
         ct,
     )
     .tone(if os_reduce_motion {
@@ -353,7 +352,7 @@ fn render_preview_sandbox(
                         .text_size(px(11.0))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()
-                        .child(i18n.t("motion.sandbox.switch_label").into_owned()),
+                        .child(i18n.msg_shared(MotionKey::SandboxSwitchLabel)),
                 )
                 .child(
                     Switch::new("motion-sandbox-switch", preview.toggle_on, ct)
@@ -367,9 +366,9 @@ fn render_preview_sandbox(
                 SegmentedControl::new(
                     "motion-sandbox-segment",
                     vec![
-                        SegmentedItem::new(i18n.t("motion.sandbox.seg_a").into_owned()),
-                        SegmentedItem::new(i18n.t("motion.sandbox.seg_b").into_owned()),
-                        SegmentedItem::new(i18n.t("motion.sandbox.seg_c").into_owned()),
+                        SegmentedItem::new(i18n.msg_shared(MotionKey::SandboxSegA)),
+                        SegmentedItem::new(i18n.msg_shared(MotionKey::SandboxSegB)),
+                        SegmentedItem::new(i18n.msg_shared(MotionKey::SandboxSegC)),
                     ],
                     preview.segment_idx,
                     ct,
@@ -397,9 +396,9 @@ fn render_preview_sandbox(
         TransitionDirection::Backward
     };
     let chip_labels = [
-        i18n.t("motion.sandbox.chip_1").into_owned(),
-        i18n.t("motion.sandbox.chip_2").into_owned(),
-        i18n.t("motion.sandbox.chip_3").into_owned(),
+        i18n.msg_shared(MotionKey::SandboxChip1),
+        i18n.msg_shared(MotionKey::SandboxChip2),
+        i18n.msg_shared(MotionKey::SandboxChip3),
     ];
     let mut stagger_row = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, label) in chip_labels.into_iter().enumerate() {
@@ -437,7 +436,7 @@ fn render_preview_sandbox(
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
-                .child(i18n.t("motion.sandbox.card_title").into_owned()),
+                .child(i18n.msg_shared(MotionKey::SandboxCardTitle)),
         )
         .child(stagger_row)
         .motion_enter(
@@ -446,11 +445,11 @@ fn render_preview_sandbox(
             TransitionPreset::PageEnter { direction },
         );
 
-    let sandbox_header = SectionHeader::new(i18n.t("motion.section.sandbox").into_owned(), ct)
+    let sandbox_header = SectionHeader::new(i18n.msg_shared(MotionKey::SectionSandbox), ct)
         .trailing_element(
             Button::new(
                 "motion-sandbox-replay",
-                i18n.t("motion.action.replay").into_owned(),
+                i18n.msg_shared(MotionKey::ActionReplay),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -497,9 +496,9 @@ fn render_system_and_pacing_section(
     let reduced_control = SegmentedControl::new(
         "motion-reduced-mode",
         vec![
-            SegmentedItem::new(i18n.t("motion.reduced.follow_system").into_owned()),
-            SegmentedItem::new(i18n.t("motion.reduced.always_reduce").into_owned()),
-            SegmentedItem::new(i18n.t("motion.reduced.ignore_system").into_owned()),
+            SegmentedItem::new(i18n.msg_shared(MotionKey::ReducedFollowSystem)),
+            SegmentedItem::new(i18n.msg_shared(MotionKey::ReducedAlwaysReduce)),
+            SegmentedItem::new(i18n.msg_shared(MotionKey::ReducedIgnoreSystem)),
         ],
         reduced_idx,
         ct,
@@ -529,14 +528,14 @@ fn render_system_and_pacing_section(
         Some(
             Banner::new(
                 "motion-os-reduced-banner",
-                i18n.t("motion.reduced.override_desc").into_owned(),
+                i18n.msg_shared(MotionKey::ReducedOverrideDesc),
                 ct,
             )
-            .title(i18n.t("motion.reduced.override_title").into_owned())
+            .title(i18n.msg_shared(MotionKey::ReducedOverrideTitle))
             .tone(Tone::Warning)
             .motion(policy)
             .action(
-                i18n.t("motion.action.ignore_os").into_owned(),
+                i18n.msg_shared(MotionKey::ActionIgnoreOs),
                 move |window, cx| {
                     ignore_sink(
                         HostAction::plugin_message(
@@ -553,7 +552,7 @@ fn render_system_and_pacing_section(
         Some(
             Banner::new(
                 "motion-paused-banner",
-                i18n.t("motion.reduced.paused_desc").into_owned(),
+                i18n.msg_shared(MotionKey::ReducedPausedDesc),
                 ct,
             )
             .tone(Tone::Neutral)
@@ -633,7 +632,7 @@ fn render_system_and_pacing_section(
                         .text_color(ct.text)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(i18n.t("motion.speed.label").into_owned()),
+                        .child(i18n.msg_shared(MotionKey::SpeedLabel)),
                 )
                 .child(
                     div()
@@ -667,7 +666,7 @@ fn render_system_and_pacing_section(
                         .disabled(
                             animations_suppressed || clamped_scale <= MIN_DURATION_SCALE + 0.01,
                         )
-                        .tooltip(i18n.t("motion.tooltip.decrease").into_owned())
+                        .tooltip(i18n.msg_shared(MotionKey::TooltipDecrease))
                         .motion(policy)
                         .on_click(dispatch_msg(
                             sink,
@@ -692,7 +691,7 @@ fn render_system_and_pacing_section(
                         .disabled(
                             animations_suppressed || clamped_scale >= MAX_DURATION_SCALE - 0.01,
                         )
-                        .tooltip(i18n.t("motion.tooltip.increase").into_owned())
+                        .tooltip(i18n.msg_shared(MotionKey::TooltipIncrease))
                         .motion(policy)
                         .on_click(dispatch_msg(
                             sink,
@@ -705,7 +704,7 @@ fn render_system_and_pacing_section(
             div()
                 .text_size(px(10.5))
                 .text_color(ct.text_muted)
-                .child(i18n.t("motion.speed.hint").into_owned()),
+                .child(i18n.msg_shared(MotionKey::SpeedHint)),
         );
 
     // Frame rate cap segmented control
@@ -717,13 +716,13 @@ fn render_system_and_pacing_section(
     let fps_control = SegmentedControl::new(
         "motion-fps-cap",
         vec![
-            SegmentedItem::new(i18n.t("motion.fps.native").into_owned())
+            SegmentedItem::new(i18n.msg_shared(MotionKey::FpsNative))
                 .disabled(animations_suppressed),
-            SegmentedItem::new(i18n.t("motion.fps.60").into_owned())
+            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps60))
                 .disabled(animations_suppressed),
-            SegmentedItem::new(i18n.t("motion.fps.30").into_owned())
+            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps30))
                 .disabled(animations_suppressed),
-            SegmentedItem::new(i18n.t("motion.fps.20").into_owned())
+            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps20))
                 .disabled(animations_suppressed),
         ],
         fps_idx,
@@ -747,13 +746,12 @@ fn render_system_and_pacing_section(
         .flex_col()
         .gap(px(10.0))
         .child(
-            SectionHeader::new(i18n.t("motion.section.system").into_owned(), ct).trailing(
-                i18n.t(if os_reduce_motion {
-                    "motion.badge.os_reduced"
+            SectionHeader::new(i18n.msg_shared(MotionKey::SectionSystem), ct).trailing(
+                i18n.msg_shared(if os_reduce_motion {
+                    MotionKey::BadgeOsReduced
                 } else {
-                    "motion.badge.os_normal"
-                })
-                .into_owned(),
+                    MotionKey::BadgeOsNormal
+                }),
             ),
         )
         .child(
@@ -767,7 +765,7 @@ fn render_system_and_pacing_section(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
-                        .child(i18n.t("motion.reduced.label").into_owned()),
+                        .child(i18n.msg_shared(MotionKey::ReducedLabel)),
                 )
                 .child(reduced_control),
         );
@@ -788,7 +786,7 @@ fn render_system_and_pacing_section(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
-                        .child(i18n.t("motion.fps.label").into_owned()),
+                        .child(i18n.msg_shared(MotionKey::FpsLabel)),
                 )
                 .child(fps_control),
         )
@@ -806,24 +804,24 @@ fn render_granular_toggles_section(
     let ct = &theme.components;
 
     let make_toggle = |id: &'static str,
-                       title_key: &'static str,
+                       title_key: MotionKey,
                        checked: bool,
                        disabled: bool,
                        indent: bool,
-                       badge_key: Option<&'static str>,
+                       badge_key: Option<MotionKey>,
                        msg: MotionMessage| {
-        let mut row = ToggleRow::new(id, i18n.t(title_key).into_owned(), checked, ct)
+        let mut row = ToggleRow::new(id, i18n.msg_shared(title_key), checked, ct)
             .disabled(disabled)
             .indent(indent)
             .motion(policy)
             .on_toggle(dispatch_msg(sink, msg));
         if let Some(bk) = badge_key {
-            row = row.badge(i18n.t(bk).into_owned());
+            row = row.badge(i18n.msg_shared(bk));
         }
         row
     };
 
-    let group_card = |heading_key: &'static str, rows: Vec<ToggleRow>| -> AnyElement {
+    let group_card = |heading_key: MotionKey, rows: Vec<ToggleRow>| -> AnyElement {
         let mut group = SettingsGroup::new(ct).motion(policy);
         for row in rows {
             group = group.child(row);
@@ -833,21 +831,21 @@ fn render_granular_toggles_section(
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(SectionHeader::new(i18n.t(heading_key).into_owned(), ct))
+            .child(SectionHeader::new(i18n.msg_shared(heading_key), ct))
             .child(group)
             .into_any_element()
     };
 
     let slides_disabled = animations_suppressed || !settings.page_transitions;
     let slides_badge = (!animations_suppressed && !settings.page_transitions)
-        .then_some("motion.badge.requires_pages");
+        .then_some(MotionKey::BadgeRequiresPages);
 
     let core_group = group_card(
-        "motion.section.effects.core",
+        MotionKey::SectionEffectsCore,
         vec![
             make_toggle(
                 "motion-toggle-springs",
-                "motion.toggle.springs.title",
+                MotionKey::ToggleSpringsTitle,
                 settings.springs_enabled,
                 animations_suppressed,
                 false,
@@ -856,7 +854,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-smooth-scroll",
-                "motion.toggle.smooth_scroll.title",
+                MotionKey::ToggleSmoothScrollTitle,
                 settings.smooth_scrolling,
                 animations_suppressed,
                 false,
@@ -865,7 +863,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-controls",
-                "motion.toggle.controls.title",
+                MotionKey::ToggleControlsTitle,
                 settings.control_transitions,
                 animations_suppressed,
                 false,
@@ -876,11 +874,11 @@ fn render_granular_toggles_section(
     );
 
     let transitions_group = group_card(
-        "motion.section.effects.transitions",
+        MotionKey::SectionEffectsTransitions,
         vec![
             make_toggle(
                 "motion-toggle-pages",
-                "motion.toggle.pages.title",
+                MotionKey::TogglePagesTitle,
                 settings.page_transitions,
                 animations_suppressed,
                 false,
@@ -889,7 +887,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-slides",
-                "motion.toggle.slides.title",
+                MotionKey::ToggleSlidesTitle,
                 settings.page_slide_motion,
                 slides_disabled,
                 true,
@@ -898,7 +896,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-stagger",
-                "motion.toggle.stagger.title",
+                MotionKey::ToggleStaggerTitle,
                 settings.stagger_enabled,
                 animations_suppressed,
                 false,
@@ -907,7 +905,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-panels",
-                "motion.toggle.panels.title",
+                MotionKey::TogglePanelsTitle,
                 settings.panel_animations,
                 animations_suppressed,
                 false,
@@ -916,7 +914,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-overlays",
-                "motion.toggle.overlays.title",
+                MotionKey::ToggleOverlaysTitle,
                 settings.overlay_animations,
                 animations_suppressed,
                 false,
@@ -927,11 +925,11 @@ fn render_granular_toggles_section(
     );
 
     let rendering_group = group_card(
-        "motion.section.effects.rendering",
+        MotionKey::SectionEffectsRendering,
         vec![
             make_toggle(
                 "motion-toggle-oobe",
-                "motion.toggle.oobe.title",
+                MotionKey::ToggleOobeTitle,
                 settings.oobe_simplified,
                 animations_suppressed,
                 false,
@@ -940,7 +938,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-shadows",
-                "motion.toggle.shadows.title",
+                MotionKey::ToggleShadowsTitle,
                 settings.animated_shadows,
                 animations_suppressed,
                 false,
@@ -949,7 +947,7 @@ fn render_granular_toggles_section(
             ),
             make_toggle(
                 "motion-toggle-cursor",
-                "motion.toggle.cursor.title",
+                MotionKey::ToggleCursorTitle,
                 settings.smooth_cursor_breathing,
                 animations_suppressed,
                 false,
@@ -965,7 +963,7 @@ fn render_granular_toggles_section(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            i18n.t("motion.section.effects").into_owned(),
+            i18n.msg_shared(MotionKey::SectionEffects),
             ct,
         ))
         .child(core_group)

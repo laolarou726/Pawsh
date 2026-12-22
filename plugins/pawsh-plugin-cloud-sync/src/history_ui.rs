@@ -7,6 +7,7 @@
 
 use crate::PLUGIN_ID;
 use crate::history::{RevisionHistoryStore, RevisionSnapshotEntry, SnapshotReason};
+use crate::i18n::CloudSyncKey;
 use crate::state::{CloudSyncMessage, SnapshotInspectionView};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
@@ -50,13 +51,10 @@ pub fn render_revision_history_modal(
     let comp = &theme.components;
     let motion = view.effective_motion();
 
-    let subtitle = view.t_args(
-        "cloud_sync.history.modal.subtitle",
-        &[
-            ("vault", snap.vault_label.as_str()),
-            ("count", &snap.store.entries.len().to_string()),
-        ],
-    );
+    let subtitle = view.fmt(CloudSyncKey::history_modal_subtitle(
+        snap.vault_label.as_str(),
+        snap.store.entries.len(),
+    ));
 
     let mut body = div().flex().flex_col().gap(px(10.0));
 
@@ -72,18 +70,15 @@ pub fn render_revision_history_modal(
                 div()
                     .text_size(px(11.5))
                     .text_color(theme.text_muted)
-                    .child(view.t_args(
-                        "cloud_sync.history.summary",
-                        &[
-                            ("count", &snap.store.entries.len().to_string()),
-                            ("max", &snap.store.max_entries.to_string()),
-                        ],
-                    )),
+                    .child(view.fmt(CloudSyncKey::history_summary(
+                        snap.store.entries.len(),
+                        snap.store.max_entries,
+                    ))),
             )
             .child(
                 Button::new(
                     "history-create-checkpoint",
-                    view.t("cloud_sync.action.create_checkpoint").into_owned(),
+                    view.msg(CloudSyncKey::ActionCreateCheckpoint),
                     comp,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -103,13 +98,10 @@ pub fn render_revision_history_modal(
             .iter()
             .find(|e| &e.snapshot_id == target_id)
     {
-        let warn_msg = view.t_args(
-            "cloud_sync.history.rollback_warning",
-            &[
-                ("rev", &entry.revision.to_string()),
-                ("time", entry.timestamp.as_str()),
-            ],
-        );
+        let warn_msg = view.fmt(CloudSyncKey::history_rollback_warning(
+            entry.revision,
+            entry.timestamp.as_str(),
+        ));
         body = body.child(
             Card::new(comp)
                 .tone(Tone::Warning)
@@ -129,7 +121,7 @@ pub fn render_revision_history_modal(
                         .child(
                             Button::new(
                                 "history-rollback-cancel",
-                                view.t("cloud_sync.action.cancel").into_owned(),
+                                view.msg(CloudSyncKey::ActionCancel),
                                 comp,
                             )
                             .variant(ButtonVariant::Ghost)
@@ -140,7 +132,7 @@ pub fn render_revision_history_modal(
                         .child(
                             Button::new(
                                 "history-rollback-confirm",
-                                view.t("cloud_sync.history.confirm_rollback").into_owned(),
+                                view.msg(CloudSyncKey::HistoryConfirmRollback),
                                 comp,
                             )
                             .variant(ButtonVariant::Primary)
@@ -165,8 +157,7 @@ pub fn render_revision_history_modal(
     // Revision entries list
     if snap.store.entries.is_empty() {
         body = body.child(
-            EmptyState::new(view.t("cloud_sync.history.empty").into_owned(), comp)
-                .icon(IconName::RotateCcw),
+            EmptyState::new(view.msg(CloudSyncKey::HistoryEmpty), comp).icon(IconName::RotateCcw),
         );
     } else {
         let mut list = div().flex().flex_col().gap(px(8.0));
@@ -187,7 +178,7 @@ pub fn render_revision_history_modal(
 
     let footer = Button::new(
         "history-modal-close",
-        view.t("cloud_sync.action.close").into_owned(),
+        view.msg(CloudSyncKey::ActionClose),
         comp,
     )
     .variant(ButtonVariant::Secondary)
@@ -212,7 +203,7 @@ pub fn render_revision_history_modal(
         .width(modal_w)
         .max_height(modal_max_h)
         .scrollable(true)
-        .title(view.t("cloud_sync.history.modal.title").into_owned())
+        .title(view.msg(CloudSyncKey::HistoryModalTitle))
         .subtitle(subtitle)
         .icon(IconName::RotateCcw)
         .close_icon(IconName::Close)
@@ -229,17 +220,14 @@ fn render_inspected_preview(
     theme: &ResolvedTheme,
 ) -> AnyElement {
     let comp = &theme.components;
-    let counts = view.t_args(
-        "cloud_sync.history.item_counts",
-        &[
-            ("sections", &info.item_summary.settings_sections.to_string()),
-            ("hosts", &info.item_summary.ssh_hosts.to_string()),
-            ("tunnels", &info.item_summary.ssh_tunnels.to_string()),
-            ("creds", &info.item_summary.credentials.to_string()),
-            ("keys", &info.item_summary.ssh_keys.to_string()),
-            ("scopes", &info.item_summary.contributor_scopes.to_string()),
-        ],
-    );
+    let counts = view.fmt(CloudSyncKey::history_item_counts(
+        info.item_summary.settings_sections,
+        info.item_summary.ssh_hosts,
+        info.item_summary.ssh_tunnels,
+        info.item_summary.credentials,
+        info.item_summary.ssh_keys,
+        info.item_summary.contributor_scopes,
+    ));
     let mut card = Card::new(comp)
         .tone(Tone::Accent)
         .padding(10.0)
@@ -256,7 +244,7 @@ fn render_inspected_preview(
                         .text_color(theme.text)
                         .child(format!(
                             "{} · rev #{}",
-                            view.t("cloud_sync.history.inspected_title"),
+                            view.msg(CloudSyncKey::HistoryInspectedTitle),
                             info.revision
                         )),
                 )
@@ -324,21 +312,15 @@ fn render_history_row(
         _ => Tone::Neutral,
     };
     let short_hash = &entry.content_hash[..entry.content_hash.len().min(12)];
-    let hash_line = view.t_args("cloud_sync.history.hash_label", &[("hash", short_hash)]);
-    let counts = view.t_args(
-        "cloud_sync.history.item_counts",
-        &[
-            (
-                "sections",
-                &entry.item_summary.settings_sections.to_string(),
-            ),
-            ("hosts", &entry.item_summary.ssh_hosts.to_string()),
-            ("tunnels", &entry.item_summary.ssh_tunnels.to_string()),
-            ("creds", &entry.item_summary.credentials.to_string()),
-            ("keys", &entry.item_summary.ssh_keys.to_string()),
-            ("scopes", &entry.item_summary.contributor_scopes.to_string()),
-        ],
-    );
+    let hash_line = view.fmt(CloudSyncKey::history_hash_label(short_hash));
+    let counts = view.fmt(CloudSyncKey::history_item_counts(
+        entry.item_summary.settings_sections,
+        entry.item_summary.ssh_hosts,
+        entry.item_summary.ssh_tunnels,
+        entry.item_summary.credentials,
+        entry.item_summary.ssh_keys,
+        entry.item_summary.contributor_scopes,
+    ));
 
     let mut scope_pills = div().flex().items_center().flex_wrap().gap(px(4.0));
     for sc in &entry.scopes {
@@ -372,7 +354,7 @@ fn render_history_row(
                                 .child(format!("rev #{}", entry.revision)),
                         )
                         .child(
-                            Badge::new(view.t(entry.reason.i18n_key()).into_owned(), comp)
+                            Badge::new(view.msg(entry.reason.message_key()), comp)
                                 .tone(reason_tone),
                         )
                         .child(
@@ -391,7 +373,7 @@ fn render_history_row(
                         .child(
                             Button::new(
                                 ("history-inspect", idx),
-                                view.t("cloud_sync.history.inspect").into_owned(),
+                                view.msg(CloudSyncKey::HistoryInspect),
                                 comp,
                             )
                             .variant(ButtonVariant::Ghost)
@@ -407,7 +389,7 @@ fn render_history_row(
                         .child(
                             Button::new(
                                 ("history-rollback", idx),
-                                view.t("cloud_sync.history.rollback").into_owned(),
+                                view.msg(CloudSyncKey::HistoryRollback),
                                 comp,
                             )
                             .variant(ButtonVariant::Secondary)

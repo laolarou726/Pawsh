@@ -1,5 +1,7 @@
 //! GPUI 0.3 [`UiPlugin`] implementation for `"pawsh.mosh"`.
 
+use crate::argv::MoshEnvironmentStatus;
+use crate::i18n::MoshKey;
 use crate::modal::render_mosh_connect_modal;
 use crate::model::{MoshPluginConfig, MoshPredictMode, MoshProfile, MoshUdpPortRange};
 use crate::plugin::{MoshSharedState, mosh_capabilities};
@@ -13,7 +15,8 @@ use gpui::{
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -227,10 +230,10 @@ impl MoshProfileDraft {
     pub fn build_profile(&self) -> Result<MoshProfile, String> {
         let host = self.host.text().trim();
         if host.is_empty() {
-            return Err("mosh.error.host_required".to_string());
+            return Err(MoshKey::ErrorHostRequired.key().to_string());
         }
         if host.starts_with('-') || host.chars().any(char::is_whitespace) {
-            return Err("mosh.error.host_invalid".to_string());
+            return Err(MoshKey::ErrorHostInvalid.key().to_string());
         }
 
         let port_raw = self.ssh_port.text().trim();
@@ -239,15 +242,15 @@ impl MoshProfileDraft {
         } else {
             let parsed = port_raw
                 .parse::<u16>()
-                .map_err(|_| "mosh.error.ssh_port_range".to_string())?;
+                .map_err(|_| MoshKey::ErrorSshPortRange.key().to_string())?;
             if parsed == 0 {
-                return Err("mosh.error.ssh_port_range".to_string());
+                return Err(MoshKey::ErrorSshPortRange.key().to_string());
             }
             parsed
         };
 
         let udp_port_range = MoshUdpPortRange::parse(self.udp_range.text())
-            .map_err(|_| "mosh.error.udp_range_invalid".to_string())?;
+            .map_err(|_| MoshKey::ErrorUdpRangeInvalid.key().to_string())?;
 
         let opt_trimmed = |s: &TextEditState| -> Option<String> {
             let t = s.text().trim();
@@ -345,6 +348,18 @@ impl MoshUiPlugin {
             plugin_id: PluginId::from(PLUGIN_ID),
             config: cfg,
         }
+    }
+
+    fn config_and_env(&self) -> (MoshPluginConfig, MoshEnvironmentStatus) {
+        {
+            let st = self.shared.read();
+            if st.environment_probed {
+                return (st.config.clone(), st.environment.clone());
+            }
+        }
+        let mut st = self.shared.write();
+        st.ensure_environment_probed();
+        (st.config.clone(), st.environment.clone())
     }
 
     /// Pure message processor callable from both GPUI `handle_message` and headless unit tests.
@@ -521,6 +536,14 @@ impl UiPlugin for MoshUiPlugin {
         115
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        view.active_overlay.map(OverlayId::as_str) == Some(OVERLAY_MOSH_CONNECT)
+    }
+
     fn handle_message(
         &mut self,
         msg: Box<dyn Any>,
@@ -542,7 +565,10 @@ impl UiPlugin for MoshUiPlugin {
     ) -> Vec<HostAction> {
         match command_id.as_str() {
             CMD_CONNECT => self.process_message(MoshUiMsg::OpenModal),
-            CMD_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_MOSH.to_string())],
+            CMD_SETTINGS => {
+                self.shared.write().ensure_environment_probed();
+                vec![HostAction::OpenSettingsTab(TAB_MOSH.to_string())]
+            }
             _ => Vec::new(),
         }
     }
@@ -625,10 +651,7 @@ impl UiPlugin for MoshUiPlugin {
         if overlay_id.as_str() != OVERLAY_MOSH_CONNECT {
             return None;
         }
-        let (config, env) = {
-            let st = self.shared.read();
-            (st.config.clone(), st.environment.clone())
-        };
+        let (config, env) = self.config_and_env();
         Some(render_mosh_connect_modal(
             &config,
             &env,
@@ -677,15 +700,11 @@ impl UiPlugin for MoshUiPlugin {
             }
         };
 
-        let state_label = view.t(metrics.roaming_state.i18n_key()).into_owned();
+        let state_label = view.i18n.msg(metrics.roaming_state.message_key());
         let pill_text = if let Some(rtt) = metrics.rtt_ms {
-            let rtt_str = rtt.to_string();
-            view.t_args(
-                "mosh.status.badge_rtt",
-                &[("state", &state_label), ("rtt", &rtt_str)],
-            )
+            view.fmt(MoshKey::status_badge_rtt(&state_label, rtt))
         } else {
-            view.t_args("mosh.status.badge_no_rtt", &[("state", &state_label)])
+            view.fmt(MoshKey::status_badge_no_rtt(&state_label))
         };
 
         let mut pill = div()
@@ -712,13 +731,9 @@ impl UiPlugin for MoshUiPlugin {
             .child(pill_text);
 
         if metrics.pending_predictions > 0 {
-            let count_str = metrics.pending_predictions.to_string();
             pill = pill.child(
-                Badge::new(
-                    view.t_args("mosh.status.pending", &[("count", &count_str)]),
-                    ct,
-                )
-                .tone(Tone::Accent),
+                Badge::new(view.fmt(MoshKey::status_pending(metrics.pending_predictions)), ct)
+                    .tone(Tone::Accent),
             );
         }
 
@@ -726,18 +741,10 @@ impl UiPlugin for MoshUiPlugin {
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
-        let label = {
-            let localized = pawsh_core::t("mosh.settings.tab_label");
-            if localized.as_ref() == "mosh.settings.tab_label" {
-                "Mosh".to_string()
-            } else {
-                localized.into_owned()
-            }
-        };
         vec![SettingsTabDescriptor {
             id: TAB_MOSH.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label,
+            label: MoshKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(IconName::Wifi.asset_path().to_string()),
             priority: 46,
         }]
@@ -752,10 +759,7 @@ impl UiPlugin for MoshUiPlugin {
         if tab_id != TAB_MOSH {
             return None;
         }
-        let (config, env) = {
-            let st = self.shared.read();
-            (st.config.clone(), st.environment.clone())
-        };
+        let (config, env) = self.config_and_env();
         Some(render_mosh_settings_tab(&config, &env, view, sink))
     }
 }
@@ -814,5 +818,15 @@ mod tests {
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_MOSH);
+        assert_eq!(tabs[0].label, MoshKey::SettingsTabLabel.key());
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
+
+        let reg = pawsh_core::I18nRegistry::with_locale(pawsh_core::Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        assert_eq!(
+            pawsh_ui::I18nUiExt::resolve_settings_tab_label(reg.snapshot().as_ref(), &tabs[0])
+                .as_str(),
+            "Mosh"
+        );
     }
 }

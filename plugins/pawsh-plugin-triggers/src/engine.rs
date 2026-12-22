@@ -6,6 +6,7 @@
 //! compiled once per rule-set mutation so the VTE hot path is never blocked.
 
 use crate::guardrails::TriggerGuardrails;
+use crate::i18n::TriggersKey;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use arc_swap::ArcSwap;
 use pawsh_core::SessionTarget;
@@ -13,9 +14,24 @@ use pawsh_plugin_api::NotificationUrgency;
 use regex::{Captures, Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+static DEFAULT_BUILTIN_RULES: OnceLock<Vec<TriggerRule>> = OnceLock::new();
+static DEFAULT_COMPILED_SET: OnceLock<Arc<CompiledTriggerSet>> = OnceLock::new();
+static EMPTY_COMPILED_SET: OnceLock<Arc<CompiledTriggerSet>> = OnceLock::new();
+
+fn empty_compiled_set() -> Arc<CompiledTriggerSet> {
+    Arc::clone(EMPTY_COMPILED_SET.get_or_init(|| Arc::new(CompiledTriggerSet::default())))
+}
+
+fn default_compiled_set() -> Arc<CompiledTriggerSet> {
+    Arc::clone(DEFAULT_COMPILED_SET.get_or_init(|| {
+        let rules = DEFAULT_BUILTIN_RULES.get_or_init(TriggerRule::builtin_defaults);
+        Arc::new(CompiledTriggerSet::compile(rules))
+    }))
+}
 
 const REGEX_SIZE_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 const REGEX_DFA_SIZE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
@@ -93,10 +109,15 @@ impl SessionLogActionMode {
     pub const ALL: [Self; 3] = [Self::Toggle, Self::Start, Self::Stop];
 
     pub const fn i18n_key(self) -> &'static str {
+        self.msg_key().key()
+    }
+
+    #[inline]
+    pub const fn msg_key(self) -> TriggersKey {
         match self {
-            Self::Toggle => "triggers.log_mode.toggle",
-            Self::Start => "triggers.log_mode.start",
-            Self::Stop => "triggers.log_mode.stop",
+            Self::Toggle => TriggersKey::LogModeToggle,
+            Self::Start => TriggersKey::LogModeStart,
+            Self::Stop => TriggersKey::LogModeStop,
         }
     }
 
@@ -137,12 +158,17 @@ impl TriggerActionKind {
     ];
 
     pub const fn i18n_key(self) -> &'static str {
+        self.msg_key().key()
+    }
+
+    #[inline]
+    pub const fn msg_key(self) -> TriggersKey {
         match self {
-            Self::SendText => "triggers.action_kind.send_text",
-            Self::Notify => "triggers.action_kind.notify",
-            Self::HighlightBadge => "triggers.action_kind.badge",
-            Self::OverrideEnvPreset => "triggers.action_kind.env_preset",
-            Self::ToggleSessionLogging => "triggers.action_kind.logging",
+            Self::SendText => TriggersKey::ActionKindSendText,
+            Self::Notify => TriggersKey::ActionKindNotify,
+            Self::HighlightBadge => TriggersKey::ActionKindBadge,
+            Self::OverrideEnvPreset => TriggersKey::ActionKindEnvPreset,
+            Self::ToggleSessionLogging => TriggersKey::ActionKindLogging,
         }
     }
 
@@ -666,11 +692,113 @@ impl CompiledTriggerSet {
     /// Evaluates `line` against all compiled rules in two stages:
     /// 1. Stage-1 SIMD Aho-Corasick pass identifying keyword hits and regex prefilter candidates
     /// 2. Stage-2 Scope check + single-pass `RegexSet` + capture extraction ONLY on matched rules
+    ///
+    /// Uses stack-only bitmasks and arrays when `slots.len() <= 64` (zero heap allocation on
+    /// non-matching lines!).
     pub fn evaluate_line(&self, line: &str, meta: &SessionMatchMetadata) -> Vec<TriggerMatch> {
-        if self.slots.is_empty() || line.is_empty() {
+        let slot_count = self.slots.len();
+        if slot_count == 0 || line.is_empty() {
+            return Vec::new();
+        }
+        if slot_count <= 64 {
+            return self.evaluate_line_small(line, meta);
+        }
+        self.evaluate_line_heap(line, meta)
+    }
+
+    fn evaluate_line_small(&self, line: &str, meta: &SessionMatchMetadata) -> Vec<TriggerMatch> {
+        let mut ac_hits_mask = 0u64;
+        let mut kw_match_spans: [Option<(usize, usize)>; 64] = [None; 64];
+
+        if let Some(ref ac) = self.ac_cs {
+            for m in ac.find_overlapping_iter(line) {
+                if let Some(&slot_idx) = self.ac_cs_slot_map.get(m.pattern().as_usize()) {
+                    ac_hits_mask |= 1u64 << slot_idx;
+                    if kw_match_spans[slot_idx].is_none() {
+                        kw_match_spans[slot_idx] = Some((m.start(), m.end()));
+                    }
+                }
+            }
+        }
+        if let Some(ref ac) = self.ac_ci {
+            for m in ac.find_overlapping_iter(line) {
+                if let Some(&slot_idx) = self.ac_ci_slot_map.get(m.pattern().as_usize()) {
+                    ac_hits_mask |= 1u64 << slot_idx;
+                    if kw_match_spans[slot_idx].is_none() {
+                        kw_match_spans[slot_idx] = Some((m.start(), m.end()));
+                    }
+                }
+            }
+        }
+
+        let mut any_regex_candidate = false;
+        let mut scope_ok_mask = 0u64;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            let bit = 1u64 << idx;
+            if slot.has_prefilter && (ac_hits_mask & bit) == 0 {
+                continue;
+            }
+            if !slot.rule.scope.matches_session(meta) {
+                continue;
+            }
+            scope_ok_mask |= bit;
+            if slot.regex_idx.is_some() {
+                any_regex_candidate = true;
+            }
+        }
+
+        if scope_ok_mask == 0 {
             return Vec::new();
         }
 
+        let regex_set_matches = if any_regex_candidate {
+            self.regex_set.as_ref().map(|rs| rs.matches(line))
+        } else {
+            None
+        };
+
+        let mut matches = Vec::new();
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if (scope_ok_mask & (1u64 << idx)) == 0 {
+                continue;
+            }
+            match slot.regex_idx {
+                None => {
+                    let matched_text = kw_match_spans[idx].map_or_else(
+                        || slot.rule.pattern.clone(),
+                        |(s, e)| line[s..e].to_string(),
+                    );
+                    matches.push(TriggerMatch {
+                        rule: slot.rule.clone(),
+                        matched_text,
+                        numbered_groups: Vec::new(),
+                        named_groups: BTreeMap::new(),
+                    });
+                    if slot.rule.stop_on_match {
+                        break;
+                    }
+                }
+                Some(re_idx) => {
+                    let hit = regex_set_matches
+                        .as_ref()
+                        .is_some_and(|set| set.matched(re_idx));
+                    if !hit {
+                        continue;
+                    }
+                    let re = &self.regexes[re_idx];
+                    if let Some(caps) = re.captures(line) {
+                        matches.push(build_regex_match(&slot.rule, re, &caps));
+                        if slot.rule.stop_on_match {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        matches
+    }
+
+    fn evaluate_line_heap(&self, line: &str, meta: &SessionMatchMetadata) -> Vec<TriggerMatch> {
         // Stage 1: Aho-Corasick prefilter & literal keyword pass
         let mut ac_hits = vec![false; self.slots.len()];
         let mut kw_match_spans: Vec<Option<(usize, usize)>> = vec![None; self.slots.len()];
@@ -801,7 +929,7 @@ impl TriggerMatcherEngine {
         Self {
             enabled: AtomicBool::new(true),
             revision: AtomicU64::new(1),
-            compiled: ArcSwap::from_pointee(CompiledTriggerSet::default()),
+            compiled: ArcSwap::new(empty_compiled_set()),
         }
     }
 
@@ -819,10 +947,25 @@ impl TriggerMatcherEngine {
         self.revision.load(Ordering::Relaxed)
     }
 
-    pub fn rebuild(&self, rules: &[TriggerRule]) {
-        let next = CompiledTriggerSet::compile(rules);
-        self.compiled.store(Arc::new(next));
+    /// Rebuilds the active [`CompiledTriggerSet`] and returns the number of compiled enabled rules.
+    ///
+    /// Reuses process-wide cached snapshots for empty and unmodified built-in default rule sets so
+    /// startup and secondary windows skip redundant Aho-Corasick + `RegexSet` compilation.
+    pub fn rebuild(&self, rules: &[TriggerRule]) -> usize {
+        let next = if rules.is_empty() {
+            empty_compiled_set()
+        } else {
+            let defaults = DEFAULT_BUILTIN_RULES.get_or_init(TriggerRule::builtin_defaults);
+            if rules == defaults.as_slice() {
+                default_compiled_set()
+            } else {
+                Arc::new(CompiledTriggerSet::compile(rules))
+            }
+        };
+        let count = next.compiled_rule_count();
+        self.compiled.store(next);
         self.revision.fetch_add(1, Ordering::AcqRel);
+        count
     }
 
     pub fn snapshot(&self) -> Arc<CompiledTriggerSet> {
@@ -988,33 +1131,9 @@ fn has_top_level_alternation(s: &str) -> bool {
 }
 
 /// Case-insensitive glob matching supporting `*` (any sequence) and `?` (single char).
+#[inline]
 pub fn glob_match_ci(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
-    let t: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
+    pawsh_core::glob_match_ci(pattern, text)
 }
 
 /// Expands capture references (`$0`, `$1`..`$9`, `${1}`, `${name}`, `$$`) inside `template`.

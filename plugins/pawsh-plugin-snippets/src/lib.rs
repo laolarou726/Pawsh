@@ -335,7 +335,10 @@ impl SnippetsUiPlugin {
                         guard.new_folder_edit.clear();
                         guard.drawer_focus = None;
                         guard.selected_folder = Some(created.clone());
-                        guard.last_status = Some(format!("Folder \"{created}\" created"));
+                        guard.last_status = Some(
+                            pawsh_core::global_i18n()
+                                .fmt(i18n::SnippetsKey::status_folder_created(&created)),
+                        );
                         vec![guard.save_config_action(), HostAction::NotifyPluginUi]
                     }
                     Err(err) => {
@@ -367,7 +370,10 @@ impl SnippetsUiPlugin {
                             guard.selected_folder = Some(new_path.clone());
                         }
                         guard.drawer_focus = None;
-                        guard.last_status = Some(format!("Folder renamed to \"{new_path}\""));
+                        guard.last_status = Some(
+                            pawsh_core::global_i18n()
+                                .fmt(i18n::SnippetsKey::status_folder_renamed(&new_path)),
+                        );
                         vec![guard.save_config_action(), HostAction::NotifyPluginUi]
                     }
                     Err(err) => {
@@ -392,7 +398,10 @@ impl SnippetsUiPlugin {
                     }) {
                         guard.selected_folder = None;
                     }
-                    guard.last_status = Some(format!("Folder \"{path}\" removed"));
+                    guard.last_status = Some(
+                        pawsh_core::global_i18n()
+                            .fmt(i18n::SnippetsKey::status_folder_deleted(&path)),
+                    );
                     vec![guard.save_config_action(), HostAction::NotifyPluginUi]
                 } else {
                     Vec::new()
@@ -821,6 +830,24 @@ impl UiPlugin for SnippetsUiPlugin {
         self.process_message(*msg)
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if Self::overlay_is(view.active_overlay, OVERLAY_QUICK_RUN)
+            || Self::overlay_is(view.active_overlay, OVERLAY_PARAM_PROMPT)
+            || Self::overlay_is(view.active_overlay, OVERLAY_EDITOR)
+        {
+            return true;
+        }
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let guard = self.shared.read();
+        guard.drawer_open && guard.drawer_focus.is_some()
+    }
+
     fn handle_event(
         &mut self,
         event: &HostEvent,
@@ -1086,6 +1113,7 @@ mod tests {
         let (domain, ui) = create_plugin();
         assert_eq!(ui.id().as_str(), PLUGIN_ID);
         assert_eq!(ui.capabilities(), CAPABILITIES);
+        assert_eq!(ui.subscribed_events(), HookFlags::ON_LOCALE_CHANGED);
 
         let mut host = PluginHost::new();
         let id = host.register(domain).expect("register snippets");

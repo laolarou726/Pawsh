@@ -12,10 +12,13 @@
 use crate::terminal_pane::TerminalPaneView;
 use crate::workbench::state::{WorkspaceTab, layout_leaves};
 use gpui::{App, Bounds, Entity, Pixels, RenderImage, Window, point, px, size};
-use pawsh_core::{BackdropMode, CellFlags, PackedColor, PaneId, RgbColor, resolve_xterm_256};
+use pawsh_components::acrylic::{AcrylicBlurScratch, fill_rgb_rect, fill_rgb_vertical_gradient};
+use pawsh_core::{
+    BackdropMode, CellFlags, PackedColor, PaneId, RgbColor, RowFlags, TerminalRow,
+    resolve_xterm_256,
+};
 use pawsh_ui::{
     BackdropBlurLayer, ResolvedTheme, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WindowBackdropBlurMap,
-    build_vibrant_backdrop_image_padded,
 };
 use rustc_hash::FxHasher;
 use std::collections::HashMap;
@@ -29,7 +32,6 @@ const MAX_BUF_W: u32 = 640;
 const MIN_BUF_H: u32 = 64;
 const MAX_BUF_H: u32 = 400;
 const ACTIVE_OVERLAY_MIN_INTERVAL: Duration = Duration::from_millis(32);
-const IDLE_MIN_INTERVAL: Duration = Duration::from_millis(180);
 
 /// Computes the viewport-space bounds corresponding to a `(buf_w + 2) × (buf_h + 2)` edge-padded
 /// backdrop texture so the logical viewport `(0, 0, vp_w, vp_h)` aligns exactly with interior
@@ -69,7 +71,8 @@ fn glyph_density_weight(ch: char, flags: CellFlags) -> f32 {
     }
 }
 
-/// Per-window cache preventing redundant blur recomputation on unrelated workbench redraws.
+/// Per-window cache preventing redundant blur recomputation on unrelated workbench redraws
+/// and retaining [`AcrylicBlurScratch`] buffers across rebuilds (~9 MiB saved per rebuild).
 #[derive(Default)]
 pub struct BackdropBlurCache {
     last_structural_key: Option<u64>,
@@ -77,16 +80,18 @@ pub struct BackdropBlurCache {
     last_overlay_active: bool,
     last_rebuild_at: Option<Instant>,
     current_image: Option<Arc<RenderImage>>,
+    scratch: AcrylicBlurScratch,
 }
 
 impl BackdropBlurCache {
-    /// Clears the cached keys & image and removes the window entry from [`WindowBackdropBlurMap`],
-    /// freeing the superseded atlas tile if present.
+    /// Clears the cached keys, scratch buffers & image and removes the window entry from
+    /// [`WindowBackdropBlurMap`], freeing the superseded atlas tile if present.
     pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
         self.last_structural_key = None;
         self.last_content_key = None;
         self.last_overlay_active = false;
         self.last_rebuild_at = None;
+        self.scratch.clear_buffers();
         let window_id = window.window_handle().window_id();
         if cx.has_global::<WindowBackdropBlurMap>() {
             let removed = cx
@@ -137,6 +142,14 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         {
             cache.clear(window, cx);
         }
+        return;
+    }
+
+    // Lazy build invariant: only FloatingModal / FloatingPopover surfaces sample
+    // `WindowBackdropBlurMap` (DockedPanel chrome skips it). Early-return with zero hashing,
+    // zero pane reads, and zero CPU Gaussian blur work whenever no floating overlay is mounted.
+    if !has_active_overlay {
+        cache.last_overlay_active = false;
         return;
     }
 
@@ -199,22 +212,17 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     let structural_changed =
         cache.current_image.is_none() || cache.last_structural_key != Some(structural_key);
     let content_changed = cache.last_content_key != Some(content_key);
-    let overlay_just_opened = has_active_overlay && !cache.last_overlay_active && content_changed;
+    let overlay_just_opened = !cache.last_overlay_active && content_changed;
 
     if !structural_changed && !overlay_just_opened {
         if !content_changed {
-            cache.last_overlay_active = has_active_overlay;
+            cache.last_overlay_active = true;
             return;
         }
-        let min_interval = if has_active_overlay {
-            ACTIVE_OVERLAY_MIN_INTERVAL
-        } else {
-            IDLE_MIN_INTERVAL
-        };
         if let Some(prev) = cache.last_rebuild_at
-            && now.saturating_duration_since(prev) < min_interval
+            && now.saturating_duration_since(prev) < ACTIVE_OVERLAY_MIN_INTERVAL
         {
-            cache.last_overlay_active = has_active_overlay;
+            cache.last_overlay_active = true;
             return;
         }
     }
@@ -235,10 +243,12 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     let base_bg = c.bg;
     let chrome_rgb = c.surface.lerp(c.bg, 0.28);
 
-    let mut rgb = vec![0u8; bw * bh * 3];
+    let Some(rgb) = cache.scratch.prepare_rgb(buf_w, buf_h) else {
+        return;
+    };
     // Subtle vertical atmospheric wash so sparse/empty panes still convey glass tonal depth.
     fill_vertical_gradient(
-        &mut rgb,
+        rgb,
         bw,
         bh,
         0,
@@ -251,13 +261,13 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
 
     // Top titlebar chrome strip with subtle active-tab accent rhythm.
     let tb_y1 = ((TITLEBAR_HEIGHT * sy).round() as usize).min(bh);
-    fill_rect(&mut rgb, bw, bh, 0, 0, bw, tb_y1, chrome_rgb);
+    fill_rect(rgb, bw, bh, 0, 0, bw, tb_y1, chrome_rgb);
     if tb_y1 > 2 {
         let tab_x0 = ((72.0 * sx).round() as usize).min(bw);
         let tab_x1 = ((216.0 * sx).round() as usize).min(bw);
         if tab_x1 > tab_x0 {
             let tab_hi = c.elevated.lerp(c.accent, 0.14);
-            fill_rect(&mut rgb, bw, bh, tab_x0, 1, tab_x1, tb_y1 - 1, tab_hi);
+            fill_rect(rgb, bw, bh, tab_x0, 1, tab_x1, tb_y1 - 1, tab_hi);
         }
     }
 
@@ -268,14 +278,14 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         bh
     };
     if has_bottom_bar && sb_y0 < bh {
-        fill_rect(&mut rgb, bw, bh, 0, sb_y0, bw, bh, chrome_rgb);
+        fill_rect(rgb, bw, bh, 0, sb_y0, bw, bh, chrome_rgb);
     }
 
     let is_plugin_tab = active_tab.is_some_and(WorkspaceTab::is_plugin_view);
     if is_plugin_tab {
         let mid_y = tb_y1 + (sb_y0.saturating_sub(tb_y1)) / 2;
         fill_vertical_gradient(
-            &mut rgb,
+            rgb,
             bw,
             bh,
             0,
@@ -285,11 +295,11 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             c.surface.lerp(c.accent, 0.11),
             c.surface,
         );
-        fill_vertical_gradient(&mut rgb, bw, bh, 0, mid_y, bw, sb_y0, c.surface, c.bg);
+        fill_vertical_gradient(rgb, bw, bh, 0, mid_y, bw, sb_y0, c.surface, c.bg);
         if has_left_sidebar {
             let sb_w = ((240.0 * sx).round() as usize).min(bw);
             fill_rect(
-                &mut rgb,
+                rgb,
                 bw,
                 bh,
                 0,
@@ -367,7 +377,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 term_bg
             };
             fill_vertical_gradient(
-                &mut rgb,
+                rgb,
                 bw,
                 bh,
                 px0,
@@ -393,68 +403,25 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 if ry1 <= ry0 {
                     continue;
                 }
-                let glyph_ry0 = (((row_top + line_h * 0.15) * sy).floor() as i32)
-                    .clamp(ry0 as i32, ry1 as i32) as usize;
-                let glyph_ry1 = (((row_top + line_h * 0.85) * sy).ceil() as i32)
-                    .clamp(glyph_ry0 as i32, ry1 as i32) as usize;
-
-                for (col_idx, cell) in row.cells.iter().enumerate() {
-                    let has_glyph = cell.ch != ' '
-                        && cell.ch != '\0'
-                        && !cell.flags.contains(CellFlags::HIDDEN);
-                    let is_inverse = cell.flags.contains(CellFlags::INVERSE);
-                    let has_explicit_bg = !cell.bg.is_default_bg();
-                    if !has_glyph && !is_inverse && !has_explicit_bg {
-                        continue;
-                    }
-
-                    let col_left = grid_left + col_idx as f32 * cell_w;
-                    let cx0 =
-                        ((col_left * sx).floor() as i32).clamp(px0 as i32, px1 as i32) as usize;
-                    let cx1 = (((col_left + cell_w) * sx).ceil() as i32)
-                        .clamp(px0 as i32, px1 as i32) as usize;
-                    if cx1 <= cx0 {
-                        continue;
-                    }
-
-                    let mut fg_rgb = resolve_packed_rgb(cell.fg, true, ansi_rgb, term_fg, term_bg);
-                    let mut bg_rgb = resolve_packed_rgb(cell.bg, false, ansi_rgb, term_fg, term_bg);
-                    if is_inverse {
-                        std::mem::swap(&mut fg_rgb, &mut bg_rgb);
-                    }
-
-                    if has_explicit_bg || is_inverse {
-                        fill_rect(&mut rgb, bw, bh, cx0, ry0, cx1, ry1, bg_rgb);
-                    }
-
-                    if has_glyph {
-                        let is_block = matches!(cell.ch, '\u{2500}'..='\u{259F}');
-                        let eff_weight = glyph_density_weight(cell.ch, cell.flags);
-                        let painted = bg_rgb.lerp(fg_rgb, eff_weight);
-                        if is_block {
-                            fill_rect(&mut rgb, bw, bh, cx0, ry0, cx1, ry1, painted);
-                        } else {
-                            let gx0 = (((col_left + cell_w * 0.08) * sx).floor() as i32)
-                                .clamp(cx0 as i32, cx1 as i32)
-                                as usize;
-                            let gx1 = (((col_left + cell_w * 0.92) * sx).ceil() as i32)
-                                .clamp(gx0 as i32, cx1 as i32)
-                                as usize;
-                            let gy0 = glyph_ry0.min(ry1.saturating_sub(1));
-                            let gy1 = glyph_ry1.max(gy0 + 1).min(ry1);
-                            fill_rect(
-                                &mut rgb,
-                                bw,
-                                bh,
-                                gx0,
-                                gy0,
-                                gx1.max(gx0 + 1).min(cx1),
-                                gy1,
-                                painted,
-                            );
-                        }
-                    }
-                }
+                rasterize_terminal_row(
+                    rgb,
+                    bw,
+                    bh,
+                    row,
+                    px0,
+                    px1,
+                    ry0,
+                    ry1,
+                    row_top,
+                    line_h,
+                    grid_left,
+                    cell_w,
+                    sx,
+                    sy,
+                    ansi_rgb,
+                    term_fg,
+                    term_bg,
+                );
             }
 
             // Soft cursor glow spot.
@@ -469,7 +436,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                     .clamp(py0 as i32, py1 as i32) as usize;
                 if cx1 > cx0 && cy1 > cy0 {
                     fill_rect(
-                        &mut rgb,
+                        rgb,
                         bw,
                         bh,
                         cx0,
@@ -488,10 +455,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 } else {
                     split_divider
                 };
-                fill_rect(&mut rgb, bw, bh, px0, py0, px1, py0 + 1, rim);
-                fill_rect(&mut rgb, bw, bh, px0, py1 - 1, px1, py1, rim);
-                fill_rect(&mut rgb, bw, bh, px0, py0, px0 + 1, py1, rim);
-                fill_rect(&mut rgb, bw, bh, px1 - 1, py0, px1, py1, rim);
+                fill_rect(rgb, bw, bh, px0, py0, px1, py0 + 1, rim);
+                fill_rect(rgb, bw, bh, px0, py1 - 1, px1, py1, rim);
+                fill_rect(rgb, bw, bh, px0, py0, px0 + 1, py1, rim);
+                fill_rect(rgb, bw, bh, px1 - 1, py0, px1, py1, rim);
             }
         }
 
@@ -500,11 +467,11 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         if saw_valid_pane_bounds && min_px0 < max_px1 && min_py0 < max_py1 {
             let divider_rgb = c.border.lerp(chrome_rgb, 0.5);
             if has_left_sidebar && min_px0 > 0 {
-                fill_rect(&mut rgb, bw, bh, 0, tb_y1, min_px0, sb_y0, chrome_rgb);
+                fill_rect(rgb, bw, bh, 0, tb_y1, min_px0, sb_y0, chrome_rgb);
                 let accent_band_h = ((sb_y0.saturating_sub(tb_y1)) / 6).max(1);
                 let sidebar_wash = c.surface.lerp(c.accent, 0.12);
                 fill_rect(
-                    &mut rgb,
+                    rgb,
                     bw,
                     bh,
                     0,
@@ -521,11 +488,11 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 let pad_x = (12.0 * sx).round() as usize;
                 let row_x1 = min_px0.saturating_sub(pad_x * 2);
                 while ry + row_h < sb_y0 && row_x1 > pad_x {
-                    fill_rect(&mut rgb, bw, bh, pad_x, ry, row_x1, ry + row_h, row_ink);
+                    fill_rect(rgb, bw, bh, pad_x, ry, row_x1, ry + row_h, row_ink);
                     ry += row_step;
                 }
                 fill_rect(
-                    &mut rgb,
+                    rgb,
                     bw,
                     bh,
                     min_px0 - 1,
@@ -536,9 +503,9 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 );
             }
             if has_right_drawer && max_px1 < bw {
-                fill_rect(&mut rgb, bw, bh, max_px1, tb_y1, bw, sb_y0, chrome_rgb);
+                fill_rect(rgb, bw, bh, max_px1, tb_y1, bw, sb_y0, chrome_rgb);
                 fill_rect(
-                    &mut rgb,
+                    rgb,
                     bw,
                     bh,
                     max_px1,
@@ -550,21 +517,18 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             }
             if min_py0 > tb_y1 {
                 fill_rect(
-                    &mut rgb, bw, bh, min_px0, tb_y1, max_px1, min_py0, chrome_rgb,
+                    rgb, bw, bh, min_px0, tb_y1, max_px1, min_py0, chrome_rgb,
                 );
             }
             if max_py1 < sb_y0 {
                 fill_rect(
-                    &mut rgb, bw, bh, min_px0, max_py1, max_px1, sb_y0, chrome_rgb,
+                    rgb, bw, bh, min_px0, max_py1, max_px1, sb_y0, chrome_rgb,
                 );
             }
         }
     }
 
-    let Some(img) = build_vibrant_backdrop_image_padded(
-        buf_w,
-        buf_h,
-        &rgb,
+    let Some(img) = cache.scratch.build_vibrant_from_rgb_padded(
         style.blur_radius,
         effective_scale,
         theme.palette.is_light,
@@ -590,9 +554,165 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
 
     cache.last_structural_key = Some(structural_key);
     cache.last_content_key = Some(content_key);
-    cache.last_overlay_active = has_active_overlay;
+    cache.last_overlay_active = true;
     cache.last_rebuild_at = Some(now);
     cache.current_image = Some(img);
+}
+
+/// Rasterizes one terminal row into the downsampled RGB8 backdrop buffer:
+/// - Skips completely blank rows in O(1) (`!HAS_EXPLICIT_BG && last_visible_col.is_none()`).
+/// - Coalesces adjacent explicit/inverse background spans into single [`fill_rgb_rect`] fills.
+/// - Clamps glyph rasterization strictly to `0..=last_visible_col` and coalesces consecutive
+///   block-drawing glyphs with identical painted RGB.
+#[allow(clippy::too_many_arguments)]
+fn rasterize_terminal_row(
+    rgb: &mut [u8],
+    bw: usize,
+    bh: usize,
+    row: &TerminalRow,
+    px0: usize,
+    px1: usize,
+    ry0: usize,
+    ry1: usize,
+    row_top: f32,
+    line_h: f32,
+    grid_left: f32,
+    cell_w: f32,
+    sx: f32,
+    sy: f32,
+    ansi_rgb: &[RgbColor; 16],
+    term_fg: RgbColor,
+    term_bg: RgbColor,
+) {
+    let has_row_bg = row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG);
+    let visible_end = row
+        .last_visible_col
+        .map_or(0, |last| (last as usize + 1).min(row.cells.len()));
+
+    if !has_row_bg && visible_end == 0 {
+        return;
+    }
+
+    // Pass 1: coalesce adjacent explicit/inverse background spans across the row.
+    if has_row_bg {
+        let mut active_span: Option<(usize, usize, RgbColor)> = None;
+        for (col_idx, cell) in row.cells.iter().enumerate() {
+            let is_inverse = cell.flags.contains(CellFlags::INVERSE);
+            let has_explicit_bg = !cell.bg.is_default_bg();
+            if !is_inverse && !has_explicit_bg {
+                if let Some((sx0, sx1, color)) = active_span.take() {
+                    fill_rect(rgb, bw, bh, sx0, ry0, sx1, ry1, color);
+                }
+                continue;
+            }
+
+            let col_left = grid_left + col_idx as f32 * cell_w;
+            let cx0 = ((col_left * sx).floor() as i32).clamp(px0 as i32, px1 as i32) as usize;
+            let cx1 =
+                (((col_left + cell_w) * sx).ceil() as i32).clamp(px0 as i32, px1 as i32) as usize;
+            if cx1 <= cx0 {
+                continue;
+            }
+
+            let bg_rgb = if is_inverse {
+                resolve_packed_rgb(cell.fg, true, ansi_rgb, term_fg, term_bg)
+            } else {
+                resolve_packed_rgb(cell.bg, false, ansi_rgb, term_fg, term_bg)
+            };
+
+            if let Some((sx0, sx1, color)) = active_span {
+                if color == bg_rgb && cx0 <= sx1 {
+                    active_span = Some((sx0, sx1.max(cx1), color));
+                } else {
+                    fill_rect(rgb, bw, bh, sx0, ry0, sx1, ry1, color);
+                    active_span = Some((cx0, cx1, bg_rgb));
+                }
+            } else {
+                active_span = Some((cx0, cx1, bg_rgb));
+            }
+        }
+        if let Some((sx0, sx1, color)) = active_span {
+            fill_rect(rgb, bw, bh, sx0, ry0, sx1, ry1, color);
+        }
+    }
+
+    if visible_end == 0 {
+        return;
+    }
+
+    // Pass 2: paint visible glyphs strictly within `0..visible_end` (`0..=last_visible_col`).
+    let glyph_ry0 = (((row_top + line_h * 0.15) * sy).floor() as i32)
+        .clamp(ry0 as i32, ry1 as i32) as usize;
+    let glyph_ry1 = (((row_top + line_h * 0.85) * sy).ceil() as i32)
+        .clamp(glyph_ry0 as i32, ry1 as i32) as usize;
+    let gy0 = glyph_ry0.min(ry1.saturating_sub(1));
+    let gy1 = glyph_ry1.max(gy0 + 1).min(ry1);
+
+    let mut block_span: Option<(usize, usize, RgbColor)> = None;
+    for (col_idx, cell) in row.cells[..visible_end].iter().enumerate() {
+        let has_glyph =
+            cell.ch != ' ' && cell.ch != '\0' && !cell.flags.contains(CellFlags::HIDDEN);
+        if !has_glyph {
+            if let Some((bx0, bx1, color)) = block_span.take() {
+                fill_rect(rgb, bw, bh, bx0, ry0, bx1, ry1, color);
+            }
+            continue;
+        }
+
+        let col_left = grid_left + col_idx as f32 * cell_w;
+        let cx0 = ((col_left * sx).floor() as i32).clamp(px0 as i32, px1 as i32) as usize;
+        let cx1 = (((col_left + cell_w) * sx).ceil() as i32).clamp(px0 as i32, px1 as i32) as usize;
+        if cx1 <= cx0 {
+            continue;
+        }
+
+        let is_inverse = cell.flags.contains(CellFlags::INVERSE);
+        let mut fg_rgb = resolve_packed_rgb(cell.fg, true, ansi_rgb, term_fg, term_bg);
+        let mut bg_rgb = if has_row_bg {
+            resolve_packed_rgb(cell.bg, false, ansi_rgb, term_fg, term_bg)
+        } else {
+            term_bg
+        };
+        if is_inverse {
+            std::mem::swap(&mut fg_rgb, &mut bg_rgb);
+        }
+
+        let eff_weight = glyph_density_weight(cell.ch, cell.flags);
+        let painted = bg_rgb.lerp(fg_rgb, eff_weight);
+        if matches!(cell.ch, '\u{2500}'..='\u{259F}') {
+            if let Some((bx0, bx1, color)) = block_span {
+                if color == painted && cx0 <= bx1 {
+                    block_span = Some((bx0, bx1.max(cx1), color));
+                } else {
+                    fill_rect(rgb, bw, bh, bx0, ry0, bx1, ry1, color);
+                    block_span = Some((cx0, cx1, painted));
+                }
+            } else {
+                block_span = Some((cx0, cx1, painted));
+            }
+        } else {
+            if let Some((bx0, bx1, color)) = block_span.take() {
+                fill_rect(rgb, bw, bh, bx0, ry0, bx1, ry1, color);
+            }
+            let gx0 = (((col_left + cell_w * 0.08) * sx).floor() as i32)
+                .clamp(cx0 as i32, cx1 as i32) as usize;
+            let gx1 = (((col_left + cell_w * 0.92) * sx).ceil() as i32)
+                .clamp(gx0 as i32, cx1 as i32) as usize;
+            fill_rect(
+                rgb,
+                bw,
+                bh,
+                gx0,
+                gy0,
+                gx1.max(gx0 + 1).min(cx1),
+                gy1,
+                painted,
+            );
+        }
+    }
+    if let Some((bx0, bx1, color)) = block_span {
+        fill_rect(rgb, bw, bh, bx0, ry0, bx1, ry1, color);
+    }
 }
 
 #[inline]
@@ -634,27 +754,17 @@ fn fill_vertical_gradient(
     top: RgbColor,
     bot: RgbColor,
 ) {
-    let x1 = x1.min(bw);
-    let y1 = y1.min(bh);
-    if x1 <= x0 || y1 <= y0 {
-        return;
-    }
-    let span = (y1 - y0).saturating_sub(1);
-    for y in y0..y1 {
-        let t = if span == 0 {
-            0.0
-        } else {
-            (y - y0) as f32 / span as f32
-        };
-        let color = top.lerp(bot, t);
-        let row_start = y * bw * 3;
-        for x in x0..x1 {
-            let idx = row_start + x * 3;
-            rgb[idx] = color.r;
-            rgb[idx + 1] = color.g;
-            rgb[idx + 2] = color.b;
-        }
-    }
+    fill_rgb_vertical_gradient(
+        rgb,
+        bw,
+        bh,
+        x0,
+        y0,
+        x1,
+        y1,
+        [top.r, top.g, top.b],
+        [bot.r, bot.g, bot.b],
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -669,17 +779,7 @@ fn fill_rect(
     y1: usize,
     color: RgbColor,
 ) {
-    let x1 = x1.min(bw);
-    let y1 = y1.min(bh);
-    for y in y0..y1 {
-        let row_start = y * bw * 3;
-        for x in x0..x1 {
-            let idx = row_start + x * 3;
-            rgb[idx] = color.r;
-            rgb[idx + 1] = color.g;
-            rgb[idx + 2] = color.b;
-        }
-    }
+    fill_rgb_rect(rgb, bw, bh, x0, y0, x1, y1, [color.r, color.g, color.b]);
 }
 
 #[cfg(test)]
@@ -758,5 +858,76 @@ mod tests {
         assert!(wide > ascii);
         assert!(ascii > punct);
         assert!(dimmed < ascii);
+    }
+
+    #[test]
+    fn rasterize_terminal_row_skips_blank_clamps_visible_and_coalesces_bg_spans() {
+        use pawsh_core::{CompactCell, PackedColor};
+
+        let bw = 40usize;
+        let bh = 10usize;
+        let base_bg = RgbColor::new(10, 20, 30);
+        let term_fg = RgbColor::new(220, 220, 220);
+        let ansi_rgb = [RgbColor::new(128, 128, 128); 16];
+        let mut rgb = vec![0u8; bw * bh * 3];
+        fill_rect(&mut rgb, bw, bh, 0, 0, bw, bh, base_bg);
+        let baseline = rgb.clone();
+
+        // 1. Completely blank row (!HAS_EXPLICIT_BG && last_visible_col == None) -> untouched buffer.
+        let blank_row = TerminalRow::blank(8, 1);
+        rasterize_terminal_row(
+            &mut rgb, bw, bh, &blank_row, 0, bw, 0, bh, 0.0, 10.0, 0.0, 5.0, 1.0, 1.0, &ansi_rgb,
+            term_fg, base_bg,
+        );
+        assert_eq!(rgb, baseline);
+
+        // 2. Coalesced explicit background across cols 1..=3 + visible glyph at col 1 only.
+        let mut cells = vec![CompactCell::blank(); 8].into_boxed_slice();
+        let custom_bg = RgbColor::new(200, 40, 60);
+        for cell in &mut cells[1..=3] {
+            cell.bg = PackedColor::rgb(custom_bg);
+        }
+        cells[1].ch = '█';
+        let styled_row = TerminalRow {
+            generation: 2,
+            content_hash: 2,
+            cells,
+            extras: None,
+            row_flags: RowFlags::HAS_EXPLICIT_BG,
+            last_visible_col: Some(1),
+        };
+        rasterize_terminal_row(
+            &mut rgb,
+            bw,
+            bh,
+            &styled_row,
+            0,
+            bw,
+            0,
+            bh,
+            0.0,
+            10.0,
+            0.0,
+            5.0,
+            1.0,
+            1.0,
+            &ansi_rgb,
+            term_fg,
+            base_bg,
+        );
+
+        // Col 0 (x = 2) remains base_bg.
+        let px_at = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * bw + x) * 3;
+            [rgb[i], rgb[i + 1], rgb[i + 2]]
+        };
+        assert_eq!(px_at(2, 5), [base_bg.r, base_bg.g, base_bg.b]);
+        // Cols 2..=3 (x = 12, 17) painted with coalesced custom_bg.
+        assert_eq!(px_at(12, 5), [custom_bg.r, custom_bg.g, custom_bg.b]);
+        assert_eq!(px_at(17, 5), [custom_bg.r, custom_bg.g, custom_bg.b]);
+        // Col 4+ (x = 22) untouched beyond explicit bg & last_visible_col.
+        assert_eq!(px_at(22, 5), [base_bg.r, base_bg.g, base_bg.b]);
+        // Col 1 (x = 7) painted with block glyph blended toward term_fg.
+        assert_ne!(px_at(7, 5), [custom_bg.r, custom_bg.g, custom_bg.b]);
     }
 }

@@ -1,8 +1,9 @@
 //! Quiet 26px bottom workspace status bar shell hosting core session metadata,
 //! OSC 9;4 terminal progress pills, and plugin-contributed left/right status segments.
 
+use crate::i18n::StatusBarKey;
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::{ConnectionState, I18nSnapshot, TerminalSize};
@@ -13,8 +14,9 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, GlassTokens, HostActionSink, ICON_SM,
-    IconName, STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color, status_label_i18n,
+    AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, GlassTokens, HostActionSink, I18nUiExt,
+    ICON_SM, IconName, STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color,
+    status_label_shared,
 };
 
 /// Formats the compact terminal dimensions segment (`·  149×38`).
@@ -31,8 +33,8 @@ pub struct ProgressDisplaySpec {
     pub fill_fraction: f32,
     pub tone: Tone,
     pub is_indeterminate: bool,
-    pub label: String,
-    pub tooltip: String,
+    pub label: SharedString,
+    pub tooltip: SharedString,
 }
 
 /// Converts a [`TerminalProgressUpdate`] into a localized [`ProgressDisplaySpec`],
@@ -48,17 +50,12 @@ pub fn build_progress_display(
             let pct = clamped.progress;
             let fill = pct.map_or(0.0, |p| f32::from(p) / 100.0);
             let label = pct.map_or_else(
-                || i18n.t("status_bar.progress.busy_label").into_owned(),
-                |p| format!("{p}%"),
+                || i18n.msg_shared(StatusBarKey::ProgressBusyLabel),
+                |p| SharedString::from(format!("{p}%")),
             );
             let tooltip = match pct {
-                Some(p) => {
-                    let pct_s = p.to_string();
-                    i18n.t_args("status_bar.progress.tooltip.normal", &[("pct", &pct_s)])
-                }
-                None => i18n
-                    .t("status_bar.progress.tooltip.normal_unknown")
-                    .into_owned(),
+                Some(p) => i18n.fmt_shared(StatusBarKey::progress_tooltip_normal(p)),
+                None => i18n.msg_shared(StatusBarKey::ProgressTooltipNormalUnknown),
             };
             Some(ProgressDisplaySpec {
                 state: clamped.state,
@@ -74,17 +71,12 @@ pub fn build_progress_display(
             let pct = clamped.progress;
             let fill = pct.map_or(1.0, |p| f32::from(p) / 100.0);
             let label = pct.map_or_else(
-                || i18n.t("status_bar.progress.error_label").into_owned(),
-                |p| format!("{p}%"),
+                || i18n.msg_shared(StatusBarKey::ProgressErrorLabel),
+                |p| SharedString::from(format!("{p}%")),
             );
             let tooltip = match pct {
-                Some(p) => {
-                    let pct_s = p.to_string();
-                    i18n.t_args("status_bar.progress.tooltip.error", &[("pct", &pct_s)])
-                }
-                None => i18n
-                    .t("status_bar.progress.tooltip.error_unknown")
-                    .into_owned(),
+                Some(p) => i18n.fmt_shared(StatusBarKey::progress_tooltip_error(p)),
+                None => i18n.msg_shared(StatusBarKey::ProgressTooltipErrorUnknown),
             };
             Some(ProgressDisplaySpec {
                 state: clamped.state,
@@ -102,26 +94,19 @@ pub fn build_progress_display(
             fill_fraction: 0.45,
             tone: Tone::Accent,
             is_indeterminate: true,
-            label: i18n.t("status_bar.progress.busy_label").into_owned(),
-            tooltip: i18n
-                .t("status_bar.progress.tooltip.indeterminate")
-                .into_owned(),
+            label: i18n.msg_shared(StatusBarKey::ProgressBusyLabel),
+            tooltip: i18n.msg_shared(StatusBarKey::ProgressTooltipIndeterminate),
         }),
         TerminalProgressState::Paused => {
             let pct = clamped.progress;
             let fill = pct.map_or(0.5, |p| f32::from(p) / 100.0);
             let label = pct.map_or_else(
-                || i18n.t("status_bar.progress.paused_label").into_owned(),
-                |p| format!("‖ {p}%"),
+                || i18n.msg_shared(StatusBarKey::ProgressPausedLabel),
+                |p| SharedString::from(format!("‖ {p}%")),
             );
             let tooltip = match pct {
-                Some(p) => {
-                    let pct_s = p.to_string();
-                    i18n.t_args("status_bar.progress.tooltip.paused", &[("pct", &pct_s)])
-                }
-                None => i18n
-                    .t("status_bar.progress.tooltip.paused_unknown")
-                    .into_owned(),
+                Some(p) => i18n.fmt_shared(StatusBarKey::progress_tooltip_paused(p)),
+                None => i18n.msg_shared(StatusBarKey::ProgressTooltipPausedUnknown),
             };
             Some(ProgressDisplaySpec {
                 state: clamped.state,
@@ -257,7 +242,7 @@ pub fn render_status_bar_with_progress(
                 (
                     !session.target.is_local(),
                     session.target.icon_path.clone(),
-                    label,
+                    SharedString::from(label),
                     detail,
                     session.connection_state.clone(),
                     session.size,
@@ -266,7 +251,7 @@ pub fn render_status_bar_with_progress(
             None => (
                 false,
                 None,
-                view.t("status_bar.no_session").into_owned(),
+                view.msg(StatusBarKey::NoSession),
                 None,
                 ConnectionState::Disconnected { reason: None },
                 TerminalSize::default(),
@@ -353,7 +338,7 @@ pub fn render_status_bar_with_progress(
                 .flex()
                 .items_center()
                 .child(
-                    Badge::new(status_label_i18n(&connection_state, view.i18n), components)
+                    Badge::new(status_label_shared(&connection_state, view.i18n), components)
                         .tone(status_tone)
                         .size(ControlSize::Xs)
                         .max_width(140.0),
@@ -427,7 +412,7 @@ pub fn render_status_bar_with_progress(
                             .active(true)
                             .tone(Tone::Accent)
                             .size(ControlSize::Xs)
-                            .tooltip(view.t("status_bar.reset_zoom_tooltip").into_owned())
+                            .tooltip(view.msg(StatusBarKey::ResetZoomTooltip))
                             .motion(policy)
                             .on_click(move |window, cx| {
                                 zoom_sink(HostAction::ResetFontZoom, window, cx);
@@ -459,7 +444,7 @@ pub fn render_status_bar_with_progress(
             .active(view.settings_open)
             .rotate_deg(if view.settings_open { 45.0 } else { 0.0 })
             .animate_rotation(true)
-            .tooltip(view.t("status_bar.settings_tooltip").into_owned())
+            .tooltip(view.msg(StatusBarKey::SettingsTooltip))
             .motion(policy)
             .on_click(move |window, cx| {
                 settings_sink(HostAction::ToggleSettings, window, cx);

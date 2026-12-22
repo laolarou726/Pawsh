@@ -1,1200 +1,1438 @@
-//! English (`en`) and Simplified Chinese (`zh-CN`) translation bundles for `pawsh.ssh`.
+//! English (`en`) and Simplified Chinese (`zh-CN`) compile-time typed translation catalogs
+//! for `pawsh.ssh`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::{FormattedMessage, TranslationBundle, define_catalog};
 
-pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "ssh",
-    Locale::En,
-    &[
+define_catalog! {
+    /// Typed translation keys for `"pawsh.ssh"` (`ssh.*`).
+    pub catalog SshKey (namespace = "ssh") {
         // Settings tab
-        ("settings.tab_label", "SSH"),
-        ("settings.sec_vault", "SYSTEM CREDENTIAL MANAGER"),
-        ("settings.sec_policy", "CREDENTIAL STORAGE POLICY"),
-        ("settings.sec_agents", "SSH AGENTS & HARDWARE KEYS"),
-        ("settings.sec_reconnect", "SEAMLESS RECONNECT"),
-        ("settings.badge_unavailable", "Unavailable"),
-        ("settings.badge_active", "Active"),
-        ("settings.badge_dpapi_only", "DPAPI Only"),
-        ("settings.badge_available", "Available"),
-        (
-            "settings.use_system_store_title",
-            "Use System Credential Manager",
-        ),
-        (
-            "settings.save_by_default_title",
-            "Save Credentials by Default",
-        ),
-        ("settings.verify_windows_title", "Require Windows Hello"),
-        (
-            "settings.verify_windows_desc",
-            "Falls back to DPAPI if not configured.",
-        ),
-        ("settings.verify_other_title", "System Verification"),
-        (
-            "settings.verify_other_desc",
-            "Uses OS keychain unlock prompt.",
-        ),
-        ("settings.agents_heading", "Discovered SSH Agents"),
-        (
-            "settings.agents_empty",
-            "No system or 1Password SSH agents detected on this machine.",
-        ),
-        (
-            "settings.reconnect_enable_title",
-            "Enable Seamless Reconnect",
-        ),
-        ("settings.reconnect_wake_title", "Reconnect on System Wake"),
-        (
-            "settings.reconnect_net_title",
-            "Reconnect on Network Change",
-        ),
-        (
-            "settings.reconnect_attempts_title",
-            "Max Reconnect Attempts",
-        ),
-        ("settings.reconnect_unlimited", "Unlimited"),
-        ("settings.sec_sync", "OPENSSH HOSTS TWO-WAY SYNC"),
-        ("settings.sync_enable_title", "Enable Two-Way Sync"),
-        (
-            "settings.sync_enable_desc",
-            "Sync edits with ~/.ssh/config and Include files.",
-        ),
-        ("settings.sync_watch_title", "Watch for External Changes"),
-        (
-            "settings.sync_new_hosts_title",
-            "Sync New Hosts Automatically",
-        ),
-        ("settings.sync_now", "Sync Now"),
-        ("settings.sync_push_all", "Push All Saved"),
-        ("settings.sync_status_disabled", "Read-Only"),
-        ("settings.sync_status_error", "Sync Error"),
-        (
-            "settings.sync_counts",
-            "{files} file(s) watched · {synced} synced host(s) · {imported} imported",
-        ),
-        // Sidebar
-        ("sidebar.filter_placeholder", "Filter hosts…"),
-        ("sidebar.active_sessions", "Active Sessions"),
-        ("sidebar.saved_hosts", "Saved Hosts"),
-        ("sidebar.ssh_config", "~/.ssh/config"),
-        ("sidebar.sync_badge", "2-way"),
-        ("tooltip.toggle_sidebar", "Toggle SSH Sidebar"),
-        ("tooltip.add_host", "New SSH Host"),
-        ("tooltip.key_manager", "SSH Key Manager"),
-        ("tooltip.import_hosts", "Import SSH Hosts"),
-        ("tooltip.reload_config", "Reload ~/.ssh/config"),
-        ("tooltip.sync_config", "Sync ~/.ssh/config"),
-        ("tooltip.open_sftp", "Open SFTP Browser"),
-        ("tooltip.open_tunnels", "Open SSH Tunnels"),
-        ("tooltip.close_session", "Close Session"),
-        ("tooltip.connect_split", "Connect in Split Pane"),
-        ("tooltip.edit_host", "Edit Host"),
-        ("tooltip.clone_host", "Clone to Saved Hosts"),
-        ("tooltip.delete_host", "Delete Host"),
-        ("tooltip.favorite_add", "Add to Favorites"),
-        ("tooltip.favorite_remove", "Remove from Favorites"),
-        ("tooltip.refresh_vault", "Refresh Vault Status"),
-        ("tooltip.refresh_agents", "Refresh SSH Agents"),
-        ("tooltip.close", "Close"),
-        ("tooltip.clear", "Clear"),
-        ("tooltip.show_secret", "Show"),
-        ("tooltip.hide_secret", "Hide"),
-        ("sidebar.synced_chip", ".ssh"),
-        ("sidebar.sync_error_prefix", "SSH config sync: {error}"),
-        ("sidebar.empty_title", "No SSH hosts yet"),
-        (
-            "sidebar.empty_subtitle",
-            "~/.ssh/config hosts appear automatically.",
-        ),
-        ("sidebar.add_host", "Add SSH Host"),
-        ("sidebar.import_hosts", "Import Hosts"),
-        ("sidebar.key_manager", "Key Manager"),
-        ("sidebar.no_matches", "No matches for \"{query}\""),
-        ("sidebar.connect_to", "Connect to {target}"),
-        ("sidebar.quick_sftp", "SFTP"),
-        ("sidebar.quick_tunnels", "Tunnels"),
+        SettingsTabLabel => "settings.tab_label" {
+            en: "SSH",
+            zh_cn: "SSH",
+        },
+        SettingsSecVault => "settings.sec_vault" {
+            en: "SYSTEM CREDENTIAL MANAGER",
+            zh_cn: "系统凭据管理器",
+        },
+        SettingsSecPolicy => "settings.sec_policy" {
+            en: "CREDENTIAL STORAGE POLICY",
+            zh_cn: "凭据存储策略",
+        },
+        SettingsSecAgents => "settings.sec_agents" {
+            en: "SSH AGENTS & HARDWARE KEYS",
+            zh_cn: "SSH 代理与硬件安全密钥",
+        },
+        SettingsSecReconnect => "settings.sec_reconnect" {
+            en: "SEAMLESS RECONNECT",
+            zh_cn: "无感自动重连",
+        },
+        SettingsBadgeUnavailable => "settings.badge_unavailable" {
+            en: "Unavailable",
+            zh_cn: "不可用",
+        },
+        SettingsBadgeActive => "settings.badge_active" {
+            en: "Active",
+            zh_cn: "已启用",
+        },
+        SettingsBadgeDpapiOnly => "settings.badge_dpapi_only" {
+            en: "DPAPI Only",
+            zh_cn: "仅 DPAPI",
+        },
+        SettingsBadgeAvailable => "settings.badge_available" {
+            en: "Available",
+            zh_cn: "可用",
+        },
+        SettingsUseSystemStoreTitle => "settings.use_system_store_title" {
+            en: "Use System Credential Manager",
+            zh_cn: "使用系统凭据管理器",
+        },
+        SettingsSaveByDefaultTitle => "settings.save_by_default_title" {
+            en: "Save Credentials by Default",
+            zh_cn: "默认勾选保存凭据",
+        },
+        SettingsVerifyWindowsTitle => "settings.verify_windows_title" {
+            en: "Require Windows Hello",
+            zh_cn: "需要 Windows Hello 验证",
+        },
+        SettingsVerifyWindowsDesc => "settings.verify_windows_desc" {
+            en: "Falls back to DPAPI if not configured.",
+            zh_cn: "未配置时回退至 DPAPI。",
+        },
+        SettingsVerifyOtherTitle => "settings.verify_other_title" {
+            en: "System Verification",
+            zh_cn: "系统身份验证",
+        },
+        SettingsVerifyOtherDesc => "settings.verify_other_desc" {
+            en: "Uses OS keychain unlock prompt.",
+            zh_cn: "使用系统钥匙串解锁提示。",
+        },
+        SettingsAgentsHeading => "settings.agents_heading" {
+            en: "Discovered SSH Agents",
+            zh_cn: "已发现的 SSH 代理",
+        },
+        SettingsAgentsEmpty => "settings.agents_empty" {
+            en: "No system or 1Password SSH agents detected on this machine.",
+            zh_cn: "当前系统未检测到系统 SSH 代理或 1Password SSH 代理。",
+        },
+        SettingsReconnectEnableTitle => "settings.reconnect_enable_title" {
+            en: "Enable Seamless Reconnect",
+            zh_cn: "启用无感自动重连",
+        },
+        SettingsReconnectWakeTitle => "settings.reconnect_wake_title" {
+            en: "Reconnect on System Wake",
+            zh_cn: "系统唤醒后自动重连",
+        },
+        SettingsReconnectNetTitle => "settings.reconnect_net_title" {
+            en: "Reconnect on Network Change",
+            zh_cn: "网络切换后自动重连",
+        },
+        SettingsReconnectAttemptsTitle => "settings.reconnect_attempts_title" {
+            en: "Max Reconnect Attempts",
+            zh_cn: "最大重连次数",
+        },
+        SettingsReconnectUnlimited => "settings.reconnect_unlimited" {
+            en: "Unlimited",
+            zh_cn: "无限",
+        },
+        SettingsSecSync => "settings.sec_sync" {
+            en: "OPENSSH HOSTS TWO-WAY SYNC",
+            zh_cn: "OPENSSH 主机文件双向同步",
+        },
+        SettingsSyncEnableTitle => "settings.sync_enable_title" {
+            en: "Enable Two-Way Sync",
+            zh_cn: "启用双向同步",
+        },
+        SettingsSyncEnableDesc => "settings.sync_enable_desc" {
+            en: "Sync edits with ~/.ssh/config and Include files.",
+            zh_cn: "与 ~/.ssh/config 及 Include 文件同步。",
+        },
+        SettingsSyncWatchTitle => "settings.sync_watch_title" {
+            en: "Watch for External Changes",
+            zh_cn: "监控外部文件变更",
+        },
+        SettingsSyncNewHostsTitle => "settings.sync_new_hosts_title" {
+            en: "Sync New Hosts Automatically",
+            zh_cn: "新建主机默认同步",
+        },
+        SettingsSyncNow => "settings.sync_now" {
+            en: "Sync Now",
+            zh_cn: "立即同步",
+        },
+        SettingsSyncPushAll => "settings.sync_push_all" {
+            en: "Push All Saved",
+            zh_cn: "推送全部已保存",
+        },
+        SettingsSyncStatusDisabled => "settings.sync_status_disabled" {
+            en: "Read-Only",
+            zh_cn: "仅只读",
+        },
+        SettingsSyncStatusError => "settings.sync_status_error" {
+            en: "Sync Error",
+            zh_cn: "同步错误",
+        },
+        SettingsSyncCounts => "settings.sync_counts" (fn sync_counts(files, synced, imported)) {
+            en: "{files, plural, one {# file watched} other {# files watched}} · {synced, plural, one {# synced host} other {# synced hosts}} · {imported} imported",
+            zh_cn: "已监控 {files} 个文件 · {synced} 个已同步主机 · {imported} 个仅导入",
+        },
+
+        // Sidebar & tooltips
+        SidebarFilterPlaceholder => "sidebar.filter_placeholder" {
+            en: "Filter hosts…",
+            zh_cn: "筛选主机…",
+        },
+        SidebarActiveSessions => "sidebar.active_sessions" {
+            en: "Active Sessions",
+            zh_cn: "活动会话",
+        },
+        SidebarSavedHosts => "sidebar.saved_hosts" {
+            en: "Saved Hosts",
+            zh_cn: "已保存主机",
+        },
+        SidebarSshConfig => "sidebar.ssh_config" {
+            en: "~/.ssh/config",
+            zh_cn: "~/.ssh/config",
+        },
+        SidebarSyncBadge => "sidebar.sync_badge" {
+            en: "2-way",
+            zh_cn: "双向",
+        },
+        TooltipToggleSidebar => "tooltip.toggle_sidebar" {
+            en: "Toggle SSH Sidebar",
+            zh_cn: "切换 SSH 侧边栏",
+        },
+        TooltipAddHost => "tooltip.add_host" {
+            en: "New SSH Host",
+            zh_cn: "新建 SSH 主机",
+        },
+        TooltipKeyManager => "tooltip.key_manager" {
+            en: "SSH Key Manager",
+            zh_cn: "SSH 密钥管理器",
+        },
+        TooltipImportHosts => "tooltip.import_hosts" {
+            en: "Import SSH Hosts",
+            zh_cn: "导入 SSH 主机",
+        },
+        TooltipReloadConfig => "tooltip.reload_config" {
+            en: "Reload ~/.ssh/config",
+            zh_cn: "重新加载 ~/.ssh/config",
+        },
+        TooltipSyncConfig => "tooltip.sync_config" {
+            en: "Sync ~/.ssh/config",
+            zh_cn: "同步 ~/.ssh/config",
+        },
+        TooltipOpenSftp => "tooltip.open_sftp" {
+            en: "Open SFTP Browser",
+            zh_cn: "打开 SFTP 文件浏览器",
+        },
+        TooltipOpenTunnels => "tooltip.open_tunnels" {
+            en: "Open SSH Tunnels",
+            zh_cn: "打开 SSH 隧道",
+        },
+        TooltipCloseSession => "tooltip.close_session" {
+            en: "Close Session",
+            zh_cn: "关闭会话",
+        },
+        TooltipConnectSplit => "tooltip.connect_split" {
+            en: "Connect in Split Pane",
+            zh_cn: "在分屏中连接",
+        },
+        TooltipEditHost => "tooltip.edit_host" {
+            en: "Edit Host",
+            zh_cn: "编辑主机",
+        },
+        TooltipCloneHost => "tooltip.clone_host" {
+            en: "Clone to Saved Hosts",
+            zh_cn: "克隆为已保存主机",
+        },
+        TooltipDeleteHost => "tooltip.delete_host" {
+            en: "Delete Host",
+            zh_cn: "删除主机",
+        },
+        TooltipFavoriteAdd => "tooltip.favorite_add" {
+            en: "Add to Favorites",
+            zh_cn: "添加到收藏",
+        },
+        TooltipFavoriteRemove => "tooltip.favorite_remove" {
+            en: "Remove from Favorites",
+            zh_cn: "取消收藏",
+        },
+        TooltipRefreshVault => "tooltip.refresh_vault" {
+            en: "Refresh Vault Status",
+            zh_cn: "刷新凭据库状态",
+        },
+        TooltipRefreshAgents => "tooltip.refresh_agents" {
+            en: "Refresh SSH Agents",
+            zh_cn: "刷新 SSH 代理",
+        },
+        TooltipClose => "tooltip.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+        TooltipClear => "tooltip.clear" {
+            en: "Clear",
+            zh_cn: "清除",
+        },
+        TooltipShowSecret => "tooltip.show_secret" {
+            en: "Show",
+            zh_cn: "显示",
+        },
+        TooltipHideSecret => "tooltip.hide_secret" {
+            en: "Hide",
+            zh_cn: "隐藏",
+        },
+        SidebarSyncedChip => "sidebar.synced_chip" {
+            en: ".ssh",
+            zh_cn: ".ssh",
+        },
+        SidebarSyncErrorPrefix => "sidebar.sync_error_prefix" (fn sync_error_prefix(error)) {
+            en: "SSH config sync: {error}",
+            zh_cn: "SSH 配置同步：{error}",
+        },
+        SidebarEmptyTitle => "sidebar.empty_title" {
+            en: "No SSH hosts yet",
+            zh_cn: "暂无 SSH 主机",
+        },
+        SidebarEmptySubtitle => "sidebar.empty_subtitle" {
+            en: "~/.ssh/config hosts appear automatically.",
+            zh_cn: "~/.ssh/config 中的主机将自动导入显示。",
+        },
+        SidebarAddHost => "sidebar.add_host" {
+            en: "Add SSH Host",
+            zh_cn: "添加 SSH 主机",
+        },
+        SidebarImportHosts => "sidebar.import_hosts" {
+            en: "Import Hosts",
+            zh_cn: "导入主机",
+        },
+        SidebarKeyManager => "sidebar.key_manager" {
+            en: "Key Manager",
+            zh_cn: "密钥管理",
+        },
+        SidebarNoMatches => "sidebar.no_matches" (fn no_matches(query)) {
+            en: "No matches for \"{query}\"",
+            zh_cn: "未找到与 \"{query}\" 匹配的主机",
+        },
+        SidebarConnectTo => "sidebar.connect_to" (fn connect_to(target)) {
+            en: "Connect to {target}",
+            zh_cn: "连接到 {target}",
+        },
+        SidebarQuickSftp => "sidebar.quick_sftp" {
+            en: "SFTP",
+            zh_cn: "SFTP",
+        },
+        SidebarQuickTunnels => "sidebar.quick_tunnels" {
+            en: "Tunnels",
+            zh_cn: "隧道",
+        },
+
         // Host Editor modal
-        ("editor.title_new", "New SSH Host"),
-        ("editor.title_edit", "Edit SSH Host"),
-        ("editor.field_name", "Profile Name"),
-        (
-            "editor.placeholder_name",
-            "e.g. prod-api-01 (defaults to user@host)",
-        ),
-        ("editor.field_hostname", "Hostname / IP *"),
-        (
-            "editor.placeholder_hostname",
-            "10.0.1.42 or host.example.com",
-        ),
-        ("editor.field_port", "Port"),
-        ("editor.field_username", "Username *"),
-        ("editor.field_group", "Group"),
-        ("editor.placeholder_group", "Production"),
-        ("editor.section_auth", "Authentication"),
-        ("editor.auth_private_key", "Private Key"),
-        ("editor.auth_agent", "SSH Agent"),
-        ("editor.auth_password", "Password"),
-        ("editor.auth_hardware_key", "FIDO2 Key"),
-        ("editor.field_identity_file", "Identity File"),
-        ("editor.field_key_passphrase", "Key Passphrase (optional)"),
-        (
-            "editor.placeholder_replace_passphrase",
-            "Enter new passphrase to replace…",
-        ),
-        (
-            "editor.placeholder_passphrase",
-            "Leave blank if unencrypted or prompt on connect",
-        ),
-        ("editor.hint_passphrase", "Stored in {vault}."),
-        (
-            "editor.clear_passphrase_banner",
-            "Saved passphrase will be removed on Save",
-        ),
-        ("editor.field_password", "Password (optional)"),
-        (
-            "editor.placeholder_replace_password",
-            "Enter new password to replace…",
-        ),
-        (
-            "editor.placeholder_password",
-            "Enter password to encrypt in OS vault…",
-        ),
-        ("editor.hint_password", "Stored in {vault}."),
-        (
-            "editor.clear_password_banner",
-            "Saved password will be removed on Save",
-        ),
-        ("editor.field_sk_path", "FIDO2 Key Handle File (optional)"),
-        (
-            "editor.placeholder_sk_path",
-            "~/.ssh/id_ed25519_sk (leave blank for resident/agent key)",
-        ),
-        (
-            "editor.sk_resident_toggle",
-            "Resident Key (discoverable on YubiKey/FIDO2)",
-        ),
-        ("editor.section_agent", "SSH Agent Preference"),
-        ("editor.agent_auto", "Auto"),
-        ("editor.agent_system", "System"),
-        ("editor.agent_1password", "1Password"),
-        ("editor.agent_custom", "Custom"),
-        ("editor.agent_disabled", "Disabled"),
-        (
-            "editor.field_custom_agent",
-            "Custom Agent Path (IdentityAgent)",
-        ),
-        (
-            "editor.placeholder_custom_agent",
-            "~/.1password/agent.sock or \\\\.\\pipe\\openssh-ssh-agent",
-        ),
-        ("editor.section_routing", "Jump Host & Proxy Routing"),
-        (
-            "editor.field_jump_host",
-            "ProxyJump (multi-hop comma-separated)",
-        ),
-        (
-            "editor.placeholder_jump_host",
-            "bastion1,user@bastion2:2222",
-        ),
-        (
-            "editor.field_proxy_command",
-            "ProxyCommand (optional, supports %h %p %r %n)",
-        ),
-        (
-            "editor.placeholder_proxy_command",
-            "aws ssm start-session --target %h or cloudflared access ssh --hostname %h",
-        ),
-        ("editor.section_openssh", "OpenSSH Parity & Environment"),
-        (
-            "editor.field_certificate_files",
-            "CertificateFile(s) (comma-separated)",
-        ),
-        (
-            "editor.placeholder_certificate_files",
-            "~/.ssh/id_ed25519-cert.pub",
-        ),
-        (
-            "editor.forward_agent_toggle",
-            "Forward SSH Agent (ForwardAgent)",
-        ),
-        ("editor.forward_x11_toggle", "Forward X11 (ForwardX11)"),
-        (
-            "editor.forward_x11_trusted_toggle",
-            "Trusted X11 Forwarding (ForwardX11Trusted)",
-        ),
-        (
-            "editor.gssapi_auth_toggle",
-            "GSSAPI / Kerberos Auth (GSSAPIAuthentication)",
-        ),
-        (
-            "editor.gssapi_delegate_toggle",
-            "Delegate GSSAPI Credentials (GSSAPIDelegateCredentials)",
-        ),
-        (
-            "editor.field_set_env",
-            "SetEnv (KEY=VALUE, comma-separated)",
-        ),
-        (
-            "editor.placeholder_set_env",
-            "COLORTERM=truecolor, LANG=en_US.UTF-8",
-        ),
-        (
-            "editor.field_send_env",
-            "SendEnv (local env globs, space/comma-separated)",
-        ),
-        ("editor.placeholder_send_env", "LANG LC_* -LC_ALL"),
-        (
-            "editor.openssh_active_summary",
-            "Active OpenSSH options: {summary}",
-        ),
-        ("editor.field_startup_cmd", "Startup Command (optional)"),
-        ("editor.placeholder_startup_cmd", "tmux attach || tmux"),
-        ("editor.proxy_none", "Direct"),
-        ("editor.proxy_http", "HTTP CONNECT"),
-        ("editor.proxy_socks5", "SOCKS5"),
-        ("editor.field_proxy_host", "Proxy Host"),
-        ("editor.placeholder_proxy_host", "proxy.corp.internal"),
-        ("editor.field_proxy_port", "Proxy Port"),
-        ("editor.field_proxy_user", "Proxy User (optional)"),
-        ("editor.field_proxy_password", "Proxy Password (optional)"),
-        (
-            "editor.placeholder_replace_proxy_pw",
-            "Enter new proxy password to replace…",
-        ),
-        (
-            "editor.placeholder_proxy_pw",
-            "Stored encrypted in OS vault",
-        ),
-        (
-            "editor.clear_proxy_pw_banner",
-            "Saved proxy password will be removed on Save",
-        ),
-        ("editor.section_environment", "Environment Isolation Tag"),
-        ("editor.env_none", "None"),
-        ("editor.env_prod", "Prod"),
-        ("editor.env_staging", "Staging"),
-        ("editor.env_dev", "Dev"),
-        ("editor.env_testing", "Test"),
-        ("editor.env_sandbox", "Sandbox"),
-        ("editor.env_custom", "Custom"),
-        ("editor.field_env_label", "Custom Env Label"),
-        ("editor.placeholder_env_label", "e.g. DR-SITE"),
-        ("editor.field_env_color", "Top Bar / Border Color (#HEX)"),
-        ("editor.placeholder_env_color", "#E5484D"),
-        ("editor.field_env_watermark", "Watermark Text (optional)"),
-        ("editor.placeholder_env_watermark", "PRODUCTION"),
-        ("editor.label_tag", "Tag"),
-        ("editor.favorite", "Favorite"),
-        ("editor.sync_ssh_config_title", "Sync with ~/.ssh/config"),
-        ("editor.sync_ssh_config_desc", "Host '{alias}' in {file}"),
-        ("editor.saved_in_vault", "Saved in {vault}"),
-        ("editor.clear", "Clear"),
-        ("editor.undo", "Undo"),
-        ("editor.delete", "Delete"),
-        ("editor.footer_hint", "Tab next field · ↵ Save"),
-        ("editor.cancel", "Cancel"),
-        ("editor.save_host", "Save Host"),
-        ("editor.save_changes", "Save Changes"),
-        (
-            "editor.err_hostname_required",
-            "Hostname or IP address is required.",
-        ),
-        (
-            "editor.err_hostname_whitespace",
-            "Hostname must not contain whitespace.",
-        ),
-        ("editor.err_username_required", "Username is required."),
-        (
-            "editor.err_port_range",
-            "Port must be a number between 1 and 65535.",
-        ),
-        (
-            "editor.err_identity_required",
-            "Identity file path is required when using Private Key auth.",
-        ),
-        (
-            "editor.err_custom_agent_required",
-            "Custom SSH agent socket/pipe path is required when Custom agent is selected.",
-        ),
-        (
-            "editor.err_proxy_host_required",
-            "Proxy host is required when proxy routing is enabled.",
-        ),
-        (
-            "editor.err_proxy_host_whitespace",
-            "Proxy host must not contain whitespace.",
-        ),
-        (
-            "editor.err_proxy_port_range",
-            "Proxy port must be a number between 1 and 65535.",
-        ),
-        (
-            "editor.err_env_label_required",
-            "Custom environment label is required when Custom environment is selected.",
-        ),
-        (
-            "editor.err_set_env_invalid",
-            "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
-        ),
-        (
-            "editor.err_proxy_command_invalid",
-            "ProxyCommand must be a single line without control characters.",
-        ),
+        EditorTitleNew => "editor.title_new" {
+            en: "New SSH Host",
+            zh_cn: "新建 SSH 主机",
+        },
+        EditorTitleEdit => "editor.title_edit" {
+            en: "Edit SSH Host",
+            zh_cn: "编辑 SSH 主机",
+        },
+        EditorFieldName => "editor.field_name" {
+            en: "Profile Name",
+            zh_cn: "配置名称",
+        },
+        EditorPlaceholderName => "editor.placeholder_name" {
+            en: "e.g. prod-api-01 (defaults to user@host)",
+            zh_cn: "例如 prod-api-01（留空则默认 user@host）",
+        },
+        EditorFieldHostname => "editor.field_hostname" {
+            en: "Hostname / IP *",
+            zh_cn: "主机名 / IP *",
+        },
+        EditorPlaceholderHostname => "editor.placeholder_hostname" {
+            en: "10.0.1.42 or host.example.com",
+            zh_cn: "10.0.1.42 或 host.example.com",
+        },
+        EditorFieldPort => "editor.field_port" {
+            en: "Port",
+            zh_cn: "端口",
+        },
+        EditorFieldUsername => "editor.field_username" {
+            en: "Username *",
+            zh_cn: "用户名 *",
+        },
+        EditorFieldGroup => "editor.field_group" {
+            en: "Group",
+            zh_cn: "分组",
+        },
+        EditorPlaceholderGroup => "editor.placeholder_group" {
+            en: "Production",
+            zh_cn: "生产环境",
+        },
+        EditorSectionAuth => "editor.section_auth" {
+            en: "Authentication",
+            zh_cn: "身份认证",
+        },
+        EditorAuthPrivateKey => "editor.auth_private_key" {
+            en: "Private Key",
+            zh_cn: "私钥",
+        },
+        EditorAuthAgent => "editor.auth_agent" {
+            en: "SSH Agent",
+            zh_cn: "SSH 代理",
+        },
+        EditorAuthPassword => "editor.auth_password" {
+            en: "Password",
+            zh_cn: "密码",
+        },
+        EditorAuthHardwareKey => "editor.auth_hardware_key" {
+            en: "FIDO2 Key",
+            zh_cn: "FIDO2 密钥",
+        },
+        EditorFieldIdentityFile => "editor.field_identity_file" {
+            en: "Identity File",
+            zh_cn: "私钥文件路径",
+        },
+        EditorFieldKeyPassphrase => "editor.field_key_passphrase" {
+            en: "Key Passphrase (optional)",
+            zh_cn: "私钥口令（可选）",
+        },
+        EditorPlaceholderReplacePassphrase => "editor.placeholder_replace_passphrase" {
+            en: "Enter new passphrase to replace…",
+            zh_cn: "输入新口令以替换…",
+        },
+        EditorPlaceholderPassphrase => "editor.placeholder_passphrase" {
+            en: "Leave blank if unencrypted or prompt on connect",
+            zh_cn: "无加密私钥或连接时再输入可留空",
+        },
+        EditorHintPassphrase => "editor.hint_passphrase" (fn hint_passphrase(vault)) {
+            en: "Stored in {vault}.",
+            zh_cn: "存储于 {vault}。",
+        },
+        EditorClearPassphraseBanner => "editor.clear_passphrase_banner" {
+            en: "Saved passphrase will be removed on Save",
+            zh_cn: "保存后将移除已保存的私钥口令",
+        },
+        EditorFieldPassword => "editor.field_password" {
+            en: "Password (optional)",
+            zh_cn: "密码（可选）",
+        },
+        EditorPlaceholderReplacePassword => "editor.placeholder_replace_password" {
+            en: "Enter new password to replace…",
+            zh_cn: "输入新密码以替换…",
+        },
+        EditorPlaceholderPassword => "editor.placeholder_password" {
+            en: "Enter password to encrypt in OS vault…",
+            zh_cn: "输入密码以加密存入系统凭据库…",
+        },
+        EditorHintPassword => "editor.hint_password" (fn hint_password(vault)) {
+            en: "Stored in {vault}.",
+            zh_cn: "存储于 {vault}。",
+        },
+        EditorClearPasswordBanner => "editor.clear_password_banner" {
+            en: "Saved password will be removed on Save",
+            zh_cn: "保存后将移除已保存的密码",
+        },
+        EditorFieldSkPath => "editor.field_sk_path" {
+            en: "FIDO2 Key Handle File (optional)",
+            zh_cn: "FIDO2 密钥句柄文件（可选）",
+        },
+        EditorPlaceholderSkPath => "editor.placeholder_sk_path" {
+            en: "~/.ssh/id_ed25519_sk (leave blank for resident/agent key)",
+            zh_cn: "~/.ssh/id_ed25519_sk（常驻/代理密钥可留空）",
+        },
+        EditorSkResidentToggle => "editor.sk_resident_toggle" {
+            en: "Resident Key (discoverable on YubiKey/FIDO2)",
+            zh_cn: "常驻密钥（YubiKey/FIDO2 可发现凭据）",
+        },
+        EditorSectionAgent => "editor.section_agent" {
+            en: "SSH Agent Preference",
+            zh_cn: "SSH 代理偏好",
+        },
+        EditorAgentAuto => "editor.agent_auto" {
+            en: "Auto",
+            zh_cn: "自动",
+        },
+        EditorAgentSystem => "editor.agent_system" {
+            en: "System",
+            zh_cn: "系统",
+        },
+        EditorAgentOnePassword => "editor.agent_1password" {
+            en: "1Password",
+            zh_cn: "1Password",
+        },
+        EditorAgentCustom => "editor.agent_custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        EditorAgentDisabled => "editor.agent_disabled" {
+            en: "Disabled",
+            zh_cn: "禁用",
+        },
+        EditorFieldCustomAgent => "editor.field_custom_agent" {
+            en: "Custom Agent Path (IdentityAgent)",
+            zh_cn: "自定义代理路径 (IdentityAgent)",
+        },
+        EditorPlaceholderCustomAgent => "editor.placeholder_custom_agent" {
+            en: "~/.1password/agent.sock or \\\\.\\pipe\\openssh-ssh-agent",
+            zh_cn: "~/.1password/agent.sock 或 \\\\.\\pipe\\openssh-ssh-agent",
+        },
+        EditorSectionRouting => "editor.section_routing" {
+            en: "Jump Host & Proxy Routing",
+            zh_cn: "跳板机与代理路由",
+        },
+        EditorFieldJumpHost => "editor.field_jump_host" {
+            en: "ProxyJump (multi-hop comma-separated)",
+            zh_cn: "跳板机链路 ProxyJump（多跳逗号分隔）",
+        },
+        EditorPlaceholderJumpHost => "editor.placeholder_jump_host" {
+            en: "bastion1,user@bastion2:2222",
+            zh_cn: "bastion1,user@bastion2:2222",
+        },
+        EditorFieldProxyCommand => "editor.field_proxy_command" {
+            en: "ProxyCommand (optional, supports %h %p %r %n)",
+            zh_cn: "代理命令 ProxyCommand（可选，支持 %h %p %r %n）",
+        },
+        EditorPlaceholderProxyCommand => "editor.placeholder_proxy_command" {
+            en: "aws ssm start-session --target %h or cloudflared access ssh --hostname %h",
+            zh_cn: "例如 aws ssm start-session --target %h 或 cloudflared access ssh --hostname %h",
+        },
+        EditorSectionOpenssh => "editor.section_openssh" {
+            en: "OpenSSH Parity & Environment",
+            zh_cn: "OpenSSH 兼容选项与环境变量",
+        },
+        EditorFieldCertificateFiles => "editor.field_certificate_files" {
+            en: "Certificate Files (comma-separated)",
+            zh_cn: "SSH 证书文件 CertificateFile（逗号分隔）",
+        },
+        EditorPlaceholderCertificateFiles => "editor.placeholder_certificate_files" {
+            en: "~/.ssh/id_ed25519-cert.pub",
+            zh_cn: "~/.ssh/id_ed25519-cert.pub",
+        },
+        EditorForwardAgentToggle => "editor.forward_agent_toggle" {
+            en: "Forward SSH Agent (ForwardAgent)",
+            zh_cn: "转发 SSH 代理 (ForwardAgent)",
+        },
+        EditorForwardX11Toggle => "editor.forward_x11_toggle" {
+            en: "Forward X11 (ForwardX11)",
+            zh_cn: "启用 X11 转发 (ForwardX11)",
+        },
+        EditorForwardX11TrustedToggle => "editor.forward_x11_trusted_toggle" {
+            en: "Trusted X11 Forwarding (ForwardX11Trusted)",
+            zh_cn: "受信任的 X11 转发 (ForwardX11Trusted)",
+        },
+        EditorGssapiAuthToggle => "editor.gssapi_auth_toggle" {
+            en: "GSSAPI / Kerberos Auth (GSSAPIAuthentication)",
+            zh_cn: "启用 GSSAPI / Kerberos 认证 (GSSAPIAuthentication)",
+        },
+        EditorGssapiDelegateToggle => "editor.gssapi_delegate_toggle" {
+            en: "Delegate GSSAPI Credentials (GSSAPIDelegateCredentials)",
+            zh_cn: "委派 GSSAPI 凭据 (GSSAPIDelegateCredentials)",
+        },
+        EditorFieldSetEnv => "editor.field_set_env" {
+            en: "SetEnv (KEY=VALUE, comma-separated)",
+            zh_cn: "SetEnv 环境变量（KEY=VALUE，逗号分隔）",
+        },
+        EditorPlaceholderSetEnv => "editor.placeholder_set_env" {
+            en: "COLORTERM=truecolor, LANG=en_US.UTF-8",
+            zh_cn: "COLORTERM=truecolor, LANG=en_US.UTF-8",
+        },
+        EditorFieldSendEnv => "editor.field_send_env" {
+            en: "SendEnv (local env globs, space/comma-separated)",
+            zh_cn: "SendEnv 本地变量通配符（空格或逗号分隔）",
+        },
+        EditorPlaceholderSendEnv => "editor.placeholder_send_env" {
+            en: "LANG LC_* -LC_ALL",
+            zh_cn: "LANG LC_* -LC_ALL",
+        },
+        EditorOpensshActiveSummary => "editor.openssh_active_summary" (fn openssh_active_summary(summary)) {
+            en: "Active OpenSSH options: {summary}",
+            zh_cn: "已启用的 OpenSSH 选项：{summary}",
+        },
+        EditorFieldStartupCmd => "editor.field_startup_cmd" {
+            en: "Startup Command (optional)",
+            zh_cn: "启动命令（可选）",
+        },
+        EditorPlaceholderStartupCmd => "editor.placeholder_startup_cmd" {
+            en: "tmux attach || tmux",
+            zh_cn: "tmux attach || tmux",
+        },
+        EditorProxyNone => "editor.proxy_none" {
+            en: "Direct",
+            zh_cn: "直连",
+        },
+        EditorProxyHttp => "editor.proxy_http" {
+            en: "HTTP CONNECT",
+            zh_cn: "HTTP CONNECT",
+        },
+        EditorProxySocks5 => "editor.proxy_socks5" {
+            en: "SOCKS5",
+            zh_cn: "SOCKS5",
+        },
+        EditorFieldProxyHost => "editor.field_proxy_host" {
+            en: "Proxy Host",
+            zh_cn: "代理主机",
+        },
+        EditorPlaceholderProxyHost => "editor.placeholder_proxy_host" {
+            en: "proxy.corp.internal",
+            zh_cn: "proxy.corp.internal",
+        },
+        EditorFieldProxyPort => "editor.field_proxy_port" {
+            en: "Proxy Port",
+            zh_cn: "代理端口",
+        },
+        EditorFieldProxyUser => "editor.field_proxy_user" {
+            en: "Proxy User (optional)",
+            zh_cn: "代理用户名（可选）",
+        },
+        EditorFieldProxyPassword => "editor.field_proxy_password" {
+            en: "Proxy Password (optional)",
+            zh_cn: "代理密码（可选）",
+        },
+        EditorPlaceholderReplaceProxyPw => "editor.placeholder_replace_proxy_pw" {
+            en: "Enter new proxy password to replace…",
+            zh_cn: "输入新代理密码以替换…",
+        },
+        EditorPlaceholderProxyPw => "editor.placeholder_proxy_pw" {
+            en: "Stored encrypted in OS vault",
+            zh_cn: "加密存储在系统凭据库中",
+        },
+        EditorClearProxyPwBanner => "editor.clear_proxy_pw_banner" {
+            en: "Saved proxy password will be removed on Save",
+            zh_cn: "保存后将移除已保存的代理密码",
+        },
+        EditorSectionEnvironment => "editor.section_environment" {
+            en: "Environment Isolation Tag",
+            zh_cn: "环境视觉隔离标签",
+        },
+        EditorEnvNone => "editor.env_none" {
+            en: "None",
+            zh_cn: "无",
+        },
+        EditorEnvProd => "editor.env_prod" {
+            en: "Prod",
+            zh_cn: "生产",
+        },
+        EditorEnvStaging => "editor.env_staging" {
+            en: "Staging",
+            zh_cn: "预发布",
+        },
+        EditorEnvDev => "editor.env_dev" {
+            en: "Dev",
+            zh_cn: "开发",
+        },
+        EditorEnvTesting => "editor.env_testing" {
+            en: "Test",
+            zh_cn: "测试",
+        },
+        EditorEnvSandbox => "editor.env_sandbox" {
+            en: "Sandbox",
+            zh_cn: "沙箱",
+        },
+        EditorEnvCustom => "editor.env_custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        EditorFieldEnvLabel => "editor.field_env_label" {
+            en: "Custom Env Label",
+            zh_cn: "自定义环境标签",
+        },
+        EditorPlaceholderEnvLabel => "editor.placeholder_env_label" {
+            en: "e.g. DR-SITE",
+            zh_cn: "例如 DR-SITE",
+        },
+        EditorFieldEnvColor => "editor.field_env_color" {
+            en: "Top Bar / Border Color (#HEX)",
+            zh_cn: "顶栏 / 边框颜色 (#HEX)",
+        },
+        EditorPlaceholderEnvColor => "editor.placeholder_env_color" {
+            en: "#E5484D",
+            zh_cn: "#E5484D",
+        },
+        EditorFieldEnvWatermark => "editor.field_env_watermark" {
+            en: "Watermark Text (optional)",
+            zh_cn: "水印文本（可选）",
+        },
+        EditorPlaceholderEnvWatermark => "editor.placeholder_env_watermark" {
+            en: "PRODUCTION",
+            zh_cn: "PRODUCTION",
+        },
+        EditorLabelTag => "editor.label_tag" {
+            en: "Tag",
+            zh_cn: "颜色标签",
+        },
+        EditorFavorite => "editor.favorite" {
+            en: "Favorite",
+            zh_cn: "收藏",
+        },
+        EditorSyncSshConfigTitle => "editor.sync_ssh_config_title" {
+            en: "Sync with ~/.ssh/config",
+            zh_cn: "同步到 ~/.ssh/config",
+        },
+        EditorSyncSshConfigDesc => "editor.sync_ssh_config_desc" (fn sync_ssh_config_desc(alias, file)) {
+            en: "Host '{alias}' in {file}",
+            zh_cn: "写入 {file}（Host '{alias}'）",
+        },
+        EditorSavedInVault => "editor.saved_in_vault" (fn saved_in_vault(vault)) {
+            en: "Saved in {vault}",
+            zh_cn: "已保存于 {vault}",
+        },
+        EditorClear => "editor.clear" {
+            en: "Clear",
+            zh_cn: "清除",
+        },
+        EditorUndo => "editor.undo" {
+            en: "Undo",
+            zh_cn: "撤销",
+        },
+        EditorDelete => "editor.delete" {
+            en: "Delete",
+            zh_cn: "删除",
+        },
+        EditorFooterHint => "editor.footer_hint" {
+            en: "Tab next field · ↵ Save",
+            zh_cn: "Tab 切换字段 · ↵ 保存",
+        },
+        EditorCancel => "editor.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        EditorSaveHost => "editor.save_host" {
+            en: "Save Host",
+            zh_cn: "保存主机",
+        },
+        EditorSaveChanges => "editor.save_changes" {
+            en: "Save Changes",
+            zh_cn: "保存修改",
+        },
+        EditorErrHostnameRequired => "editor.err_hostname_required" {
+            en: "Hostname or IP address is required.",
+            zh_cn: "请输入主机名或 IP 地址。",
+        },
+        EditorErrHostnameWhitespace => "editor.err_hostname_whitespace" {
+            en: "Hostname must not contain whitespace.",
+            zh_cn: "主机名不能包含空格。",
+        },
+        EditorErrUsernameRequired => "editor.err_username_required" {
+            en: "Username is required.",
+            zh_cn: "请输入用户名。",
+        },
+        EditorErrPortRange => "editor.err_port_range" {
+            en: "Port must be a number between 1 and 65535.",
+            zh_cn: "端口必须是 1 到 65535 之间的数字。",
+        },
+        EditorErrIdentityRequired => "editor.err_identity_required" {
+            en: "Identity file path is required when using Private Key auth.",
+            zh_cn: "使用私钥认证时必须填写私钥文件路径。",
+        },
+        EditorErrCustomAgentRequired => "editor.err_custom_agent_required" {
+            en: "Custom SSH agent socket/pipe path is required when Custom agent is selected.",
+            zh_cn: "选择自定义代理时必须填写代理套接字或管道路径。",
+        },
+        EditorErrProxyHostRequired => "editor.err_proxy_host_required" {
+            en: "Proxy host is required when proxy routing is enabled.",
+            zh_cn: "启用代理路由时必须填写代理主机。",
+        },
+        EditorErrProxyHostWhitespace => "editor.err_proxy_host_whitespace" {
+            en: "Proxy host must not contain whitespace.",
+            zh_cn: "代理主机不能包含空格。",
+        },
+        EditorErrProxyPortRange => "editor.err_proxy_port_range" {
+            en: "Proxy port must be a number between 1 and 65535.",
+            zh_cn: "代理端口必须是 1 到 65535 之间的数字。",
+        },
+        EditorErrEnvLabelRequired => "editor.err_env_label_required" {
+            en: "Custom environment label is required when Custom environment is selected.",
+            zh_cn: "选择自定义环境时必须填写自定义环境标签。",
+        },
+        EditorErrSetEnvInvalid => "editor.err_set_env_invalid" {
+            en: "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
+            zh_cn: "SetEnv 条目必须使用有效的 KEY=VALUE 格式（例如 LANG=en_US.UTF-8）。",
+        },
+        EditorErrProxyCommandInvalid => "editor.err_proxy_command_invalid" {
+            en: "ProxyCommand must be a single line without control characters.",
+            zh_cn: "ProxyCommand 必须是单行命令且不能包含控制字符。",
+        },
+
         // SSH Key Manager modal
-        ("keymgr.title", "SSH Key Manager"),
-        ("keymgr.tab_keys", "Keys"),
-        ("keymgr.tab_generate", "Generate"),
-        ("keymgr.tab_copy_id", "Deploy (ssh-copy-id)"),
-        ("keymgr.dir_label", "Directory"),
-        ("keymgr.refresh", "Refresh"),
-        ("keymgr.show_md5", "MD5"),
-        ("keymgr.scanning", "Scanning SSH keys…"),
-        ("keymgr.empty_title", "No SSH keys found"),
-        ("keymgr.empty_cta", "Generate Key Pair"),
-        ("keymgr.badge_encrypted", "Encrypted"),
-        ("keymgr.badge_cert", "Cert"),
-        ("keymgr.bits", "{bits}-bit"),
-        ("keymgr.fp_sha256", "SHA-256"),
-        ("keymgr.fp_md5", "MD5"),
-        ("keymgr.copy_public_key", "Copy Public Key"),
-        ("keymgr.deploy_key", "ssh-copy-id"),
-        (
-            "keymgr.copied_public_key",
-            "Public key copied to clipboard.",
-        ),
-        ("keymgr.gen_algorithm", "Key Algorithm"),
-        ("keymgr.alg_ed25519", "Ed25519"),
-        ("keymgr.alg_ecdsa_p256", "ECDSA P-256"),
-        ("keymgr.alg_ecdsa_p384", "ECDSA P-384"),
-        ("keymgr.alg_rsa_2048", "RSA 2048"),
-        ("keymgr.alg_rsa_4096", "RSA 4096"),
-        ("keymgr.gen_filename", "Key Filename"),
-        ("keymgr.gen_filename_placeholder", "id_ed25519"),
-        ("keymgr.gen_target_path", "Will save to {path} (+ .pub)"),
-        ("keymgr.gen_comment", "Comment (optional)"),
-        ("keymgr.gen_comment_placeholder", "user@pawsh"),
-        ("keymgr.gen_passphrase", "Passphrase (optional)"),
-        (
-            "keymgr.gen_passphrase_placeholder",
-            "Leave blank for no passphrase…",
-        ),
-        ("keymgr.gen_confirm_passphrase", "Confirm Passphrase"),
-        (
-            "keymgr.gen_confirm_placeholder",
-            "Re-enter passphrase to confirm…",
-        ),
-        ("keymgr.gen_save_vault", "Save passphrase in {vault}"),
-        (
-            "keymgr.gen_overwrite_warn",
-            "A key file already exists at {path}. Confirm overwrite before replacing it.",
-        ),
-        (
-            "keymgr.gen_overwrite_confirm",
-            "Overwrite existing key files",
-        ),
-        ("keymgr.gen_submit", "Generate Key Pair"),
-        ("keymgr.gen_working", "Generating key pair…"),
-        ("keymgr.gen_success", "Generated {name} ({fp})."),
-        (
-            "keymgr.gen_success_saved_vault",
-            "Generated {name} ({fp}) and saved passphrase to OS vault.",
-        ),
-        ("keymgr.err_filename_required", "Key filename is required."),
-        (
-            "keymgr.err_filename_invalid",
-            "Key filename must be a valid file name without path traversal.",
-        ),
-        (
-            "keymgr.err_passphrase_mismatch",
-            "Passphrase and confirmation do not match.",
-        ),
-        (
-            "keymgr.err_overwrite_required",
-            "Key file already exists. Check \"Overwrite existing key files\" to replace it.",
-        ),
-        ("keymgr.copyid_select_key", "1. Select Public Key"),
-        (
-            "keymgr.copyid_select_target",
-            "2. Select Target SSH Host or Live Session",
-        ),
-        ("keymgr.copyid_live_sessions", "Active Live SSH Sessions"),
-        ("keymgr.copyid_saved_hosts", "Saved & ~/.ssh/config Hosts"),
-        ("keymgr.copyid_badge_live", "Live"),
-        ("keymgr.copyid_badge_saved", "Saved"),
-        ("keymgr.copyid_badge_config", ".ssh"),
-        (
-            "keymgr.copyid_no_targets",
-            "No live SSH sessions or saved hosts found. Add a host or connect via SSH first.",
-        ),
-        ("keymgr.copyid_submit", "Install Public Key (ssh-copy-id)"),
-        ("keymgr.copyid_working", "Installing public key…"),
-        (
-            "keymgr.copyid_added",
-            "Public key installed on {target} (~/.ssh/authorized_keys).",
-        ),
-        (
-            "keymgr.copyid_already_present",
-            "Public key is already authorized on {target}.",
-        ),
-        (
-            "keymgr.copyid_err_no_key",
-            "Select an SSH key before running ssh-copy-id.",
-        ),
-        (
-            "keymgr.copyid_err_no_target",
-            "Select a target SSH host or live session first.",
-        ),
-        (
-            "keymgr.copyid_err_session_gone",
-            "The selected live SSH session is no longer connected.",
-        ),
-        (
-            "keymgr.copyid_err_profile_gone",
-            "The selected SSH host profile could not be found.",
-        ),
+        KeymgrTitle => "keymgr.title" {
+            en: "SSH Key Manager",
+            zh_cn: "SSH 密钥管理器",
+        },
+        KeymgrTabKeys => "keymgr.tab_keys" {
+            en: "Keys",
+            zh_cn: "密钥列表",
+        },
+        KeymgrTabGenerate => "keymgr.tab_generate" {
+            en: "Generate",
+            zh_cn: "生成密钥",
+        },
+        KeymgrTabCopyId => "keymgr.tab_copy_id" {
+            en: "Deploy (ssh-copy-id)",
+            zh_cn: "部署 (ssh-copy-id)",
+        },
+        KeymgrDirLabel => "keymgr.dir_label" {
+            en: "Directory",
+            zh_cn: "密钥目录",
+        },
+        KeymgrRefresh => "keymgr.refresh" {
+            en: "Refresh",
+            zh_cn: "刷新",
+        },
+        KeymgrShowMd5 => "keymgr.show_md5" {
+            en: "MD5",
+            zh_cn: "MD5",
+        },
+        KeymgrScanning => "keymgr.scanning" {
+            en: "Scanning SSH keys…",
+            zh_cn: "正在扫描 SSH 密钥…",
+        },
+        KeymgrEmptyTitle => "keymgr.empty_title" {
+            en: "No SSH keys found",
+            zh_cn: "未发现 SSH 密钥",
+        },
+        KeymgrEmptyCta => "keymgr.empty_cta" {
+            en: "Generate Key Pair",
+            zh_cn: "生成密钥对",
+        },
+        KeymgrBadgeEncrypted => "keymgr.badge_encrypted" {
+            en: "Encrypted",
+            zh_cn: "已加密",
+        },
+        KeymgrBadgeCert => "keymgr.badge_cert" {
+            en: "Cert",
+            zh_cn: "证书",
+        },
+        KeymgrBits => "keymgr.bits" (fn keymgr_bits(bits)) {
+            en: "{bits}-bit",
+            zh_cn: "{bits} 位",
+        },
+        KeymgrFpSha256 => "keymgr.fp_sha256" {
+            en: "SHA-256",
+            zh_cn: "SHA-256",
+        },
+        KeymgrFpMd5 => "keymgr.fp_md5" {
+            en: "MD5",
+            zh_cn: "MD5",
+        },
+        KeymgrCopyPublicKey => "keymgr.copy_public_key" {
+            en: "Copy Public Key",
+            zh_cn: "复制公钥",
+        },
+        KeymgrDeployKey => "keymgr.deploy_key" {
+            en: "ssh-copy-id",
+            zh_cn: "部署公钥",
+        },
+        KeymgrCopiedPublicKey => "keymgr.copied_public_key" {
+            en: "Public key copied to clipboard.",
+            zh_cn: "公钥已复制到剪贴板。",
+        },
+        KeymgrGenAlgorithm => "keymgr.gen_algorithm" {
+            en: "Key Algorithm",
+            zh_cn: "密钥算法",
+        },
+        KeymgrAlgEd25519 => "keymgr.alg_ed25519" {
+            en: "Ed25519",
+            zh_cn: "Ed25519",
+        },
+        KeymgrAlgEcdsaP256 => "keymgr.alg_ecdsa_p256" {
+            en: "ECDSA P-256",
+            zh_cn: "ECDSA P-256",
+        },
+        KeymgrAlgEcdsaP384 => "keymgr.alg_ecdsa_p384" {
+            en: "ECDSA P-384",
+            zh_cn: "ECDSA P-384",
+        },
+        KeymgrAlgRsa2048 => "keymgr.alg_rsa_2048" {
+            en: "RSA 2048",
+            zh_cn: "RSA 2048",
+        },
+        KeymgrAlgRsa4096 => "keymgr.alg_rsa_4096" {
+            en: "RSA 4096",
+            zh_cn: "RSA 4096",
+        },
+        KeymgrGenFilename => "keymgr.gen_filename" {
+            en: "Key Filename",
+            zh_cn: "密钥文件名",
+        },
+        KeymgrGenFilenamePlaceholder => "keymgr.gen_filename_placeholder" {
+            en: "id_ed25519",
+            zh_cn: "id_ed25519",
+        },
+        KeymgrGenTargetPath => "keymgr.gen_target_path" (fn gen_target_path(path)) {
+            en: "Will save to {path} (+ .pub)",
+            zh_cn: "将保存到 {path}（及 .pub）",
+        },
+        KeymgrGenComment => "keymgr.gen_comment" {
+            en: "Comment (optional)",
+            zh_cn: "密钥备注（可选）",
+        },
+        KeymgrGenCommentPlaceholder => "keymgr.gen_comment_placeholder" {
+            en: "user@pawsh",
+            zh_cn: "user@pawsh",
+        },
+        KeymgrGenPassphrase => "keymgr.gen_passphrase" {
+            en: "Passphrase (optional)",
+            zh_cn: "私钥口令（可选）",
+        },
+        KeymgrGenPassphrasePlaceholder => "keymgr.gen_passphrase_placeholder" {
+            en: "Leave blank for no passphrase…",
+            zh_cn: "留空表示不加密私钥…",
+        },
+        KeymgrGenConfirmPassphrase => "keymgr.gen_confirm_passphrase" {
+            en: "Confirm Passphrase",
+            zh_cn: "确认私钥口令",
+        },
+        KeymgrGenConfirmPlaceholder => "keymgr.gen_confirm_placeholder" {
+            en: "Re-enter passphrase to confirm…",
+            zh_cn: "再次输入口令以确认…",
+        },
+        KeymgrGenSaveVault => "keymgr.gen_save_vault" (fn gen_save_vault(vault)) {
+            en: "Save passphrase in {vault}",
+            zh_cn: "将口令保存到 {vault}",
+        },
+        KeymgrGenOverwriteWarn => "keymgr.gen_overwrite_warn" (fn gen_overwrite_warn(path)) {
+            en: "A key file already exists at {path}. Confirm overwrite before replacing it.",
+            zh_cn: "路径 {path} 已存在密钥文件，覆盖前请先勾选确认。",
+        },
+        KeymgrGenOverwriteConfirm => "keymgr.gen_overwrite_confirm" {
+            en: "Overwrite existing key files",
+            zh_cn: "确认覆盖已有密钥文件",
+        },
+        KeymgrGenSubmit => "keymgr.gen_submit" {
+            en: "Generate Key Pair",
+            zh_cn: "生成密钥对",
+        },
+        KeymgrGenWorking => "keymgr.gen_working" {
+            en: "Generating key pair…",
+            zh_cn: "正在生成密钥对…",
+        },
+        KeymgrGenSuccess => "keymgr.gen_success" (fn gen_success(name, fp)) {
+            en: "Generated {name} ({fp}).",
+            zh_cn: "已生成密钥 {name}（{fp}）。",
+        },
+        KeymgrGenSuccessSavedVault => "keymgr.gen_success_saved_vault" (fn gen_success_saved_vault(name, fp)) {
+            en: "Generated {name} ({fp}) and saved passphrase to OS vault.",
+            zh_cn: "已生成密钥 {name}（{fp}），并将口令存入系统凭据库。",
+        },
+        KeymgrErrFilenameRequired => "keymgr.err_filename_required" {
+            en: "Key filename is required.",
+            zh_cn: "请输入密钥文件名。",
+        },
+        KeymgrErrFilenameInvalid => "keymgr.err_filename_invalid" {
+            en: "Key filename must be a valid file name without path traversal.",
+            zh_cn: "密钥文件名无效，不能包含上级目录路径穿越。",
+        },
+        KeymgrErrPassphraseMismatch => "keymgr.err_passphrase_mismatch" {
+            en: "Passphrase and confirmation do not match.",
+            zh_cn: "两次输入的私钥口令不一致。",
+        },
+        KeymgrErrOverwriteRequired => "keymgr.err_overwrite_required" {
+            en: "Key file already exists. Check \"Overwrite existing key files\" to replace it.",
+            zh_cn: "密钥文件已存在，请先勾选“确认覆盖已有密钥文件”。",
+        },
+        KeymgrCopyidSelectKey => "keymgr.copyid_select_key" {
+            en: "1. Select Public Key",
+            zh_cn: "1. 选择要部署的公钥",
+        },
+        KeymgrCopyidSelectTarget => "keymgr.copyid_select_target" {
+            en: "2. Select Target SSH Host or Live Session",
+            zh_cn: "2. 选择目标 SSH 主机或活动会话",
+        },
+        KeymgrCopyidLiveSessions => "keymgr.copyid_live_sessions" {
+            en: "Active Live SSH Sessions",
+            zh_cn: "当前活动 SSH 会话",
+        },
+        KeymgrCopyidSavedHosts => "keymgr.copyid_saved_hosts" {
+            en: "Saved & ~/.ssh/config Hosts",
+            zh_cn: "已保存及 ~/.ssh/config 主机",
+        },
+        KeymgrCopyidBadgeLive => "keymgr.copyid_badge_live" {
+            en: "Live",
+            zh_cn: "在线",
+        },
+        KeymgrCopyidBadgeSaved => "keymgr.copyid_badge_saved" {
+            en: "Saved",
+            zh_cn: "已保存",
+        },
+        KeymgrCopyidBadgeConfig => "keymgr.copyid_badge_config" {
+            en: ".ssh",
+            zh_cn: ".ssh",
+        },
+        KeymgrCopyidNoTargets => "keymgr.copyid_no_targets" {
+            en: "No live SSH sessions or saved hosts found. Add a host or connect via SSH first.",
+            zh_cn: "暂无活动 SSH 会话或已保存主机，请先添加主机或建立 SSH 连接。",
+        },
+        KeymgrCopyidSubmit => "keymgr.copyid_submit" {
+            en: "Install Public Key (ssh-copy-id)",
+            zh_cn: "一键安装公钥 (ssh-copy-id)",
+        },
+        KeymgrCopyidWorking => "keymgr.copyid_working" {
+            en: "Installing public key…",
+            zh_cn: "正在安装公钥…",
+        },
+        KeymgrCopyidAdded => "keymgr.copyid_added" (fn copyid_added(target)) {
+            en: "Public key installed on {target} (~/.ssh/authorized_keys).",
+            zh_cn: "已将公钥安装到 {target}（~/.ssh/authorized_keys）。",
+        },
+        KeymgrCopyidAlreadyPresent => "keymgr.copyid_already_present" (fn copyid_already_present(target)) {
+            en: "Public key is already authorized on {target}.",
+            zh_cn: "公钥已存在于 {target} 的 authorized_keys 中。",
+        },
+        KeymgrCopyidErrNoKey => "keymgr.copyid_err_no_key" {
+            en: "Select an SSH key before running ssh-copy-id.",
+            zh_cn: "请先选择要部署的 SSH 密钥。",
+        },
+        KeymgrCopyidErrNoTarget => "keymgr.copyid_err_no_target" {
+            en: "Select a target SSH host or live session first.",
+            zh_cn: "请先选择目标 SSH 主机或活动会话。",
+        },
+        KeymgrCopyidErrSessionGone => "keymgr.copyid_err_session_gone" {
+            en: "The selected live SSH session is no longer connected.",
+            zh_cn: "所选的活动 SSH 会话已断开连接。",
+        },
+        KeymgrCopyidErrProfileGone => "keymgr.copyid_err_profile_gone" {
+            en: "The selected SSH host profile could not be found.",
+            zh_cn: "未找到所选的 SSH 主机配置。",
+        },
+
         // Competitor Host Importer modal
-        ("import.title", "Import SSH Hosts"),
-        ("import.section_format", "Source Format"),
-        ("import.fmt_auto", "Auto-Detect"),
-        ("import.fmt_termius_json", "Termius JSON"),
-        ("import.fmt_termius_csv", "Termius CSV"),
-        ("import.fmt_tabby", "Tabby YAML"),
-        ("import.fmt_mobaxterm", "MobaXterm"),
-        ("import.fmt_xshell", "Xshell (.xsh)"),
-        ("import.fmt_putty_reg", "PuTTY (.reg)"),
-        ("import.fmt_putty_registry", "PuTTY Registry"),
-        ("import.fmt_finalshell", "FinalShell"),
-        ("import.mode_path", "File / Folder Path"),
-        ("import.mode_paste", "Paste Content"),
-        ("import.field_path", "Export File or Directory Path"),
-        (
-            "import.placeholder_path",
-            "Path to .json, .csv, config.yaml, .mxtsessions, .reg, or Xshell/FinalShell folder…",
-        ),
-        ("import.field_paste", "Paste Exported Host Data"),
-        (
-            "import.placeholder_paste",
-            "Paste Termius JSON/CSV, Tabby YAML, MobaXterm .mxtsessions, Xshell .xsh, PuTTY .reg, or FinalShell JSON here…",
-        ),
-        ("import.paste_clipboard", "Paste from Clipboard"),
-        (
-            "import.read_windows_registry",
-            "Read Windows PuTTY Registry",
-        ),
-        ("import.preview_btn", "Preview"),
-        ("import.detected_format", "Detected: {format}"),
-        ("import.paste_stats", "{lines} line(s) · {chars} chars"),
-        ("import.section_preview", "Discovered Hosts"),
-        (
-            "import.summary_counts",
-            "{total} host(s) · {selected} selected · {duplicates} duplicate(s) · {skipped} skipped",
-        ),
-        ("import.select_all", "Select All"),
-        ("import.select_none", "Select None"),
-        ("import.badge_duplicate", "Duplicate"),
-        ("import.auth_auto", "Auto"),
-        ("import.auth_agent", "Agent"),
-        ("import.auth_password", "Password"),
-        ("import.auth_private_key", "Private Key"),
-        ("import.auth_kbi", "KBI"),
-        ("import.warnings_heading", "Import Warnings ({count})"),
-        ("import.section_duplicates", "Duplicate Handling"),
-        ("import.dup_skip", "Skip Existing"),
-        ("import.dup_overwrite", "Overwrite Matching"),
-        ("import.dup_keep_both", "Keep Both (Rename)"),
-        ("import.merge_btn", "Import {count} Host(s)"),
-        (
-            "import.merge_summary",
-            "Import complete: {added} added · {overwritten} updated · {skipped} skipped.",
-        ),
-        (
-            "import.empty_preview",
-            "No SSH hosts discovered in this source.",
-        ),
-        (
-            "import.err_path_required",
-            "Enter a file or directory path to preview.",
-        ),
-        (
-            "import.err_paste_required",
-            "Paste export text before previewing.",
-        ),
-        (
-            "import.err_nothing_selected",
-            "Select at least one host to import.",
-        ),
-        (
-            "import.err_registry_windows_only",
-            "Reading the live PuTTY registry is only supported on Windows. Use a PuTTY .reg export file on this platform.",
-        ),
+        ImportTitle => "import.title" {
+            en: "Import SSH Hosts",
+            zh_cn: "导入 SSH 主机",
+        },
+        ImportSectionFormat => "import.section_format" {
+            en: "Source Format",
+            zh_cn: "来源格式",
+        },
+        ImportFmtAuto => "import.fmt_auto" {
+            en: "Auto-Detect",
+            zh_cn: "自动识别",
+        },
+        ImportFmtTermiusJson => "import.fmt_termius_json" {
+            en: "Termius JSON",
+            zh_cn: "Termius JSON",
+        },
+        ImportFmtTermiusCsv => "import.fmt_termius_csv" {
+            en: "Termius CSV",
+            zh_cn: "Termius CSV",
+        },
+        ImportFmtTabby => "import.fmt_tabby" {
+            en: "Tabby YAML",
+            zh_cn: "Tabby YAML",
+        },
+        ImportFmtMobaXterm => "import.fmt_mobaxterm" {
+            en: "MobaXterm",
+            zh_cn: "MobaXterm",
+        },
+        ImportFmtXshell => "import.fmt_xshell" {
+            en: "Xshell (.xsh)",
+            zh_cn: "Xshell (.xsh)",
+        },
+        ImportFmtPuttyReg => "import.fmt_putty_reg" {
+            en: "PuTTY (.reg)",
+            zh_cn: "PuTTY (.reg)",
+        },
+        ImportFmtPuttyRegistry => "import.fmt_putty_registry" {
+            en: "PuTTY Registry",
+            zh_cn: "PuTTY 注册表",
+        },
+        ImportFmtFinalShell => "import.fmt_finalshell" {
+            en: "FinalShell",
+            zh_cn: "FinalShell",
+        },
+        ImportModePath => "import.mode_path" {
+            en: "File / Folder Path",
+            zh_cn: "文件 / 文件夹路径",
+        },
+        ImportModePaste => "import.mode_paste" {
+            en: "Paste Content",
+            zh_cn: "直接粘贴文本",
+        },
+        ImportFieldPath => "import.field_path" {
+            en: "Export File or Directory Path",
+            zh_cn: "导出文件或目录路径",
+        },
+        ImportPlaceholderPath => "import.placeholder_path" {
+            en: "Path to .json, .csv, config.yaml, .mxtsessions, .reg, or Xshell/FinalShell folder…",
+            zh_cn: "输入 .json、.csv、config.yaml、.mxtsessions、.reg 或 Xshell/FinalShell 目录路径…",
+        },
+        ImportFieldPaste => "import.field_paste" {
+            en: "Paste Exported Host Data",
+            zh_cn: "粘贴导出的主机配置文本",
+        },
+        ImportPlaceholderPaste => "import.placeholder_paste" {
+            en: "Paste Termius JSON/CSV, Tabby YAML, MobaXterm .mxtsessions, Xshell .xsh, PuTTY .reg, or FinalShell JSON here…",
+            zh_cn: "在此粘贴 Termius JSON/CSV、Tabby YAML、MobaXterm .mxtsessions、Xshell .xsh、PuTTY .reg 或 FinalShell JSON…",
+        },
+        ImportPasteClipboard => "import.paste_clipboard" {
+            en: "Paste from Clipboard",
+            zh_cn: "从剪贴板粘贴",
+        },
+        ImportReadWindowsRegistry => "import.read_windows_registry" {
+            en: "Read Windows PuTTY Registry",
+            zh_cn: "读取 Windows PuTTY 注册表",
+        },
+        ImportPreviewBtn => "import.preview_btn" {
+            en: "Preview",
+            zh_cn: "预览解析",
+        },
+        ImportDetectedFormat => "import.detected_format" (fn detected_format(format)) {
+            en: "Detected: {format}",
+            zh_cn: "已识别格式：{format}",
+        },
+        ImportPasteStats => "import.paste_stats" (fn paste_stats(lines, chars)) {
+            en: "{lines, plural, one {# line} other {# lines}} · {chars, plural, one {# char} other {# chars}}",
+            zh_cn: "{lines} 行 · {chars} 字符",
+        },
+        ImportSectionPreview => "import.section_preview" {
+            en: "Discovered Hosts",
+            zh_cn: "发现的主机",
+        },
+        ImportSummaryCounts => "import.summary_counts" (fn summary_counts(total, selected, duplicates, skipped)) {
+            en: "{total, plural, one {# host} other {# hosts}} · {selected} selected · {duplicates, plural, one {# duplicate} other {# duplicates}} · {skipped} skipped",
+            zh_cn: "共 {total} 台 · 已选 {selected} 台 · 重复 {duplicates} 台 · 跳过 {skipped} 条",
+        },
+        ImportSelectAll => "import.select_all" {
+            en: "Select All",
+            zh_cn: "全选",
+        },
+        ImportSelectNone => "import.select_none" {
+            en: "Select None",
+            zh_cn: "全不选",
+        },
+        ImportBadgeDuplicate => "import.badge_duplicate" {
+            en: "Duplicate",
+            zh_cn: "重复",
+        },
+        ImportAuthAuto => "import.auth_auto" {
+            en: "Auto",
+            zh_cn: "自动",
+        },
+        ImportAuthAgent => "import.auth_agent" {
+            en: "Agent",
+            zh_cn: "代理",
+        },
+        ImportAuthPassword => "import.auth_password" {
+            en: "Password",
+            zh_cn: "密码",
+        },
+        ImportAuthPrivateKey => "import.auth_private_key" {
+            en: "Private Key",
+            zh_cn: "私钥",
+        },
+        ImportAuthKbi => "import.auth_kbi" {
+            en: "KBI",
+            zh_cn: "交互认证",
+        },
+        ImportWarningsHeading => "import.warnings_heading" (fn warnings_heading(count)) {
+            en: "Import Warnings ({count})",
+            zh_cn: "导入警告（{count}）",
+        },
+        ImportSectionDuplicates => "import.section_duplicates" {
+            en: "Duplicate Handling",
+            zh_cn: "重复主机处理策略",
+        },
+        ImportDupSkip => "import.dup_skip" {
+            en: "Skip Existing",
+            zh_cn: "跳过已存在",
+        },
+        ImportDupOverwrite => "import.dup_overwrite" {
+            en: "Overwrite Matching",
+            zh_cn: "覆盖匹配项",
+        },
+        ImportDupKeepBoth => "import.dup_keep_both" {
+            en: "Keep Both (Rename)",
+            zh_cn: "保留两者并重命名",
+        },
+        ImportMergeBtn => "import.merge_btn" (fn merge_btn(count)) {
+            en: "Import {count, plural, one {# Host} other {# Hosts}}",
+            zh_cn: "导入 {count} 台主机",
+        },
+        ImportMergeSummary => "import.merge_summary" (fn merge_summary(added, overwritten, skipped)) {
+            en: "Import complete: {added} added · {overwritten} updated · {skipped} skipped.",
+            zh_cn: "导入完成：新增 {added} 台 · 更新 {overwritten} 台 · 跳过重复 {skipped} 台。",
+        },
+        ImportEmptyPreview => "import.empty_preview" {
+            en: "No SSH hosts discovered in this source.",
+            zh_cn: "未在该来源中发现可用的 SSH 主机。",
+        },
+        ImportErrPathRequired => "import.err_path_required" {
+            en: "Enter a file or directory path to preview.",
+            zh_cn: "请先输入文件或目录路径再预览。",
+        },
+        ImportErrPasteRequired => "import.err_paste_required" {
+            en: "Paste export text before previewing.",
+            zh_cn: "请先粘贴导出文本再预览。",
+        },
+        ImportErrNothingSelected => "import.err_nothing_selected" {
+            en: "Select at least one host to import.",
+            zh_cn: "请至少选择一台主机进行导入。",
+        },
+        ImportErrRegistryWindowsOnly => "import.err_registry_windows_only" {
+            en: "Reading the live PuTTY registry is only supported on Windows. Use a PuTTY .reg export file on this platform.",
+            zh_cn: "直接读取 PuTTY 注册表仅支持 Windows 系统，当前平台请导入 PuTTY .reg 文件。",
+        },
+
         // Auth & Host Key & Hardware Key Touch modals
-        ("hostkey.title_mismatch", "Host Key Has Changed"),
-        ("hostkey.title_unknown", "Verify Unknown SSH Host"),
-        (
-            "hostkey.desc_mismatch",
-            "The server key presented by '{host}' does not match known_hosts.",
-        ),
-        (
-            "hostkey.desc_unknown",
-            "The authenticity of host '{host}' cannot be established.",
-        ),
-        (
-            "hostkey.mitm_title",
-            "Possible Man-in-the-Middle Attack or Server Reprovisioning",
-        ),
-        (
-            "hostkey.mitm_desc",
-            "Verify the fingerprint out-of-band before trusting a changed host key.",
-        ),
-        ("hostkey.label_host", "Host"),
-        ("hostkey.expected_fp", "Expected (known_hosts)"),
-        ("hostkey.received_fp", "Received SHA-256 Fingerprint"),
-        ("hostkey.fp", "SHA-256 Fingerprint"),
-        ("hostkey.copy", "Copy"),
-        ("hostkey.reject_disconnect", "Reject & Disconnect"),
-        ("hostkey.reject", "Reject"),
-        ("hostkey.accept_once", "Accept Once"),
-        ("hostkey.trust_save", "Trust & Save"),
-        ("auth.title_password", "SSH Password"),
-        ("auth.subtitle_password", "Enter password for {target}"),
-        ("auth.placeholder_password", "Enter password…"),
-        ("auth.title_passphrase", "Unlock Private Key"),
-        ("auth.subtitle_passphrase", "Passphrase for {path}"),
-        ("auth.placeholder_passphrase", "Enter key passphrase…"),
-        ("auth.title_kbi", "SSH Verification"),
-        ("auth.subtitle_kbi", "Challenge from {target}"),
-        ("auth.placeholder_kbi", "Enter response…"),
-        ("auth.save_in_vault", "Save in {vault}"),
-        ("auth.authenticate", "Authenticate"),
-        ("fido2.title", "Touch Security Key"),
-        ("fido2.subtitle", "Confirm on your security key for {host}"),
-        ("fido2.waiting", "Waiting for touch or PIN confirmation…"),
-        ("fido2.key_type", "Key Type"),
-        ("fido2.application", "Application"),
-        ("fido2.fingerprint", "Fingerprint"),
+        HostkeyTitleMismatch => "hostkey.title_mismatch" {
+            en: "Host Key Has Changed",
+            zh_cn: "主机密钥已变更",
+        },
+        HostkeyTitleUnknown => "hostkey.title_unknown" {
+            en: "Verify Unknown SSH Host",
+            zh_cn: "验证未知 SSH 主机",
+        },
+        HostkeyDescMismatch => "hostkey.desc_mismatch" (fn hostkey_desc_mismatch(host)) {
+            en: "The server key presented by '{host}' does not match known_hosts.",
+            zh_cn: "主机 '{host}' 提供的服务器密钥与 known_hosts 中记录的不一致。",
+        },
+        HostkeyDescUnknown => "hostkey.desc_unknown" (fn hostkey_desc_unknown(host)) {
+            en: "The authenticity of host '{host}' cannot be established.",
+            zh_cn: "无法验证主机 '{host}' 的真实性。",
+        },
+        HostkeyMitmTitle => "hostkey.mitm_title" {
+            en: "Possible Man-in-the-Middle Attack or Server Reprovisioning",
+            zh_cn: "可能存在中间人攻击或服务器已重装",
+        },
+        HostkeyMitmDesc => "hostkey.mitm_desc" {
+            en: "Verify the fingerprint out-of-band before trusting a changed host key.",
+            zh_cn: "在信任变更后的主机密钥前，请通过可信渠道核对指纹。",
+        },
+        HostkeyLabelHost => "hostkey.label_host" {
+            en: "Host",
+            zh_cn: "主机",
+        },
+        HostkeyExpectedFp => "hostkey.expected_fp" {
+            en: "Expected (known_hosts)",
+            zh_cn: "期望指纹 (known_hosts)",
+        },
+        HostkeyReceivedFp => "hostkey.received_fp" {
+            en: "Received SHA-256 Fingerprint",
+            zh_cn: "收到的 SHA-256 指纹",
+        },
+        HostkeyFp => "hostkey.fp" {
+            en: "SHA-256 Fingerprint",
+            zh_cn: "SHA-256 指纹",
+        },
+        HostkeyCopy => "hostkey.copy" {
+            en: "Copy",
+            zh_cn: "复制",
+        },
+        HostkeyRejectDisconnect => "hostkey.reject_disconnect" {
+            en: "Reject & Disconnect",
+            zh_cn: "拒绝并断开",
+        },
+        HostkeyReject => "hostkey.reject" {
+            en: "Reject",
+            zh_cn: "拒绝",
+        },
+        HostkeyAcceptOnce => "hostkey.accept_once" {
+            en: "Accept Once",
+            zh_cn: "仅信任一次",
+        },
+        HostkeyTrustSave => "hostkey.trust_save" {
+            en: "Trust & Save",
+            zh_cn: "信任并保存",
+        },
+        AuthTitlePassword => "auth.title_password" {
+            en: "SSH Password",
+            zh_cn: "SSH 密码认证",
+        },
+        AuthSubtitlePassword => "auth.subtitle_password" (fn auth_subtitle_password(target)) {
+            en: "Enter password for {target}",
+            zh_cn: "请输入 {target} 的登录密码",
+        },
+        AuthPlaceholderPassword => "auth.placeholder_password" {
+            en: "Enter password…",
+            zh_cn: "输入密码…",
+        },
+        AuthTitlePassphrase => "auth.title_passphrase" {
+            en: "Unlock Private Key",
+            zh_cn: "解锁私钥",
+        },
+        AuthSubtitlePassphrase => "auth.subtitle_passphrase" (fn auth_subtitle_passphrase(path)) {
+            en: "Passphrase for {path}",
+            zh_cn: "输入 {path} 的私钥口令",
+        },
+        AuthPlaceholderPassphrase => "auth.placeholder_passphrase" {
+            en: "Enter key passphrase…",
+            zh_cn: "输入私钥口令…",
+        },
+        AuthTitleKbi => "auth.title_kbi" {
+            en: "SSH Verification",
+            zh_cn: "SSH 交互式验证",
+        },
+        AuthSubtitleKbi => "auth.subtitle_kbi" (fn auth_subtitle_kbi(target)) {
+            en: "Challenge from {target}",
+            zh_cn: "来自 {target} 的身份验证挑战",
+        },
+        AuthPlaceholderKbi => "auth.placeholder_kbi" {
+            en: "Enter response…",
+            zh_cn: "输入验证响应…",
+        },
+        AuthSaveInVault => "auth.save_in_vault" (fn auth_save_in_vault(vault)) {
+            en: "Save in {vault}",
+            zh_cn: "保存到 {vault}",
+        },
+        AuthAuthenticate => "auth.authenticate" {
+            en: "Authenticate",
+            zh_cn: "验证登录",
+        },
+        Fido2Title => "fido2.title" {
+            en: "Touch Security Key",
+            zh_cn: "请轻触安全密钥",
+        },
+        Fido2Subtitle => "fido2.subtitle" (fn fido2_subtitle(host)) {
+            en: "Confirm on your security key for {host}",
+            zh_cn: "请在安全密钥上确认以登录 {host}",
+        },
+        Fido2Waiting => "fido2.waiting" {
+            en: "Waiting for touch or PIN confirmation…",
+            zh_cn: "正在等待物理轻触或 PIN 确认…",
+        },
+        Fido2KeyType => "fido2.key_type" {
+            en: "Key Type",
+            zh_cn: "密钥类型",
+        },
+        Fido2Application => "fido2.application" {
+            en: "Application",
+            zh_cn: "应用标识",
+        },
+        Fido2Fingerprint => "fido2.fingerprint" {
+            en: "Fingerprint",
+            zh_cn: "指纹",
+        },
+
         // Status bar & reconnect notices
-        ("status.reconnect", "Reconnect"),
-        ("status.reconnect_now", "Now"),
-        ("status.cancel", "Cancel"),
-        ("status.reconnecting_attempt", "Reconnecting ({attempt})…"),
-        ("status.reconnected", "Reconnected"),
-        ("status.reconnect_cancelled", "Reconnect cancelled"),
-        ("status.reconnect_failed", "Reconnect failed"),
-    ],
-);
+        StatusReconnect => "status.reconnect" {
+            en: "Reconnect",
+            zh_cn: "重连",
+        },
+        StatusReconnectNow => "status.reconnect_now" {
+            en: "Now",
+            zh_cn: "立即重连",
+        },
+        StatusCancel => "status.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        StatusReconnectingAttempt => "status.reconnecting_attempt" (fn status_reconnecting_attempt(attempt)) {
+            en: "Reconnecting ({attempt})…",
+            zh_cn: "正在重连 ({attempt})…",
+        },
+        StatusReconnected => "status.reconnected" {
+            en: "Reconnected",
+            zh_cn: "已无感重连",
+        },
+        StatusReconnectCancelled => "status.reconnect_cancelled" {
+            en: "Reconnect cancelled",
+            zh_cn: "已取消重连",
+        },
+        StatusReconnectFailed => "status.reconnect_failed" {
+            en: "Reconnect failed",
+            zh_cn: "重连失败",
+        },
+    }
+}
 
-pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "ssh",
-    Locale::ZhCn,
-    &[
-        // Settings tab
-        ("settings.tab_label", "SSH"),
-        ("settings.sec_vault", "系统凭据管理器"),
-        ("settings.sec_policy", "凭据存储策略"),
-        ("settings.sec_agents", "SSH 代理与硬件安全密钥"),
-        ("settings.sec_reconnect", "无感自动重连"),
-        ("settings.badge_unavailable", "不可用"),
-        ("settings.badge_active", "已启用"),
-        ("settings.badge_dpapi_only", "仅 DPAPI"),
-        ("settings.badge_available", "可用"),
-        ("settings.use_system_store_title", "使用系统凭据管理器"),
-        ("settings.save_by_default_title", "默认勾选保存凭据"),
-        ("settings.verify_windows_title", "需要 Windows Hello 验证"),
-        ("settings.verify_windows_desc", "未配置时回退至 DPAPI。"),
-        ("settings.verify_other_title", "系统身份验证"),
-        ("settings.verify_other_desc", "使用系统钥匙串解锁提示。"),
-        ("settings.agents_heading", "已发现的 SSH 代理"),
-        (
-            "settings.agents_empty",
-            "当前系统未检测到系统 SSH 代理或 1Password SSH 代理。",
-        ),
-        ("settings.reconnect_enable_title", "启用无感自动重连"),
-        ("settings.reconnect_wake_title", "系统唤醒后自动重连"),
-        ("settings.reconnect_net_title", "网络切换后自动重连"),
-        ("settings.reconnect_attempts_title", "最大重连次数"),
-        ("settings.reconnect_unlimited", "无限"),
-        ("settings.sec_sync", "OPENSSH 主机文件双向同步"),
-        ("settings.sync_enable_title", "启用双向同步"),
-        (
-            "settings.sync_enable_desc",
-            "与 ~/.ssh/config 及 Include 文件同步。",
-        ),
-        ("settings.sync_watch_title", "监控外部文件变更"),
-        ("settings.sync_new_hosts_title", "新建主机默认同步"),
-        ("settings.sync_now", "立即同步"),
-        ("settings.sync_push_all", "推送全部已保存"),
-        ("settings.sync_status_disabled", "仅只读"),
-        ("settings.sync_status_error", "同步错误"),
-        (
-            "settings.sync_counts",
-            "已监控 {files} 个文件 · {synced} 个已同步主机 · {imported} 个仅导入",
-        ),
-        // Sidebar
-        ("sidebar.filter_placeholder", "筛选主机…"),
-        ("sidebar.active_sessions", "活动会话"),
-        ("sidebar.saved_hosts", "已保存主机"),
-        ("sidebar.ssh_config", "~/.ssh/config"),
-        ("sidebar.sync_badge", "双向"),
-        ("tooltip.toggle_sidebar", "切换 SSH 侧边栏"),
-        ("tooltip.add_host", "新建 SSH 主机"),
-        ("tooltip.key_manager", "SSH 密钥管理器"),
-        ("tooltip.import_hosts", "导入 SSH 主机"),
-        ("tooltip.reload_config", "重新加载 ~/.ssh/config"),
-        ("tooltip.sync_config", "同步 ~/.ssh/config"),
-        ("tooltip.open_sftp", "打开 SFTP 文件浏览器"),
-        ("tooltip.open_tunnels", "打开 SSH 隧道"),
-        ("tooltip.close_session", "关闭会话"),
-        ("tooltip.connect_split", "在分屏中连接"),
-        ("tooltip.edit_host", "编辑主机"),
-        ("tooltip.clone_host", "克隆为已保存主机"),
-        ("tooltip.delete_host", "删除主机"),
-        ("tooltip.favorite_add", "添加到收藏"),
-        ("tooltip.favorite_remove", "取消收藏"),
-        ("tooltip.refresh_vault", "刷新凭据库状态"),
-        ("tooltip.refresh_agents", "刷新 SSH 代理"),
-        ("tooltip.close", "关闭"),
-        ("tooltip.clear", "清除"),
-        ("tooltip.show_secret", "显示"),
-        ("tooltip.hide_secret", "隐藏"),
-        ("sidebar.synced_chip", ".ssh"),
-        ("sidebar.sync_error_prefix", "SSH 配置同步：{error}"),
-        ("sidebar.empty_title", "暂无 SSH 主机"),
-        (
-            "sidebar.empty_subtitle",
-            "~/.ssh/config 中的主机将自动导入显示。",
-        ),
-        ("sidebar.add_host", "添加 SSH 主机"),
-        ("sidebar.import_hosts", "导入主机"),
-        ("sidebar.key_manager", "密钥管理"),
-        ("sidebar.no_matches", "未找到与 \"{query}\" 匹配的主机"),
-        ("sidebar.connect_to", "连接到 {target}"),
-        ("sidebar.quick_sftp", "SFTP"),
-        ("sidebar.quick_tunnels", "隧道"),
-        // Host Editor modal
-        ("editor.title_new", "新建 SSH 主机"),
-        ("editor.title_edit", "编辑 SSH 主机"),
-        ("editor.field_name", "配置名称"),
-        (
-            "editor.placeholder_name",
-            "例如 prod-api-01（留空则默认 user@host）",
-        ),
-        ("editor.field_hostname", "主机名 / IP *"),
-        (
-            "editor.placeholder_hostname",
-            "10.0.1.42 或 host.example.com",
-        ),
-        ("editor.field_port", "端口"),
-        ("editor.field_username", "用户名 *"),
-        ("editor.field_group", "分组"),
-        ("editor.placeholder_group", "生产环境"),
-        ("editor.section_auth", "身份认证"),
-        ("editor.auth_private_key", "私钥"),
-        ("editor.auth_agent", "SSH 代理"),
-        ("editor.auth_password", "密码"),
-        ("editor.auth_hardware_key", "FIDO2 密钥"),
-        ("editor.field_identity_file", "私钥文件路径"),
-        ("editor.field_key_passphrase", "私钥口令（可选）"),
-        ("editor.placeholder_replace_passphrase", "输入新口令以替换…"),
-        (
-            "editor.placeholder_passphrase",
-            "无加密私钥或连接时再输入可留空",
-        ),
-        ("editor.hint_passphrase", "存储于 {vault}。"),
-        (
-            "editor.clear_passphrase_banner",
-            "保存后将移除已保存的私钥口令",
-        ),
-        ("editor.field_password", "密码（可选）"),
-        ("editor.placeholder_replace_password", "输入新密码以替换…"),
-        (
-            "editor.placeholder_password",
-            "输入密码以加密存入系统凭据库…",
-        ),
-        ("editor.hint_password", "存储于 {vault}。"),
-        ("editor.clear_password_banner", "保存后将移除已保存的密码"),
-        ("editor.field_sk_path", "FIDO2 密钥句柄文件（可选）"),
-        (
-            "editor.placeholder_sk_path",
-            "~/.ssh/id_ed25519_sk（常驻/代理密钥可留空）",
-        ),
-        (
-            "editor.sk_resident_toggle",
-            "常驻密钥（YubiKey/FIDO2 可发现凭据）",
-        ),
-        ("editor.section_agent", "SSH 代理偏好"),
-        ("editor.agent_auto", "自动"),
-        ("editor.agent_system", "系统"),
-        ("editor.agent_1password", "1Password"),
-        ("editor.agent_custom", "自定义"),
-        ("editor.agent_disabled", "禁用"),
-        (
-            "editor.field_custom_agent",
-            "自定义代理路径 (IdentityAgent)",
-        ),
-        (
-            "editor.placeholder_custom_agent",
-            "~/.1password/agent.sock 或 \\\\.\\pipe\\openssh-ssh-agent",
-        ),
-        ("editor.section_routing", "跳板机与代理路由"),
-        (
-            "editor.field_jump_host",
-            "跳板机链路 ProxyJump（多跳逗号分隔）",
-        ),
-        (
-            "editor.placeholder_jump_host",
-            "bastion1,user@bastion2:2222",
-        ),
-        (
-            "editor.field_proxy_command",
-            "代理命令 ProxyCommand（可选，支持 %h %p %r %n）",
-        ),
-        (
-            "editor.placeholder_proxy_command",
-            "例如 aws ssm start-session --target %h 或 cloudflared access ssh --hostname %h",
-        ),
-        ("editor.section_openssh", "OpenSSH 兼容选项与环境变量"),
-        (
-            "editor.field_certificate_files",
-            "SSH 证书文件 CertificateFile（逗号分隔）",
-        ),
-        (
-            "editor.placeholder_certificate_files",
-            "~/.ssh/id_ed25519-cert.pub",
-        ),
-        (
-            "editor.forward_agent_toggle",
-            "转发 SSH 代理 (ForwardAgent)",
-        ),
-        ("editor.forward_x11_toggle", "启用 X11 转发 (ForwardX11)"),
-        (
-            "editor.forward_x11_trusted_toggle",
-            "受信任的 X11 转发 (ForwardX11Trusted)",
-        ),
-        (
-            "editor.gssapi_auth_toggle",
-            "启用 GSSAPI / Kerberos 认证 (GSSAPIAuthentication)",
-        ),
-        (
-            "editor.gssapi_delegate_toggle",
-            "委派 GSSAPI 凭据 (GSSAPIDelegateCredentials)",
-        ),
-        (
-            "editor.field_set_env",
-            "SetEnv 环境变量（KEY=VALUE，逗号分隔）",
-        ),
-        (
-            "editor.placeholder_set_env",
-            "COLORTERM=truecolor, LANG=en_US.UTF-8",
-        ),
-        (
-            "editor.field_send_env",
-            "SendEnv 本地变量通配符（空格或逗号分隔）",
-        ),
-        ("editor.placeholder_send_env", "LANG LC_* -LC_ALL"),
-        (
-            "editor.openssh_active_summary",
-            "已启用的 OpenSSH 选项：{summary}",
-        ),
-        ("editor.field_startup_cmd", "启动命令（可选）"),
-        ("editor.placeholder_startup_cmd", "tmux attach || tmux"),
-        ("editor.proxy_none", "直连"),
-        ("editor.proxy_http", "HTTP CONNECT"),
-        ("editor.proxy_socks5", "SOCKS5"),
-        ("editor.field_proxy_host", "代理主机"),
-        ("editor.placeholder_proxy_host", "proxy.corp.internal"),
-        ("editor.field_proxy_port", "代理端口"),
-        ("editor.field_proxy_user", "代理用户名（可选）"),
-        ("editor.field_proxy_password", "代理密码（可选）"),
-        (
-            "editor.placeholder_replace_proxy_pw",
-            "输入新代理密码以替换…",
-        ),
-        ("editor.placeholder_proxy_pw", "加密存储在系统凭据库中"),
-        (
-            "editor.clear_proxy_pw_banner",
-            "保存后将移除已保存的代理密码",
-        ),
-        ("editor.section_environment", "环境视觉隔离标签"),
-        ("editor.env_none", "无"),
-        ("editor.env_prod", "生产"),
-        ("editor.env_staging", "预发布"),
-        ("editor.env_dev", "开发"),
-        ("editor.env_testing", "测试"),
-        ("editor.env_sandbox", "沙箱"),
-        ("editor.env_custom", "自定义"),
-        ("editor.field_env_label", "自定义环境标签"),
-        ("editor.placeholder_env_label", "例如 DR-SITE"),
-        ("editor.field_env_color", "顶栏 / 边框颜色 (#HEX)"),
-        ("editor.placeholder_env_color", "#E5484D"),
-        ("editor.field_env_watermark", "水印文本（可选）"),
-        ("editor.placeholder_env_watermark", "PRODUCTION"),
-        ("editor.label_tag", "颜色标签"),
-        ("editor.favorite", "收藏"),
-        ("editor.sync_ssh_config_title", "同步到 ~/.ssh/config"),
-        (
-            "editor.sync_ssh_config_desc",
-            "写入 {file}（Host '{alias}'）",
-        ),
-        ("editor.saved_in_vault", "已保存于 {vault}"),
-        ("editor.clear", "清除"),
-        ("editor.undo", "撤销"),
-        ("editor.delete", "删除"),
-        ("editor.footer_hint", "Tab 切换字段 · ↵ 保存"),
-        ("editor.cancel", "取消"),
-        ("editor.save_host", "保存主机"),
-        ("editor.save_changes", "保存修改"),
-        ("editor.err_hostname_required", "请输入主机名或 IP 地址。"),
-        ("editor.err_hostname_whitespace", "主机名不能包含空格。"),
-        ("editor.err_username_required", "请输入用户名。"),
-        (
-            "editor.err_port_range",
-            "端口必须是 1 到 65535 之间的数字。",
-        ),
-        (
-            "editor.err_identity_required",
-            "使用私钥认证时必须填写私钥文件路径。",
-        ),
-        (
-            "editor.err_custom_agent_required",
-            "选择自定义代理时必须填写代理套接字或管道路径。",
-        ),
-        (
-            "editor.err_proxy_host_required",
-            "启用代理路由时必须填写代理主机。",
-        ),
-        ("editor.err_proxy_host_whitespace", "代理主机不能包含空格。"),
-        (
-            "editor.err_proxy_port_range",
-            "代理端口必须是 1 到 65535 之间的数字。",
-        ),
-        (
-            "editor.err_env_label_required",
-            "选择自定义环境时必须填写自定义环境标签。",
-        ),
-        (
-            "editor.err_set_env_invalid",
-            "SetEnv 条目必须使用有效的 KEY=VALUE 格式（例如 LANG=en_US.UTF-8）。",
-        ),
-        (
-            "editor.err_proxy_command_invalid",
-            "ProxyCommand 必须是单行命令且不能包含控制字符。",
-        ),
-        // SSH Key Manager modal
-        ("keymgr.title", "SSH 密钥管理器"),
-        ("keymgr.tab_keys", "密钥列表"),
-        ("keymgr.tab_generate", "生成密钥"),
-        ("keymgr.tab_copy_id", "部署 (ssh-copy-id)"),
-        ("keymgr.dir_label", "密钥目录"),
-        ("keymgr.refresh", "刷新"),
-        ("keymgr.show_md5", "MD5"),
-        ("keymgr.scanning", "正在扫描 SSH 密钥…"),
-        ("keymgr.empty_title", "未发现 SSH 密钥"),
-        ("keymgr.empty_cta", "生成密钥对"),
-        ("keymgr.badge_encrypted", "已加密"),
-        ("keymgr.badge_cert", "证书"),
-        ("keymgr.bits", "{bits} 位"),
-        ("keymgr.fp_sha256", "SHA-256"),
-        ("keymgr.fp_md5", "MD5"),
-        ("keymgr.copy_public_key", "复制公钥"),
-        ("keymgr.deploy_key", "部署公钥"),
-        ("keymgr.copied_public_key", "公钥已复制到剪贴板。"),
-        ("keymgr.gen_algorithm", "密钥算法"),
-        ("keymgr.alg_ed25519", "Ed25519"),
-        ("keymgr.alg_ecdsa_p256", "ECDSA P-256"),
-        ("keymgr.alg_ecdsa_p384", "ECDSA P-384"),
-        ("keymgr.alg_rsa_2048", "RSA 2048"),
-        ("keymgr.alg_rsa_4096", "RSA 4096"),
-        ("keymgr.gen_filename", "密钥文件名"),
-        ("keymgr.gen_filename_placeholder", "id_ed25519"),
-        ("keymgr.gen_target_path", "将保存到 {path}（及 .pub）"),
-        ("keymgr.gen_comment", "密钥备注（可选）"),
-        ("keymgr.gen_comment_placeholder", "user@pawsh"),
-        ("keymgr.gen_passphrase", "私钥口令（可选）"),
-        ("keymgr.gen_passphrase_placeholder", "留空表示不加密私钥…"),
-        ("keymgr.gen_confirm_passphrase", "确认私钥口令"),
-        ("keymgr.gen_confirm_placeholder", "再次输入口令以确认…"),
-        ("keymgr.gen_save_vault", "将口令保存到 {vault}"),
-        (
-            "keymgr.gen_overwrite_warn",
-            "路径 {path} 已存在密钥文件，覆盖前请先勾选确认。",
-        ),
-        ("keymgr.gen_overwrite_confirm", "确认覆盖已有密钥文件"),
-        ("keymgr.gen_submit", "生成密钥对"),
-        ("keymgr.gen_working", "正在生成密钥对…"),
-        ("keymgr.gen_success", "已生成密钥 {name}（{fp}）。"),
-        (
-            "keymgr.gen_success_saved_vault",
-            "已生成密钥 {name}（{fp}），并将口令存入系统凭据库。",
-        ),
-        ("keymgr.err_filename_required", "请输入密钥文件名。"),
-        (
-            "keymgr.err_filename_invalid",
-            "密钥文件名无效，不能包含上级目录路径穿越。",
-        ),
-        (
-            "keymgr.err_passphrase_mismatch",
-            "两次输入的私钥口令不一致。",
-        ),
-        (
-            "keymgr.err_overwrite_required",
-            "密钥文件已存在，请先勾选“确认覆盖已有密钥文件”。",
-        ),
-        ("keymgr.copyid_select_key", "1. 选择要部署的公钥"),
-        (
-            "keymgr.copyid_select_target",
-            "2. 选择目标 SSH 主机或活动会话",
-        ),
-        ("keymgr.copyid_live_sessions", "当前活动 SSH 会话"),
-        ("keymgr.copyid_saved_hosts", "已保存及 ~/.ssh/config 主机"),
-        ("keymgr.copyid_badge_live", "在线"),
-        ("keymgr.copyid_badge_saved", "已保存"),
-        ("keymgr.copyid_badge_config", ".ssh"),
-        (
-            "keymgr.copyid_no_targets",
-            "暂无活动 SSH 会话或已保存主机，请先添加主机或建立 SSH 连接。",
-        ),
-        ("keymgr.copyid_submit", "一键安装公钥 (ssh-copy-id)"),
-        ("keymgr.copyid_working", "正在安装公钥…"),
-        (
-            "keymgr.copyid_added",
-            "已将公钥安装到 {target}（~/.ssh/authorized_keys）。",
-        ),
-        (
-            "keymgr.copyid_already_present",
-            "公钥已存在于 {target} 的 authorized_keys 中。",
-        ),
-        ("keymgr.copyid_err_no_key", "请先选择要部署的 SSH 密钥。"),
-        (
-            "keymgr.copyid_err_no_target",
-            "请先选择目标 SSH 主机或活动会话。",
-        ),
-        (
-            "keymgr.copyid_err_session_gone",
-            "所选的活动 SSH 会话已断开连接。",
-        ),
-        (
-            "keymgr.copyid_err_profile_gone",
-            "未找到所选的 SSH 主机配置。",
-        ),
-        // Competitor Host Importer modal
-        ("import.title", "导入 SSH 主机"),
-        ("import.section_format", "来源格式"),
-        ("import.fmt_auto", "自动识别"),
-        ("import.fmt_termius_json", "Termius JSON"),
-        ("import.fmt_termius_csv", "Termius CSV"),
-        ("import.fmt_tabby", "Tabby YAML"),
-        ("import.fmt_mobaxterm", "MobaXterm"),
-        ("import.fmt_xshell", "Xshell (.xsh)"),
-        ("import.fmt_putty_reg", "PuTTY (.reg)"),
-        ("import.fmt_putty_registry", "PuTTY 注册表"),
-        ("import.fmt_finalshell", "FinalShell"),
-        ("import.mode_path", "文件 / 文件夹路径"),
-        ("import.mode_paste", "直接粘贴文本"),
-        ("import.field_path", "导出文件或目录路径"),
-        (
-            "import.placeholder_path",
-            "输入 .json、.csv、config.yaml、.mxtsessions、.reg 或 Xshell/FinalShell 目录路径…",
-        ),
-        ("import.field_paste", "粘贴导出的主机配置文本"),
-        (
-            "import.placeholder_paste",
-            "在此粘贴 Termius JSON/CSV、Tabby YAML、MobaXterm .mxtsessions、Xshell .xsh、PuTTY .reg 或 FinalShell JSON…",
-        ),
-        ("import.paste_clipboard", "从剪贴板粘贴"),
-        ("import.read_windows_registry", "读取 Windows PuTTY 注册表"),
-        ("import.preview_btn", "预览解析"),
-        ("import.detected_format", "已识别格式：{format}"),
-        ("import.paste_stats", "{lines} 行 · {chars} 字符"),
-        ("import.section_preview", "发现的主机"),
-        (
-            "import.summary_counts",
-            "共 {total} 台 · 已选 {selected} 台 · 重复 {duplicates} 台 · 跳过 {skipped} 条",
-        ),
-        ("import.select_all", "全选"),
-        ("import.select_none", "全不选"),
-        ("import.badge_duplicate", "重复"),
-        ("import.auth_auto", "自动"),
-        ("import.auth_agent", "代理"),
-        ("import.auth_password", "密码"),
-        ("import.auth_private_key", "私钥"),
-        ("import.auth_kbi", "交互认证"),
-        ("import.warnings_heading", "导入警告（{count}）"),
-        ("import.section_duplicates", "重复主机处理策略"),
-        ("import.dup_skip", "跳过已存在"),
-        ("import.dup_overwrite", "覆盖匹配项"),
-        ("import.dup_keep_both", "保留两者并重命名"),
-        ("import.merge_btn", "导入 {count} 台主机"),
-        (
-            "import.merge_summary",
-            "导入完成：新增 {added} 台 · 更新 {overwritten} 台 · 跳过重复 {skipped} 台。",
-        ),
-        ("import.empty_preview", "未在该来源中发现可用的 SSH 主机。"),
-        ("import.err_path_required", "请先输入文件或目录路径再预览。"),
-        ("import.err_paste_required", "请先粘贴导出文本再预览。"),
-        (
-            "import.err_nothing_selected",
-            "请至少选择一台主机进行导入。",
-        ),
-        (
-            "import.err_registry_windows_only",
-            "直接读取 PuTTY 注册表仅支持 Windows 系统，当前平台请导入 PuTTY .reg 文件。",
-        ),
-        // Auth & Host Key & Hardware Key Touch modals
-        ("hostkey.title_mismatch", "主机密钥已变更"),
-        ("hostkey.title_unknown", "验证未知 SSH 主机"),
-        (
-            "hostkey.desc_mismatch",
-            "主机 '{host}' 提供的服务器密钥与 known_hosts 中记录的不一致。",
-        ),
-        ("hostkey.desc_unknown", "无法验证主机 '{host}' 的真实性。"),
-        ("hostkey.mitm_title", "可能存在中间人攻击或服务器已重装"),
-        (
-            "hostkey.mitm_desc",
-            "在信任变更后的主机密钥前，请通过可信渠道核对指纹。",
-        ),
-        ("hostkey.label_host", "主机"),
-        ("hostkey.expected_fp", "期望指纹 (known_hosts)"),
-        ("hostkey.received_fp", "收到的 SHA-256 指纹"),
-        ("hostkey.fp", "SHA-256 指纹"),
-        ("hostkey.copy", "复制"),
-        ("hostkey.reject_disconnect", "拒绝并断开"),
-        ("hostkey.reject", "拒绝"),
-        ("hostkey.accept_once", "仅信任一次"),
-        ("hostkey.trust_save", "信任并保存"),
-        ("auth.title_password", "SSH 密码认证"),
-        ("auth.subtitle_password", "请输入 {target} 的登录密码"),
-        ("auth.placeholder_password", "输入密码…"),
-        ("auth.title_passphrase", "解锁私钥"),
-        ("auth.subtitle_passphrase", "输入 {path} 的私钥口令"),
-        ("auth.placeholder_passphrase", "输入私钥口令…"),
-        ("auth.title_kbi", "SSH 交互式验证"),
-        ("auth.subtitle_kbi", "来自 {target} 的身份验证挑战"),
-        ("auth.placeholder_kbi", "输入验证响应…"),
-        ("auth.save_in_vault", "保存到 {vault}"),
-        ("auth.authenticate", "验证登录"),
-        ("fido2.title", "请轻触安全密钥"),
-        ("fido2.subtitle", "请在安全密钥上确认以登录 {host}"),
-        ("fido2.waiting", "正在等待物理轻触或 PIN 确认…"),
-        ("fido2.key_type", "密钥类型"),
-        ("fido2.application", "应用标识"),
-        ("fido2.fingerprint", "指纹"),
-        // Status bar & reconnect notices
-        ("status.reconnect", "重连"),
-        ("status.reconnect_now", "立即重连"),
-        ("status.cancel", "取消"),
-        ("status.reconnecting_attempt", "正在重连 ({attempt})…"),
-        ("status.reconnected", "已无感重连"),
-        ("status.reconnect_cancelled", "已取消重连"),
-        ("status.reconnect_failed", "重连失败"),
-    ],
-);
+define_catalog! {
+    /// Typed command-palette translation keys owned by `"pawsh.ssh"` (`cmd.*`).
+    pub catalog SshCmdKey (namespace = "cmd") {
+        CategorySsh => "category.ssh" {
+            en: "SSH",
+            zh_cn: "SSH",
+        },
+        ToggleSidebarTitle => "ssh.toggle_sidebar.title" {
+            en: "Toggle SSH Sidebar",
+            zh_cn: "切换 SSH 侧边栏",
+        },
+        ToggleSidebarDesc => "ssh.toggle_sidebar.desc" {
+            en: "Show or hide the SSH & Sessions sidebar",
+            zh_cn: "显示或隐藏 SSH 与会话侧边栏",
+        },
+        NewHostTitle => "ssh.new_host.title" {
+            en: "Add New SSH Host",
+            zh_cn: "新建 SSH 主机",
+        },
+        NewHostDesc => "ssh.new_host.desc" {
+            en: "Create a new saved SSH host profile",
+            zh_cn: "创建新的 SSH 主机配置",
+        },
+        ReconnectTitle => "ssh.reconnect.title" {
+            en: "Reconnect SSH Session",
+            zh_cn: "重连 SSH 会话",
+        },
+        ReconnectDesc => "ssh.reconnect.desc" {
+            en: "Reconnect the active disconnected or failed SSH session",
+            zh_cn: "重新连接当前已断开或失败的 SSH 会话",
+        },
+        SyncConfigTitle => "ssh.sync_config.title" {
+            en: "Sync ~/.ssh/config",
+            zh_cn: "同步 ~/.ssh/config",
+        },
+        SyncConfigDesc => "ssh.sync_config.desc" {
+            en: "Reconcile saved SSH hosts and ~/.ssh/config now",
+            zh_cn: "立即双向同步已保存的 SSH 主机与 ~/.ssh/config",
+        },
+        KeyManagerTitle => "pawsh.ssh.key_manager.title" {
+            en: "SSH Key Manager",
+            zh_cn: "SSH 密钥管理器",
+        },
+        KeyManagerDesc => "pawsh.ssh.key_manager.desc" {
+            en: "List, generate, inspect, copy, and deploy SSH keys (ssh-copy-id)",
+            zh_cn: "查看、生成、复制并一键部署 SSH 密钥 (ssh-copy-id)",
+        },
+        ImportHostsTitle => "pawsh.ssh.import_hosts.title" {
+            en: "Import SSH Hosts",
+            zh_cn: "导入 SSH 主机",
+        },
+        ImportHostsDesc => "pawsh.ssh.import_hosts.desc" {
+            en: "Import SSH host profiles from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell",
+            zh_cn: "从 Termius、Tabby、MobaXterm、Xshell、PuTTY 或 FinalShell 导入 SSH 主机配置",
+        },
+    }
+}
 
-pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::En,
-    &[
-        ("category.ssh", "SSH"),
-        ("ssh.toggle_sidebar.title", "Toggle SSH Sidebar"),
-        (
-            "ssh.toggle_sidebar.desc",
-            "Show or hide the SSH & Sessions sidebar",
-        ),
-        ("ssh.new_host.title", "Add New SSH Host"),
-        ("ssh.new_host.desc", "Create a new saved SSH host profile"),
-        ("ssh.reconnect.title", "Reconnect SSH Session"),
-        (
-            "ssh.reconnect.desc",
-            "Reconnect the active disconnected or failed SSH session",
-        ),
-        ("ssh.sync_config.title", "Sync ~/.ssh/config"),
-        (
-            "ssh.sync_config.desc",
-            "Reconcile saved SSH hosts and ~/.ssh/config now",
-        ),
-        ("pawsh.ssh.key_manager.title", "SSH Key Manager"),
-        (
-            "pawsh.ssh.key_manager.desc",
-            "List, generate, inspect, copy, and deploy SSH keys (ssh-copy-id)",
-        ),
-        ("pawsh.ssh.import_hosts.title", "Import SSH Hosts"),
-        (
-            "pawsh.ssh.import_hosts.desc",
-            "Import SSH host profiles from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell",
-        ),
-    ],
-);
+/// Legacy alias for the English `ssh` translation bundle.
+pub const BUNDLE_EN: TranslationBundle = SshKey::BUNDLE_EN;
+/// Legacy alias for the Simplified Chinese `ssh` translation bundle.
+pub const BUNDLE_ZH_CN: TranslationBundle = SshKey::BUNDLE_ZH_CN;
+/// Legacy alias for the English `cmd` translation bundle.
+pub const CMD_BUNDLE_EN: TranslationBundle = SshCmdKey::BUNDLE_EN;
+/// Legacy alias for the Simplified Chinese `cmd` translation bundle.
+pub const CMD_BUNDLE_ZH_CN: TranslationBundle = SshCmdKey::BUNDLE_ZH_CN;
 
-pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::ZhCn,
-    &[
-        ("category.ssh", "SSH"),
-        ("ssh.toggle_sidebar.title", "切换 SSH 侧边栏"),
-        ("ssh.toggle_sidebar.desc", "显示或隐藏 SSH 与会话侧边栏"),
-        ("ssh.new_host.title", "新建 SSH 主机"),
-        ("ssh.new_host.desc", "创建新的 SSH 主机配置"),
-        ("ssh.reconnect.title", "重连 SSH 会话"),
-        ("ssh.reconnect.desc", "重新连接当前已断开或失败的 SSH 会话"),
-        ("ssh.sync_config.title", "同步 ~/.ssh/config"),
-        (
-            "ssh.sync_config.desc",
-            "立即双向同步已保存的 SSH 主机与 ~/.ssh/config",
-        ),
-        ("pawsh.ssh.key_manager.title", "SSH 密钥管理器"),
-        (
-            "pawsh.ssh.key_manager.desc",
-            "查看、生成、复制并一键部署 SSH 密钥 (ssh-copy-id)",
-        ),
-        ("pawsh.ssh.import_hosts.title", "导入 SSH 主机"),
-        (
-            "pawsh.ssh.import_hosts.desc",
-            "从 Termius、Tabby、MobaXterm、Xshell、PuTTY 或 FinalShell 导入 SSH 主机配置",
-        ),
-    ],
-);
+/// All translation bundles contributed by `"pawsh.ssh"`.
+pub const BUNDLES: &[TranslationBundle] = &[
+    SshKey::BUNDLE_EN,
+    SshKey::BUNDLE_ZH_CN,
+    SshCmdKey::BUNDLE_EN,
+    SshCmdKey::BUNDLE_ZH_CN,
+];
 
-pub const BUNDLES: &[TranslationBundle] =
-    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
+/// Resolves a typed [`SshKey`] outside of a GPUI render pass (e.g. validation errors, background
+/// banners) using the active global locale with compile-time static fallback.
+#[inline]
+pub fn localize(key: SshKey) -> String {
+    pawsh_core::global_i18n().snapshot().msg(key).into_owned()
+}
+
+/// Formats a typed [`SshKey`] message outside of a GPUI render pass with locale-aware CLDR
+/// pluralization and compile-time static fallback.
+#[inline]
+pub fn localize_fmt<const N: usize>(msg: FormattedMessage<'_, SshKey, N>) -> String {
+    pawsh_core::global_i18n().snapshot().fmt(msg)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use pawsh_core::{I18nRegistry, Locale, assert_catalog_valid};
 
     #[test]
     fn en_and_zh_cn_translation_bundles_have_exact_key_parity() {
-        let en_keys: BTreeSet<&str> = BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let zh_keys: BTreeSet<&str> = BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
-        assert_eq!(en_keys, zh_keys, "ssh EN/ZH bundle keys must match 1:1");
-        assert_eq!(
-            en_keys.len(),
-            BUNDLE_EN.entries.len(),
-            "ssh EN bundle must not contain duplicate keys"
-        );
-        assert_eq!(
-            zh_keys.len(),
-            BUNDLE_ZH_CN.entries.len(),
-            "ssh ZH bundle must not contain duplicate keys"
-        );
-        assert!(BUNDLE_EN.entries.iter().all(|(_, v)| !v.is_empty()));
-        assert!(BUNDLE_ZH_CN.entries.iter().all(|(_, v)| !v.is_empty()));
+        assert_catalog_valid!(SshKey);
+        assert_catalog_valid!(SshCmdKey);
+    }
 
-        let cmd_en: BTreeSet<&str> = CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: BTreeSet<&str> = CMD_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
-        assert_eq!(cmd_en, cmd_zh, "cmd EN/ZH bundle keys must match 1:1");
+    #[test]
+    fn cldr_plurals_format_singular_and_plural_cleanly() {
+        let reg = I18nRegistry::new();
+        reg.register_bundles(&pawsh_core::PluginId::from(crate::PLUGIN_ID), BUNDLES);
+
+        let snap_en = reg.snapshot();
         assert_eq!(
-            cmd_en.len(),
-            CMD_BUNDLE_EN.entries.len(),
-            "cmd EN bundle must not contain duplicate keys"
+            snap_en.fmt(SshKey::sync_counts(1usize, 1usize, 2usize)),
+            "1 file watched · 1 synced host · 2 imported"
         );
         assert_eq!(
-            cmd_zh.len(),
-            CMD_BUNDLE_ZH_CN.entries.len(),
-            "cmd ZH bundle must not contain duplicate keys"
+            snap_en.fmt(SshKey::sync_counts(3usize, 0usize, 5usize)),
+            "3 files watched · 0 synced hosts · 5 imported"
         );
-        assert!(cmd_en.contains("pawsh.ssh.key_manager.title"));
-        assert!(cmd_en.contains("pawsh.ssh.key_manager.desc"));
-        assert!(cmd_en.contains("pawsh.ssh.import_hosts.title"));
-        assert!(cmd_en.contains("pawsh.ssh.import_hosts.desc"));
+        assert_eq!(
+            snap_en.fmt(SshKey::paste_stats(1usize, 1usize)),
+            "1 line · 1 char"
+        );
+        assert_eq!(
+            snap_en.fmt(SshKey::paste_stats(12usize, 340usize)),
+            "12 lines · 340 chars"
+        );
+        assert_eq!(
+            snap_en.fmt(SshKey::summary_counts(1usize, 1usize, 1usize, 0usize)),
+            "1 host · 1 selected · 1 duplicate · 0 skipped"
+        );
+        assert_eq!(
+            snap_en.fmt(SshKey::summary_counts(4usize, 3usize, 2usize, 1usize)),
+            "4 hosts · 3 selected · 2 duplicates · 1 skipped"
+        );
+        assert_eq!(snap_en.fmt(SshKey::merge_btn(1usize)), "Import 1 Host");
+        assert_eq!(snap_en.fmt(SshKey::merge_btn(5usize)), "Import 5 Hosts");
+
+        reg.set_locale(Locale::ZhCn);
+        let snap_zh = reg.snapshot();
+        assert_eq!(
+            snap_zh.fmt(SshKey::sync_counts(2usize, 3usize, 1usize)),
+            "已监控 2 个文件 · 3 个已同步主机 · 1 个仅导入"
+        );
+        assert_eq!(snap_zh.fmt(SshKey::merge_btn(3usize)), "导入 3 台主机");
     }
 }

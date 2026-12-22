@@ -1,31 +1,42 @@
 //! Right-docked collapsible Command Snippets Library drawer and titlebar toggle button
 //! for `pawsh.snippets`.
 
+use crate::i18n::SnippetsKey;
 use crate::model::{ExecutionMode, FolderTreeRow, SnippetEntry, parent_folder_path};
 use crate::search::search_snippets;
 use crate::state::{
     DrawerInputFocus, LaunchSnippetRequest, SnippetsMessage, SnippetsRuntime,
     collect_broadcast_session_ids,
 };
-use crate::template::extract_interactive_vars;
+use crate::template::{TemplateToken, extract_interactive_vars, parse_template};
 use crate::{ICON_SNIPPETS_ASSET_PATH, PLUGIN_ID};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div, px, relative,
+    transparent_black,
 };
-use pawsh_core::SessionId;
+use pawsh_core::{CoreKey, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, DrawerContainer, DrawerDock,
-    Elevation, EmptyState, IconButton, SearchInput, SectionHeader, TextInput, Tone, TooltipView,
+    Badge, Button, ButtonVariant, Chip, ControlSize, Divider, DrawerContainer, DrawerDock,
+    EmptyState, IconButton, SearchInput, SectionHeader, TextInput, Tone, TooltipView,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::{
-    HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme, WorkspaceRenderView,
-    render_icon, render_icon_path,
+    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
+    WorkspaceRenderView, render_icon, render_icon_path,
 };
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
+
+const INLINE_DEFAULT_PREVIEW_MAX_CHARS: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewTokenKind {
+    Builtin,
+    Interactive,
+}
 
 #[inline]
 const fn platform_mono_font() -> &'static str {
@@ -41,6 +52,67 @@ const fn platform_mono_font() -> &'static str {
     {
         "monospace"
     }
+}
+
+fn compact_command_preview_parts(command: &str) -> (String, Vec<(Range<usize>, PreviewTokenKind)>) {
+    let parsed = parse_template(command);
+    let mut plain = String::with_capacity(command.len());
+    let mut highlights = Vec::new();
+
+    for token in parsed.tokens {
+        match token {
+            TemplateToken::Literal(lit) => {
+                let normalized = lit.replace("\r\n", " ↵ ").replace('\n', " ↵ ");
+                plain.push_str(&normalized);
+            }
+            TemplateToken::Builtin(var) => {
+                let start = plain.len();
+                plain.push_str("{{");
+                plain.push_str(var.canonical_name());
+                plain.push_str("}}");
+                let end = plain.len();
+                highlights.push((start..end, PreviewTokenKind::Builtin));
+            }
+            TemplateToken::Interactive(spec) => {
+                let start = plain.len();
+                plain.push_str("{{");
+                plain.push_str(&spec.name);
+                if spec.prompt.is_none()
+                    && let Some(default_val) = spec.default_value.as_deref()
+                    && !default_val.is_empty()
+                    && default_val.chars().count() <= INLINE_DEFAULT_PREVIEW_MAX_CHARS
+                {
+                    plain.push(':');
+                    plain.push_str(default_val);
+                }
+                plain.push_str("}}");
+                let end = plain.len();
+                highlights.push((start..end, PreviewTokenKind::Interactive));
+            }
+        }
+    }
+
+    (plain, highlights)
+}
+
+fn build_command_preview_text(command: &str, theme: &ResolvedTheme) -> StyledText {
+    let (plain, token_ranges) = compact_command_preview_parts(command);
+    let highlights = token_ranges.into_iter().map(|(range, kind)| {
+        let style = match kind {
+            PreviewTokenKind::Interactive => HighlightStyle {
+                color: Some(theme.accent),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..HighlightStyle::default()
+            },
+            PreviewTokenKind::Builtin => HighlightStyle {
+                color: Some(theme.success),
+                font_weight: Some(FontWeight::MEDIUM),
+                ..HighlightStyle::default()
+            },
+        };
+        (range, style)
+    });
+    StyledText::new(plain).with_highlights(highlights)
 }
 
 fn dispatch(
@@ -65,7 +137,7 @@ pub fn render_titlebar_toggle(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let motion = view.effective_motion();
-    let tip = view.t("snippets.tooltip.toggle_drawer").into_owned();
+    let tip = view.msg(SnippetsKey::TooltipToggleDrawer);
     let shortcut = if cfg!(target_os = "macos") {
         "⌘⇧S"
     } else {
@@ -103,7 +175,19 @@ pub fn render_snippets_drawer(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
+    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
+
+    let vw = f32::from(view.viewport_size.width);
+    let drawer_w = if vw.is_finite() && vw > 1.0 {
+        let max_w = (vw * 0.45).clamp(240.0, 520.0);
+        state
+            .config
+            .drawer_width_px
+            .clamp(240.0_f32.min(max_w), max_w)
+    } else {
+        state.config.drawer_width_px
+    };
 
     let filter = state.drawer_filter();
     let filtered = search_snippets(&state.config.snippets, &filter);
@@ -117,24 +201,26 @@ pub fn render_snippets_drawer(
         .and_then(|c| c.cwd.as_deref())
         .map(ToString::to_string);
 
-    // Header bar
+    // Compact single-row header bar
     let count_s = state.config.snippets.len().to_string();
     let header = div()
+        .h(px(38.0))
         .w_full()
+        .flex_shrink_0()
         .px(px(12.0))
-        .py(px(10.0))
         .border_b_1()
-        .border_color(ct.border_subtle)
+        .border_color(glass.divider)
         .flex()
         .items_center()
         .justify_between()
         .gap(px(6.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .min_w(px(0.0))
+                .gap(px(7.0))
                 .child(render_icon_path(
                     ICON_SNIPPETS_ASSET_PATH,
                     ICON_TOOLBAR,
@@ -142,40 +228,32 @@ pub fn render_snippets_drawer(
                 ))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
                         .min_w(px(0.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ct.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(view.t("snippets.drawer.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child(
-                                    view.t_args("snippets.drawer.subtitle", &[("count", &count_s)]),
-                                ),
-                        ),
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(view.msg(SnippetsKey::DrawerTitle)),
+                )
+                .child(
+                    Badge::new(count_s, ct)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
                 ),
         )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
+                .gap(px(3.0))
                 .flex_shrink_0()
                 .child(
                     IconButton::new("snippets-drawer-quick-run", IconName::Zap, ct)
                         .variant(ButtonVariant::Ghost)
                         .size(ControlSize::Sm)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("snippets.tooltip.quick_run").into_owned())
+                        .tooltip(view.msg(SnippetsKey::TooltipQuickRun))
                         .motion(motion)
                         .on_click(dispatch(sink, SnippetsMessage::OpenQuickRun)),
                 )
@@ -184,7 +262,7 @@ pub fn render_snippets_drawer(
                         .variant(ButtonVariant::Subtle)
                         .size(ControlSize::Sm)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("snippets.tooltip.new_snippet").into_owned())
+                        .tooltip(view.msg(SnippetsKey::TooltipNewSnippet))
                         .motion(motion)
                         .on_click(dispatch(sink, SnippetsMessage::OpenNewSnippetModal)),
                 )
@@ -193,7 +271,7 @@ pub fn render_snippets_drawer(
                         .variant(ButtonVariant::Ghost)
                         .size(ControlSize::Sm)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("snippets.action.close").into_owned())
+                        .tooltip(view.msg(CoreKey::CommonClose))
                         .motion(motion)
                         .on_click(dispatch(sink, SnippetsMessage::CloseDrawer)),
                 ),
@@ -203,9 +281,11 @@ pub fn render_snippets_drawer(
     let search_sel_sink = Rc::clone(sink);
     let search_bar = div()
         .w_full()
+        .flex_shrink_0()
         .px(px(10.0))
-        .pt(px(8.0))
-        .pb(px(6.0))
+        .py(px(8.0))
+        .border_b_1()
+        .border_color(glass.divider)
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -221,9 +301,9 @@ pub fn render_snippets_drawer(
                     state.search_edit.selection_anchor(),
                     state.search_edit.cursor(),
                 )
-                .placeholder(view.t("snippets.drawer.search_placeholder").into_owned())
+                .placeholder(view.msg(SnippetsKey::DrawerSearchPlaceholder))
                 .clear_icon(IconName::Close)
-                .clear_tooltip(view.t("snippets.action.clear").into_owned())
+                .clear_tooltip(view.msg(SnippetsKey::ActionClear))
                 .focused(state.drawer_focus == Some(DrawerInputFocus::Search))
                 .size(ControlSize::Sm)
                 .motion(motion)
@@ -251,7 +331,7 @@ pub fn render_snippets_drawer(
         .child(
             Chip::new(
                 "snippets-favorites-filter",
-                view.t("snippets.drawer.favorites").into_owned(),
+                view.msg(SnippetsKey::DrawerFavorites),
                 ct,
             )
             .icon(IconName::Star)
@@ -265,18 +345,30 @@ pub fn render_snippets_drawer(
     // Folder tree section
     let folder_section = render_folder_tree_section(state, &folder_tree, view, sink);
 
-    // Snippet items list
+    // Snippet items list with active scope header
+    let list_title: SharedString = match state.selected_folder.as_deref() {
+        Some("") => view.msg(SnippetsKey::DrawerUncategorized),
+        Some(path) => SharedString::from(path.to_string()),
+        None if state.favorites_only => view.msg(SnippetsKey::DrawerFavorites),
+        None => view.msg(SnippetsKey::DrawerAllSnippets),
+    };
+
     let mut list = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .px(px(10.0))
-        .pb(px(12.0));
+        .pb(px(10.0))
+        .child(
+            div()
+                .px(px(2.0))
+                .child(SectionHeader::new(list_title, ct).trailing(filtered.len().to_string())),
+        );
 
     if filtered.is_empty() {
         list = list.child(
-            EmptyState::new(view.t("snippets.drawer.empty_title").into_owned(), ct)
+            EmptyState::new(view.msg(SnippetsKey::DrawerEmptyTitle), ct)
                 .icon(ICON_SNIPPETS_ASSET_PATH)
                 .motion(motion),
         );
@@ -300,11 +392,11 @@ pub fn render_snippets_drawer(
     let status_footer: Option<AnyElement> = state.last_status.as_ref().map(|msg| {
         div()
             .w_full()
+            .flex_shrink_0()
             .px(px(12.0))
             .py(px(6.0))
             .border_t_1()
-            .border_color(ct.border_subtle)
-            .bg(ct.elevated)
+            .border_color(glass.divider)
             .text_size(px(11.0))
             .text_color(theme.text_muted)
             .truncate()
@@ -320,9 +412,15 @@ pub fn render_snippets_drawer(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(8.0))
+        .py(px(8.0))
         .child(folder_section)
-        .child(Divider::horizontal(ct))
+        .child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .child(Divider::horizontal(ct).margin(0.0)),
+        )
         .child(list)
         .smooth_scroll();
 
@@ -330,7 +428,6 @@ pub fn render_snippets_drawer(
         .size_full()
         .flex()
         .flex_col()
-        .bg(theme.sidebar_bg)
         .child(header)
         .child(search_bar)
         .child(body);
@@ -339,15 +436,12 @@ pub fn render_snippets_drawer(
         inner = inner.child(footer);
     }
 
-    DrawerContainer::new(
-        DrawerDock::Right,
-        state.config.drawer_width_px,
-        progress,
-        ct,
-    )
-    .motion(motion)
-    .child(inner)
-    .into_any_element()
+    let mut drawer_theme = *ct;
+    drawer_theme.surface = theme.sidebar_bg;
+    DrawerContainer::new(DrawerDock::Right, drawer_w, progress, &drawer_theme)
+        .motion(motion)
+        .child(inner)
+        .into_any_element()
 }
 
 fn render_folder_tree_section(
@@ -360,32 +454,25 @@ fn render_folder_tree_section(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
+    let add_folder_btn = IconButton::new("snippets-folder-add-btn", IconName::Plus, ct)
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Xs)
+        .icon_size(12.0)
+        .tooltip(view.msg(SnippetsKey::TooltipAddFolder))
+        .motion(motion)
+        .on_click(dispatch(sink, SnippetsMessage::StartNewFolder));
+
     let mut section = div()
         .w_full()
         .px(px(10.0))
-        .py(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(SectionHeader::new(
-                    view.t("snippets.drawer.folders").into_owned(),
-                    ct,
-                ))
-                .child(
-                    IconButton::new("snippets-folder-add-btn", IconName::Plus, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Xs)
-                        .icon_size(12.0)
-                        .tooltip(view.t("snippets.tooltip.add_folder").into_owned())
-                        .motion(motion)
-                        .on_click(dispatch(sink, SnippetsMessage::StartNewFolder)),
-                ),
+            div().px(px(2.0)).pb(px(2.0)).child(
+                SectionHeader::new(view.msg(SnippetsKey::DrawerFolders), ct)
+                    .trailing_element(add_folder_btn),
+            ),
         );
 
     // Inline new-folder creation input
@@ -394,6 +481,7 @@ fn render_folder_tree_section(
         section = section.child(
             div()
                 .w_full()
+                .py(px(2.0))
                 .flex()
                 .items_center()
                 .gap(px(4.0))
@@ -408,10 +496,7 @@ fn render_folder_tree_section(
                             state.new_folder_edit.selection_anchor(),
                             state.new_folder_edit.cursor(),
                         )
-                        .placeholder(
-                            view.t("snippets.drawer.new_folder_placeholder")
-                                .into_owned(),
-                        )
+                        .placeholder(view.msg(SnippetsKey::DrawerNewFolderPlaceholder))
                         .focused(state.drawer_focus == Some(DrawerInputFocus::NewFolder))
                         .size(ControlSize::Sm)
                         .motion(motion)
@@ -466,7 +551,7 @@ fn render_folder_tree_section(
 
     section = section.child(render_root_folder_pill(
         "snippets-folder-all",
-        view.t("snippets.drawer.all_snippets").into_owned(),
+        view.msg(SnippetsKey::DrawerAllSnippets),
         state.config.snippets.len(),
         state.selected_folder.is_none(),
         theme,
@@ -477,7 +562,7 @@ fn render_folder_tree_section(
     if uncategorized_count > 0 {
         section = section.child(render_root_folder_pill(
             "snippets-folder-uncat",
-            view.t("snippets.drawer.uncategorized").into_owned(),
+            view.msg(SnippetsKey::DrawerUncategorized),
             uncategorized_count,
             state.selected_folder.as_deref() == Some(""),
             theme,
@@ -501,6 +586,7 @@ fn render_folder_tree_section(
                 div()
                     .w_full()
                     .pl(px((row.depth as f32) * 12.0))
+                    .py(px(2.0))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
@@ -512,10 +598,7 @@ fn render_folder_tree_section(
                                 ct,
                             )
                             .selection(edit.selection_anchor(), edit.cursor())
-                            .placeholder(
-                                view.t("snippets.drawer.rename_folder_placeholder")
-                                    .into_owned(),
-                            )
+                            .placeholder(view.msg(SnippetsKey::DrawerRenameFolderPlaceholder))
                             .focused(state.drawer_focus == Some(DrawerInputFocus::RenameFolder))
                             .size(ControlSize::Sm)
                             .motion(motion)
@@ -586,7 +669,7 @@ fn has_collapsed_ancestor(path: &str, collapsed: &HashSet<String>) -> bool {
 
 fn render_root_folder_pill(
     id: &'static str,
-    label: String,
+    label: SharedString,
     count: usize,
     selected: bool,
     theme: &ResolvedTheme,
@@ -596,7 +679,7 @@ fn render_root_folder_pill(
     let base_bg = if selected {
         theme.accent_subtle_bg
     } else {
-        gpui::transparent_black()
+        transparent_black()
     };
     let hover_bg = theme.control_hover_bg;
     let fg = if selected { theme.accent } else { theme.text };
@@ -660,10 +743,11 @@ fn render_folder_tree_row(
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
+    let grp = SharedString::from(format!("snippets-folder-grp-{idx}"));
     let base_bg = if selected {
         theme.accent_subtle_bg
     } else {
-        gpui::transparent_black()
+        transparent_black()
     };
     let hover_bg = theme.control_hover_bg;
     let fg = if selected { theme.accent } else { theme.text };
@@ -685,11 +769,71 @@ fn render_folder_tree_row(
     let has_children = row.has_children;
     let name = row.name.clone();
     let total_count = row.total_count;
-    let rename_tip = view.t("snippets.tooltip.rename_folder").into_owned();
-    let delete_tip = view.t("snippets.tooltip.delete_folder").into_owned();
+    let rename_tip = view.msg(SnippetsKey::TooltipRenameFolder);
+    let delete_tip = view.msg(SnippetsKey::TooltipDeleteFolder);
     let comp_copy = *ct;
 
-    with_hover_motion(
+    let action_pill = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(4.0))
+        .flex()
+        .items_center()
+        .invisible()
+        .group_hover(grp.clone(), Styled::visible)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(px(2.0))
+                .py(px(2.0))
+                .rounded(px(comp_copy.radius_sm))
+                .bg(comp_copy.popover_bg)
+                .border_1()
+                .border_color(comp_copy.border_overlay)
+                .shadow(comp_copy.control_shadow())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("snippets-folder-ren-{idx}")),
+                        IconName::Edit,
+                        &comp_copy,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(20.0)
+                    .icon_size(11.5)
+                    .radius(4.0)
+                    .tooltip(rename_tip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        rename_click(window, cx);
+                    }),
+                )
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("snippets-folder-del-{idx}")),
+                        IconName::Trash,
+                        &comp_copy,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .danger_hover(true)
+                    .box_size(20.0)
+                    .icon_size(11.5)
+                    .radius(4.0)
+                    .tooltip(delete_tip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        delete_click(window, cx);
+                    }),
+                ),
+        );
+
+    let row_el = with_hover_motion(
         SharedString::from(format!("snippets-folder-row-{idx}")),
         true,
         &motion,
@@ -737,7 +881,7 @@ fn render_folder_tree_row(
                     })
                     .text_color(fg)
                     .truncate()
-                    .child(name.clone()),
+                    .child(name),
             );
 
             div()
@@ -745,7 +889,7 @@ fn render_folder_tree_row(
                 .w_full()
                 .h(px(26.0))
                 .pl(px(6.0 + indent))
-                .pr(px(6.0))
+                .pr(px(8.0))
                 .rounded(px(6.0))
                 .bg(if selected {
                     base_bg
@@ -755,75 +899,32 @@ fn render_folder_tree_row(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(4.0))
+                .gap(px(6.0))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| select_click(window, cx))
                 .child(left)
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
                         .flex_shrink_0()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("snippets-folder-ren-{idx}")))
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .rounded(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .tooltip(TooltipView::for_text(
-                                    rename_tip.clone(),
-                                    &comp_copy,
-                                    motion,
-                                ))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    rename_click(window, cx);
-                                })
-                                .child(render_icon(IconName::Edit, 11.0, muted)),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("snippets-folder-del-{idx}")))
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .rounded(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .tooltip(TooltipView::for_text(
-                                    delete_tip.clone(),
-                                    &comp_copy,
-                                    motion,
-                                ))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    delete_click(window, cx);
-                                })
-                                .child(render_icon(IconName::Trash, 11.0, muted)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(muted)
-                                .pl(px(2.0))
-                                .child(total_count.to_string()),
-                        ),
+                        .text_size(px(11.0))
+                        .text_color(muted)
+                        .child(total_count.to_string()),
                 )
         },
-    )
-    .into_any_element()
+    );
+
+    div()
+        .group(grp)
+        .relative()
+        .w_full()
+        .child(row_el)
+        .child(action_pill)
+        .into_any_element()
 }
 
+/// Renders an individual command snippet card inside the Snippets Library drawer.
 #[allow(clippy::too_many_arguments)]
-fn render_snippet_card(
+pub fn render_snippet_card(
     idx: usize,
     snippet: &SnippetEntry,
     active_session: Option<SessionId>,
@@ -854,47 +955,58 @@ fn render_snippet_card(
         )
     };
 
-    let mut meta_row = div().flex().items_center().flex_wrap().gap(px(4.0));
-    if let Some(folder) = &snippet.folder {
-        meta_row = meta_row.child(
-            Badge::new(folder.clone(), ct)
-                .tone(Tone::Neutral)
-                .icon(IconName::Folder)
-                .size(ControlSize::Xs),
-        );
-    }
-    if !vars.is_empty() {
-        let vc = vars.len().to_string();
-        meta_row = meta_row.child(
-            Badge::new(
-                view.t_args("snippets.quick_run.vars_badge", &[("count", &vc)]),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .size(ControlSize::Xs),
-        );
-    }
-    for tag in snippet.tags.iter().take(3) {
-        meta_row = meta_row.child(
-            Badge::new(format!("#{tag}"), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
-    }
+    // Zone 1: Header row (Title + borderless Favorite/Edit/Delete icons) + Description
+    let is_fav = snippet.favorite;
+    let fav_click = dispatch(sink, SnippetsMessage::ToggleFavorite(snippet.id.clone()));
+    let fav_tip = view.msg(SnippetsKey::TooltipFavorite);
+    let fav_hover_bg = ct.control_hover;
+    let fav_active_bg = ct.control_active;
+    let fav_rest_fg = ct.text_muted.alpha(0.65);
+    let fav_color = theme.warning;
+    let fav_comp = *ct;
+
+    let fav_btn = with_hover_motion(("snip-fav-hover", idx), true, &motion, move |hover_t| {
+        let icon_color = if is_fav {
+            fav_color
+        } else {
+            lerp_hsla(fav_rest_fg, fav_color, hover_t)
+        };
+        div()
+            .id(("snip-fav", idx))
+            .w(px(22.0))
+            .h(px(22.0))
+            .flex_shrink_0()
+            .rounded(px(5.0))
+            .bg(lerp_hsla(transparent_black(), fav_hover_bg, hover_t))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .active(move |s| s.bg(fav_active_bg))
+            .tooltip(TooltipView::for_text(fav_tip, &fav_comp, motion))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                fav_click(window, cx);
+            })
+            .child(render_icon(IconName::Star, 12.5, icon_color))
+    });
 
     let header_row = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(4.0))
+        .gap(px(6.0))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .text_size(px(12.5))
+                .line_height(relative(1.3))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
+                .whitespace_nowrap()
                 .truncate()
                 .child(snippet.title.clone()),
         )
@@ -904,140 +1016,312 @@ fn render_snippet_card(
                 .items_center()
                 .gap(px(2.0))
                 .flex_shrink_0()
+                .child(fav_btn)
                 .child(
-                    IconButton::new(
-                        SharedString::from(format!("snip-fav-{idx}")),
-                        IconName::Star,
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .icon_size(12.0)
-                    .active(snippet.favorite)
-                    .tooltip(view.t("snippets.tooltip.favorite").into_owned())
-                    .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        SnippetsMessage::ToggleFavorite(snippet.id.clone()),
-                    )),
+                    IconButton::new(("snip-edit", idx), IconName::Edit, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(22.0)
+                        .icon_size(12.5)
+                        .radius(5.0)
+                        .tooltip(view.msg(SnippetsKey::TooltipEdit))
+                        .motion(motion)
+                        .on_click(dispatch(
+                            sink,
+                            SnippetsMessage::OpenEditSnippetModal(snippet.id.clone()),
+                        )),
                 )
                 .child(
-                    IconButton::new(
-                        SharedString::from(format!("snip-edit-{idx}")),
-                        IconName::Edit,
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .icon_size(12.0)
-                    .tooltip(view.t("snippets.tooltip.edit").into_owned())
-                    .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        SnippetsMessage::OpenEditSnippetModal(snippet.id.clone()),
-                    )),
-                )
-                .child(
-                    IconButton::new(
-                        SharedString::from(format!("snip-del-{idx}")),
-                        IconName::Trash,
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .icon_size(12.0)
-                    .tooltip(view.t("snippets.tooltip.delete").into_owned())
-                    .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        SnippetsMessage::DeleteSnippet(snippet.id.clone()),
-                    )),
+                    IconButton::new(("snip-del", idx), IconName::Trash, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .danger_hover(true)
+                        .box_size(22.0)
+                        .icon_size(12.5)
+                        .radius(5.0)
+                        .tooltip(view.msg(SnippetsKey::TooltipDelete))
+                        .motion(motion)
+                        .on_click(dispatch(
+                            sink,
+                            SnippetsMessage::DeleteSnippet(snippet.id.clone()),
+                        )),
                 ),
         );
 
-    let cmd_preview = div()
+    let mut header_block = div()
         .w_full()
-        .px(px(8.0))
-        .py(px(5.0))
-        .rounded(px(5.0))
-        .bg(ct.elevated)
-        .border_1()
-        .border_color(ct.border_subtle)
-        .font_family(platform_mono_font())
-        .text_size(px(11.0))
-        .text_color(theme.text)
-        .truncate()
-        .child(snippet.command.clone());
-
-    let actions_row = div()
-        .w_full()
+        .min_w(px(0.0))
         .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.0))
-        .child(
-            Button::new(
-                SharedString::from(format!("snip-insert-{idx}")),
-                view.t("snippets.action.insert").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Xs)
-            .icon(IconName::Edit)
-            .tooltip(view.t("snippets.tooltip.insert").into_owned())
-            .motion(motion)
-            .on_click(make_launch(ExecutionMode::Insert)),
-        )
-        .child(
-            Button::new(
-                SharedString::from(format!("snip-exec-{idx}")),
-                view.t("snippets.action.execute").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Xs)
-            .icon(IconName::Terminal)
-            .tooltip(view.t("snippets.tooltip.execute").into_owned())
-            .motion(motion)
-            .on_click(make_launch(ExecutionMode::Execute)),
-        )
-        .child(
-            Button::new(
-                SharedString::from(format!("snip-bcast-{idx}")),
-                view.t("snippets.action.broadcast").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Subtle)
-            .size(ControlSize::Xs)
-            .icon(IconName::Zap)
-            .tooltip(view.t("snippets.tooltip.broadcast").into_owned())
-            .motion(motion)
-            .on_click(make_launch(ExecutionMode::BroadcastExecute)),
-        );
-
-    let mut card = Card::new(ct)
-        .elevation(Elevation::Flat)
-        .padding(8.0)
-        .motion(motion)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(header_row)
-                .child(cmd_preview),
-        );
+        .flex_col()
+        .gap(px(3.0))
+        .child(header_row);
 
     if !snippet.description.is_empty() {
-        card = card.child(
+        header_block = header_block.child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .text_size(px(11.0))
+                .line_height(relative(1.35))
                 .text_color(theme.text_muted)
+                .whitespace_nowrap()
                 .truncate()
                 .child(snippet.description.clone()),
         );
     }
 
-    card.child(meta_row).child(actions_row).into_any_element()
+    // Zone 2: Recessed terminal command preview well with syntax-highlighted compact placeholders
+    let cmd_preview = div()
+        .id(("snip-cmd-preview", idx))
+        .w_full()
+        .min_w(px(0.0))
+        .px(px(9.0))
+        .py(px(6.0))
+        .rounded(px(ct.radius_sm))
+        .bg(if ct.is_light {
+            ct.control_bg
+        } else {
+            theme.term_bg.alpha(0.72)
+        })
+        .border_1()
+        .border_color(
+            ct.border_subtle
+                .alpha(if ct.is_light { 0.85 } else { 0.65 }),
+        )
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .overflow_hidden()
+        .tooltip(TooltipView::for_text(snippet.command.clone(), ct, motion))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(platform_mono_font())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.accent.alpha(0.8))
+                .child("$"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .font_family(platform_mono_font())
+                .text_size(px(11.5))
+                .line_height(relative(1.3))
+                .text_color(if ct.is_light { ct.text } else { theme.term_fg })
+                .child(build_command_preview_text(&snippet.command, theme)),
+        );
+
+    // Zone 3: Optional quiet inline metadata row (folder + single accent param badge + plain #tags)
+    let has_meta = snippet.folder.is_some() || !vars.is_empty() || !snippet.tags.is_empty();
+    let meta_row: Option<AnyElement> = has_meta.then(|| {
+        let mut row = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(8.0))
+            .gap_y(px(4.0));
+
+        if let Some(folder) = &snippet.folder {
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.5))
+                    .min_w(px(0.0))
+                    .child(render_icon(IconName::Folder, 11.0, theme.text_muted))
+                    .child(
+                        div()
+                            .max_w(px(130.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(folder.clone()),
+                    ),
+            );
+        }
+
+        if !vars.is_empty() {
+            row = row.child(
+                Badge::new(view.fmt(SnippetsKey::quick_run_vars_badge(vars.len())), ct)
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
+            );
+        }
+
+        for tag in snippet.tags.iter().take(3) {
+            row = row.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted.alpha(0.82))
+                    .whitespace_nowrap()
+                    .child(format!("#{tag}")),
+            );
+        }
+
+        if snippet.tags.len() > 3 {
+            let extra = snippet.tags.len() - 3;
+            row = row.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted.alpha(0.65))
+                    .whitespace_nowrap()
+                    .child(format!("+{extra}")),
+            );
+        }
+
+        row.into_any_element()
+    });
+
+    // Zone 4: Separated, balanced action footer
+    let actions_row = div()
+        .w_full()
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(ct.border_subtle.alpha(0.65))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Button::new(("snip-exec", idx), view.msg(SnippetsKey::ActionExecute), ct)
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Terminal)
+                        .tooltip(view.msg(SnippetsKey::TooltipExecute))
+                        .motion(motion)
+                        .on_click(make_launch(ExecutionMode::Execute)),
+                )
+                .child(
+                    Button::new(("snip-insert", idx), view.msg(SnippetsKey::ActionInsert), ct)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Type)
+                        .tooltip(view.msg(SnippetsKey::TooltipInsert))
+                        .motion(motion)
+                        .on_click(make_launch(ExecutionMode::Insert)),
+                ),
+        )
+        .child(
+            Button::new(
+                ("snip-bcast", idx),
+                view.msg(SnippetsKey::ActionBroadcast),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::Zap)
+            .tooltip(view.msg(SnippetsKey::TooltipBroadcast))
+            .motion(motion)
+            .on_click(make_launch(ExecutionMode::BroadcastExecute)),
+        );
+
+    let rest_bg = if ct.is_light {
+        ct.elevated
+    } else {
+        ct.control_bg
+    };
+    let hover_bg = if ct.is_light {
+        ct.elevated
+    } else {
+        lerp_hsla(ct.control_bg, ct.control_hover, 0.70)
+    };
+    let rest_border = ct.border_subtle;
+    let hover_border = ct.border_overlay;
+    let radius = ct.radius_md;
+    let is_light = ct.is_light;
+    let light_shadow = is_light.then(|| ct.control_shadow());
+
+    with_hover_motion(("snip-card-hover", idx), true, &motion, move |hover_t| {
+        let mut card = div()
+            .id(("snip-card", idx))
+            .w_full()
+            .min_w(px(0.0))
+            .px(px(11.0))
+            .py(px(10.0))
+            .rounded(px(radius))
+            .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+            .border_1()
+            .border_color(lerp_hsla(rest_border, hover_border, hover_t))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(header_block)
+            .child(cmd_preview);
+
+        if let Some(shadow) = light_shadow {
+            card = card.shadow(shadow);
+        }
+
+        if let Some(meta) = meta_row {
+            card = card.child(meta);
+        }
+
+        card.child(actions_row)
+    })
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_preview_simplifies_prompted_and_long_default_placeholders() {
+        let cmd = "kubectl get pods -n {{namespace|Kubernetes namespace|default}} --label {{selector:app=very-long-label-name}}";
+        let (plain, highlights) = compact_command_preview_parts(cmd);
+        assert_eq!(
+            plain,
+            "kubectl get pods -n {{namespace}} --label {{selector}}"
+        );
+        assert_eq!(highlights.len(), 2);
+        assert_eq!(&plain[highlights[0].0.clone()], "{{namespace}}");
+        assert_eq!(highlights[0].1, PreviewTokenKind::Interactive);
+        assert_eq!(&plain[highlights[1].0.clone()], "{{selector}}");
+        assert_eq!(highlights[1].1, PreviewTokenKind::Interactive);
+    }
+
+    #[test]
+    fn compact_preview_preserves_short_inline_defaults() {
+        let cmd = "docker logs -f --tail {{lines:100}} {{container|Container name|app}}";
+        let (plain, highlights) = compact_command_preview_parts(cmd);
+        assert_eq!(plain, "docker logs -f --tail {{lines:100}} {{container}}");
+        assert_eq!(highlights.len(), 2);
+        assert_eq!(&plain[highlights[0].0.clone()], "{{lines:100}}");
+        assert_eq!(highlights[0].1, PreviewTokenKind::Interactive);
+        assert_eq!(&plain[highlights[1].0.clone()], "{{container}}");
+        assert_eq!(highlights[1].1, PreviewTokenKind::Interactive);
+    }
+
+    #[test]
+    fn compact_preview_highlights_builtins_collapses_newlines_and_keeps_escapes() {
+        let cmd = "echo \"[{{DATE}}] {{user}}@{{host}}\"\r\nprintf '\\{{literal}}\\n'";
+        let (plain, highlights) = compact_command_preview_parts(cmd);
+        assert_eq!(
+            plain,
+            "echo \"[{{date}}] {{user}}@{{host}}\" ↵ printf '{{literal}}\\n'"
+        );
+        assert_eq!(highlights.len(), 3);
+        assert_eq!(&plain[highlights[0].0.clone()], "{{date}}");
+        assert_eq!(highlights[0].1, PreviewTokenKind::Builtin);
+        assert_eq!(&plain[highlights[1].0.clone()], "{{user}}");
+        assert_eq!(highlights[1].1, PreviewTokenKind::Builtin);
+        assert_eq!(&plain[highlights[2].0.clone()], "{{host}}");
+        assert_eq!(highlights[2].1, PreviewTokenKind::Builtin);
+    }
 }

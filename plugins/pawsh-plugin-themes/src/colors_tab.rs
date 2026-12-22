@@ -6,11 +6,12 @@ use crate::color_math::{
     HslColor, contrast_ratio, contrasting_label_rgb, curated_swatches, hsl_to_rgb, rgb_to_hsl,
     wcag_grade,
 };
+use crate::i18n::ThemesKey;
 use crate::state::{ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::themes_tab::{render_system_accent_card, render_toast_banner, swatch_dot_border};
 use crate::{PLUGIN_ID, effective_motion};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::{I18nSnapshot, RgbColor};
@@ -22,9 +23,9 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{lerp_f32, with_hover_motion};
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SM, IconName, MotionExt, MotionPolicy, ResolvedTheme,
-    SliderPickHandler, TextEditState, Tone, TransitionPreset, WhenExt, WorkspaceRenderView,
-    rgb_to_hsla,
+    ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionExt, MotionPolicy,
+    ResolvedTheme, SliderPickHandler, TextEditState, Tone, TransitionPreset, WhenExt,
+    WorkspaceRenderView, rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -88,7 +89,7 @@ pub fn render_colors_tab(
     ))
     .child(Divider::horizontal(ct))
     .child(render_token_grid(
-        i18n.t("themes.colors.section.terminal_core").into_owned(),
+        i18n.msg_shared(ThemesKey::ColorsSectionTerminalCore),
         "term-slot",
         &ColorSlotId::TERMINAL_CORE,
         ui.selected_slot,
@@ -98,7 +99,7 @@ pub fn render_colors_tab(
     ))
     .child(Divider::horizontal(ct))
     .child(render_token_grid(
-        i18n.t("themes.colors.section.ui_chrome").into_owned(),
+        i18n.msg_shared(ThemesKey::ColorsSectionUiChrome),
         "ui-slot",
         &ColorSlotId::UI_CHROME,
         ui.selected_slot,
@@ -167,7 +168,7 @@ fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> 
                         .rounded(px(ct.radius_xs))
                         .bg(rgb_to_hsla(c.selection_bg, 1.0))
                         .text_color(rgb_to_hsla(c.selection_fg, 1.0))
-                        .child(i18n.t("themes.colors.preview.selected").into_owned()),
+                        .child(i18n.msg_shared(ThemesKey::ColorsPreviewSelected)),
                 )
                 .child(
                     div()
@@ -206,7 +207,7 @@ fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> 
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.t("themes.colors.preview.title").into_owned(), ct)
+            SectionHeader::new(i18n.msg_shared(ThemesKey::ColorsPreviewTitle), ct)
                 .trailing(theme.palette.name.clone()),
         )
         .child(terminal_box)
@@ -255,8 +256,8 @@ fn render_inline_color_editor(
 
     let orig_hex = original.to_hex();
     let cur_hex = current.to_hex();
-    let orig_tip = i18n.t_args("themes.tooltip.original_color", &[("hex", &orig_hex)]);
-    let cur_tip = i18n.t_args("themes.tooltip.current_color", &[("hex", &cur_hex)]);
+    let orig_tip = i18n.fmt_shared(ThemesKey::tooltip_original_color(orig_hex.as_str()));
+    let cur_tip = i18n.fmt_shared(ThemesKey::tooltip_current_color(cur_hex.as_str()));
     let mut orig_half = div()
         .id("color-editor-before-swatch")
         .w(px(18.0))
@@ -301,7 +302,7 @@ fn render_inline_color_editor(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.t("themes.tooltip.revert_color").into_owned())
+                .tooltip(view.msg(ThemesKey::TooltipRevertColor))
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -322,11 +323,11 @@ fn render_inline_color_editor(
         &fallback_state
     };
     let hex_hint = if ui.hex_invalid {
-        view.t("themes.colors.invalid_hex").into_owned()
+        view.msg(ThemesKey::ColorsInvalidHex)
     } else if hex_focused {
-        view.t("themes.colors.enter").into_owned()
+        view.msg(ThemesKey::ColorsEnter)
     } else {
-        view.t("themes.colors.hex").into_owned()
+        view.msg(ThemesKey::ColorsHex)
     };
     let hex_hint_tone = if ui.hex_invalid {
         Tone::Danger
@@ -340,7 +341,7 @@ fn render_inline_color_editor(
     let sink_hex_select = Rc::clone(sink);
     let hex_field = div().flex_1().min_w(px(0.0)).child(
         TextInput::from_state("color-editor-hex-input", hex_state, ct)
-            .placeholder(view.t("themes.colors.placeholder_hex").into_owned())
+            .placeholder(view.msg(ThemesKey::ColorsPlaceholderHex))
             .focused(hex_focused)
             .invalid(ui.hex_invalid)
             .monospace(true)
@@ -457,7 +458,7 @@ fn render_inline_color_editor(
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .truncate()
-                    .child(view.t(slot.i18n_key()).into_owned()),
+                    .child(view.msg(slot.key())),
             )
             .child(header_right),
     );
@@ -466,7 +467,7 @@ fn render_inline_color_editor(
         content = content.child(
             Banner::new(
                 "colors-system-accent-hint",
-                view.t("themes.system_accent.editing_hint").into_owned(),
+                view.msg(ThemesKey::SystemAccentEditingHint),
                 ct,
             )
             .tone(Tone::Accent)
@@ -732,8 +733,8 @@ fn render_channel_row(
         .can_decrement(can_dec)
         .can_increment(can_inc)
         .tooltips(
-            view.t("themes.tooltip.decrease").into_owned(),
-            view.t("themes.tooltip.increase").into_owned(),
+            view.msg(ThemesKey::TooltipDecrease),
+            view.msg(ThemesKey::TooltipIncrease),
         )
         .motion(motion)
         .on_decrement(dispatch_msg(
@@ -774,7 +775,7 @@ fn render_channel_row(
 
 /// Renders a clean 2-column token list backed by equal-height [`CardRow`] + [`SelectableCard`]s.
 fn render_token_grid(
-    heading: String,
+    heading: impl Into<SharedString>,
     id_prefix: &'static str,
     slots: &[ColorSlotId],
     selected: ColorSlotId,
@@ -885,7 +886,7 @@ fn render_token_card(
                                 })
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(i18n.t(slot.i18n_key()).into_owned()),
+                                .child(i18n.msg_shared(slot.key())),
                         )
                         .child(
                             div()
@@ -933,8 +934,8 @@ fn render_ansi_matrix(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.t("themes.colors.section.ansi").into_owned(), ct)
-                .trailing(i18n.t("themes.colors.section.ansi_hint").into_owned()),
+            SectionHeader::new(i18n.msg_shared(ThemesKey::ColorsSectionAnsi), ct)
+                .trailing(i18n.msg_shared(ThemesKey::ColorsSectionAnsiHint)),
         )
         .child(normal_row)
         .child(bright_row)
@@ -961,7 +962,7 @@ fn render_ansi_row(
         let label_fg = contrasting_label_rgb(color);
         let is_selected = slot == selected;
         let sink_click = Rc::clone(sink);
-        let tooltip_label = format!("{} · {}", i18n.t(slot.i18n_key()), color.to_hex());
+        let tooltip_label = format!("{} · {}", i18n.msg(slot.key()), color.to_hex());
 
         let border_col = if is_selected {
             rgb_to_hsla(label_fg, 0.92)

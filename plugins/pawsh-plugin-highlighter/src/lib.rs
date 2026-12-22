@@ -18,15 +18,15 @@ pub use engine::{
     PresetGroup, RuleKind, build_col_map, default_preset_rules, is_preset_group_active,
     preset_rules, toggle_preset_group, validate_rule_pattern,
 };
-pub use i18n::{BUNDLE_EN, BUNDLE_ZH_CN, TRANSLATION_BUNDLES};
+pub use i18n::{BUNDLE_EN, BUNDLE_ZH_CN, HighlighterCmdKey, HighlighterKey, TRANSLATION_BUNDLES};
 
 use gpui::{AnyElement, App, Keystroke, Window};
 use parking_lot::RwLock;
-use pawsh_core::{PluginId, RgbColor, RowHighlighter};
+use pawsh_core::{PluginId, RgbColor, RowHighlighter, global_i18n};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor,
+    CommandId, CommandSpec, HookFlags, HostAction, PawshPlugin, PluginActivateContext,
+    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
+    PluginResult, SettingsTabDescriptor,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -277,6 +277,9 @@ impl PawshPlugin for HighlighterPlugin {
     fn on_config_changed(&mut self, config: &toml::Value) {
         let parsed = HighlighterConfig::from_toml(Some(config));
         let mut guard = self.shared.write();
+        if guard.config == parsed {
+            return;
+        }
         guard.config = parsed;
         if guard.active {
             self.engine
@@ -376,7 +379,10 @@ impl HighlighterUiPlugin {
                 let new_id = format!("custom.rule.{seq}");
                 let rule = HighlightRule {
                     id: new_id.clone(),
-                    name: pawsh_core::t("highlighter.rule.new_name").into_owned(),
+                    name: global_i18n()
+                        .snapshot()
+                        .msg(HighlighterKey::RuleNewName)
+                        .into_owned(),
                     pattern: "TODO".to_string(),
                     ..HighlightRule::default()
                 };
@@ -600,6 +606,14 @@ impl UiPlugin for HighlighterUiPlugin {
         60
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::tab_is_interactive(view) && self.ui.focused_field.is_some()
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -635,7 +649,7 @@ impl UiPlugin for HighlighterUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_HIGHLIGHTER.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("highlighter.tab.title").into_owned(),
+            label: HighlighterKey::TabTitle.key().to_string(),
             icon_path: Some(IconName::Sparkles.asset_path().to_string()),
             priority: 45,
         }]

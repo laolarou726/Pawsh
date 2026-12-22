@@ -10,6 +10,7 @@
 //!   `CommandRegistry::detect_keybinding_conflicts`
 //! - Immediate persistence to `config.toml` and live `sync_keybindings()`
 
+use crate::i18n::AppSettingsKey;
 use crate::workbench::actions::{CoreActionDefault, core_default_keybindings};
 use gpui::{
     AnyElement, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, div, px,
@@ -22,8 +23,8 @@ use pawsh_config::{KeybindingConflict, KeybindingOverride, KeybindingPlatform, K
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{CommandRegistry, CommandSpec};
-use pawsh_ui::ResolvedTheme;
 use pawsh_ui::icons::{ICON_SM, IconName};
+use pawsh_ui::{I18nUiExt, LocalizedTextExt, ResolvedTheme};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -192,7 +193,7 @@ pub fn format_chord_display(chord: &str, is_macos: bool) -> String {
 #[derive(Clone, Debug)]
 struct EditableKeybindingRow {
     action_id: String,
-    title: String,
+    title: SharedString,
     category: String,
     effective_chords: Vec<String>,
     is_customized: bool,
@@ -278,7 +279,7 @@ fn build_editable_rows(
             resolve_override_state(overrides.get(entry.action_id), &default_chords);
         rows.push(EditableKeybindingRow {
             action_id: entry.action_id.to_string(),
-            title: entry.fallback_title.to_string(),
+            title: SharedString::new_static(entry.fallback_title),
             category: entry.category.to_string(),
             effective_chords,
             is_customized,
@@ -309,10 +310,12 @@ fn resolve_override_state(
     }
 }
 
-fn localized_spec_title(spec: &CommandSpec, i18n: &I18nSnapshot) -> String {
-    let key = format!("cmd.{}.title", spec.id.as_str());
-    i18n.get_cow(&key)
-        .map_or_else(|| spec.title.clone(), std::borrow::Cow::into_owned)
+fn localized_spec_title(spec: &CommandSpec, i18n: &I18nSnapshot) -> SharedString {
+    i18n.get_parts(&["cmd.", spec.id.as_str(), ".title"])
+        .map_or_else(
+            || SharedString::from(spec.title.clone()),
+            LocalizedTextExt::into_shared,
+        )
 }
 
 /// Renders Core's interactive **Preferences -> Keybindings** tab.
@@ -378,12 +381,12 @@ pub fn render_keybindings_tab(
         .collect();
 
     let mut root = div().w_full().flex().flex_col().gap(px(10.0)).child(
-        SectionHeader::new(i18n.t("core.keybindings.section").into_owned(), ct)
+        SectionHeader::new(i18n.msg_shared(AppSettingsKey::KeybindingsSection), ct)
             .icon(IconName::Command)
             .trailing_element(
                 Button::new(
                     "core-kb-reset-all",
-                    i18n.t("core.keybindings.reset_all").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::KeybindingsResetAll),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -415,10 +418,9 @@ pub fn render_keybindings_tab(
         let detail = preview_chords.join(" · ");
         root = root.child(
             Banner::new("core-kb-conflict-banner", detail, ct)
-                .title(i18n.t_args(
-                    "core.keybindings.conflict_banner",
-                    &[("count", &total_conflicts.to_string())],
-                ))
+                .title(i18n.fmt_shared(AppSettingsKey::keybindings_conflict_banner(
+                    total_conflicts,
+                )))
                 .tone(Tone::Warning)
                 .icon(IconName::ShieldAlert)
                 .motion(*motion),
@@ -436,11 +438,11 @@ pub fn render_keybindings_tab(
         ct,
     )
     .state(&ui_state.search_input)
-    .placeholder(i18n.t("core.keybindings.search_placeholder").into_owned())
+    .placeholder(i18n.msg_shared(AppSettingsKey::KeybindingsSearchPlaceholder))
     .focused(ui_state.search_focused)
     .size(ControlSize::Md)
     .clear_icon(IconName::Close)
-    .clear_tooltip(i18n.t("core.keybindings.clear_search").into_owned())
+    .clear_tooltip(i18n.msg_shared(AppSettingsKey::KeybindingsClearSearch))
     .result_count(filtered.len().to_string())
     .motion(*motion)
     .on_focus(move |window, cx| search_focus_cb(CoreKeybindingsAction::FocusSearch, window, cx))
@@ -459,17 +461,17 @@ pub fn render_keybindings_tab(
         vec![
             SegmentedItem::new(format!(
                 "{} ({})",
-                i18n.t("core.keybindings.filter.all"),
+                i18n.msg(AppSettingsKey::KeybindingsFilterAll),
                 all_rows.len()
             )),
             SegmentedItem::new(format!(
                 "{} ({})",
-                i18n.t("core.keybindings.filter.customized"),
+                i18n.msg(AppSettingsKey::KeybindingsFilterCustomized),
                 total_customized
             )),
             SegmentedItem::new(format!(
                 "{} ({})",
-                i18n.t("core.keybindings.filter.conflicts"),
+                i18n.msg(AppSettingsKey::KeybindingsFilterConflicts),
                 total_conflicts
             )),
         ],
@@ -503,14 +505,14 @@ pub fn render_keybindings_tab(
         root = root.child(
             Banner::new(
                 "core-kb-recording-banner",
-                i18n.t_args("core.keybindings.recording_hint", &[("action", rec_id)]),
+                i18n.fmt_shared(AppSettingsKey::keybindings_recording_hint(rec_id)),
                 ct,
             )
-            .title(i18n.t("core.keybindings.recording_title").into_owned())
+            .title(i18n.msg_shared(AppSettingsKey::KeybindingsRecordingTitle))
             .tone(Tone::Accent)
             .icon(IconName::Command)
             .action(
-                i18n.t("core.keybindings.cancel_record").into_owned(),
+                i18n.msg_shared(AppSettingsKey::KeybindingsCancelRecord),
                 move |window, cx| cancel_cb(CoreKeybindingsAction::CancelRecording, window, cx),
             )
             .motion(*motion),
@@ -521,7 +523,7 @@ pub fn render_keybindings_tab(
     if filtered.is_empty() {
         root = root.child(
             Card::new(ct).padding(8.0).motion(*motion).child(
-                EmptyState::new(i18n.t("core.keybindings.empty").into_owned(), ct)
+                EmptyState::new(i18n.msg_shared(AppSettingsKey::KeybindingsEmpty), ct)
                     .icon(IconName::Search)
                     .motion(*motion),
             ),
@@ -581,7 +583,7 @@ fn render_keybinding_row(
     if row.has_conflict {
         title_line = title_line.child(
             div().flex_shrink_0().child(
-                Badge::new(i18n.t("core.keybindings.badge.conflict").into_owned(), ct)
+                Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsBadgeConflict), ct)
                     .tone(Tone::Warning)
                     .size(ControlSize::Xs),
             ),
@@ -590,7 +592,7 @@ fn render_keybinding_row(
     if row.is_unbound {
         title_line = title_line.child(
             div().flex_shrink_0().child(
-                Badge::new(i18n.t("core.keybindings.badge.unbound").into_owned(), ct)
+                Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsBadgeUnbound), ct)
                     .tone(Tone::Neutral)
                     .size(ControlSize::Xs),
             ),
@@ -598,7 +600,7 @@ fn render_keybinding_row(
     } else if row.is_customized {
         title_line = title_line.child(
             div().flex_shrink_0().child(
-                Badge::new(i18n.t("core.keybindings.badge.custom").into_owned(), ct)
+                Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsBadgeCustom), ct)
                     .tone(Tone::Accent)
                     .size(ControlSize::Xs),
             ),
@@ -632,7 +634,7 @@ fn render_keybinding_row(
 
     if is_recording {
         chords_box = chords_box.child(
-            Badge::new(i18n.t("core.keybindings.press_keys").into_owned(), ct)
+            Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsPressKeys), ct)
                 .tone(Tone::Accent)
                 .bordered(true)
                 .size(ControlSize::Sm),
@@ -645,7 +647,7 @@ fn render_keybinding_row(
                 .rounded(px(4.0))
                 .text_size(px(10.5))
                 .text_color(ct.text_muted)
-                .child(i18n.t("core.keybindings.unbound_label").into_owned()),
+                .child(i18n.msg_shared(AppSettingsKey::KeybindingsUnboundLabel)),
         );
     } else {
         for chord in &row.effective_chords {
@@ -671,9 +673,9 @@ fn render_keybinding_row(
     let record_btn = Button::new(
         SharedString::from(format!("kb-rec-{}", row.action_id)),
         if is_recording {
-            i18n.t("core.keybindings.cancel_record").into_owned()
+            i18n.msg_shared(AppSettingsKey::KeybindingsCancelRecord)
         } else {
-            i18n.t("core.keybindings.record").into_owned()
+            i18n.msg_shared(AppSettingsKey::KeybindingsRecord)
         },
         ct,
     )
@@ -717,7 +719,7 @@ fn render_keybinding_row(
             .danger_hover(true)
             .box_size(22.0)
             .icon_size(ICON_SM - 2.0)
-            .tooltip(i18n.t("core.keybindings.unbind").into_owned())
+            .tooltip(i18n.msg_shared(AppSettingsKey::KeybindingsUnbind))
             .motion(*motion)
             .on_click(move |window, cx| {
                 unbind_cb(
@@ -740,7 +742,7 @@ fn render_keybinding_row(
             .variant(ButtonVariant::Ghost)
             .box_size(22.0)
             .icon_size(ICON_SM - 2.0)
-            .tooltip(i18n.t("core.keybindings.reset").into_owned())
+            .tooltip(i18n.msg_shared(AppSettingsKey::KeybindingsReset))
             .motion(*motion)
             .on_click(move |window, cx| {
                 reset_cb(

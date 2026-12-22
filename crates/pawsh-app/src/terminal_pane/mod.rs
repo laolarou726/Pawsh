@@ -13,6 +13,7 @@ pub mod paste_guard;
 pub mod prep;
 pub mod vector_glyphs;
 
+use crate::i18n::WorkbenchKey;
 use canvas::{SelectionEndCallback, TerminalCanvas};
 use effects::{CursorTrailTracker, TerminalVisualEffects, render_wallpaper_layer};
 use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
@@ -23,23 +24,19 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Task, TouchPhase, Window, div, point, px,
 };
 use hyperlinks::{
-    HoveredLink, format_link_target, is_link_activation_modifier, link_context_menu_labels,
-    link_tooltip_action_hint, open_link_target,
+    HoveredLink, format_link_target, is_link_activation_modifier, open_link_target,
 };
 use input::{ScrollAccumulator, key_down_to_terminal_input, key_up_to_terminal_input};
 use modes::{
-    hint_match_to_openable_target, hints_mode_copy, is_hints_mode_toggle_shortcut,
-    is_vi_mode_toggle_shortcut, osc52_prompt_copy, vi_cursor_viewport_pos, vi_mode_help_text,
-    vi_mode_pill_label,
+    hint_match_to_openable_target, is_hints_mode_toggle_shortcut, is_vi_mode_toggle_shortcut,
+    vi_cursor_viewport_pos, vi_mode_pill_label,
 };
-use paste_guard::{
-    PendingPastePrompt, format_line_count_badge, is_protected_environment, paste_modal_copy,
-};
+use paste_guard::{PendingPastePrompt, is_protected_environment};
 use pawsh_components::{Badge, Button, ButtonVariant, ControlSize, Tone};
 use pawsh_config::{ClipboardReadPolicy, RightClickAction, TerminalSettings};
 use pawsh_core::{
     ClipboardLoadRequest, CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
-    HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, Locale, Modifiers as TermModifiers,
+    HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, Modifiers as TermModifiers,
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
     SessionWatermark, TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags,
     TerminalProtocolEvent, TerminalSize, TerminalSnapshot, global_i18n,
@@ -57,8 +54,8 @@ use pawsh_term::{
 };
 use pawsh_ui::a11y::TerminalA11yModeState;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, MotionPolicy, ResolvedTheme,
-    WhenExt, render_icon, rgb_to_hsla,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, IconName, MotionPolicy,
+    ResolvedTheme, WhenExt, render_icon, rgb_to_hsla,
 };
 use prep::TerminalCanvasCache;
 use rustc_hash::FxHasher;
@@ -87,6 +84,10 @@ const MAX_PENDING_CLIPBOARD_LOADS: usize = 8;
 
 /// Auto-dismiss duration for transient in-pane feedback pills (copy/yank/link/hint status).
 const FEEDBACK_BANNER_TTL: Duration = Duration::from_millis(2200);
+
+/// Minimum cadence for content-only minimap overlay syncs during high-throughput PTY floods
+/// (scroll-position changes always sync immediately).
+const MINIMAP_CONTENT_SYNC_MIN_INTERVAL: Duration = Duration::from_millis(120);
 
 /// Resolves the effective [`CursorBlinkStyle`] honoring user terminal settings, GPUI/OS
 /// `reduce_motion`, and the active [`MotionPolicy`].
@@ -370,13 +371,20 @@ pub struct TerminalPaneView {
     motion: MotionPolicy,
     is_focused: bool,
     is_visible: bool,
+    window_active: bool,
     reduce_motion: bool,
     sidebar_animating: bool,
     suppress_scroll: bool,
 
-    // Cached font bundle & metrics (rebuilt ONLY on font chain / size / line-height changes)
+    // Cached font bundle & metrics (rebuilt ONLY on font chain / size / line-height / DPI changes)
+    font_dirty: bool,
+    font_scale_bits: u32,
     font_key: Option<FontConfigKey>,
     font_bundle: Option<Arc<ResolvedFontBundle>>,
+
+    // Cached resolved background watermark (recomputed only when watermark/env/theme changes)
+    resolved_watermark: Option<(SharedString, gpui::Hsla)>,
+    resolved_watermark_scale: f32,
 
     // Per-pane two-tier render cache, GPU inline graphics texture cache, viewport bounds & cursor anchor geometry
     cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
@@ -420,6 +428,7 @@ pub struct TerminalPaneView {
 
     // Focused-pane-only idle-gated cursor blink timer & background dirty wakeup pump
     cursor_phase_start: Instant,
+    blink_interval: Option<Duration>,
     blink_task: Option<Task<()>>,
     dirty_pump_task: Option<Task<()>>,
 
@@ -431,9 +440,12 @@ pub struct TerminalPaneView {
     on_a11y_event: Option<A11yEventCallback>,
     a11y_active_hint: Arc<AtomicBool>,
     last_a11y_sync_fp: u64,
+    command_blocks_overlay_active: bool,
     last_blocks_fp: u64,
     last_cursor_sig: CursorSignature,
     last_minimap_sig: MinimapSignature,
+    last_minimap_content_sync: Option<Instant>,
+    last_blur_sync_gen: u64,
     last_overlay_scroll_pos: f32,
 
     // Wave 2: VT query metric sync, clickable hyperlinks, OSC 52 prompt, paste guard, Vi & Hints
@@ -449,7 +461,7 @@ pub struct TerminalPaneView {
     vi_state: Option<ViModeState>,
     vi_search_status: Option<(bool, usize)>,
     hint_session: Option<HintSession>,
-    pane_feedback_banner: Option<String>,
+    pane_feedback_banner: Option<SharedString>,
     feedback_clear_task: Option<Task<()>>,
 
     // P2.5 Wallpaper & Visual Shader Effects (empty / zero-overhead by default)
@@ -489,11 +501,16 @@ impl TerminalPaneView {
             motion,
             is_focused,
             is_visible,
+            window_active: true,
             reduce_motion,
             sidebar_animating: false,
             suppress_scroll: false,
+            font_dirty: true,
+            font_scale_bits: 0,
             font_key: None,
             font_bundle: None,
+            resolved_watermark: None,
+            resolved_watermark_scale: 1.0,
             cache: Rc::new(RefCell::new(TerminalCanvasCache::new())),
             graphics_cache: Rc::new(RefCell::new(graphics::InlineGraphicsTextureCache::default())),
             bounds_cell: Rc::new(Cell::new(Bounds::default())),
@@ -531,6 +548,7 @@ impl TerminalPaneView {
             initial_layout_done: false,
             pending_resize: None,
             cursor_phase_start: Instant::now(),
+            blink_interval: None,
             blink_task: None,
             dirty_pump_task: None,
             action_sink,
@@ -540,9 +558,12 @@ impl TerminalPaneView {
             on_a11y_event: None,
             a11y_active_hint: Arc::new(AtomicBool::new(false)),
             last_a11y_sync_fp: 0,
+            command_blocks_overlay_active: true,
             last_blocks_fp: 0,
             last_cursor_sig: initial_cursor_sig,
             last_minimap_sig: initial_minimap_sig,
+            last_minimap_content_sync: None,
+            last_blur_sync_gen: 0,
             last_overlay_scroll_pos: 0.0,
             last_synced_theme_gen: 0,
             last_synced_cell_px: None,
@@ -697,6 +718,15 @@ impl TerminalPaneView {
         self.on_overlay_sync = cb;
     }
 
+    /// Configures whether OSC 133 command-block overlays are active in the workbench.
+    /// When `false`, command-block fingerprint changes do not trigger root workbench repaints.
+    pub fn set_command_blocks_overlay_active(&mut self, active: bool) {
+        self.command_blocks_overlay_active = active;
+        if !active {
+            self.last_blocks_fp = 0;
+        }
+    }
+
     /// Registers an accessibility event callback paired with an O(1) atomic active-client hint
     /// so inactive sessions incur zero hashing, allocation, or callback overhead on output bursts.
     pub fn set_on_a11y_event(
@@ -811,16 +841,24 @@ impl TerminalPaneView {
         }
     }
 
-    /// Checks whether the latest `self.snapshot` changed either visible OSC 133 block
-    /// geometry/state or (when `ON_INTELLISENSE` is subscribed on the focused pane) the
-    /// cursor row/position, notifying the workbench ONLY on real overlay deltas.
-    fn sync_workbench_overlays_if_changed(&mut self, cx: &mut Context<Self>) {
-        let blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
-        let blocks_changed = blocks_fp != self.last_blocks_fp;
-        self.last_blocks_fp = blocks_fp;
+    /// Evaluates whether pane-anchored overlays (OSC 133 command blocks, focused IntelliSense
+    /// prompt cursor, minimap scrollbar, or open context-menu acrylic blur) changed meaningfully
+    /// for this visible pane, avoiding redundant root workbench repaints.
+    fn evaluate_overlay_sync_dirty(&mut self) -> bool {
+        if self.on_overlay_sync.is_none() || !self.is_visible {
+            return false;
+        }
+
+        let blocks_changed = if self.command_blocks_overlay_active {
+            let blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
+            let changed = blocks_fp != self.last_blocks_fp;
+            self.last_blocks_fp = blocks_fp;
+            changed
+        } else {
+            false
+        };
 
         let intellisense_active = self.is_focused
-            && self.is_visible
             && self
                 .worker
                 .as_ref()
@@ -837,20 +875,110 @@ impl TerminalPaneView {
         let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
         self.last_cursor_sig = cursor_sig;
 
-        let minimap_sig = snapshot_minimap_signature(&self.snapshot);
-        let minimap_changed = self.custom_scrollbar_active && minimap_sig != self.last_minimap_sig;
-        self.last_minimap_sig = minimap_sig;
+        let minimap_changed = if self.custom_scrollbar_active {
+            let minimap_sig = snapshot_minimap_signature(&self.snapshot);
+            if minimap_sig == self.last_minimap_sig {
+                false
+            } else if minimap_sig.0 != self.last_minimap_sig.0 {
+                // Scroll position changed: update minimap viewport indicator immediately.
+                self.last_minimap_sig = minimap_sig;
+                self.last_minimap_content_sync = Some(Instant::now());
+                true
+            } else {
+                // Content-only / history-growth churn during PTY output floods: coalesce to ~8 Hz.
+                let now = Instant::now();
+                let due = self.last_minimap_content_sync.is_none_or(|prev| {
+                    now.saturating_duration_since(prev) >= MINIMAP_CONTENT_SYNC_MIN_INTERVAL
+                });
+                if due {
+                    self.last_minimap_sig = minimap_sig;
+                    self.last_minimap_content_sync = Some(now);
+                    true
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
 
         let context_menu_blur_active = should_sync_context_menu_backdrop_blur(
             self.pane_context_menu.is_some(),
             self.theme.components.acrylic_blur,
-        );
+        ) && self.snapshot.generation != self.last_blur_sync_gen;
+        if context_menu_blur_active {
+            self.last_blur_sync_gen = self.snapshot.generation;
+        }
 
-        if (blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active)
+        blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active
+    }
+
+    /// Checks whether the latest `self.snapshot` changed pane-anchored overlays, notifying the
+    /// workbench ONLY on real overlay deltas.
+    fn sync_workbench_overlays_if_changed(&mut self, cx: &mut Context<Self>) {
+        if self.evaluate_overlay_sync_dirty()
             && let Some(cb) = &self.on_overlay_sync
         {
             cb(cx);
         }
+    }
+
+    /// Recomputes cached watermark `(SharedString, Hsla)` and scale factor whenever
+    /// `session_watermark`, `active_env_style`, or `theme` changes (0 allocs per render).
+    fn recompute_watermark(&mut self) {
+        let (watermark, scale) = if let Some(session_wm) = &self.session_watermark {
+            if session_wm.is_visible() {
+                let clamped = session_wm.clamped();
+                let base_rgb = clamped.color.unwrap_or(self.theme.palette.colors.accent);
+                let (wm_rgb, wm_alpha) = if self.theme.palette.is_light {
+                    (
+                        base_rgb.lerp(RgbColor::new(24, 28, 42), 0.30),
+                        (clamped.opacity * 1.45).clamp(0.04, SessionWatermark::MAX_OPACITY),
+                    )
+                } else {
+                    (
+                        base_rgb,
+                        clamped.opacity.clamp(0.03, SessionWatermark::MAX_OPACITY),
+                    )
+                };
+                (
+                    Some((
+                        SharedString::from(clamped.text.trim().to_string()),
+                        rgb_to_hsla(wm_rgb, wm_alpha),
+                    )),
+                    clamped.font_scale,
+                )
+            } else {
+                (None, 1.0)
+            }
+        } else {
+            let wm = self.active_env_style.as_ref().and_then(|env_style| {
+                let text = env_style.watermark_text.as_deref()?.trim();
+                if text.is_empty() || env_style.watermark_opacity <= 0.001 {
+                    return None;
+                }
+                let clamped = env_style.clamped();
+                let base_rgb = clamped
+                    .border_color
+                    .or(clamped.titlebar_tint)
+                    .unwrap_or(self.theme.palette.colors.accent);
+                let (wm_rgb, wm_alpha) = if self.theme.palette.is_light {
+                    (
+                        base_rgb.lerp(RgbColor::new(24, 28, 42), 0.30),
+                        (clamped.watermark_opacity * 1.45).clamp(0.05, 0.14),
+                    )
+                } else {
+                    (base_rgb, clamped.watermark_opacity.clamp(0.03, 0.14))
+                };
+                Some((
+                    SharedString::from(text.to_string()),
+                    rgb_to_hsla(wm_rgb, wm_alpha),
+                ))
+            });
+            (wm, 1.0)
+        };
+        self.resolved_watermark = watermark;
+        self.resolved_watermark_scale = scale;
     }
 
     /// Updates the active custom [`RowHighlighter`] (`None` incurs zero per-frame work).
@@ -867,6 +995,7 @@ impl TerminalPaneView {
     pub fn set_env_style(&mut self, style: Option<EnvironmentVisualStyle>, cx: &mut Context<Self>) {
         if self.active_env_style != style {
             self.active_env_style = style;
+            self.recompute_watermark();
             cx.notify();
         }
     }
@@ -882,6 +1011,7 @@ impl TerminalPaneView {
     ) {
         if self.session_watermark != watermark {
             self.session_watermark = watermark;
+            self.recompute_watermark();
             cx.notify();
         }
     }
@@ -1056,6 +1186,7 @@ impl TerminalPaneView {
                         };
                         if worker.take_dirty() {
                             pane.snapshot = worker.latest_snapshot();
+                            pane.sync_blink_timer(cx);
                             pane.record_cursor_trail_if_active(cx);
                             pane.reconcile_external_snapshot_scroll();
                             pane.sync_workbench_overlays_if_changed(cx);
@@ -1070,6 +1201,7 @@ impl TerminalPaneView {
             }
         });
         self.dirty_pump_task = Some(task);
+        self.sync_blink_timer(cx);
         cx.notify();
     }
 
@@ -1094,11 +1226,26 @@ impl TerminalPaneView {
             || self.motion.max_fps != motion.max_fps
             || self.reduce_motion != next_reduce_motion;
 
+        let font_changed = self.terminal_settings.font_family != terminal_settings.font_family
+            || self.terminal_settings.font_fallbacks != terminal_settings.font_fallbacks
+            || self.terminal_settings.font_size.to_bits() != terminal_settings.font_size.to_bits()
+            || self.terminal_settings.line_height.to_bits()
+                != terminal_settings.line_height.to_bits()
+            || self.terminal_settings.font_ligatures != terminal_settings.font_ligatures
+            || self.terminal_settings.font_features != terminal_settings.font_features;
+        let theme_changed = self.theme.theme_gen != theme.theme_gen;
+
         self.theme = theme;
         self.motion = motion;
         self.terminal_settings = terminal_settings;
         self.bold_as_bright = bold_as_bright;
         self.reduce_motion = next_reduce_motion;
+        if font_changed {
+            self.font_dirty = true;
+        }
+        if theme_changed {
+            self.recompute_watermark();
+        }
 
         if !self.motion.allows_smooth_scrolling() || self.reduce_motion {
             let max_history = self.snapshot.history_size;
@@ -1180,8 +1327,32 @@ impl TerminalPaneView {
                 self.last_cursor_sig = None;
             }
             self.sync_blink_timer(cx);
+            if became_visible {
+                self.sync_workbench_overlays_if_changed(cx);
+            }
             cx.notify();
         }
+    }
+
+    /// Returns whether the owning OS window is currently active/foreground.
+    #[inline]
+    #[must_use]
+    pub const fn is_window_active(&self) -> bool {
+        self.window_active
+    }
+
+    /// Updates whether the owning OS window is active/foreground, cancelling cursor blink
+    /// timers whenever the window loses focus or is minimized (dropping idle wakeups to 0 Hz).
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        if active && self.is_focused {
+            self.cursor_phase_start = Instant::now();
+        }
+        self.sync_blink_timer(cx);
+        cx.notify();
     }
 
     pub fn set_sidebar_animating(&mut self, animating: bool, cx: &mut Context<Self>) {
@@ -1290,7 +1461,7 @@ impl TerminalPaneView {
     }
 
     /// Shows a lightweight auto-dismissing in-pane status banner (e.g. copy/yank/link status).
-    fn show_feedback_banner(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+    fn show_feedback_banner(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.pane_feedback_banner = Some(msg.into());
         self.feedback_clear_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FEEDBACK_BANNER_TTL).await;
@@ -1517,10 +1688,9 @@ impl TerminalPaneView {
         let hints =
             scan_viewport_hints(&self.snapshot, &HintScanConfig::default()).unwrap_or_default();
         if hints.is_empty() {
-            let msg = match global_i18n().locale() {
-                Locale::ZhCn => "当前视口未检测到可快速选择的目标",
-                Locale::En => "No selectable URLs, paths, IPs, SHAs, or UUIDs in viewport",
-            };
+            let msg = global_i18n()
+                .snapshot()
+                .msg_shared(WorkbenchKey::PaneHintsNoneInViewport);
             self.show_feedback_banner(msg, cx);
             return false;
         }
@@ -1559,15 +1729,12 @@ impl TerminalPaneView {
         self.hint_session = None;
         self.last_a11y_sync_fp = 0;
         self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
-        let locale = global_i18n().locale();
+        let i18n = global_i18n().snapshot();
         if open_if_link && let Some(target) = hint_match_to_openable_target(hint) {
             let cwd = self.active_cwd();
             match open_link_target(&target, cwd.as_deref()) {
                 Ok(()) => {
-                    let msg = match locale {
-                        Locale::ZhCn => format!("已打开：{}", hint.text),
-                        Locale::En => format!("Opened: {}", hint.text),
-                    };
+                    let msg = i18n.fmt_shared(WorkbenchKey::pane_hints_opened(hint.text.as_str()));
                     self.show_feedback_banner(msg, cx);
                     return;
                 }
@@ -1577,10 +1744,7 @@ impl TerminalPaneView {
             }
         }
         cx.write_to_clipboard(ClipboardItem::new_string(hint.text.clone()));
-        let msg = match locale {
-            Locale::ZhCn => format!("已复制：{}", hint.text),
-            Locale::En => format!("Copied: {}", hint.text),
-        };
+        let msg = i18n.fmt_shared(WorkbenchKey::pane_hints_copied(hint.text.as_str()));
         self.show_feedback_banner(msg, cx);
     }
 
@@ -1609,10 +1773,9 @@ impl TerminalPaneView {
                     cx.notify();
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    let msg = match global_i18n().locale() {
-                        Locale::ZhCn => "已从 Vi 模式复制选区",
-                        Locale::En => "Yanked selection to clipboard",
-                    };
+                    let msg = global_i18n()
+                        .snapshot()
+                        .msg_shared(WorkbenchKey::PaneViYankedBanner);
                     self.show_feedback_banner(msg, cx);
                 }
             }
@@ -2200,32 +2363,7 @@ impl TerminalPaneView {
             self.scroll_axis.snap(self.snapshot.display_offset as f32);
         }
 
-        let blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
-        let blocks_changed = blocks_fp != self.last_blocks_fp;
-        self.last_blocks_fp = blocks_fp;
-
-        let intellisense_active = self.is_focused
-            && self.is_visible
-            && (worker.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0;
-        let cursor_sig = if intellisense_active {
-            let prompt = worker.latest_prompt_snapshot();
-            compute_cursor_signature(&self.snapshot, prompt.as_ref())
-        } else {
-            None
-        };
-        let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
-        self.last_cursor_sig = cursor_sig;
-
-        let minimap_sig = snapshot_minimap_signature(&self.snapshot);
-        let minimap_changed = self.custom_scrollbar_active && minimap_sig != self.last_minimap_sig;
-        self.last_minimap_sig = minimap_sig;
-
-        let context_menu_blur_active = should_sync_context_menu_backdrop_blur(
-            self.pane_context_menu.is_some(),
-            self.theme.components.acrylic_blur,
-        );
-
-        blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active
+        self.evaluate_overlay_sync_dirty()
     }
 
     fn sync_engine_to_scroll_floor(&mut self, cx: &mut Context<Self>) {
@@ -2484,28 +2622,44 @@ impl TerminalPaneView {
         )
     }
 
+    /// Returns `true` when the cursor blink timer should actively run for this pane.
+    #[inline]
+    fn should_run_blink_timer(&self, reduce_motion: bool) -> bool {
+        self.is_focused
+            && self.is_visible
+            && self.window_active
+            && !reduce_motion
+            && !self.motion.effective_reduced_motion
+            && self.snapshot.display_offset == 0
+            && self.snapshot.cursor.visible
+            && self.effective_blink_style(reduce_motion).is_blinking()
+    }
+
     /// Starts or cancels the per-pane cursor blink timer.
     ///
-    /// Runs ONLY when this pane is focused, visible, `effective_blink_style()` is blinking
+    /// Runs ONLY when this pane is focused, visible, the owning OS window is active,
+    /// `display_offset == 0`, `cursor.visible == true`, `effective_blink_style()` is blinking
     /// (`Solid` schedules **0** background timers), and OS/policy `reduce_motion` is disabled.
     fn sync_blink_timer(&mut self, cx: &mut Context<Self>) {
-        let style = self.effective_blink_style(self.reduce_motion);
-        let rate_ms = self.terminal_settings.cursor_blink_rate_ms;
-
-        if !self.is_focused
-            || !self.is_visible
-            || self.reduce_motion
-            || self.motion.effective_reduced_motion
-        {
+        if !self.should_run_blink_timer(self.reduce_motion) {
             self.blink_task = None;
+            self.blink_interval = None;
             return;
         }
 
+        let style = self.effective_blink_style(self.reduce_motion);
+        let rate_ms = self.terminal_settings.cursor_blink_rate_ms;
         let Some(interval) = resolve_cursor_tick_interval(style, rate_ms, &self.motion) else {
             // `CursorBlinkStyle::Solid` -> 0 idle wakeups!
             self.blink_task = None;
+            self.blink_interval = None;
             return;
         };
+
+        if self.blink_task.is_some() && self.blink_interval == Some(interval) {
+            return;
+        }
+        self.blink_interval = Some(interval);
 
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -2513,19 +2667,15 @@ impl TerminalPaneView {
                 let keep_going = this
                     .update(cx, |pane, cx| {
                         let reduced = cx.reduce_motion();
-                        if !pane.is_focused
-                            || !pane.is_visible
-                            || !pane.effective_blink_style(reduced).is_blinking()
-                            || reduced
-                            || pane.motion.effective_reduced_motion
-                        {
-                            return;
+                        if !pane.should_run_blink_timer(reduced) {
+                            pane.blink_task = None;
+                            pane.blink_interval = None;
+                            return false;
                         }
-                        if pane.snapshot.display_offset == 0 && pane.snapshot.cursor.visible {
-                            cx.notify();
-                        }
+                        cx.notify();
+                        true
                     })
-                    .is_ok();
+                    .unwrap_or(false);
                 if !keep_going {
                     break;
                 }
@@ -2535,6 +2685,14 @@ impl TerminalPaneView {
     }
 
     fn ensure_font_bundle(&mut self, window: &Window) -> Arc<ResolvedFontBundle> {
+        let scale_bits = window.scale_factor().to_bits();
+        if !self.font_dirty
+            && self.font_scale_bits == scale_bits
+            && let Some(bundle) = &self.font_bundle
+        {
+            return Arc::clone(bundle);
+        }
+
         let chain = self.terminal_settings.font_chain();
         let key = FontConfigKey::with_ligatures(
             chain,
@@ -2544,21 +2702,18 @@ impl TerminalPaneView {
             self.terminal_settings.font_features.clone(),
         );
         if self.font_key.as_ref() == Some(&key)
+            && self.font_scale_bits == scale_bits
             && let Some(bundle) = &self.font_bundle
         {
+            self.font_dirty = false;
             return Arc::clone(bundle);
         }
 
-        let bundle = ResolvedFontBundle::resolve_with_features(
-            &key.chain,
-            self.terminal_settings.font_size,
-            self.terminal_settings.line_height,
-            self.terminal_settings.font_ligatures,
-            &self.terminal_settings.font_features,
-            window,
-        );
+        let bundle = ResolvedFontBundle::resolve_cached(&key, window);
         self.font_key = Some(key);
         self.font_bundle = Some(Arc::clone(&bundle));
+        self.font_dirty = false;
+        self.font_scale_bits = scale_bits;
         self.sync_worker_protocol_metrics();
         bundle
     }
@@ -2675,11 +2830,10 @@ impl TerminalPaneView {
             let cwd = self.active_cwd();
             if let Err(err) = open_link_target(&link.target, cwd.as_deref()) {
                 tracing::warn!(error = %err, target = %format_link_target(&link.target), "rejected or failed hyperlink open");
-                let locale = global_i18n().locale();
-                let msg = match locale {
-                    Locale::ZhCn => format!("无法打开链接：{err}"),
-                    Locale::En => format!("Cannot open link: {err}"),
-                };
+                let err_str = err.to_string();
+                let msg = global_i18n()
+                    .snapshot()
+                    .fmt_shared(WorkbenchKey::pane_link_open_failed(err_str.as_str()));
                 self.show_feedback_banner(msg, cx);
             }
             return;
@@ -3133,7 +3287,7 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
-        let locale = global_i18n().locale();
+        let i18n = global_i18n().snapshot();
         let bounds = self.bounds_cell.get();
         let pane_w = f32::from(bounds.size.width).max(220.0);
         let pane_h = f32::from(bounds.size.height).max(200.0);
@@ -3157,20 +3311,10 @@ impl TerminalPaneView {
             )
         };
 
-        let vi_label = match locale {
-            Locale::ZhCn => "Vi / 复制模式",
-            Locale::En => "Vi / Copy Mode",
-        };
-        let hints_label = match locale {
-            Locale::ZhCn => "快速选择提示",
-            Locale::En => "Quick Select Hints",
-        };
-        let (open_link_label, copy_link_label) = link_context_menu_labels(locale);
-
         let copy_row = context_menu_item(
             ("pane-ctx-copy", self.pane_id.as_u64()),
             IconName::Copy,
-            pawsh_core::t("core.context_menu.copy").into_owned(),
+            i18n.msg_shared(WorkbenchKey::ContextMenuCopy),
             Some(copy_hint),
             has_sel,
             theme,
@@ -3186,7 +3330,7 @@ impl TerminalPaneView {
         let paste_row = context_menu_item(
             ("pane-ctx-paste", self.pane_id.as_u64()),
             IconName::Download,
-            pawsh_core::t("core.context_menu.paste").into_owned(),
+            i18n.msg_shared(WorkbenchKey::ContextMenuPaste),
             Some(paste_hint),
             true,
             theme,
@@ -3205,7 +3349,7 @@ impl TerminalPaneView {
         let select_all_row = context_menu_item(
             ("pane-ctx-select-all", self.pane_id.as_u64()),
             IconName::Check,
-            pawsh_core::t("core.context_menu.select_all").into_owned(),
+            i18n.msg_shared(WorkbenchKey::ContextMenuSelectAll),
             None,
             true,
             theme,
@@ -3218,7 +3362,7 @@ impl TerminalPaneView {
         let find_row = context_menu_item(
             ("pane-ctx-find", self.pane_id.as_u64()),
             IconName::Search,
-            pawsh_core::t("core.context_menu.find").into_owned(),
+            i18n.msg_shared(WorkbenchKey::ContextMenuFind),
             Some(find_hint),
             true,
             theme,
@@ -3236,7 +3380,7 @@ impl TerminalPaneView {
         let vi_row = context_menu_item(
             ("pane-ctx-vi", self.pane_id.as_u64()),
             IconName::Terminal,
-            vi_label.to_string(),
+            i18n.msg_shared(WorkbenchKey::PaneViMenuLabel),
             Some(vi_hint),
             true,
             theme,
@@ -3250,7 +3394,7 @@ impl TerminalPaneView {
         let hints_row = context_menu_item(
             ("pane-ctx-hints", self.pane_id.as_u64()),
             IconName::Sparkles,
-            hints_label.to_string(),
+            i18n.msg_shared(WorkbenchKey::PaneHintsMenuLabel),
             Some(hints_hint),
             true,
             theme,
@@ -3264,7 +3408,7 @@ impl TerminalPaneView {
         let clear_row = context_menu_item(
             ("pane-ctx-clear", self.pane_id.as_u64()),
             IconName::Trash,
-            pawsh_core::t("core.context_menu.clear_scrollback").into_owned(),
+            i18n.msg_shared(WorkbenchKey::ContextMenuClearScrollback),
             None,
             true,
             theme,
@@ -3317,7 +3461,7 @@ impl TerminalPaneView {
             let open_row = context_menu_item(
                 ("pane-ctx-open-link", self.pane_id.as_u64()),
                 IconName::ChevronRight,
-                open_link_label.to_string(),
+                i18n.msg_shared(WorkbenchKey::PaneLinkOpen),
                 None,
                 true,
                 theme,
@@ -3326,10 +3470,10 @@ impl TerminalPaneView {
                     this.context_menu_link = None;
                     let cwd = this.active_cwd();
                     if let Err(err) = open_link_target(&link_open.target, cwd.as_deref()) {
-                        let msg = match global_i18n().locale() {
-                            Locale::ZhCn => format!("无法打开链接：{err}"),
-                            Locale::En => format!("Cannot open link: {err}"),
-                        };
+                        let err_str = err.to_string();
+                        let msg = global_i18n()
+                            .snapshot()
+                            .fmt_shared(WorkbenchKey::pane_link_open_failed(err_str.as_str()));
                         this.show_feedback_banner(msg, cx);
                     }
                     cx.notify();
@@ -3338,7 +3482,7 @@ impl TerminalPaneView {
             let copy_link_row = context_menu_item(
                 ("pane-ctx-copy-link", self.pane_id.as_u64()),
                 IconName::Copy,
-                copy_link_label.to_string(),
+                i18n.msg_shared(WorkbenchKey::PaneLinkCopy),
                 None,
                 true,
                 theme,
@@ -3377,8 +3521,12 @@ impl TerminalPaneView {
     fn render_hovered_link_tooltip(&self, hovered: &HoveredLink) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
-        let locale = global_i18n().locale();
-        let hint = link_tooltip_action_hint(locale, hovered.modifier_active);
+        let i18n = global_i18n().snapshot();
+        let hint = i18n.msg_shared(if hovered.modifier_active {
+            WorkbenchKey::PaneLinkHintClickOpen
+        } else {
+            WorkbenchKey::PaneLinkHintModClickOpen
+        });
         let bounds = self.bounds_cell.get();
         let pane_h = f32::from(bounds.size.height);
         let metrics = self.current_metrics();
@@ -3439,31 +3587,38 @@ impl TerminalPaneView {
     fn render_osc52_prompt_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
-        let locale = global_i18n().locale();
-        let copy = osc52_prompt_copy(locale);
+        let i18n = global_i18n().snapshot();
         let queued = self.pending_clipboard_loads.len();
 
         let weak_allow = cx.weak_entity();
-        let allow_btn = Button::new(("osc52-allow", self.pane_id.as_u64()), copy.allow_once, ct)
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Xs)
-            .motion(self.motion)
-            .on_click(move |_window, cx| {
-                let _ = weak_allow.update(cx, |this, cx| {
-                    let _ = this.approve_pending_clipboard_load(cx);
-                });
+        let allow_btn = Button::new(
+            ("osc52-allow", self.pane_id.as_u64()),
+            i18n.msg_shared(WorkbenchKey::PaneOsc52AllowOnce),
+            ct,
+        )
+        .variant(ButtonVariant::Primary)
+        .size(ControlSize::Xs)
+        .motion(self.motion)
+        .on_click(move |_window, cx| {
+            let _ = weak_allow.update(cx, |this, cx| {
+                let _ = this.approve_pending_clipboard_load(cx);
             });
+        });
 
         let weak_deny = cx.weak_entity();
-        let deny_btn = Button::new(("osc52-deny", self.pane_id.as_u64()), copy.deny, ct)
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Xs)
-            .motion(self.motion)
-            .on_click(move |_window, cx| {
-                let _ = weak_deny.update(cx, |this, cx| {
-                    let _ = this.deny_pending_clipboard_load(cx);
-                });
+        let deny_btn = Button::new(
+            ("osc52-deny", self.pane_id.as_u64()),
+            i18n.msg_shared(WorkbenchKey::PaneOsc52Deny),
+            ct,
+        )
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Xs)
+        .motion(self.motion)
+        .on_click(move |_window, cx| {
+            let _ = weak_deny.update(cx, |this, cx| {
+                let _ = this.deny_pending_clipboard_load(cx);
             });
+        });
 
         let mut title_row = div()
             .flex()
@@ -3475,7 +3630,7 @@ impl TerminalPaneView {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
-                    .child(copy.title),
+                    .child(i18n.msg_shared(WorkbenchKey::PaneOsc52Title)),
             );
         if queued > 1 {
             title_row = title_row.child(Badge::new(format!("+{queued}"), ct).tone(Tone::Warning));
@@ -3521,7 +3676,7 @@ impl TerminalPaneView {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(theme.text_muted)
-                                    .child(copy.subtitle),
+                                    .child(i18n.msg_shared(WorkbenchKey::PaneOsc52Subtitle)),
                             ),
                     )
                     .child(
@@ -3544,9 +3699,8 @@ impl TerminalPaneView {
     ) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
-        let locale = global_i18n().locale();
-        let copy = paste_modal_copy(locale);
-        let line_badge = format_line_count_badge(locale, prompt.line_count);
+        let i18n = global_i18n().snapshot();
+        let line_badge = i18n.fmt_shared(WorkbenchKey::pane_paste_guard_line_count(prompt.line_count));
         let accent_tone = if prompt.protected_env {
             Tone::Danger
         } else {
@@ -3564,18 +3718,23 @@ impl TerminalPaneView {
             .gap(px(6.0))
             .child(Badge::new(line_badge, ct).tone(accent_tone));
         if prompt.protected_env {
-            header_badges =
-                header_badges.child(Badge::new(copy.protected_badge, ct).tone(Tone::Danger));
+            header_badges = header_badges.child(
+                Badge::new(
+                    i18n.msg_shared(WorkbenchKey::PanePasteGuardProtectedBadge),
+                    ct,
+                )
+                .tone(Tone::Danger),
+            );
         }
 
         let weak_edit = cx.weak_entity();
         let edit_btn = Button::new(
             ("paste-guard-edit", self.pane_id.as_u64()),
-            if prompt.editing {
-                copy.edit_toggle_on
+            i18n.msg_shared(if prompt.editing {
+                WorkbenchKey::PanePasteGuardEditOn
             } else {
-                copy.edit_toggle_off
-            },
+                WorkbenchKey::PanePasteGuardEditOff
+            }),
             ct,
         )
         .variant(ButtonVariant::Ghost)
@@ -3593,7 +3752,7 @@ impl TerminalPaneView {
         let weak_cancel = cx.weak_entity();
         let cancel_btn = Button::new(
             ("paste-guard-cancel", self.pane_id.as_u64()),
-            copy.btn_cancel,
+            i18n.msg_shared(WorkbenchKey::PanePasteGuardCancel),
             ct,
         )
         .variant(ButtonVariant::Ghost)
@@ -3608,7 +3767,7 @@ impl TerminalPaneView {
         let weak_single = cx.weak_entity();
         let single_btn = Button::new(
             ("paste-guard-single", self.pane_id.as_u64()),
-            copy.btn_paste_single,
+            i18n.msg_shared(WorkbenchKey::PanePasteGuardPasteSingle),
             ct,
         )
         .variant(ButtonVariant::Secondary)
@@ -3623,7 +3782,7 @@ impl TerminalPaneView {
         let weak_paste = cx.weak_entity();
         let paste_btn = Button::new(
             ("paste-guard-confirm", self.pane_id.as_u64()),
-            copy.btn_paste,
+            i18n.msg_shared(WorkbenchKey::PanePasteGuardPaste),
             ct,
         )
         .variant(if prompt.protected_env {
@@ -3681,7 +3840,7 @@ impl TerminalPaneView {
                     .text_size(px(10.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
-                    .child(copy.single_line_label),
+                    .child(i18n.msg_shared(WorkbenchKey::PanePasteGuardSingleLineLabel)),
             )
             .child(
                 div()
@@ -3734,7 +3893,7 @@ impl TerminalPaneView {
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
-                                    .child(copy.title),
+                                    .child(i18n.msg_shared(WorkbenchKey::PanePasteGuardTitle)),
                             )
                             .child(header_badges),
                     )
@@ -3744,11 +3903,11 @@ impl TerminalPaneView {
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(if prompt.protected_env {
-                        copy.subtitle_protected
+                    .child(i18n.msg_shared(if prompt.protected_env {
+                        WorkbenchKey::PanePasteGuardSubtitleProtected
                     } else {
-                        copy.subtitle_normal
-                    }),
+                        WorkbenchKey::PanePasteGuardSubtitleNormal
+                    })),
             )
             .child(preview_box)
             .child(single_preview)
@@ -3791,7 +3950,7 @@ impl TerminalPaneView {
     fn render_vi_status_overlay(&self, state: &ViModeState) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
-        let locale = global_i18n().locale();
+        let i18n = global_i18n().snapshot();
         let pill_label = vi_mode_pill_label(state.selection_mode);
         let pill_tone = match state.selection_mode {
             ViSelectionMode::None => Tone::Accent,
@@ -3849,15 +4008,14 @@ impl TerminalPaneView {
                 && !state.search_query.is_empty()
             {
                 let status_str = if found {
-                    match locale {
-                        Locale::ZhCn => format!("/{} ({match_count} 项匹配)", state.search_query),
-                        Locale::En => format!("/{} ({match_count} matches)", state.search_query),
-                    }
+                    i18n.fmt_shared(WorkbenchKey::pane_vi_search_matches(
+                        state.search_query.as_str(),
+                        match_count,
+                    ))
                 } else {
-                    match locale {
-                        Locale::ZhCn => format!("/{} (未找到)", state.search_query),
-                        Locale::En => format!("/{} (not found)", state.search_query),
-                    }
+                    i18n.fmt_shared(WorkbenchKey::pane_vi_search_not_found(
+                        state.search_query.as_str(),
+                    ))
                 };
                 left = left.child(
                     div()
@@ -3875,7 +4033,7 @@ impl TerminalPaneView {
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(vi_mode_help_text(locale)),
+                        .child(i18n.msg_shared(WorkbenchKey::PaneViHelp)),
                 );
             }
         }
@@ -3907,8 +4065,9 @@ impl TerminalPaneView {
     ) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
-        let locale = global_i18n().locale();
-        let (title, help) = hints_mode_copy(locale);
+        let i18n = global_i18n().snapshot();
+        let title = i18n.msg_shared(WorkbenchKey::PaneHintsBadge);
+        let help = i18n.msg_shared(WorkbenchKey::PaneHintsHelp);
         let metrics = self.current_metrics();
         let padding = theme.surface_style.terminal_padding;
         let typed = session.typed();
@@ -4030,7 +4189,7 @@ impl TerminalPaneView {
         layer.into_any_element()
     }
 
-    fn render_feedback_banner(&self, message: &str) -> gpui::AnyElement {
+    fn render_feedback_banner(&self, message: SharedString) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         div()
@@ -4049,7 +4208,7 @@ impl TerminalPaneView {
             .text_color(theme.text)
             .whitespace_nowrap()
             .truncate()
-            .child(message.to_string())
+            .child(message)
             .into_any_element()
     }
 
@@ -4329,6 +4488,9 @@ impl Render for TerminalPaneView {
         let font_bundle = self.ensure_font_bundle(window);
         let reduce_motion = cx.reduce_motion();
         self.reduce_motion = reduce_motion;
+        if self.should_run_blink_timer(reduce_motion) != self.blink_task.is_some() {
+            self.sync_blink_timer(cx);
+        }
         self.emit_a11y_snapshot_if_active(cx);
 
         // Advance sub-pixel terminal smooth-scroll axis when animating (skipping if parent
@@ -4361,88 +4523,44 @@ impl Render for TerminalPaneView {
             self.scroll_axis.current
         };
 
-        if (self.last_blocks_fp != 0 || self.custom_scrollbar_active)
-            && (scroll_offset_y - self.last_overlay_scroll_y).abs() > 0.05
-        {
-            self.last_overlay_scroll_y = scroll_offset_y;
-            defer_overlay_sync = true;
-        }
-        if self.custom_scrollbar_active
-            && (scroll_pos_lines - self.last_overlay_scroll_pos).abs() > 0.05
-        {
-            self.last_overlay_scroll_pos = scroll_pos_lines;
-            defer_overlay_sync = true;
-        }
-        if defer_overlay_sync && let Some(cb) = self.on_overlay_sync.clone() {
-            window.defer(cx, move |_, cx| {
-                cb(cx);
-            });
+        if self.is_visible && self.on_overlay_sync.is_some() {
+            if ((self.command_blocks_overlay_active && self.last_blocks_fp != 0)
+                || self.custom_scrollbar_active)
+                && (scroll_offset_y - self.last_overlay_scroll_y).abs() > 0.05
+            {
+                self.last_overlay_scroll_y = scroll_offset_y;
+                defer_overlay_sync = true;
+            }
+            if self.custom_scrollbar_active
+                && (scroll_pos_lines - self.last_overlay_scroll_pos).abs() > 0.05
+            {
+                self.last_overlay_scroll_pos = scroll_pos_lines;
+                defer_overlay_sync = true;
+            }
+            if defer_overlay_sync && let Some(cb) = self.on_overlay_sync.clone() {
+                window.defer(cx, move |_, cx| {
+                    cb(cx);
+                });
+            }
         }
 
         let blink_style = self.effective_blink_style(reduce_motion);
-        let cursor_alpha = blink_style.opacity_at(
-            self.cursor_phase_start.elapsed().as_secs_f32(),
-            self.terminal_settings.cursor_blink_rate_ms,
-            reduce_motion || self.motion.effective_reduced_motion,
-        );
+        let cursor_blink_active = self.window_active && blink_style.is_blinking();
+        let cursor_alpha = if cursor_blink_active {
+            blink_style.opacity_at(
+                self.cursor_phase_start.elapsed().as_secs_f32(),
+                self.terminal_settings.cursor_blink_rate_ms,
+                reduce_motion || self.motion.effective_reduced_motion,
+            )
+        } else {
+            1.0
+        };
 
         let weak = cx.weak_entity();
         let app_handle = cx.to_async();
 
-        // Compute responsive Light/Dark-aware background watermark painted behind terminal text.
-        // Per-session watermark (`pawsh.tabs`) takes precedence over environment-isolation watermark
-        // and can explicitly suppress it via `enabled: false`.
-        let (watermark, watermark_scale) = if let Some(session_wm) = &self.session_watermark {
-            if session_wm.is_visible() {
-                let clamped = session_wm.clamped();
-                let base_rgb = clamped.color.unwrap_or(self.theme.palette.colors.accent);
-                let (wm_rgb, wm_alpha) = if self.theme.palette.is_light {
-                    (
-                        base_rgb.lerp(RgbColor::new(24, 28, 42), 0.30),
-                        (clamped.opacity * 1.45).clamp(0.04, SessionWatermark::MAX_OPACITY),
-                    )
-                } else {
-                    (
-                        base_rgb,
-                        clamped.opacity.clamp(0.03, SessionWatermark::MAX_OPACITY),
-                    )
-                };
-                (
-                    Some((
-                        SharedString::from(clamped.text.trim().to_string()),
-                        rgb_to_hsla(wm_rgb, wm_alpha),
-                    )),
-                    clamped.font_scale,
-                )
-            } else {
-                (None, 1.0)
-            }
-        } else {
-            let wm = self.active_env_style.as_ref().and_then(|env_style| {
-                let text = env_style.watermark_text.as_deref()?.trim();
-                if text.is_empty() || env_style.watermark_opacity <= 0.001 {
-                    return None;
-                }
-                let clamped = env_style.clamped();
-                let base_rgb = clamped
-                    .border_color
-                    .or(clamped.titlebar_tint)
-                    .unwrap_or(self.theme.palette.colors.accent);
-                let (wm_rgb, wm_alpha) = if self.theme.palette.is_light {
-                    (
-                        base_rgb.lerp(RgbColor::new(24, 28, 42), 0.30),
-                        (clamped.watermark_opacity * 1.45).clamp(0.05, 0.14),
-                    )
-                } else {
-                    (base_rgb, clamped.watermark_opacity.clamp(0.03, 0.14))
-                };
-                Some((
-                    SharedString::from(text.to_string()),
-                    rgb_to_hsla(wm_rgb, wm_alpha),
-                ))
-            });
-            (wm, 1.0)
-        };
+        let watermark = self.resolved_watermark.clone();
+        let watermark_scale = self.resolved_watermark_scale;
 
         let search_matches = self
             .search_overlay_store
@@ -4554,7 +4672,7 @@ impl Render for TerminalPaneView {
             Arc::clone(&self.theme),
             font_bundle,
             self.terminal_settings.cursor_style,
-            blink_style.is_blinking(),
+            cursor_blink_active,
             self.bold_as_bright,
             Rc::clone(&self.cache),
             Rc::clone(&self.bounds_cell),
@@ -4680,7 +4798,7 @@ impl Render for TerminalPaneView {
         }
 
         if let Some(msg) = &self.pane_feedback_banner {
-            root = root.child(self.render_feedback_banner(msg));
+            root = root.child(self.render_feedback_banner(msg.clone()));
         }
 
         if !self.pending_clipboard_loads.is_empty() {
@@ -4744,12 +4862,13 @@ impl Render for TerminalPaneView {
 fn context_menu_item(
     id: (&'static str, u64),
     icon: IconName,
-    label: String,
+    label: impl Into<SharedString>,
     shortcut: Option<&'static str>,
     enabled: bool,
     theme: &ResolvedTheme,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let label: SharedString = label.into();
     let fg = if enabled {
         theme.text
     } else {
@@ -5616,5 +5735,125 @@ mod overlay_sync_tests {
 
         drop(out_tx);
         worker.close();
+    }
+
+    #[gpui::test]
+    fn set_window_active_scrollback_and_font_cache_gate_blink_and_bundle_rebuilds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::size;
+        use std::sync::atomic::AtomicUsize;
+
+        let sid = SessionId::new();
+        let pid1 = PaneId::new();
+        let pid2 = PaneId::new();
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
+        let theme = ResolvedTheme::core_default();
+        let settings = TerminalSettings {
+            cursor_blink: true,
+            cursor_blink_style: CursorBlinkStyle::StepBlink,
+            ..TerminalSettings::default()
+        };
+        let motion = MotionPolicy::balanced();
+        let overlay_sync_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&overlay_sync_hits);
+
+        let pane1_win = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+            let mut pane = TerminalPaneView::new(
+                pid1,
+                sid,
+                TerminalSize::new(80, 24),
+                Arc::clone(&theme),
+                settings.clone(),
+                true,
+                motion,
+                true,
+                true,
+                sink,
+                None,
+                cx,
+            );
+            pane.set_on_overlay_sync(Some(Rc::new(move |_| {
+                hits_clone.fetch_add(1, Ordering::Relaxed);
+            })));
+            pane
+        });
+        cx.run_until_parked();
+
+        // Active, focused, visible pane at live bottom with visible cursor runs blink timer.
+        let bundle1 = pane1_win
+            .update(cx, |pane, win, cx| {
+                assert!(pane.is_window_active());
+                assert!(pane.blink_task.is_some());
+
+                // Backgrounding window cancels blink timer immediately (0 Hz idle wakeups).
+                pane.set_window_active(false, cx);
+                assert!(!pane.is_window_active());
+                assert!(pane.blink_task.is_none());
+
+                // Reactivating window restores blink timer.
+                pane.set_window_active(true, cx);
+                assert!(pane.blink_task.is_some());
+
+                // Scrolling into scrollback cancels blink timer.
+                let mut scrolled = (*pane.snapshot).clone();
+                scrolled.display_offset = 5;
+                pane.snapshot = Arc::new(scrolled);
+                pane.sync_blink_timer(cx);
+                assert!(pane.blink_task.is_none());
+
+                // Returning to live bottom restores blink timer; hiding cursor cancels it.
+                let mut hidden_cursor = (*pane.snapshot).clone();
+                hidden_cursor.display_offset = 0;
+                hidden_cursor.cursor.visible = false;
+                pane.snapshot = Arc::new(hidden_cursor);
+                pane.sync_blink_timer(cx);
+                assert!(pane.blink_task.is_none());
+
+                // Font bundle resolves once and `font_dirty` skips re-resolution on subsequent calls.
+                let b1 = pane.ensure_font_bundle(win);
+                assert!(!pane.font_dirty);
+                let b2 = pane.ensure_font_bundle(win);
+                assert!(Arc::ptr_eq(&b1, &b2));
+
+                // Disabling command-block overlays suppresses block-only overlay syncs.
+                pane.set_command_blocks_overlay_active(false);
+                pane.sync_workbench_overlays_if_changed(cx);
+                assert_eq!(overlay_sync_hits.load(Ordering::Relaxed), 0);
+
+                b1
+            })
+            .unwrap();
+
+        // A second pane with identical font settings hits the process-wide `ResolvedFontBundle` cache.
+        let sink2: HostActionSink = Rc::new(|_, _, _| {});
+        let theme2 = ResolvedTheme::core_default();
+        let settings2 = TerminalSettings {
+            cursor_blink: true,
+            cursor_blink_style: CursorBlinkStyle::StepBlink,
+            ..TerminalSettings::default()
+        };
+        let pane2_win = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+            TerminalPaneView::new(
+                pid2,
+                SessionId::new(),
+                TerminalSize::new(80, 24),
+                theme2,
+                settings2,
+                true,
+                MotionPolicy::instant(),
+                true,
+                true,
+                sink2,
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let bundle2 = pane2_win
+            .update(cx, |pane, win, _cx| pane.ensure_font_bundle(win))
+            .unwrap();
+        assert!(Arc::ptr_eq(&bundle1, &bundle2));
     }
 }

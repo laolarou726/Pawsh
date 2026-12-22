@@ -9,10 +9,11 @@
 //!   or a saved/`~/.ssh/config` host via standalone SFTP (`SshKeyManager::copy_id_via_sftp`).
 
 use crate::PLUGIN_ID;
+use crate::i18n::{SshKey, localize, localize_fmt};
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::SessionId;
 use pawsh_plugin_api::HostAction;
@@ -313,10 +314,7 @@ impl KeyManagerUiState {
     pub fn resolve_target_key_path(&self, ssh_dir: &Path) -> Result<PathBuf, String> {
         let raw = self.filename.trim();
         if raw.is_empty() {
-            return Err(t_fallback(
-                "ssh.keymgr.err_filename_required",
-                "Key filename is required.",
-            ));
+            return Err(localize(SshKey::KeymgrErrFilenameRequired));
         }
 
         let expanded =
@@ -334,10 +332,7 @@ impl KeyManagerUiState {
 
         if expanded.is_absolute() {
             if expanded.file_name().is_none() {
-                return Err(t_fallback(
-                    "ssh.keymgr.err_filename_invalid",
-                    "Key filename must be a valid file name without path traversal.",
-                ));
+                return Err(localize(SshKey::KeymgrErrFilenameInvalid));
             }
             return Ok(expanded);
         }
@@ -346,10 +341,7 @@ impl KeyManagerUiState {
         let mut components = expanded.components();
         match (components.next(), components.next()) {
             (Some(Component::Normal(name)), None) if !name.is_empty() => Ok(ssh_dir.join(name)),
-            _ => Err(t_fallback(
-                "ssh.keymgr.err_filename_invalid",
-                "Key filename must be a valid file name without path traversal.",
-            )),
+            _ => Err(localize(SshKey::KeymgrErrFilenameInvalid)),
         }
     }
 
@@ -366,19 +358,13 @@ impl KeyManagerUiState {
         let private_key_path = self.resolve_target_key_path(ssh_dir)?;
         let pub_path = public_key_path_for(&private_key_path);
         if (private_key_path.exists() || pub_path.exists()) && !self.overwrite_confirmed {
-            return Err(t_fallback(
-                "ssh.keymgr.err_overwrite_required",
-                "Key file already exists. Check \"Overwrite existing key files\" to replace it.",
-            ));
+            return Err(localize(SshKey::KeymgrErrOverwriteRequired));
         }
 
         if (!self.passphrase.is_empty() || !self.confirm_passphrase.is_empty())
             && self.passphrase != self.confirm_passphrase
         {
-            return Err(t_fallback(
-                "ssh.keymgr.err_passphrase_mismatch",
-                "Passphrase and confirmation do not match.",
-            ));
+            return Err(localize(SshKey::KeymgrErrPassphraseMismatch));
         }
 
         let passphrase =
@@ -413,18 +399,13 @@ impl KeyManagerUiState {
         &self,
         keys: &'a [PrivateKeyFileInfo],
     ) -> Result<(&'a PrivateKeyFileInfo, CopyIdTarget), String> {
-        let key = self.selected_key(keys).ok_or_else(|| {
-            t_fallback(
-                "ssh.keymgr.copyid_err_no_key",
-                "Select an SSH key before running ssh-copy-id.",
-            )
-        })?;
-        let target = self.selected_target.clone().ok_or_else(|| {
-            t_fallback(
-                "ssh.keymgr.copyid_err_no_target",
-                "Select a target SSH host or live session first.",
-            )
-        })?;
+        let key = self
+            .selected_key(keys)
+            .ok_or_else(|| localize(SshKey::KeymgrCopyidErrNoKey))?;
+        let target = self
+            .selected_target
+            .clone()
+            .ok_or_else(|| localize(SshKey::KeymgrCopyidErrNoTarget))?;
         Ok((key, target))
     }
 }
@@ -481,12 +462,7 @@ pub async fn run_copy_id(
             let live = registry
                 .get(*session_id)
                 .filter(LiveSshSession::is_connected)
-                .ok_or_else(|| {
-                    t_fallback(
-                        "ssh.keymgr.copyid_err_session_gone",
-                        "The selected live SSH session is no longer connected.",
-                    )
-                })?;
+                .ok_or_else(|| localize(SshKey::KeymgrCopyidErrSessionGone))?;
             SshKeyManager::copy_id(&live, &public_key)
                 .await
                 .map_err(|e| e.to_string())
@@ -497,12 +473,8 @@ pub async fn run_copy_id(
                     .await
                     .map_err(|e| e.to_string());
             }
-            let profile = target_profile.ok_or_else(|| {
-                t_fallback(
-                    "ssh.keymgr.copyid_err_profile_gone",
-                    "The selected SSH host profile could not be found.",
-                )
-            })?;
+            let profile = target_profile
+                .ok_or_else(|| localize(SshKey::KeymgrCopyidErrProfileGone))?;
             let sftp = SftpClient::connect_standalone(profile, connect_opts)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -523,19 +495,11 @@ pub fn format_copy_id_outcome_banner(
     match outcome {
         CopyIdOutcome::Added => KeyManagerBanner {
             tone: KeyManagerBannerTone::Success,
-            message: t_args_fallback(
-                "ssh.keymgr.copyid_added",
-                &[("target", target_label)],
-                &format!("Public key installed on {target_label} (~/.ssh/authorized_keys)."),
-            ),
+            message: localize_fmt(SshKey::copyid_added(target_label)),
         },
         CopyIdOutcome::AlreadyPresent => KeyManagerBanner {
             tone: KeyManagerBannerTone::Info,
-            message: t_args_fallback(
-                "ssh.keymgr.copyid_already_present",
-                &[("target", target_label)],
-                &format!("Public key is already authorized on {target_label}."),
-            ),
+            message: localize_fmt(SshKey::copyid_already_present(target_label)),
         },
     }
 }
@@ -551,41 +515,13 @@ pub fn format_generate_success_banner(
         .and_then(|n| n.to_str())
         .unwrap_or("key");
     let message = if saved_in_vault {
-        t_args_fallback(
-            "ssh.keymgr.gen_success_saved_vault",
-            &[("name", name), ("fp", fingerprint_sha256)],
-            &format!("Generated {name} ({fingerprint_sha256}) and saved passphrase to OS vault."),
-        )
+        localize_fmt(SshKey::gen_success_saved_vault(name, fingerprint_sha256))
     } else {
-        t_args_fallback(
-            "ssh.keymgr.gen_success",
-            &[("name", name), ("fp", fingerprint_sha256)],
-            &format!("Generated {name} ({fingerprint_sha256})."),
-        )
+        localize_fmt(SshKey::gen_success(name, fingerprint_sha256))
     };
     KeyManagerBanner {
         tone: KeyManagerBannerTone::Success,
         message,
-    }
-}
-
-#[inline]
-fn t_fallback(key: &str, fallback: &str) -> String {
-    let localized = pawsh_core::t(key);
-    if localized.as_ref() == key {
-        fallback.to_string()
-    } else {
-        localized.into_owned()
-    }
-}
-
-#[inline]
-fn t_args_fallback(key: &str, args: &[(&str, &str)], fallback: &str) -> String {
-    let localized = pawsh_core::t_args(key, args);
-    if localized == key {
-        fallback.to_string()
-    } else {
-        localized
     }
 }
 
@@ -637,10 +573,9 @@ pub fn render_key_manager_modal(
     let tab_bar = SegmentedControl::new(
         "ssh-keymgr-tabs",
         vec![
-            SegmentedItem::new(view.t("ssh.keymgr.tab_keys").into_owned()).icon(IconName::Key),
-            SegmentedItem::new(view.t("ssh.keymgr.tab_generate").into_owned()).icon(IconName::Plus),
-            SegmentedItem::new(view.t("ssh.keymgr.tab_copy_id").into_owned())
-                .icon(IconName::Server),
+            SegmentedItem::new(view.msg(SshKey::KeymgrTabKeys)).icon(IconName::Key),
+            SegmentedItem::new(view.msg(SshKey::KeymgrTabGenerate)).icon(IconName::Plus),
+            SegmentedItem::new(view.msg(SshKey::KeymgrTabCopyId)).icon(IconName::Server),
         ],
         active_tab_idx,
         ct,
@@ -730,11 +665,7 @@ pub fn render_key_manager_modal(
         .items_center()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "ssh-keymgr-close",
-                view.t("ssh.tooltip.close").into_owned(),
-                ct,
-            )
+            Button::new("ssh-keymgr-close", view.msg(SshKey::TooltipClose), ct)
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Md)
             .motion(motion)
@@ -752,9 +683,9 @@ pub fn render_key_manager_modal(
         KeyManagerTab::Generate => {
             let gen_sink = Rc::clone(sink);
             let label = if runtime.generating {
-                view.t("ssh.keymgr.gen_working").into_owned()
+                view.msg(SshKey::KeymgrGenWorking)
             } else {
-                view.t("ssh.keymgr.gen_submit").into_owned()
+                view.msg(SshKey::KeymgrGenSubmit)
             };
             right_actions = right_actions.child(
                 Button::new("ssh-keymgr-gen-submit", label, ct)
@@ -781,9 +712,9 @@ pub fn render_key_manager_modal(
                 && km.selected_key(&runtime.keys).is_some()
                 && km.selected_target.is_some();
             let label = if runtime.copying_id {
-                view.t("ssh.keymgr.copyid_working").into_owned()
+                view.msg(SshKey::KeymgrCopyidWorking)
             } else {
-                view.t("ssh.keymgr.copyid_submit").into_owned()
+                view.msg(SshKey::KeymgrCopyidSubmit)
             };
             right_actions = right_actions.child(
                 Button::new("ssh-keymgr-copyid-submit", label, ct)
@@ -821,9 +752,9 @@ pub fn render_key_manager_modal(
         .max_width(580.0)
         .max_height(modal_max_h)
         .icon(IconName::Key)
-        .title(view.t("ssh.keymgr.title").into_owned())
+        .title(view.msg(SshKey::KeymgrTitle))
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("ssh.tooltip.close").into_owned())
+        .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)
         .footer(footer)
         .child(body.smooth_scroll());
@@ -883,7 +814,7 @@ fn render_keys_tab(
                         .flex_shrink_0()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(view.t("ssh.keymgr.dir_label").into_owned()),
+                        .child(view.msg(SshKey::KeymgrDirLabel)),
                 )
                 .child(
                     div()
@@ -906,7 +837,7 @@ fn render_keys_tab(
                 .child(
                     Chip::new(
                         "ssh-keymgr-toggle-md5",
-                        view.t("ssh.keymgr.show_md5").into_owned(),
+                        view.msg(SshKey::KeymgrShowMd5),
                         ct,
                     )
                     .active(km.show_md5)
@@ -929,7 +860,7 @@ fn render_keys_tab(
                         .variant(ButtonVariant::Secondary)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("ssh.keymgr.refresh").into_owned())
+                        .tooltip(view.msg(SshKey::KeymgrRefresh))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             refresh_sink(
@@ -950,7 +881,7 @@ fn render_keys_tab(
         col = col.child(
             Banner::new(
                 "ssh-keymgr-scanning",
-                view.t("ssh.keymgr.scanning").into_owned(),
+                view.msg(SshKey::KeymgrScanning),
                 ct,
             )
             .tone(Tone::Neutral)
@@ -962,21 +893,18 @@ fn render_keys_tab(
     if runtime.keys.is_empty() {
         let gen_tab_sink = Rc::clone(sink);
         col = col.child(
-            EmptyState::new(view.t("ssh.keymgr.empty_title").into_owned(), ct)
+            EmptyState::new(view.msg(SshKey::KeymgrEmptyTitle), ct)
                 .icon(IconName::Key)
-                .action(
-                    view.t("ssh.keymgr.empty_cta").into_owned(),
-                    move |window, cx| {
-                        gen_tab_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::SetKeyManagerTab(KeyManagerTab::Generate),
-                            ),
-                            window,
-                            cx,
-                        );
-                    },
-                )
+                .action(view.msg(SshKey::KeymgrEmptyCta), move |window, cx| {
+                    gen_tab_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetKeyManagerTab(KeyManagerTab::Generate),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
                 .motion(motion),
         );
         return col.into_any_element();
@@ -993,8 +921,7 @@ fn render_keys_tab(
             .unwrap_or("key")
             .to_string();
         let alg_label = if let Some(bits) = info.public_key.key_bits {
-            let bits_s = bits.to_string();
-            let bits_lbl = view.t_args("ssh.keymgr.bits", &[("bits", &bits_s)]);
+            let bits_lbl = view.fmt(SshKey::keymgr_bits(bits));
             format!("{} · {bits_lbl}", info.public_key.algorithm)
         } else {
             info.public_key.algorithm.clone()
@@ -1016,15 +943,12 @@ fn render_keys_tab(
             .child(Badge::new(alg_label, ct).tone(Tone::Accent));
 
         if info.is_encrypted {
-            badges = badges.child(
-                Badge::new(view.t("ssh.keymgr.badge_encrypted").into_owned(), ct)
-                    .tone(Tone::Warning),
-            );
+            badges = badges
+                .child(Badge::new(view.msg(SshKey::KeymgrBadgeEncrypted), ct).tone(Tone::Warning));
         }
         if info.certificate_path.is_some() {
-            badges = badges.child(
-                Badge::new(view.t("ssh.keymgr.badge_cert").into_owned(), ct).tone(Tone::Success),
-            );
+            badges = badges
+                .child(Badge::new(view.msg(SshKey::KeymgrBadgeCert), ct).tone(Tone::Success));
         }
 
         let mut card_body = div().w_full().flex().flex_col().gap(px(6.0)).child(
@@ -1114,7 +1038,7 @@ fn render_keys_tab(
                 .child(
                     Button::new(
                         ("ssh-keymgr-copy-pub", idx),
-                        view.t("ssh.keymgr.copy_public_key").into_owned(),
+                        view.msg(SshKey::KeymgrCopyPublicKey),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -1135,7 +1059,7 @@ fn render_keys_tab(
                 .child(
                     Button::new(
                         ("ssh-keymgr-deploy-btn", idx),
-                        view.t("ssh.keymgr.deploy_key").into_owned(),
+                        view.msg(SshKey::KeymgrDeployKey),
                         ct,
                     )
                     .variant(ButtonVariant::Subtle)
@@ -1192,11 +1116,11 @@ fn render_generate_tab(
     let km = &ui_state.key_manager;
 
     let specs = [
-        (KeyAlgorithmSpec::Ed25519, "ssh.keymgr.alg_ed25519"),
-        (KeyAlgorithmSpec::EcdsaP256, "ssh.keymgr.alg_ecdsa_p256"),
-        (KeyAlgorithmSpec::EcdsaP384, "ssh.keymgr.alg_ecdsa_p384"),
-        (KeyAlgorithmSpec::Rsa2048, "ssh.keymgr.alg_rsa_2048"),
-        (KeyAlgorithmSpec::Rsa4096, "ssh.keymgr.alg_rsa_4096"),
+        (KeyAlgorithmSpec::Ed25519, SshKey::KeymgrAlgEd25519),
+        (KeyAlgorithmSpec::EcdsaP256, SshKey::KeymgrAlgEcdsaP256),
+        (KeyAlgorithmSpec::EcdsaP384, SshKey::KeymgrAlgEcdsaP384),
+        (KeyAlgorithmSpec::Rsa2048, SshKey::KeymgrAlgRsa2048),
+        (KeyAlgorithmSpec::Rsa4096, SshKey::KeymgrAlgRsa4096),
     ];
     let alg_idx = specs
         .iter()
@@ -1204,7 +1128,7 @@ fn render_generate_tab(
         .unwrap_or(0);
     let alg_items: Vec<SegmentedItem> = specs
         .iter()
-        .map(|(_, k)| SegmentedItem::new(view.t(k).into_owned()))
+        .map(|(_, k)| SegmentedItem::new(view.msg(*k)))
         .collect();
     let alg_sink = Rc::clone(sink);
 
@@ -1230,15 +1154,15 @@ fn render_generate_tab(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            view.t("ssh.keymgr.gen_algorithm").into_owned(),
+            view.msg(SshKey::KeymgrGenAlgorithm),
             ct,
         ))
         .child(alg_selector)
         .child(render_km_text_field(
-            &view.t("ssh.keymgr.gen_filename"),
+            view.msg(SshKey::KeymgrGenFilename),
             KeyManagerField::Filename,
             &km.filename,
-            &view.t("ssh.keymgr.gen_filename_placeholder"),
+            view.msg(SshKey::KeymgrGenFilenamePlaceholder),
             ui_state,
             theme,
             motion,
@@ -1253,7 +1177,7 @@ fn render_generate_tab(
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
                 .truncate()
-                .child(view.t_args("ssh.keymgr.gen_target_path", &[("path", &p_str)])),
+                .child(view.fmt(SshKey::gen_target_path(p_str.as_str()))),
         );
     }
 
@@ -1266,7 +1190,7 @@ fn render_generate_tab(
             .child(
                 Banner::new(
                     "ssh-keymgr-overwrite-warn",
-                    view.t_args("ssh.keymgr.gen_overwrite_warn", &[("path", &p_str)]),
+                    view.fmt(SshKey::gen_overwrite_warn(p_str.as_str())),
                     ct,
                 )
                 .tone(Tone::Warning)
@@ -1279,7 +1203,7 @@ fn render_generate_tab(
                     IconName::Check,
                     ct,
                 )
-                .label(view.t("ssh.keymgr.gen_overwrite_confirm").into_owned())
+                .label(view.msg(SshKey::KeymgrGenOverwriteConfirm))
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     ow_sink(
@@ -1296,10 +1220,10 @@ fn render_generate_tab(
 
     form = form
         .child(render_km_text_field(
-            &view.t("ssh.keymgr.gen_comment"),
+            view.msg(SshKey::KeymgrGenComment),
             KeyManagerField::Comment,
             &km.comment,
-            &view.t("ssh.keymgr.gen_comment_placeholder"),
+            view.msg(SshKey::KeymgrGenCommentPlaceholder),
             ui_state,
             theme,
             motion,
@@ -1307,22 +1231,22 @@ fn render_generate_tab(
         ))
         .child(Divider::horizontal(ct))
         .child(render_km_secret_field(
-            &view.t("ssh.keymgr.gen_passphrase"),
+            view.msg(SshKey::KeymgrGenPassphrase),
             KeyManagerField::Passphrase,
             &km.passphrase,
             km.passphrase_visible,
-            &view.t("ssh.keymgr.gen_passphrase_placeholder"),
+            view.msg(SshKey::KeymgrGenPassphrasePlaceholder),
             ui_state,
             view,
             motion,
             sink,
         ))
         .child(render_km_secret_field(
-            &view.t("ssh.keymgr.gen_confirm_passphrase"),
+            view.msg(SshKey::KeymgrGenConfirmPassphrase),
             KeyManagerField::ConfirmPassphrase,
             &km.confirm_passphrase,
             km.passphrase_visible,
-            &view.t("ssh.keymgr.gen_confirm_placeholder"),
+            view.msg(SshKey::KeymgrGenConfirmPlaceholder),
             ui_state,
             view,
             motion,
@@ -1338,7 +1262,7 @@ fn render_generate_tab(
                 IconName::Check,
                 ct,
             )
-            .label(view.t_args("ssh.keymgr.gen_save_vault", &[("vault", vault_label)]))
+            .label(view.fmt(SshKey::gen_save_vault(vault_label)))
             .disabled(runtime.generating)
             .motion(motion)
             .on_toggle(move |window, cx| {
@@ -1375,28 +1299,25 @@ fn render_copy_id_tab(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            view.t("ssh.keymgr.copyid_select_key").into_owned(),
+            view.msg(SshKey::KeymgrCopyidSelectKey),
             ct,
         ));
 
     if runtime.keys.is_empty() {
         let gen_sink = Rc::clone(sink);
         col = col.child(
-            EmptyState::new(view.t("ssh.keymgr.empty_title").into_owned(), ct)
+            EmptyState::new(view.msg(SshKey::KeymgrEmptyTitle), ct)
                 .icon(IconName::Key)
-                .action(
-                    view.t("ssh.keymgr.empty_cta").into_owned(),
-                    move |window, cx| {
-                        gen_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::SetKeyManagerTab(KeyManagerTab::Generate),
-                            ),
-                            window,
-                            cx,
-                        );
-                    },
-                )
+                .action(view.msg(SshKey::KeymgrEmptyCta), move |window, cx| {
+                    gen_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetKeyManagerTab(KeyManagerTab::Generate),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
                 .motion(motion),
         );
         return col.into_any_element();
@@ -1465,7 +1386,7 @@ fn render_copy_id_tab(
     }
 
     col = col.child(Divider::horizontal(ct)).child(SectionHeader::new(
-        view.t("ssh.keymgr.copyid_select_target").into_owned(),
+        view.msg(SshKey::KeymgrCopyidSelectTarget),
         ct,
     ));
 
@@ -1476,7 +1397,7 @@ fn render_copy_id_tab(
         col = col.child(
             Banner::new(
                 "ssh-keymgr-no-targets",
-                view.t("ssh.keymgr.copyid_no_targets").into_owned(),
+                view.msg(SshKey::KeymgrCopyidNoTargets),
                 ct,
             )
             .tone(Tone::Neutral)
@@ -1491,7 +1412,7 @@ fn render_copy_id_tab(
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
-                .child(view.t("ssh.keymgr.copyid_live_sessions").into_owned()),
+                .child(view.msg(SshKey::KeymgrCopyidLiveSessions)),
         );
         for (idx, session) in connected_sessions.iter().enumerate() {
             let target = CopyIdTarget::LiveSession {
@@ -1562,7 +1483,7 @@ fn render_copy_id_tab(
                                     ),
                             )
                             .child(
-                                Badge::new(view.t("ssh.keymgr.copyid_badge_live").into_owned(), ct)
+                                Badge::new(view.msg(SshKey::KeymgrCopyidBadgeLive), ct)
                                     .tone(Tone::Success),
                             ),
                     ),
@@ -1576,7 +1497,7 @@ fn render_copy_id_tab(
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
-                .child(view.t("ssh.keymgr.copyid_saved_hosts").into_owned()),
+                .child(view.msg(SshKey::KeymgrCopyidSavedHosts)),
         );
         let all_hosts = saved_profiles
             .iter()
@@ -1594,9 +1515,9 @@ fn render_copy_id_tab(
             let sel_sink = Rc::clone(sink);
             let click_target = target;
             let badge_lbl = if is_imported {
-                view.t("ssh.keymgr.copyid_badge_config").into_owned()
+                view.msg(SshKey::KeymgrCopyidBadgeConfig)
             } else {
-                view.t("ssh.keymgr.copyid_badge_saved").into_owned()
+                view.msg(SshKey::KeymgrCopyidBadgeSaved)
             };
 
             col = col.child(
@@ -1660,10 +1581,10 @@ fn render_copy_id_tab(
 
 #[allow(clippy::too_many_arguments)]
 fn render_km_text_field(
-    label: &str,
+    label: impl Into<SharedString>,
     field: KeyManagerField,
     value: &str,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     ui_state: &SshUiState,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1691,12 +1612,12 @@ fn render_km_text_field(
                 } else {
                     theme.text_muted
                 })
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             TextInput::new(("ssh-keymgr-field", field as usize), value.to_string(), ct)
                 .selection(sel_anchor, sel_cursor)
-                .placeholder(placeholder.to_string())
+                .placeholder(placeholder.into())
                 .focused(is_focused)
                 .size(ControlSize::Md)
                 .motion(motion)
@@ -1730,11 +1651,11 @@ fn render_km_text_field(
 
 #[allow(clippy::too_many_arguments)]
 fn render_km_secret_field(
-    label: &str,
+    label: impl Into<SharedString>,
     field: KeyManagerField,
     value: &str,
     visible: bool,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     ui_state: &SshUiState,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
@@ -1764,7 +1685,7 @@ fn render_km_secret_field(
                 } else {
                     theme.text_muted
                 })
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             SecretInput::new(
@@ -1776,12 +1697,12 @@ fn render_km_secret_field(
                 ct,
             )
             .selection(sel_anchor, sel_cursor)
-            .placeholder(placeholder.to_string())
+            .placeholder(placeholder.into())
             .focused(is_focused)
             .size(ControlSize::Md)
             .reveal_tooltips(
-                view.t("ssh.tooltip.show_secret").into_owned(),
-                view.t("ssh.tooltip.hide_secret").into_owned(),
+                view.msg(SshKey::TooltipShowSecret),
+                view.msg(SshKey::TooltipHideSecret),
             )
             .motion(motion)
             .on_focus(move |window, cx| {

@@ -5,8 +5,12 @@
 //! matching the Wave 2.0 `before` baseline).
 
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
+use pawsh_app::terminal_pane::graphics::rgba_to_render_image;
 use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
 use pawsh_app::terminal_pane::prep::{FramePrepStats, is_pua_or_icon_glyph};
+use pawsh_app::terminal_pane::vector_glyphs::{
+    VectorPrimitive, build_vector_glyph_primitives, horizontal_coalesce_strips,
+};
 use pawsh_core::{
     CellFlags, ColorSpec, CompactCell, CursorState, HighlightSpan, HighlightStyle, PackedColor,
     RgbColor, RowFlags, RowHighlighter, SelectionPoint, TerminalModeFlags, TerminalRow,
@@ -894,5 +898,76 @@ fn bench_canvas_prep_highlight(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_canvas_prep, bench_canvas_prep_highlight);
+fn bench_vector_glyphs_and_graphics(c: &mut Criterion) {
+    let mut vg_group = c.benchmark_group("vector_glyphs");
+
+    // 200-column TUI row mixing corners, borders, blocks, shades, and Braille using reused scratch.
+    let mixed_row: Vec<char> = (0..200)
+        .map(|i| match i % 10 {
+            0 => '┌',
+            1..=4 => '─',
+            5 => '┬',
+            6 => '█',
+            7 => '▒',
+            8 => '⣿',
+            _ => '┐',
+        })
+        .collect();
+    vg_group.bench_function("build_primitives_200cols_reused_scratch", |b| {
+        let mut scratch: Vec<VectorPrimitive> = Vec::with_capacity(8);
+        b.iter(|| {
+            let mut total = 0usize;
+            for &ch in black_box(&mixed_row) {
+                build_vector_glyph_primitives(ch, 9.0, 18.0, &mut scratch);
+                total += scratch.len();
+            }
+            black_box(total)
+        });
+    });
+
+    // 200-column horizontal border / progress bar strip check.
+    let border_row = ['─'; 200];
+    vg_group.bench_function("horizontal_coalesce_200cols", |b| {
+        b.iter(|| {
+            let mut runs = 0usize;
+            let row = black_box(&border_row);
+            let mut i = 0usize;
+            while i < row.len() {
+                if let Some(strips) = horizontal_coalesce_strips(row[i], 9.0, 18.0) {
+                    let ch = row[i];
+                    while i < row.len() && row[i] == ch {
+                        i += 1;
+                    }
+                    runs += 1 + usize::from(strips.1.is_some());
+                } else {
+                    i += 1;
+                }
+            }
+            black_box(runs)
+        });
+    });
+    vg_group.finish();
+
+    let mut gfx_group = c.benchmark_group("graphics");
+    for (label, w, h) in [("256x256", 256u32, 256u32), ("1024x768", 1024, 768)] {
+        let rgba: Vec<u8> = (0..(w as usize * h as usize * 4))
+            .map(|i| (i.wrapping_mul(31) & 0xFF) as u8)
+            .collect();
+        gfx_group.bench_with_input(
+            BenchmarkId::new("rgba_to_render_image", label),
+            &rgba,
+            |b, buf| {
+                b.iter(|| black_box(rgba_to_render_image(w, h, black_box(buf)).unwrap()));
+            },
+        );
+    }
+    gfx_group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_canvas_prep,
+    bench_canvas_prep_highlight,
+    bench_vector_glyphs_and_graphics
+);
 criterion_main!(benches);

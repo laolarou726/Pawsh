@@ -12,9 +12,68 @@ pub use crate::importers::{
 };
 use pawsh_config::{ConfigError, store::atomic_write};
 use pawsh_core::{ThemePalette, is_valid_theme_id, slugify_theme_id};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThemeFileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl ThemeFileStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+
+    #[inline]
+    fn is_cacheable(self) -> bool {
+        self.modified.is_some()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CachedThemeFile {
+    stamp: ThemeFileStamp,
+    /// `Some(palette)` for a valid custom theme, `None` for an unchanged invalid file.
+    palette: Option<ThemePalette>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct DirThemeCache {
+    files: BTreeMap<OsString, CachedThemeFile>,
+    registry: ThemeRegistry,
+    #[cfg(test)]
+    total_file_reads: u64,
+}
+
+static THEME_DIR_CACHE: OnceLock<Mutex<HashMap<PathBuf, DirThemeCache>>> = OnceLock::new();
+
+fn theme_dir_cache() -> &'static Mutex<HashMap<PathBuf, DirThemeCache>> {
+    THEME_DIR_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn dir_cache_key(themes_dir: &Path) -> PathBuf {
+    std::fs::canonicalize(themes_dir).unwrap_or_else(|_| themes_dir.to_path_buf())
+}
+
+fn invalidate_dir_cache(themes_dir: &Path) {
+    let key = dir_cache_key(themes_dir);
+    if let Ok(mut map) = theme_dir_cache().lock() {
+        map.remove(&key);
+        if key != themes_dir {
+            map.remove(themes_dir);
+        }
+    }
+}
 
 /// Errors returned during theme lookup, validation, serialization, import, or disk I/O.
 #[derive(Debug, Error)]
@@ -347,44 +406,139 @@ impl ThemeRegistry {
         Ok(themes_dir.join(format!("{theme_id}.toml")))
     }
 
-    /// Loads all 8 built-in themes and merges any valid custom `.toml` themes from `themes_dir`.
+    /// Loads all built-in themes and merges any valid custom `.toml` themes from `themes_dir`.
+    ///
+    /// Uses a process-wide `(mtime, len)` + filename-set cache keyed by directory so unchanged
+    /// custom theme files are never re-read or re-parsed on repeated `on_config_changed` events
+    /// or secondary window activations.
     pub fn load_from_dir(themes_dir: &Path) -> Result<Self, ThemeError> {
-        let mut registry = Self::with_builtins();
         if !themes_dir.exists() {
-            return Ok(registry);
+            invalidate_dir_cache(themes_dir);
+            return Ok(Self::with_builtins());
         }
         let entries = std::fs::read_dir(themes_dir).map_err(|source| ThemeError::Io {
             path: themes_dir.to_path_buf(),
             source,
         })?;
 
-        let mut paths: Vec<PathBuf> = entries
+        let mut scanned: Vec<(OsString, PathBuf, Option<ThemeFileStamp>)> = entries
             .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                let is_hidden = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.'));
-                !is_hidden && path.extension().and_then(|e| e.to_str()) == Some("toml")
+            .filter_map(|entry| {
+                let path = entry.path();
+                let file_name = entry.file_name();
+                let is_hidden = file_name.to_str().is_some_and(|n| n.starts_with('.'));
+                if is_hidden || path.extension().and_then(|e| e.to_str()) != Some("toml") {
+                    return None;
+                }
+                let stamp = entry
+                    .metadata()
+                    .or_else(|_| std::fs::metadata(&path))
+                    .ok()
+                    .map(|meta| ThemeFileStamp::from_metadata(&meta));
+                Some((file_name, path, stamp))
             })
             .collect();
-        paths.sort();
+        scanned.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for path in paths {
-            match std::fs::read_to_string(&path) {
-                Ok(raw) => match Self::parse_theme_str(&raw) {
-                    Ok(theme) => {
-                        registry.upsert_custom(theme);
+        let key = dir_cache_key(themes_dir);
+        let prior_files = {
+            let map = theme_dir_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = map.get(&key) {
+                let exact_match = cached.files.len() == scanned.len()
+                    && scanned.iter().all(|(name, _, stamp_opt)| {
+                        stamp_opt.is_some_and(|stamp| {
+                            stamp.is_cacheable()
+                                && cached
+                                    .files
+                                    .get(name)
+                                    .is_some_and(|entry| entry.stamp == stamp)
+                        })
+                    });
+                if exact_match {
+                    return Ok(cached.registry.clone());
+                }
+                Some(cached.files.clone())
+            } else {
+                None
+            }
+        };
+
+        let mut registry = Self::with_builtins();
+        let mut next_files = BTreeMap::new();
+        #[cfg(test)]
+        let mut new_reads = 0u64;
+
+        for (file_name, path, stamp_opt) in scanned {
+            if let (Some(stamp), Some(prior)) = (stamp_opt, prior_files.as_ref())
+                && stamp.is_cacheable()
+                && let Some(cached_file) = prior.get(&file_name)
+                && cached_file.stamp == stamp
+            {
+                if let Some(ref palette) = cached_file.palette {
+                    registry.upsert_custom(palette.clone());
+                }
+                next_files.insert(file_name, cached_file.clone());
+                continue;
+            }
+
+            #[cfg(test)]
+            {
+                new_reads += 1;
+            }
+            match std::fs::File::open(&path) {
+                Ok(mut file) => {
+                    let actual_stamp = file
+                        .metadata()
+                        .ok()
+                        .map(|m| ThemeFileStamp::from_metadata(&m))
+                        .or(stamp_opt);
+                    let mut raw = String::new();
+                    match file.read_to_string(&mut raw) {
+                        Ok(_) => match Self::parse_theme_str(&raw) {
+                            Ok(theme) => {
+                                let custom = registry.upsert_custom(theme);
+                                if let Some(stamp) = actual_stamp
+                                    && stamp.is_cacheable()
+                                {
+                                    next_files.insert(
+                                        file_name,
+                                        CachedThemeFile {
+                                            stamp,
+                                            palette: Some(custom),
+                                        },
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    ?err,
+                                    path = %path.display(),
+                                    "skipping invalid custom theme file"
+                                );
+                                if let Some(stamp) = actual_stamp
+                                    && stamp.is_cacheable()
+                                {
+                                    next_files.insert(
+                                        file_name,
+                                        CachedThemeFile {
+                                            stamp,
+                                            palette: None,
+                                        },
+                                    );
+                                }
+                            }
+                        },
+                        Err(err) => {
+                            tracing::warn!(
+                                ?err,
+                                path = %path.display(),
+                                "could not read custom theme file"
+                            );
+                        }
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            ?err,
-                            path = %path.display(),
-                            "skipping invalid custom theme file"
-                        );
-                    }
-                },
+                }
                 Err(err) => {
                     tracing::warn!(
                         ?err,
@@ -394,6 +548,21 @@ impl ThemeRegistry {
                 }
             }
         }
+
+        if let Ok(mut map) = theme_dir_cache().lock() {
+            #[cfg(test)]
+            let prev_reads = map.get(&key).map_or(0, |c| c.total_file_reads);
+            map.insert(
+                key,
+                DirThemeCache {
+                    files: next_files,
+                    registry: registry.clone(),
+                    #[cfg(test)]
+                    total_file_reads: prev_reads + new_reads,
+                },
+            );
+        }
+
         Ok(registry)
     }
 
@@ -408,6 +577,7 @@ impl ThemeRegistry {
         sanitized.validate().map_err(ThemeError::Validation)?;
         let serialized = toml::to_string_pretty(&sanitized)?;
         atomic_write(&path, serialized.as_bytes())?;
+        invalidate_dir_cache(themes_dir);
         Ok(path)
     }
 
@@ -418,6 +588,7 @@ impl ThemeRegistry {
             return Ok(false);
         }
         std::fs::remove_file(&path).map_err(|source| ThemeError::Io { path, source })?;
+        invalidate_dir_cache(themes_dir);
         Ok(true)
     }
 
@@ -427,10 +598,26 @@ impl ThemeRegistry {
         let custom = self.custom_themes();
         let mut active_ids = HashSet::with_capacity(custom.len());
         let mut saved_paths = Vec::with_capacity(custom.len());
+        let mut synced_files = BTreeMap::new();
+        let mut cached_reg = Self::with_builtins();
 
         for theme in custom {
             active_ids.insert(theme.id.clone());
-            saved_paths.push(Self::save_custom_theme(themes_dir, theme)?);
+            let path = Self::save_custom_theme(themes_dir, theme)?;
+            let custom_palette = cached_reg.upsert_custom(theme.clone());
+            if let (Some(file_name), Ok(meta)) = (path.file_name(), std::fs::metadata(&path)) {
+                let stamp = ThemeFileStamp::from_metadata(&meta);
+                if stamp.is_cacheable() {
+                    synced_files.insert(
+                        file_name.to_os_string(),
+                        CachedThemeFile {
+                            stamp,
+                            palette: Some(custom_palette),
+                        },
+                    );
+                }
+            }
+            saved_paths.push(path);
         }
 
         if themes_dir.exists() {
@@ -456,10 +643,36 @@ impl ThemeRegistry {
                     })?;
                 }
             }
+            let key = dir_cache_key(themes_dir);
+            if let Ok(mut map) = theme_dir_cache().lock() {
+                #[cfg(test)]
+                let prev_reads = map.get(&key).map_or(0, |c| c.total_file_reads);
+                map.insert(
+                    key,
+                    DirThemeCache {
+                        files: synced_files,
+                        registry: cached_reg,
+                        #[cfg(test)]
+                        total_file_reads: prev_reads,
+                    },
+                );
+            }
+        } else {
+            invalidate_dir_cache(themes_dir);
         }
 
         saved_paths.sort();
         Ok(saved_paths)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_file_reads_for_dir(themes_dir: &Path) -> u64 {
+        let key = dir_cache_key(themes_dir);
+        theme_dir_cache()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).map(|c| c.total_file_reads))
+            .unwrap_or(0)
     }
 
     fn unique_slug_for(&self, name: &str) -> String {
@@ -1361,5 +1574,86 @@ base0F: "be5046"
         assert_eq!(report.palette.id, "nordic-frost");
         assert!(reg.get("nordic-frost").is_some());
         assert_wcag_ui_chrome_legible(&report.palette, "file-kitty");
+    }
+
+    #[test]
+    fn load_from_dir_caches_unchanged_files_and_incrementally_reloads_changes() {
+        let dir = TempDir::new().unwrap();
+        let themes_dir = dir.path().join("themes");
+
+        let mut seed = ThemeRegistry::with_builtins();
+        let alpha = seed
+            .duplicate_theme("nord", "Alpha Mist")
+            .unwrap()
+            .with_color_override(ThemeColorSlot::Accent, RgbColor::from_u32(0x11AAEE));
+        let beta = seed
+            .duplicate_theme("dracula", "Beta Glow")
+            .unwrap()
+            .with_color_override(ThemeColorSlot::Accent, RgbColor::from_u32(0xFF44AA));
+        ThemeRegistry::save_custom_theme(&themes_dir, &alpha).unwrap();
+        ThemeRegistry::save_custom_theme(&themes_dir, &beta).unwrap();
+
+        // First scan reads both custom theme files.
+        let reg1 = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
+        assert_eq!(reg1.get("alpha-mist").unwrap().colors.accent, RgbColor::from_u32(0x11AAEE));
+        assert_eq!(reg1.get("beta-glow").unwrap().colors.accent, RgbColor::from_u32(0xFF44AA));
+        let reads_after_first = ThemeRegistry::cached_file_reads_for_dir(&themes_dir);
+        assert_eq!(reads_after_first, 2);
+
+        // Subsequent scans (e.g. on_config_changed or secondary window) hit cache with 0 reads.
+        let reg2 = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
+        assert_eq!(reg2.len(), reg1.len());
+        assert_eq!(
+            ThemeRegistry::cached_file_reads_for_dir(&themes_dir),
+            reads_after_first,
+            "unchanged directory must not re-read custom theme files"
+        );
+
+        // Adding a 3rd file reads ONLY the 1 new file.
+        let gamma = seed
+            .duplicate_theme("tokyo-night", "Gamma Wave")
+            .unwrap()
+            .with_color_override(ThemeColorSlot::Accent, RgbColor::from_u32(0x22DD88));
+        let gamma_toml = toml::to_string_pretty(&gamma.clamped()).unwrap();
+        std::fs::write(themes_dir.join("gamma-wave.toml"), gamma_toml).unwrap();
+
+        let reg3 = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
+        assert!(reg3.get("gamma-wave").is_some());
+        assert_eq!(
+            ThemeRegistry::cached_file_reads_for_dir(&themes_dir),
+            reads_after_first + 1,
+            "adding one file must read only that new file"
+        );
+
+        // Modifying 1 file (different byte length) re-reads ONLY that 1 file.
+        let mut modified_alpha = alpha;
+        modified_alpha.name = "Alpha Mist Extended Name".to_string();
+        modified_alpha =
+            modified_alpha.with_color_override(ThemeColorSlot::Accent, RgbColor::from_u32(0x3366FF));
+        let alpha_toml = toml::to_string_pretty(&modified_alpha.clamped()).unwrap();
+        std::fs::write(themes_dir.join("alpha-mist.toml"), alpha_toml).unwrap();
+
+        let reg4 = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
+        assert_eq!(
+            reg4.get("alpha-mist").unwrap().colors.accent,
+            RgbColor::from_u32(0x3366FF)
+        );
+        assert_eq!(
+            ThemeRegistry::cached_file_reads_for_dir(&themes_dir),
+            reads_after_first + 2,
+            "modifying one file must re-read only that changed file"
+        );
+
+        // Deleting a file removes it without re-reading remaining unchanged files.
+        std::fs::remove_file(themes_dir.join("beta-glow.toml")).unwrap();
+        let reg5 = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
+        assert!(reg5.get("beta-glow").is_none());
+        assert!(reg5.get("alpha-mist").is_some());
+        assert!(reg5.get("gamma-wave").is_some());
+        assert_eq!(
+            ThemeRegistry::cached_file_reads_for_dir(&themes_dir),
+            reads_after_first + 2,
+            "deleting a file must not re-read remaining unchanged files"
+        );
     }
 }

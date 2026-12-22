@@ -1,5 +1,6 @@
 //! Persistent configuration schema and curated color presets for `pawsh.tabs`.
 
+use crate::i18n::TabsKey;
 use pawsh_core::SessionWatermark;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,23 @@ pub struct TabColorPreset {
     pub id: &'static str,
     pub hex: &'static str,
     pub label_key: &'static str,
+}
+
+impl TabColorPreset {
+    /// Typed i18n message key for this preset swatch's display label.
+    #[inline]
+    pub const fn message_key(&self) -> TabsKey {
+        match self.id.as_bytes() {
+            b"blue" => TabsKey::ColorBlue,
+            b"indigo" => TabsKey::ColorIndigo,
+            b"violet" => TabsKey::ColorViolet,
+            b"rose" => TabsKey::ColorRose,
+            b"amber" => TabsKey::ColorAmber,
+            b"emerald" => TabsKey::ColorEmerald,
+            b"cyan" => TabsKey::ColorCyan,
+            _ => TabsKey::ColorSlate,
+        }
+    }
 }
 
 pub const TAB_COLOR_PRESETS: &[TabColorPreset] = &[

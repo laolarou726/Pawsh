@@ -17,8 +17,29 @@
 //!   Plasma `kdeglobals` (`[General] AccentColor=r,g,b`), and XDG Desktop Portal
 //!   `org.freedesktop.appearance accent-color` via `gdbus`.
 
+use parking_lot::Mutex;
 use pawsh_core::RgbColor;
 use std::fmt;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CachedAccent {
+    Uninitialized,
+    Known(Option<RgbColor>),
+}
+
+/// Process-wide cache of the most recently observed OS system accent color.
+static CACHED_SYSTEM_ACCENT: OnceLock<Mutex<CachedAccent>> = OnceLock::new();
+
+#[inline]
+fn accent_cache_slot() -> &'static Mutex<CachedAccent> {
+    CACHED_SYSTEM_ACCENT.get_or_init(|| Mutex::new(CachedAccent::Uninitialized))
+}
+
+#[inline]
+fn store_cached_accent(val: Option<RgbColor>) {
+    *accent_cache_slot().lock() = CachedAccent::Known(val);
+}
 
 /// Default macOS system accent color (Apple System Blue `#007AFF`), used when
 /// `AppleAccentColor` is unset or configured as Multicolor.
@@ -183,45 +204,79 @@ pub fn parse_xdg_portal_accent(raw: &str) -> Option<RgbColor> {
 }
 
 /// Detects the current operating system accent color, or returns `None` when unavailable.
+///
+/// Updates the process-wide cache read by [`cached_system_accent`] / [`detect_system_accent_cached`].
 #[allow(clippy::unnecessary_wraps)]
 pub fn detect_system_accent() -> Option<RgbColor> {
-    #[cfg(target_os = "windows")]
-    {
-        windows_impl::detect()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Some(macos_impl::detect())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_impl::detect()
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        None
+    let detected = {
+        #[cfg(target_os = "windows")]
+        {
+            windows_impl::detect()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Some(macos_impl::detect())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux_impl::detect()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
+    };
+    store_cached_accent(detected);
+    detected
+}
+
+/// Returns the cached OS system accent color without performing any syscalls or spawning
+/// subprocesses (`None` if no probe or watcher has populated the cache yet).
+#[inline]
+#[must_use]
+pub fn cached_system_accent() -> Option<RgbColor> {
+    match *accent_cache_slot().lock() {
+        CachedAccent::Uninitialized => None,
+        CachedAccent::Known(val) => val,
     }
 }
 
-/// Handle to a background OS accent-color change watcher.
+/// Returns the cached OS system accent color when already populated, otherwise performs one
+/// synchronous detection via [`detect_system_accent`] and caches the result.
+#[must_use]
+pub fn detect_system_accent_cached() -> Option<RgbColor> {
+    if let CachedAccent::Known(cached) = *accent_cache_slot().lock() {
+        return cached;
+    }
+    detect_system_accent()
+}
+
+/// Refreshes and returns the cached OS system accent color (intended for background tasks).
+#[inline]
+#[must_use]
+pub fn refresh_system_accent_cache() -> Option<RgbColor> {
+    detect_system_accent()
+}
+
+/// Handle to a subscription on the process-wide background OS accent-color change watcher.
 ///
-/// Dropping this handle cleanly signals and joins the background watcher thread without blocking
-/// on OS timeouts.
+/// Dropping this handle immediately unregisters this window's callback with zero blocking I/O
+/// or thread joins.
 pub struct SystemAccentWatcher {
     #[cfg(target_os = "windows")]
-    inner: Option<windows_impl::WatcherHandle>,
+    inner: windows_impl::WatcherSubscription,
     #[cfg(not(target_os = "windows"))]
     _inert: (),
 }
 
 impl SystemAccentWatcher {
-    /// Returns `true` when an event-driven OS accent watcher thread is actively running.
+    /// Returns `true` when the process-wide event-driven OS accent watcher thread is actively running.
     #[inline]
     #[allow(clippy::unused_self)]
-    pub const fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
-            self.inner.is_some()
+            self.inner.is_active()
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -238,16 +293,17 @@ impl fmt::Debug for SystemAccentWatcher {
     }
 }
 
-/// Spawns an event-driven background watcher invoking `on_change` whenever the OS system accent
-/// color changes.
+/// Subscribes `on_change` to a non-blocking, process-wide event-driven OS system accent watcher.
 ///
-/// - On **Windows**, runs a dedicated STA thread listening to WinRT
+/// - On **Windows**, lazily spawns **at most one** daemon STA thread per process (never blocks
+///   the UI thread waiting for COM/WinRT initialization!) listening to WinRT
 ///   `UISettings::ColorValuesChanged`, top-level `WM_SETTINGCHANGE` /
 ///   `WM_DWMCOLORIZATIONCOLORCHANGED` / `WM_THEMECHANGED` / `WM_SYSCOLORCHANGE` broadcasts, and
 ///   `RegNotifyChangeKeyValue` on `Explorer\Accent`, `DWM`, and `Control Panel\Desktop` at 0% idle
-///   CPU. Stops immediately when the returned [`SystemAccentWatcher`] is dropped.
-/// - On **macOS** and **Linux**, returns an inert handle (callers re-query
-///   [`detect_system_accent`] on window appearance / activation events).
+///   CPU, fanning out changes to all active windows. Dropping the returned [`SystemAccentWatcher`]
+///   unregisters the callback instantaneously without blocking.
+/// - On **macOS** and **Linux**, returns an inert handle (callers refresh asynchronously via
+///   [`refresh_system_accent_cache`] on window appearance / activation events).
 pub fn spawn_system_accent_watcher<F>(on_change: F) -> SystemAccentWatcher
 where
     F: FnMut(Option<RgbColor>) + Send + 'static,
@@ -255,7 +311,7 @@ where
     #[cfg(target_os = "windows")]
     {
         SystemAccentWatcher {
-            inner: windows_impl::spawn(on_change),
+            inner: windows_impl::subscribe(on_change),
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -269,11 +325,14 @@ where
 mod windows_impl {
     use super::{
         parse_windows_abgr_accent, parse_windows_accent_palette, parse_windows_argb_colorization,
+        store_cached_accent,
     };
+    use parking_lot::Mutex;
     use pawsh_core::RgbColor;
     use std::mem::size_of;
-    use std::sync::{Arc, OnceLock, mpsc};
-    use std::thread::{self, JoinHandle};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, OnceLock};
+    use std::thread;
     use std::time::{Duration, Instant};
     use windows::Foundation::TypedEventHandler;
     use windows::UI::ViewManagement::{UIColorType, UISettings};
@@ -347,13 +406,6 @@ mod windows_impl {
     struct OwnedEvent(HANDLE);
 
     impl OwnedEvent {
-        fn new_manual_reset() -> Option<Self> {
-            // SAFETY: Creating an unnamed manual-reset Win32 event with default security.
-            unsafe { CreateEventW(None, true, false, None) }
-                .ok()
-                .map(Self)
-        }
-
         fn new_auto_reset() -> Option<Self> {
             // SAFETY: Creating an unnamed auto-reset Win32 event with default security.
             unsafe { CreateEventW(None, false, false, None) }
@@ -692,30 +744,59 @@ mod windows_impl {
         remaining.as_millis().min(u128::from(MAX_RECHECK_WAIT_MS)) as u32
     }
 
-    fn check_and_emit<F>(last_accent: &mut Option<RgbColor>, on_change: &mut F)
-    where
-        F: FnMut(Option<RgbColor>),
-    {
-        let next = detect();
-        if next != *last_accent {
-            *last_accent = next;
-            on_change(next);
+    type AccentSubscriber = Box<dyn FnMut(Option<RgbColor>) + Send + 'static>;
+
+    struct AccentWatcherHub {
+        subscribers: Mutex<Vec<(u64, AccentSubscriber)>>,
+        next_id: AtomicU64,
+        active: AtomicBool,
+    }
+
+    impl AccentWatcherHub {
+        fn new() -> Self {
+            Self {
+                subscribers: Mutex::new(Vec::new()),
+                next_id: AtomicU64::new(1),
+                active: AtomicBool::new(false),
+            }
+        }
+
+        fn emit(&self, next: Option<RgbColor>) {
+            store_cached_accent(next);
+            let mut subs = self.subscribers.lock();
+            for (_, cb) in subs.iter_mut() {
+                cb(next);
+            }
+        }
+
+        fn add_subscriber(&self, cb: AccentSubscriber) -> u64 {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            self.subscribers.lock().push((id, cb));
+            id
+        }
+
+        fn remove_subscriber(&self, id: u64) {
+            self.subscribers.lock().retain(|(sub_id, _)| *sub_id != id);
         }
     }
 
-    fn run_watcher_loop<F>(
-        stop_event: &OwnedEvent,
-        ready_tx: &mpsc::SyncSender<bool>,
-        mut on_change: F,
-    ) where
-        F: FnMut(Option<RgbColor>),
-    {
+    static SINGLETON_HUB: OnceLock<Arc<AccentWatcherHub>> = OnceLock::new();
+
+    fn check_and_emit(last_accent: &mut Option<RgbColor>, hub: &AccentWatcherHub) {
+        let next = detect();
+        if next != *last_accent {
+            *last_accent = next;
+            hub.emit(next);
+        }
+    }
+
+    fn run_watcher_loop(hub: &AccentWatcherHub) {
         // STA apartment enables both WinRT `UISettings::ColorValuesChanged` callbacks and the
         // hidden Win32 top-level broadcast listener on the same message pump.
         let com_guard = ComGuard::enter(COINIT_APARTMENTTHREADED);
 
         let Some(notify_event) = OwnedEvent::new_auto_reset().map(Arc::new) else {
-            let _ = ready_tx.send(false);
+            hub.active.store(false, Ordering::Release);
             return;
         };
 
@@ -748,18 +829,18 @@ mod windows_impl {
         .collect();
 
         let has_any_source = hwnd.is_some() || ui_subscription.is_some() || !reg_watches.is_empty();
-        let _ = ready_tx.send(has_any_source);
         if !has_any_source {
+            hub.active.store(false, Ordering::Release);
             return;
         }
 
         let mut last_accent = detect();
+        store_cached_accent(last_accent);
         let mut rechecks: [Option<Instant>; 2] = [None, None];
-        let mut wait_handles = Vec::with_capacity(2 + reg_watches.len());
+        let mut wait_handles = Vec::with_capacity(1 + reg_watches.len());
 
         loop {
             wait_handles.clear();
-            wait_handles.push(stop_event.raw());
             wait_handles.push(notify_event.raw());
             for rw in &reg_watches {
                 wait_handles.push(rw.event.raw());
@@ -775,17 +856,14 @@ mod windows_impl {
             let count = wait_handles.len() as u32;
 
             if wait.0 == base {
-                break;
-            }
-            if wait.0 == base + 1 {
-                check_and_emit(&mut last_accent, &mut on_change);
+                check_and_emit(&mut last_accent, hub);
                 schedule_rechecks(&mut rechecks);
-            } else if wait.0 >= base + 2 && wait.0 < base + count {
-                let rw_idx = (wait.0 - base - 2) as usize;
+            } else if wait.0 > base && wait.0 < base + count {
+                let rw_idx = (wait.0 - base - 1) as usize;
                 if !reg_watches[rw_idx].arm() {
                     reg_watches.remove(rw_idx);
                 }
-                check_and_emit(&mut last_accent, &mut on_change);
+                check_and_emit(&mut last_accent, hub);
                 schedule_rechecks(&mut rechecks);
             } else if wait.0 == base + count {
                 let mut msg = MSG::default();
@@ -804,7 +882,7 @@ mod windows_impl {
                         *slot = None;
                     }
                 }
-                check_and_emit(&mut last_accent, &mut on_change);
+                check_and_emit(&mut last_accent, hub);
             } else {
                 tracing::debug!(
                     wait = wait.0,
@@ -813,6 +891,8 @@ mod windows_impl {
                 break;
             }
         }
+
+        hub.active.store(false, Ordering::Release);
 
         // Strict teardown order: revoke WinRT event -> clear GWLP_USERDATA & destroy window ->
         // drop registry watches (`RegCloseKey` before closing event) -> uninitialize COM.
@@ -831,49 +911,49 @@ mod windows_impl {
         drop(com_guard);
     }
 
-    pub(super) struct WatcherHandle {
-        stop_event: Arc<OwnedEvent>,
-        thread: Option<JoinHandle<()>>,
+    fn get_or_spawn_hub() -> &'static Arc<AccentWatcherHub> {
+        SINGLETON_HUB.get_or_init(|| {
+            let hub = Arc::new(AccentWatcherHub::new());
+            hub.active.store(true, Ordering::Release);
+            let bg_hub = Arc::clone(&hub);
+            if let Err(err) = thread::Builder::new()
+                .name("pawsh-accent-watcher".to_string())
+                .spawn(move || {
+                    run_watcher_loop(&bg_hub);
+                })
+            {
+                tracing::debug!(%err, "failed to spawn system accent watcher thread");
+                hub.active.store(false, Ordering::Release);
+            }
+            hub
+        })
     }
 
-    impl Drop for WatcherHandle {
-        fn drop(&mut self) {
-            let _ = self.stop_event.signal();
-            if let Some(handle) = self.thread.take() {
-                let _ = handle.join();
-            }
+    pub(super) struct WatcherSubscription {
+        id: u64,
+        hub: Arc<AccentWatcherHub>,
+    }
+
+    impl WatcherSubscription {
+        #[inline]
+        pub(super) fn is_active(&self) -> bool {
+            self.hub.active.load(Ordering::Acquire)
         }
     }
 
-    pub(super) fn spawn<F>(on_change: F) -> Option<WatcherHandle>
+    impl Drop for WatcherSubscription {
+        fn drop(&mut self) {
+            self.hub.remove_subscriber(self.id);
+        }
+    }
+
+    pub(super) fn subscribe<F>(on_change: F) -> WatcherSubscription
     where
         F: FnMut(Option<RgbColor>) + Send + 'static,
     {
-        let stop_event = Arc::new(OwnedEvent::new_manual_reset()?);
-        let thread_stop = Arc::clone(&stop_event);
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
-
-        let thread = match thread::Builder::new()
-            .name("pawsh-accent-watcher".to_string())
-            .spawn(move || {
-                run_watcher_loop(&thread_stop, &ready_tx, on_change);
-            }) {
-            Ok(handle) => handle,
-            Err(err) => {
-                tracing::debug!(%err, "failed to spawn system accent watcher thread");
-                return None;
-            }
-        };
-
-        if ready_rx.recv().unwrap_or(false) {
-            Some(WatcherHandle {
-                stop_event,
-                thread: Some(thread),
-            })
-        } else {
-            let _ = thread.join();
-            None
-        }
+        let hub = Arc::clone(get_or_spawn_hub());
+        let id = hub.add_subscriber(Box::new(on_change));
+        WatcherSubscription { id, hub }
     }
 }
 

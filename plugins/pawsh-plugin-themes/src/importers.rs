@@ -85,17 +85,21 @@ impl ThemeImportFormat {
         }
     }
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> crate::i18n::ThemesKey {
         match self {
-            Self::Auto => "themes.import.format.auto",
-            Self::PawshToml => "themes.import.format.pawsh_toml",
-            Self::PawshJson => "themes.import.format.pawsh_json",
-            Self::Iterm2 => "themes.import.format.iterm2",
-            Self::AlacrittyToml => "themes.import.format.alacritty",
-            Self::KittyConf => "themes.import.format.kitty",
-            Self::Base16Yaml => "themes.import.format.base16",
-            Self::WindowsTerminalJson => "themes.import.format.windows_terminal",
+            Self::Auto => crate::i18n::ThemesKey::ImportFormatAuto,
+            Self::PawshToml => crate::i18n::ThemesKey::ImportFormatPawshToml,
+            Self::PawshJson => crate::i18n::ThemesKey::ImportFormatPawshJson,
+            Self::Iterm2 => crate::i18n::ThemesKey::ImportFormatIterm2,
+            Self::AlacrittyToml => crate::i18n::ThemesKey::ImportFormatAlacritty,
+            Self::KittyConf => crate::i18n::ThemesKey::ImportFormatKitty,
+            Self::Base16Yaml => crate::i18n::ThemesKey::ImportFormatBase16,
+            Self::WindowsTerminalJson => crate::i18n::ThemesKey::ImportFormatWindowsTerminal,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub const fn extension_hint(self) -> &'static str {

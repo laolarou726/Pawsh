@@ -21,6 +21,7 @@ pub use config::{
 pub use hex::{
     HEX_DUMP_ROW_BYTES, HexDumpFormatter, HexParseError, format_hex_row, parse_hex_send,
 };
+pub use i18n::{SerialCmdKey, SerialKey};
 pub use plugin::{SerialPlugin, SerialSharedState, serial_capabilities};
 pub use quick_connect::SerialQuickConnectProvider;
 pub use sys::{OsSerialPort, discover_serial_ports};
@@ -68,7 +69,8 @@ pub const ICON_SERIAL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" 
 /// Creates the paired boxed domain ([`PawshPlugin`]) and UI ([`UiPlugin`]) plugins for
 /// `"pawsh.serial"` sharing a single thread-safe [`SerialSharedState`].
 ///
-/// Construction performs zero OS port scanning or I/O; discovery runs lazily in `activate()`.
+/// Construction and activation perform zero synchronous OS port scanning or I/O; discovery runs
+/// lazily on panel open, manual refresh, or first Quick Connect search.
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
     let (domain, ui) = create_plugin_pair();
     (Box::new(domain), Box::new(ui))

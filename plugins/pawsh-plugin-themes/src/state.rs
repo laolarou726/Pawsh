@@ -106,13 +106,17 @@ impl ThemeFilter {
         }
     }
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> crate::i18n::ThemesKey {
         match self {
-            Self::All => "themes.filter.all",
-            Self::Dark => "themes.filter.dark",
-            Self::Light => "themes.filter.light",
-            Self::Custom => "themes.filter.custom",
+            Self::All => crate::i18n::ThemesKey::FilterAll,
+            Self::Dark => crate::i18n::ThemesKey::FilterDark,
+            Self::Light => crate::i18n::ThemesKey::FilterLight,
+            Self::Custom => crate::i18n::ThemesKey::FilterCustom,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub fn matches(self, theme: &ThemePalette) -> bool {
@@ -268,43 +272,49 @@ impl ColorSlotId {
         }
     }
 
+    /// Typed translation key for this color slot under the `themes` namespace.
+    pub const fn key(self) -> crate::i18n::ThemesKey {
+        use crate::i18n::ThemesKey;
+        match self {
+            Self::Bg => ThemesKey::SlotBg,
+            Self::Surface => ThemesKey::SlotSurface,
+            Self::Elevated => ThemesKey::SlotElevated,
+            Self::Border => ThemesKey::SlotBorder,
+            Self::Text => ThemesKey::SlotText,
+            Self::TextMuted => ThemesKey::SlotTextMuted,
+            Self::Accent => ThemesKey::SlotAccent,
+            Self::Success => ThemesKey::SlotSuccess,
+            Self::Warning => ThemesKey::SlotWarning,
+            Self::Danger => ThemesKey::SlotDanger,
+            Self::TermBg => ThemesKey::SlotTermBg,
+            Self::TermFg => ThemesKey::SlotTermFg,
+            Self::Cursor => ThemesKey::SlotCursor,
+            Self::CursorText => ThemesKey::SlotCursorText,
+            Self::SelectionBg => ThemesKey::SlotSelectionBg,
+            Self::SelectionFg => ThemesKey::SlotSelectionFg,
+            // ANSI 0 and any out-of-range index fall through to `Self::Ansi(_)`.
+            Self::Ansi(1) => ThemesKey::SlotAnsi1,
+            Self::Ansi(2) => ThemesKey::SlotAnsi2,
+            Self::Ansi(3) => ThemesKey::SlotAnsi3,
+            Self::Ansi(4) => ThemesKey::SlotAnsi4,
+            Self::Ansi(5) => ThemesKey::SlotAnsi5,
+            Self::Ansi(6) => ThemesKey::SlotAnsi6,
+            Self::Ansi(7) => ThemesKey::SlotAnsi7,
+            Self::Ansi(8) => ThemesKey::SlotAnsi8,
+            Self::Ansi(9) => ThemesKey::SlotAnsi9,
+            Self::Ansi(10) => ThemesKey::SlotAnsi10,
+            Self::Ansi(11) => ThemesKey::SlotAnsi11,
+            Self::Ansi(12) => ThemesKey::SlotAnsi12,
+            Self::Ansi(13) => ThemesKey::SlotAnsi13,
+            Self::Ansi(14) => ThemesKey::SlotAnsi14,
+            Self::Ansi(15) => ThemesKey::SlotAnsi15,
+            Self::Ansi(_) => ThemesKey::SlotAnsi0,
+        }
+    }
+
     /// Translation key for this color slot under the `themes` namespace.
     pub const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Bg => "themes.slot.bg",
-            Self::Surface => "themes.slot.surface",
-            Self::Elevated => "themes.slot.elevated",
-            Self::Border => "themes.slot.border",
-            Self::Text => "themes.slot.text",
-            Self::TextMuted => "themes.slot.text_muted",
-            Self::Accent => "themes.slot.accent",
-            Self::Success => "themes.slot.success",
-            Self::Warning => "themes.slot.warning",
-            Self::Danger => "themes.slot.danger",
-            Self::TermBg => "themes.slot.term_bg",
-            Self::TermFg => "themes.slot.term_fg",
-            Self::Cursor => "themes.slot.cursor",
-            Self::CursorText => "themes.slot.cursor_text",
-            Self::SelectionBg => "themes.slot.selection_bg",
-            Self::SelectionFg => "themes.slot.selection_fg",
-            // ANSI 0 and any out-of-range index fall through to `Self::Ansi(_)`.
-            Self::Ansi(1) => "themes.slot.ansi.1",
-            Self::Ansi(2) => "themes.slot.ansi.2",
-            Self::Ansi(3) => "themes.slot.ansi.3",
-            Self::Ansi(4) => "themes.slot.ansi.4",
-            Self::Ansi(5) => "themes.slot.ansi.5",
-            Self::Ansi(6) => "themes.slot.ansi.6",
-            Self::Ansi(7) => "themes.slot.ansi.7",
-            Self::Ansi(8) => "themes.slot.ansi.8",
-            Self::Ansi(9) => "themes.slot.ansi.9",
-            Self::Ansi(10) => "themes.slot.ansi.10",
-            Self::Ansi(11) => "themes.slot.ansi.11",
-            Self::Ansi(12) => "themes.slot.ansi.12",
-            Self::Ansi(13) => "themes.slot.ansi.13",
-            Self::Ansi(14) => "themes.slot.ansi.14",
-            Self::Ansi(15) => "themes.slot.ansi.15",
-            Self::Ansi(_) => "themes.slot.ansi.0",
-        }
+        self.key().key()
     }
 
     /// Reads this color slot's current [`RgbColor`] from a [`ThemePalette`].

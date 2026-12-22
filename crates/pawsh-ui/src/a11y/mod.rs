@@ -18,7 +18,7 @@ pub use focus::{
     FocusDirection, FocusEntry, FocusKeyEvent, FocusMoveOutcome, FocusScopeId, FocusTrapManager,
     RovingKey,
 };
-pub use i18n::{A11Y_BUNDLE_EN, A11Y_BUNDLE_ZH_CN, A11Y_BUNDLES, a11y_format, a11y_text};
+pub use i18n::{A11Y_BUNDLE_EN, A11Y_BUNDLE_ZH_CN, A11Y_BUNDLES, A11yKey, a11y_format, a11y_text};
 pub use platform::{
     NativeWindowHandle, NoopA11yBridge, PlatformA11yBackend, PlatformA11yBridge, PlatformA11yEvent,
     TestA11yBridge, create_platform_bridge,

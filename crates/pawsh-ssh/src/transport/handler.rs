@@ -85,7 +85,8 @@ impl Handler for PawshClientHandler {
         let pubkey = server_public_key.public_key();
         let verification = self
             .known_hosts
-            .verify_server_key(&self.host, self.port, server_public_key)
+            .verify_server_key_async(&self.host, self.port, server_public_key)
+            .await
             .map_err(|err| {
                 SshHandlerError::HostKeyRejected(format!(
                     "failed to verify known_hosts for {}:{}: {err}",
@@ -133,7 +134,8 @@ impl Handler for PawshClientHandler {
                     HostKeyDecision::AcceptAndSave => {
                         if let Err(err) = self
                             .known_hosts
-                            .trust_and_append(&self.host, self.port, &pubkey)
+                            .trust_and_append_async(&self.host, self.port, &pubkey)
+                            .await
                         {
                             tracing::warn!(?err, "failed to append trusted key to known_hosts");
                             let _ = self.control_tx.send(SessionControlEvent::Error(format!(
@@ -179,7 +181,8 @@ impl Handler for PawshClientHandler {
                     HostKeyDecision::AcceptAndSave => {
                         if let Err(err) = self
                             .known_hosts
-                            .replace_host_key(&self.host, self.port, &pubkey)
+                            .replace_host_key_async(&self.host, self.port, &pubkey)
+                            .await
                         {
                             tracing::warn!(?err, "failed to replace host key in known_hosts");
                             let _ = self.control_tx.send(SessionControlEvent::Error(format!(

@@ -20,10 +20,11 @@ pub mod view;
 pub use bookmarks::HostBookmark;
 pub use conflict::{
     ConflictBroker, ConflictPromptId, ConflictPromptSnapshot, ConflictResolution,
-    conflict_policy_i18n_key, next_conflict_policy,
+    conflict_policy_i18n_key, conflict_policy_key, next_conflict_policy,
 };
 pub use i18n::{
     SFTP_BUNDLE_EN, SFTP_BUNDLE_ZH_CN, SFTP_BUNDLES, SFTP_CMD_BUNDLE_EN, SFTP_CMD_BUNDLE_ZH_CN,
+    SftpCmdKey, SftpKey,
 };
 pub use preview::{
     MAX_PREVIEW_IMAGE_BYTES, MAX_PREVIEW_TEXT_BYTES, PreviewContentKind, PreviewFileHint,
@@ -44,8 +45,8 @@ pub use transfers::{
 };
 
 use gpui::{
-    AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use pawsh_core::{PluginId, SessionId};
 use pawsh_plugin_api::{
@@ -63,7 +64,6 @@ use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Canonical plugin identifier for Pawsh's SFTP plugin.
 pub const PLUGIN_ID: &str = "pawsh.sftp";
@@ -588,14 +588,14 @@ impl SftpUiPlugin {
             SftpUiMsg::OpenStandaloneTab => vec![HostAction::OpenPluginTab {
                 plugin_id: PluginId::from(PLUGIN_ID),
                 view_id: VIEW_ID_SFTP.to_string(),
-                title: pawsh_core::t("sftp.title").into_owned(),
+                title: pawsh_core::global_i18n().msg(SftpKey::Title).into_owned(),
                 icon_path: Some(IconName::Folder.asset_path().to_string()),
                 bound_session: None,
             }],
             SftpUiMsg::OpenStandaloneWindow => vec![HostAction::OpenPluginWindow {
                 plugin_id: PluginId::from(PLUGIN_ID),
                 view_id: VIEW_ID_SFTP.to_string(),
-                title: pawsh_core::t("sftp.title").into_owned(),
+                title: pawsh_core::global_i18n().msg(SftpKey::Title).into_owned(),
                 bound_session: None,
                 width: 1080.0,
                 height: 700.0,
@@ -605,7 +605,7 @@ impl SftpUiPlugin {
                 let title = sid
                     .and_then(|id| self.shared.session_registry().get(id))
                     .map_or_else(
-                        || pawsh_core::t("sftp.title").into_owned(),
+                        || pawsh_core::global_i18n().msg(SftpKey::Title).into_owned(),
                         |l| format!("SFTP · {}", l.profile().display_name()),
                     );
                 vec![HostAction::OpenPluginTab {
@@ -876,31 +876,18 @@ impl UiPlugin for SftpUiPlugin {
             self.shared.activate(config, None);
         }
 
-        // Revision-gated background repaint loop: zero redraws when idle, responsive during transfers.
+        // Event-driven GPUI refresh driven by `SftpSharedState::notify_handle()` (0% idle CPU,
+        // zero periodic polling, TestScheduler-safe under `#[gpui::test]`). Refreshes ALL open
+        // windows so standalone SFTP OS windows (`PluginWindowView`) repaint live alongside the
+        // workbench.
         let shared = Arc::clone(&self.shared);
-        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            let mut last_rev = shared.revision();
-            loop {
-                let interval = if shared.transfers.active_count() > 0 {
-                    Duration::from_millis(100)
-                } else {
-                    Duration::from_millis(300)
-                };
-                cx.background_executor().timer(interval).await;
-                if !shared.is_active() {
-                    break;
-                }
-                let cur = shared.revision();
-                if cur != last_rev {
-                    last_rev = cur;
-                    // Refresh ALL open windows so standalone SFTP OS windows (`PluginWindowView`)
-                    // repaint live alongside the main workbench drawer/tab.
-                    if cx.update(|_window, app| app.refresh_windows()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }));
+        let notify = shared.notify_handle();
+        self.ui_refresh_task = Some(pawsh_ui::extension::spawn_notify_all_windows_refresh_task(
+            notify,
+            move || shared.is_active().then(|| shared.revision()),
+            window,
+            cx,
+        ));
 
         vec![HostAction::NotifyPluginUi]
     }
@@ -910,6 +897,28 @@ impl UiPlugin for SftpUiPlugin {
         self.drawer_presence.set_immediate(false);
         self.shared.deactivate();
         vec![HostAction::NotifyPluginUi]
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_SESSION_OPENED
+            | HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_CWD_CHANGED
+            | HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !self.shared.is_active()
+            || view.settings_open
+            || view.active_overlay.is_some()
+            || view.active_popover.is_some()
+        {
+            return false;
+        }
+        self.shared.conflicts.has_pending()
+            || self.shared.has_open_preview()
+            || (self.shared.has_focused_input() && self.has_active_input_context(view))
     }
 
     fn handle_event(
@@ -1108,7 +1117,7 @@ impl UiPlugin for SftpUiPlugin {
         let open = self.shared.is_drawer_open();
         let active_transfers = self.shared.transfers.active_count();
         let sink_click = Rc::clone(sink);
-        let tip = view.t("sftp.drawer.title").into_owned();
+        let tip = view.msg(SftpKey::DrawerTitle);
         let shortcut = if cfg!(target_os = "macos") {
             "⌘⇧E"
         } else {
@@ -1293,9 +1302,13 @@ mod tests {
     };
     use std::collections::HashSet;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
     fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
+        pawsh_core::assert_catalog_valid!(SftpKey);
+        pawsh_core::assert_catalog_valid!(SftpCmdKey);
+
         let en_keys: HashSet<&str> = SFTP_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let zh_keys: HashSet<&str> = SFTP_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys.len(), SFTP_BUNDLE_EN.entries.len());
@@ -1316,6 +1329,122 @@ mod tests {
             .map(|(k, _)| *k)
             .collect();
         assert_eq!(cmd_en, cmd_zh);
+        assert!(cmd_en.contains("cmd.category.sftp"));
+        assert!(!cmd_en.contains("cmd.category.SFTP"));
+    }
+
+    #[test]
+    fn ui_plugin_declares_filtered_events_input_gating_and_shared_ssh_profiles() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+
+        assert_eq!(
+            ui.subscribed_events(),
+            HookFlags::ON_SESSION_OPENED
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
+                | HookFlags::ON_ACTIVE_PANE_CHANGED
+                | HookFlags::ON_CWD_CHANGED
+                | HookFlags::ON_LOCALE_CHANGED
+        );
+
+        // Shared `RwLock<Vec<SshProfile>>` service is preferred over disk `~/.ssh/config` fallback.
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let injected = Arc::new(parking_lot::RwLock::new(vec![pawsh_ssh::SshProfile::new(
+            "shared-host",
+            "10.0.0.42",
+            "ops",
+        )]));
+        services.register(PluginId::from("pawsh.ssh"), Arc::clone(&injected));
+        shared.sync_services(&services);
+        let profiles = shared.saved_profiles();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "shared-host");
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_locale(Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let motion = MotionPolicy::instant();
+        let make_view = |settings_open: bool| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        // Idle -> wants_input returns false.
+        assert!(!ui.wants_input(&make_view(false)));
+
+        // Focused drawer input only wants input when drawer is open and settings are closed.
+        shared.focus_input(
+            SftpInstanceKey::BoundDrawer,
+            &SftpActiveInput::SearchFilter,
+            String::new(),
+        );
+        assert!(!ui.wants_input(&make_view(false)));
+        shared.set_drawer_open(true);
+        assert!(ui.wants_input(&make_view(false)));
+        assert!(!ui.wants_input(&make_view(true)));
+        shared.cancel_input(SftpInstanceKey::BoundDrawer);
+        assert!(!ui.wants_input(&make_view(false)));
+
+        // Pending conflict prompt wakes wants_input.
+        let src = pawsh_ssh::ConflictTargetInfo::new(10, None);
+        let (_cid, _rx) = shared.conflicts.request_decision(
+            SftpInstanceKey::BoundDrawer,
+            TransferDirection::Upload,
+            "a.txt",
+            "/local/a.txt",
+            "/remote/a.txt",
+            src,
+            src,
+        );
+        assert!(ui.wants_input(&make_view(false)));
+        shared.conflicts.cancel_all();
+        assert!(!ui.wants_input(&make_view(false)));
+    }
+
+    #[tokio::test]
+    async fn notify_wakes_immediately_on_revision_bump() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let notify = shared.notify_handle();
+
+        let mut waiter = std::pin::pin!(notify.notified());
+        waiter.as_mut().enable();
+        shared.bump_revision();
+        tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("bump_revision must wake notify waiter");
     }
 
     #[test]

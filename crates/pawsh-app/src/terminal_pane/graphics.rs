@@ -8,15 +8,16 @@
 //! Zero overhead when no inline images are active (`placements.is_empty()` fast path).
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use gpui::{
-    Bounds, Corners, Image, ImageFormat, Pixels, RenderImage, SvgRenderer, Window, point, px, size,
-};
+use gpui::{Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
+use image::{Frame, RgbaImage};
 use lru::LruCache;
 use pawsh_core::{
     InlineImageData, MAX_INLINE_IMAGE_BYTES, VisibleImagePlacement, validate_image_dimensions,
 };
+use rustc_hash::FxBuildHasher;
+use smallvec::smallvec;
 
 /// Default maximum number of cached GPU `RenderImage` textures per terminal pane.
 pub const DEFAULT_GPU_TEXTURE_CACHE_CAP: usize = 64;
@@ -106,135 +107,29 @@ pub struct PreparedInlineImage {
 /// (matching GPUI 0.3's `RenderImage` / `PolychromeSprite` atlas layout).
 #[must_use]
 pub fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
-    let mut bgra = Vec::with_capacity(rgba.len());
-    for px_rgba in rgba.as_chunks::<4>().0 {
-        bgra.push(px_rgba[2]);
-        bgra.push(px_rgba[1]);
-        bgra.push(px_rgba[0]);
-        bgra.push(px_rgba[3]);
+    let aligned_len = rgba.len() & !3;
+    let mut bgra = rgba[..aligned_len].to_vec();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
     }
     bgra
 }
 
-/// Shared lazy `SvgRenderer` required by `gpui::Image::to_image_data` (unused for PNG decoding;
-/// performs zero font loading unless an SVG is rendered).
-fn shared_svg_renderer() -> SvgRenderer {
-    static RENDERER: OnceLock<SvgRenderer> = OnceLock::new();
-    RENDERER
-        .get_or_init(|| SvgRenderer::new(Arc::new(())))
-        .clone()
-}
-
-#[inline]
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
-}
-
-#[inline]
-fn adler32_update(s1: &mut u32, s2: &mut u32, bytes: &[u8]) {
-    const MOD: u32 = 65_521;
-    for chunk in bytes.chunks(5_552) {
-        for &b in chunk {
-            *s1 += u32::from(b);
-            *s2 += *s1;
-        }
-        *s1 %= MOD;
-        *s2 %= MOD;
-    }
-}
-
-fn append_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(&chunk_type);
-    out.extend_from_slice(data);
-    let crc = crc32_ieee(&out[start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-/// Encodes packed RGBA8 pixels into a zero-compression stored-DEFLATE PNG buffer in O(N) time.
-fn encode_stored_rgba_png(width_px: u32, height_px: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    let expected = validate_image_dimensions(width_px, height_px)?;
-    if rgba.len() != expected {
-        return None;
-    }
-
-    let w = width_px as usize;
-    let h = height_px as usize;
-    let row_bytes = w * 4;
-    let raw_len = h.checked_mul(row_bytes + 1)?;
-    let num_blocks = raw_len.div_ceil(65_535).max(1);
-
-    // Build zlib stream using uncompressed stored DEFLATE blocks (no compression CPU cost).
-    let mut idat = Vec::with_capacity(2 + raw_len + num_blocks * 5 + 4);
-    idat.push(0x78);
-    idat.push(0x01);
-
-    let mut s1 = 1u32;
-    let mut s2 = 0u32;
-    let mut remaining = raw_len;
-    let mut block_remaining = 0usize;
-
-    let mut emit_raw = |slice: &[u8]| {
-        adler32_update(&mut s1, &mut s2, slice);
-        let mut off = 0usize;
-        while off < slice.len() {
-            if block_remaining == 0 {
-                let take = remaining.min(65_535);
-                let is_final = u8::from(take == remaining);
-                idat.push(is_final);
-                let len16 = take as u16;
-                idat.extend_from_slice(&len16.to_le_bytes());
-                idat.extend_from_slice(&(!len16).to_le_bytes());
-                block_remaining = take;
-            }
-            let n = (slice.len() - off).min(block_remaining);
-            idat.extend_from_slice(&slice[off..off + n]);
-            off += n;
-            block_remaining -= n;
-            remaining -= n;
-        }
-    };
-
-    for y in 0..h {
-        emit_raw(&[0u8]); // PNG filter 0 (None)
-        let row_start = y * row_bytes;
-        emit_raw(&rgba[row_start..row_start + row_bytes]);
-    }
-    let adler = (s2 << 16) | s1;
-    idat.extend_from_slice(&adler.to_be_bytes());
-
-    let mut png = Vec::with_capacity(8 + 25 + 12 + idat.len() + 12);
-    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&width_px.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&height_px.to_be_bytes());
-    ihdr[8] = 8; // bit depth 8
-    ihdr[9] = 6; // color type RGBA
-    append_png_chunk(&mut png, *b"IHDR", &ihdr);
-    append_png_chunk(&mut png, *b"IDAT", &idat);
-    append_png_chunk(&mut png, *b"IEND", &[]);
-    Some(png)
-}
-
-/// Converts packed straight-alpha RGBA8 pixels into a GPUI 0.3 straight-BGRA8 [`RenderImage`].
+/// Converts packed straight-alpha RGBA8 pixels directly into a GPUI 0.3 straight-BGRA8
+/// [`RenderImage`] without any intermediate PNG encode/decode or checksum overhead.
 #[must_use]
 pub fn rgba_to_render_image(
     width_px: u32,
     height_px: u32,
     rgba: &[u8],
 ) -> Option<Arc<RenderImage>> {
-    let png = encode_stored_rgba_png(width_px, height_px, rgba)?;
-    let gpui_img = Image::from_bytes(ImageFormat::Png, png);
-    gpui_img.to_image_data(shared_svg_renderer()).ok()
+    let expected = validate_image_dimensions(width_px, height_px)?;
+    if rgba.len() != expected {
+        return None;
+    }
+    let bgra = rgba_to_bgra(rgba);
+    let img = RgbaImage::from_raw(width_px, height_px, bgra)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
 }
 
 struct CachedGpuTexture {
@@ -244,7 +139,7 @@ struct CachedGpuTexture {
 
 /// Bounded per-pane LRU cache of GPUI [`RenderImage`] textures keyed by `(image_id, content_revision)`.
 pub struct InlineGraphicsTextureCache {
-    cache: LruCache<(u32, u64), CachedGpuTexture>,
+    cache: LruCache<(u32, u64), CachedGpuTexture, FxBuildHasher>,
     used_bytes: usize,
     max_bytes: usize,
     evicted: Vec<Arc<RenderImage>>,
@@ -264,7 +159,7 @@ impl InlineGraphicsTextureCache {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         let cap = NonZeroUsize::new(max_entries.max(1)).expect("non-zero capacity");
         Self {
-            cache: LruCache::new(cap),
+            cache: LruCache::with_hasher(cap, FxBuildHasher),
             used_bytes: 0,
             max_bytes,
             evicted: Vec::new(),

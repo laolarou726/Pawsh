@@ -1,0 +1,392 @@
+//! Compile-time checked Workbench chrome, modal, toast, and Terminal Pane translation catalog
+//! (`core.*` namespace).
+//!
+//! Absorbs all previously ad-hoc `match locale` strings from `terminal_pane/{hyperlinks,modes,
+//! paste_guard,mod}.rs` alongside workbench titlebar tooltips, context menus, close confirmation,
+//! command guard modal, config hot-reload toasts, and session recorder export feedback.
+
+const LINK_MOD_CLICK_EN: &str = if cfg!(target_os = "macos") {
+    "⌘+Click to open"
+} else {
+    "Ctrl+Click to open"
+};
+
+const LINK_MOD_CLICK_ZH_CN: &str = if cfg!(target_os = "macos") {
+    "按住 ⌘ 点击打开"
+} else {
+    "按住 Ctrl 点击打开"
+};
+
+pawsh_core::define_catalog! {
+    /// Typed Workbench chrome & Terminal Pane translation keys under namespace `"core"`.
+    pub catalog WorkbenchKey (namespace = "core") {
+        // Terminal right-click context menu
+        ContextMenuCopy => "context_menu.copy" {
+            en: "Copy",
+            zh_cn: "复制",
+        },
+        ContextMenuPaste => "context_menu.paste" {
+            en: "Paste",
+            zh_cn: "粘贴",
+        },
+        ContextMenuSelectAll => "context_menu.select_all" {
+            en: "Select All",
+            zh_cn: "全选",
+        },
+        ContextMenuFind => "context_menu.find" {
+            en: "Find…",
+            zh_cn: "查找…",
+        },
+        ContextMenuClearScrollback => "context_menu.clear_scrollback" {
+            en: "Clear Scrollback",
+            zh_cn: "清空回滚缓冲区",
+        },
+
+        // Window close confirmation modal
+        CloseConfirmTitleWindow => "close_confirm.title_window" {
+            en: "Close Window?",
+            zh_cn: "关闭窗口？",
+        },
+        CloseConfirmTitleQuit => "close_confirm.title_quit" {
+            en: "Quit Pawsh?",
+            zh_cn: "退出 Pawsh？",
+        },
+        CloseConfirmSubtitleOne => "close_confirm.subtitle_one" {
+            en: "1 active terminal session is still running",
+            zh_cn: "当前有 1 个活动终端会话正在运行",
+        },
+        CloseConfirmSubtitleMany => "close_confirm.subtitle_many" (fn close_confirm_subtitle_many(count)) {
+            en: "{count} active terminal sessions are still running",
+            zh_cn: "当前有 {count} 个活动终端会话正在运行",
+        },
+        CloseConfirmSubtitle => "close_confirm.subtitle" (fn close_confirm_subtitle(count)) {
+            en: "{count, plural, one {# active terminal session is still running} other {# active terminal sessions are still running}}",
+            zh_cn: "当前有 {count} 个活动终端会话正在运行",
+        },
+        CloseConfirmBadgeSsh => "close_confirm.badge_ssh" {
+            en: "SSH",
+            zh_cn: "SSH",
+        },
+        CloseConfirmMoreSessions => "close_confirm.more_sessions" (fn close_confirm_more_sessions(count)) {
+            en: "+{count} more active sessions",
+            zh_cn: "另有 {count} 个活动会话",
+        },
+        CloseConfirmDontAskAgain => "close_confirm.dont_ask_again" {
+            en: "Always exit immediately (don't ask again)",
+            zh_cn: "总是直接退出（不再询问）",
+        },
+        CloseConfirmCancel => "close_confirm.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        CloseConfirmWindow => "close_confirm.confirm_window" {
+            en: "Close Window",
+            zh_cn: "关闭窗口",
+        },
+        CloseConfirmQuit => "close_confirm.confirm_quit" {
+            en: "Quit Now",
+            zh_cn: "立即退出",
+        },
+
+        // Workbench chrome & titlebar icon tooltips
+        TooltipNewLocalTab => "tooltip.new_local_tab" {
+            en: "New Local Tab",
+            zh_cn: "新建本地终端标签页",
+        },
+        TooltipTerminalProfiles => "tooltip.terminal_profiles" {
+            en: "Terminal Profiles",
+            zh_cn: "终端配置文件",
+        },
+        TooltipPreferences => "tooltip.preferences" {
+            en: "Preferences",
+            zh_cn: "偏好设置",
+        },
+        TooltipCloseTab => "tooltip.close_tab" {
+            en: "Close Tab",
+            zh_cn: "关闭标签页",
+        },
+        TooltipDismiss => "tooltip.dismiss" {
+            en: "Dismiss",
+            zh_cn: "忽略",
+        },
+        TooltipMinimize => "tooltip.minimize" {
+            en: "Minimize",
+            zh_cn: "最小化",
+        },
+        TooltipMaximize => "tooltip.maximize" {
+            en: "Maximize / Restore",
+            zh_cn: "最大化 / 还原",
+        },
+        TooltipCloseWindow => "tooltip.close_window" {
+            en: "Close Window",
+            zh_cn: "关闭窗口",
+        },
+        TooltipRefreshProfiles => "tooltip.refresh_profiles" {
+            en: "Refresh Local Profiles",
+            zh_cn: "刷新本地终端配置",
+        },
+        TooltipOpenInSplit => "tooltip.open_in_split" {
+            en: "Open in Split Pane",
+            zh_cn: "在分屏中打开",
+        },
+        TooltipAlwaysOnTop => "tooltip.always_on_top" {
+            en: "Pin Window Always on Top",
+            zh_cn: "窗口置顶",
+        },
+        TooltipUnpinAlwaysOnTop => "tooltip.unpin_always_on_top" {
+            en: "Unpin Window from Top",
+            zh_cn: "取消窗口置顶",
+        },
+
+        // Plugin tabs & standalone windows
+        PluginViewUnavailable => "plugin_view.unavailable" {
+            en: "This plugin view is no longer active.",
+            zh_cn: "该插件视图已停用或不可用。",
+        },
+        NoticeDismiss => "notice.dismiss" {
+            en: "Dismiss",
+            zh_cn: "关闭",
+        },
+
+        // Production dangerous command guard modal (P0.5)
+        CmdGuardTitle => "cmd_guard.title" {
+            en: "Confirm High-Risk Command",
+            zh_cn: "确认执行高危命令",
+        },
+        CmdGuardTitleBlocked => "cmd_guard.title_blocked" {
+            en: "Command Blocked by Policy",
+            zh_cn: "命令已被安全策略拦截",
+        },
+        CmdGuardSubtitle => "cmd_guard.subtitle" {
+            en: "This session belongs to a protected environment",
+            zh_cn: "当前会话属于受保护的环境",
+        },
+        CmdGuardSubtitleBlocked => "cmd_guard.subtitle_blocked" {
+            en: "Execution is blocked by an active safety rule",
+            zh_cn: "当前活动的安全规则禁止执行此命令",
+        },
+        CmdGuardCommandLabel => "cmd_guard.command_label" {
+            en: "COMMAND TO EXECUTE",
+            zh_cn: "待执行命令",
+        },
+        CmdGuardSeverityCritical => "cmd_guard.severity.critical" {
+            en: "Critical",
+            zh_cn: "严重",
+        },
+        CmdGuardSeverityHigh => "cmd_guard.severity.high" {
+            en: "High Risk",
+            zh_cn: "高危",
+        },
+        CmdGuardSeverityWarning => "cmd_guard.severity.warning" {
+            en: "Warning",
+            zh_cn: "警告",
+        },
+        CmdGuardTypeToConfirm => "cmd_guard.type_to_confirm" (fn cmd_guard_type_to_confirm(phrase)) {
+            en: "Type \"{phrase}\" to enable execution:",
+            zh_cn: "请输入 \"{phrase}\" 以允许执行：",
+        },
+        CmdGuardClearAndCancel => "cmd_guard.clear_and_cancel" {
+            en: "Clear Line & Cancel",
+            zh_cn: "清空命令行并取消",
+        },
+        CmdGuardCancel => "cmd_guard.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        CmdGuardExecute => "cmd_guard.execute" {
+            en: "Execute Anyway",
+            zh_cn: "仍然执行",
+        },
+
+        // External configuration hot-reload toasts (P0.7)
+        ConfigReloadReloaded => "config_reload.reloaded" {
+            en: "Reloaded external configuration changes",
+            zh_cn: "已热重载外部配置文件变更",
+        },
+        ConfigReloadFailed => "config_reload.failed" (fn config_reload_failed(file, error)) {
+            en: "Config reload failed ({file}): {error}",
+            zh_cn: "配置热重载失败（{file}）：{error}",
+        },
+
+        // Session recorder export feedback
+        RecorderExportSaved => "recorder.export.saved" (fn recorder_export_saved(format, path)) {
+            en: "Exported terminal session ({format}) to {path}",
+            zh_cn: "已将终端会话（{format}）导出至 {path}",
+        },
+        RecorderExportNoSession => "recorder.export.no_session" {
+            en: "No active terminal session to export",
+            zh_cn: "当前没有可导出的活动终端会话",
+        },
+        RecorderExportFailed => "recorder.export.failed" (fn recorder_export_failed(error)) {
+            en: "Session export failed: {error}",
+            zh_cn: "终端会话导出失败：{error}",
+        },
+
+        // Terminal pane hyperlinks (absorbed from terminal_pane/hyperlinks.rs & mod.rs)
+        PaneLinkHintClickOpen => "pane.link.hint_click_open" {
+            en: "Click to open",
+            zh_cn: "点击打开链接",
+        },
+        PaneLinkHintModClickOpen => "pane.link.hint_mod_click_open" {
+            en: LINK_MOD_CLICK_EN,
+            zh_cn: LINK_MOD_CLICK_ZH_CN,
+        },
+        PaneLinkOpen => "pane.link.open" {
+            en: "Open Link",
+            zh_cn: "打开链接",
+        },
+        PaneLinkCopy => "pane.link.copy" {
+            en: "Copy Link",
+            zh_cn: "复制链接地址",
+        },
+        PaneLinkOpenFailed => "pane.link.open_failed" (fn pane_link_open_failed(error)) {
+            en: "Cannot open link: {error}",
+            zh_cn: "无法打开链接：{error}",
+        },
+
+        // Terminal pane Vi / Copy Mode & Quick Select Hints (absorbed from terminal_pane/modes.rs & mod.rs)
+        PaneViHelp => "pane.vi.help" {
+            en: "hjkl move · v/V/Ctrl+v select · / search · y yank · Esc/q exit",
+            zh_cn: "hjkl 移动 · v/V/Ctrl+v 选择 · / 搜索 · y 复制 · Esc/q 退出",
+        },
+        PaneViMenuLabel => "pane.vi.menu_label" {
+            en: "Vi / Copy Mode",
+            zh_cn: "Vi / 复制模式",
+        },
+        PaneViYankedBanner => "pane.vi.yanked_banner" {
+            en: "Yanked selection to clipboard",
+            zh_cn: "已从 Vi 模式复制选区",
+        },
+        PaneViSearchMatches => "pane.vi.search_matches" (fn pane_vi_search_matches(query, count)) {
+            en: "/{query} ({count, plural, one {# match} other {# matches}})",
+            zh_cn: "/{query} ({count} 项匹配)",
+        },
+        PaneViSearchNotFound => "pane.vi.search_not_found" (fn pane_vi_search_not_found(query)) {
+            en: "/{query} (not found)",
+            zh_cn: "/{query} (未找到)",
+        },
+        PaneHintsBadge => "pane.hints.badge" {
+            en: "HINTS",
+            zh_cn: "快速选择",
+        },
+        PaneHintsHelp => "pane.hints.help" {
+            en: "Type label to copy · Shift+label to open · Esc cancel",
+            zh_cn: "输入标签复制 · Shift+标签打开链接 · Esc 退出",
+        },
+        PaneHintsMenuLabel => "pane.hints.menu_label" {
+            en: "Quick Select Hints",
+            zh_cn: "快速选择提示",
+        },
+        PaneHintsNoneInViewport => "pane.hints.none_in_viewport" {
+            en: "No selectable URLs, paths, IPs, SHAs, or UUIDs in viewport",
+            zh_cn: "当前视口未检测到可快速选择的目标",
+        },
+        PaneHintsOpened => "pane.hints.opened" (fn pane_hints_opened(target)) {
+            en: "Opened: {target}",
+            zh_cn: "已打开：{target}",
+        },
+        PaneHintsCopied => "pane.hints.copied" (fn pane_hints_copied(target)) {
+            en: "Copied: {target}",
+            zh_cn: "已复制：{target}",
+        },
+
+        // Terminal pane OSC 52 clipboard-read prompt (absorbed from terminal_pane/modes.rs)
+        PaneOsc52Title => "pane.osc52.title" {
+            en: "Application requested clipboard read",
+            zh_cn: "终端应用请求读取剪贴板",
+        },
+        PaneOsc52Subtitle => "pane.osc52.subtitle" {
+            en: "A terminal program asked to read your system clipboard via OSC 52.",
+            zh_cn: "当前终端中的程序通过 OSC 52 请求读取您的系统剪贴板内容。",
+        },
+        PaneOsc52AllowOnce => "pane.osc52.allow_once" {
+            en: "Allow Once",
+            zh_cn: "允许一次",
+        },
+        PaneOsc52Deny => "pane.osc52.deny" {
+            en: "Deny",
+            zh_cn: "拒绝",
+        },
+
+        // Terminal pane multi-line paste safety modal (absorbed from terminal_pane/paste_guard.rs)
+        PanePasteGuardTitle => "pane.paste_guard.title" {
+            en: "Confirm Multi-Line Paste",
+            zh_cn: "确认多行粘贴",
+        },
+        PanePasteGuardSubtitleNormal => "pane.paste_guard.subtitle_normal" {
+            en: "Multiple lines may run immediately.",
+            zh_cn: "包含多行文本，可能立即执行多条命令。",
+        },
+        PanePasteGuardSubtitleProtected => "pane.paste_guard.subtitle_protected" {
+            en: "Protected environment (PROD / STAGING). Review before pasting.",
+            zh_cn: "受保护环境（PROD / STAGING），请核对后再粘贴。",
+        },
+        PanePasteGuardProtectedBadge => "pane.paste_guard.protected_badge" {
+            en: "Protected Env",
+            zh_cn: "受保护环境",
+        },
+        PanePasteGuardEditOff => "pane.paste_guard.edit_off" {
+            en: "Edit",
+            zh_cn: "编辑内容",
+        },
+        PanePasteGuardEditOn => "pane.paste_guard.edit_on" {
+            en: "Done",
+            zh_cn: "完成编辑",
+        },
+        PanePasteGuardSingleLineLabel => "pane.paste_guard.single_line_label" {
+            en: "Single-line preview:",
+            zh_cn: "单行预览：",
+        },
+        PanePasteGuardCancel => "pane.paste_guard.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        PanePasteGuardPasteSingle => "pane.paste_guard.paste_single" {
+            en: "Paste Single Line",
+            zh_cn: "合并单行粘贴",
+        },
+        PanePasteGuardPaste => "pane.paste_guard.paste" {
+            en: "Paste",
+            zh_cn: "直接粘贴",
+        },
+        PanePasteGuardLineCount => "pane.paste_guard.line_count" (fn pane_paste_guard_line_count(count)) {
+            en: "{count, plural, one {# line} other {# lines}}",
+            zh_cn: "{count} 行",
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::Locale;
+
+    #[test]
+    fn workbench_catalog_is_valid_and_covers_pane_modes() {
+        pawsh_core::assert_catalog_valid!(WorkbenchKey);
+        assert_eq!(
+            WorkbenchKey::close_confirm_subtitle(1usize).format_static(Locale::En),
+            "1 active terminal session is still running"
+        );
+        assert_eq!(
+            WorkbenchKey::close_confirm_subtitle(4usize).format_static(Locale::En),
+            "4 active terminal sessions are still running"
+        );
+        assert_eq!(
+            WorkbenchKey::pane_paste_guard_line_count(1usize).format_static(Locale::En),
+            "1 line"
+        );
+        assert_eq!(
+            WorkbenchKey::pane_paste_guard_line_count(12usize).format_static(Locale::ZhCn),
+            "12 行"
+        );
+        assert_eq!(
+            WorkbenchKey::pane_vi_search_matches("err", 1usize).format_static(Locale::En),
+            "/err (1 match)"
+        );
+        assert_eq!(
+            WorkbenchKey::pane_vi_search_matches("err", 3usize).format_static(Locale::ZhCn),
+            "/err (3 项匹配)"
+        );
+    }
+}

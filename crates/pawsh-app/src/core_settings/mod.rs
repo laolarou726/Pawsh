@@ -11,11 +11,12 @@ pub mod plugins_tab;
 pub mod terminal_tab;
 pub mod workspace_tab;
 
+use crate::i18n::AppSettingsKey;
 use crate::updater::{UpdateSnapshot, UpdateStatus};
 pub use about_tab::{CoreUpdateAction, CoreUpdateCallback};
 use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, div, point, px,
 };
 pub use keybindings_tab::{
     CoreKeybindingsAction, CoreKeybindingsCallback, CoreKeybindingsUiState, KeybindingsFilterMode,
@@ -26,6 +27,7 @@ use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
     WorkspaceSettings,
 };
+use pawsh_core::CoreKey;
 use pawsh_motion::{
     MotionTokens, PageTransitionController, PrepaintMotionElement, PresencePhase, SmoothScrollExt,
 };
@@ -33,7 +35,7 @@ use pawsh_plugin_api::{HostAction, PluginState, SettingsTabDescriptor};
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::icons::{ICON_TOOLBAR, IconName};
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, UiExtensionRegistry, WhenExt,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, UiExtensionRegistry, WhenExt,
     WorkspaceRenderView,
 };
 use rustc_hash::FxHasher;
@@ -93,12 +95,12 @@ pub enum SettingsNavGroup {
 }
 
 impl SettingsNavGroup {
-    const fn i18n_key(self) -> &'static str {
+    const fn i18n_key(self) -> AppSettingsKey {
         match self {
-            Self::Appearance => "core.prefs.group.appearance",
-            Self::Tools => "core.prefs.group.tools",
-            Self::Remote => "core.prefs.group.remote",
-            Self::Extensions => "core.prefs.group.extensions",
+            Self::Appearance => AppSettingsKey::PrefsGroupAppearance,
+            Self::Tools => AppSettingsKey::PrefsGroupTools,
+            Self::Remote => AppSettingsKey::PrefsGroupRemote,
+            Self::Extensions => AppSettingsKey::PrefsGroupExtensions,
         }
     }
 }
@@ -258,20 +260,10 @@ pub fn render_core_settings_modal(
         .iter()
         .filter(|d| d.state == PluginState::Active)
         .count();
-    let count_str = active_plugins.to_string();
-    let subtitle = if active_plugins == 0 {
-        i18n.t_args("core.subtitle.core_mode", &[("theme", &theme.palette.name)])
-    } else if active_plugins == 1 {
-        i18n.t_args(
-            "core.subtitle.one_plugin",
-            &[("theme", &theme.palette.name)],
-        )
-    } else {
-        i18n.t_args(
-            "core.subtitle.many_plugins",
-            &[("theme", &theme.palette.name), ("count", &count_str)],
-        )
-    };
+    let subtitle = i18n.fmt_shared(AppSettingsKey::subtitle_plugins(
+        &theme.palette.name,
+        active_plugins,
+    ));
 
     let close_sink = sink.clone();
     let header = div()
@@ -300,7 +292,7 @@ pub fn render_core_settings_modal(
                         .text_color(theme.text)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(i18n.t("core.preferences").into_owned()),
+                        .child(i18n.msg_shared(CoreKey::Preferences)),
                 )
                 .child(
                     div()
@@ -318,7 +310,7 @@ pub fn render_core_settings_modal(
                 .box_size(28.0)
                 .icon_size(ICON_TOOLBAR)
                 .disabled(exiting)
-                .tooltip_with_shortcut(i18n.t("core.tooltip.close").into_owned(), "Esc")
+                .tooltip_with_shortcut(i18n.msg_shared(AppSettingsKey::TooltipClose), "Esc")
                 .motion(motion)
                 .on_click(move |window, cx| close_sink(HostAction::CloseSettings, window, cx)),
         );
@@ -352,9 +344,9 @@ pub fn render_core_settings_modal(
         .gap(px(6.0));
 
     // General group (Core built-in Terminal, Keybindings, Workspace & Window tabs)
-    let term_label = i18n.t("core.tab.terminal");
-    let keybindings_label = i18n.t("core.tab.keybindings");
-    let workspace_label = i18n.t("core.tab.workspace");
+    let term_label = i18n.msg_shared(CoreKey::TabTerminal);
+    let keybindings_label = i18n.msg_shared(AppSettingsKey::TabKeybindings);
+    let workspace_label = i18n.msg_shared(AppSettingsKey::TabWorkspace);
     let kb_conflict_badge =
         (!keybinding_conflicts.is_empty()).then(|| keybinding_conflicts.len().to_string());
     nav_scroll = nav_scroll.child(
@@ -364,12 +356,12 @@ pub fn render_core_settings_modal(
             .flex_col()
             .gap(px(2.0))
             .child(NavGroupHeader::new(
-                i18n.t("core.prefs.group.general").into_owned(),
+                i18n.msg_shared(AppSettingsKey::PrefsGroupGeneral),
                 comp,
             ))
             .child(render_nav_item(
                 TAB_TERMINAL,
-                &term_label,
+                term_label,
                 Some(IconSource::from(IconName::Type)),
                 None,
                 effective_tab == TAB_TERMINAL,
@@ -380,7 +372,7 @@ pub fn render_core_settings_modal(
             ))
             .child(render_nav_item(
                 TAB_KEYBINDINGS,
-                &keybindings_label,
+                keybindings_label,
                 Some(IconSource::from(IconName::Command)),
                 kb_conflict_badge.as_deref(),
                 effective_tab == TAB_KEYBINDINGS,
@@ -391,7 +383,7 @@ pub fn render_core_settings_modal(
             ))
             .child(render_nav_item(
                 TAB_WORKSPACE,
-                &workspace_label,
+                workspace_label,
                 Some(IconSource::from(IconName::Layers)),
                 None,
                 effective_tab == TAB_WORKSPACE,
@@ -417,15 +409,15 @@ pub fn render_core_settings_modal(
             .flex_col()
             .gap(px(2.0))
             .child(NavGroupHeader::new(
-                i18n.t(group.i18n_key()).into_owned(),
+                i18n.msg_shared(group.i18n_key()),
                 comp,
             ));
         for ptab in items {
             let icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
-            let label = i18n.t(&ptab.label);
+            let label = i18n.resolve_settings_tab_label(ptab);
             section = section.child(render_nav_item(
                 &ptab.id,
-                &label,
+                label,
                 icon,
                 None,
                 effective_tab == ptab.id,
@@ -439,9 +431,9 @@ pub fn render_core_settings_modal(
     }
 
     // Pinned Plugins & About footer items so plugin management and updates are always 1 click away.
-    let plugins_label = i18n.t("core.tab.plugins");
-    let about_label = i18n.t("core.tab.about");
-    let plugin_badge = (!view.plugin_descriptors.is_empty()).then(|| count_str.clone());
+    let plugins_label = i18n.msg_shared(CoreKey::TabPlugins);
+    let about_label = i18n.msg_shared(AppSettingsKey::TabAbout);
+    let plugin_badge = (!view.plugin_descriptors.is_empty()).then(|| active_plugins.to_string());
     let about_badge = resolve_about_nav_badge(update_snapshot, update_settings);
     let nav_footer = div()
         .w_full()
@@ -454,7 +446,7 @@ pub fn render_core_settings_modal(
         .gap(px(2.0))
         .child(render_nav_item(
             TAB_PLUGINS,
-            &plugins_label,
+            plugins_label,
             Some(IconSource::from(IconName::Sliders)),
             plugin_badge.as_deref(),
             effective_tab == TAB_PLUGINS,
@@ -465,7 +457,7 @@ pub fn render_core_settings_modal(
         ))
         .child(render_nav_item(
             TAB_ABOUT,
-            &about_label,
+            about_label,
             Some(IconSource::from(IconName::Pawsh)),
             about_badge.as_deref(),
             effective_tab == TAB_ABOUT,
@@ -828,38 +820,43 @@ fn resolve_settings_page_header(
     slug: &str,
     ui_extensions: &UiExtensionRegistry,
     i18n: &pawsh_core::I18nSnapshot,
-) -> (Option<IconSource>, String) {
+) -> (Option<IconSource>, SharedString) {
     match slug {
         TAB_TERMINAL => (
             Some(IconSource::from(IconName::Type)),
-            i18n.t("core.tab.terminal").into_owned(),
+            i18n.msg_shared(CoreKey::TabTerminal),
         ),
         TAB_KEYBINDINGS => (
             Some(IconSource::from(IconName::Command)),
-            i18n.t("core.tab.keybindings").into_owned(),
+            i18n.msg_shared(AppSettingsKey::TabKeybindings),
         ),
         TAB_WORKSPACE => (
             Some(IconSource::from(IconName::Layers)),
-            i18n.t("core.tab.workspace").into_owned(),
+            i18n.msg_shared(AppSettingsKey::TabWorkspace),
         ),
         TAB_PLUGINS => (
             Some(IconSource::from(IconName::Sliders)),
-            i18n.t("core.tab.plugins").into_owned(),
+            i18n.msg_shared(CoreKey::TabPlugins),
         ),
         TAB_ABOUT | TAB_UPDATES => (
             Some(IconSource::from(IconName::Pawsh)),
-            i18n.t("core.tab.about").into_owned(),
+            i18n.msg_shared(AppSettingsKey::TabAbout),
         ),
         other => ui_extensions
             .settings_tabs()
             .iter()
             .find(|t| t.id == other)
             .map_or_else(
-                || (Some(IconSource::from(IconName::Sliders)), other.to_string()),
+                || {
+                    (
+                        Some(IconSource::from(IconName::Sliders)),
+                        SharedString::new(other),
+                    )
+                },
                 |t| {
                     (
                         t.icon_path.as_ref().map(|p| IconSource::from(p.clone())),
-                        i18n.t(&t.label).into_owned(),
+                        i18n.resolve_settings_tab_label(t),
                     )
                 },
             ),
@@ -885,7 +882,7 @@ fn resolve_about_nav_badge(
 #[allow(clippy::too_many_arguments)]
 fn render_nav_item(
     tab_id: &str,
-    label: &str,
+    label: SharedString,
     icon: Option<IconSource>,
     trailing_badge: Option<&str>,
     active: bool,
@@ -898,7 +895,7 @@ fn render_nav_item(
     let click_sink = sink.clone();
     let mut item = NavRailItem::new(
         ElementId::from(("settings-nav", settings_tab_id_hash(tab_id))),
-        label.to_string(),
+        label,
         active,
         comp,
     )

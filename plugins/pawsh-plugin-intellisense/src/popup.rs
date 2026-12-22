@@ -1,6 +1,7 @@
 //! VSCode-style cursor-anchored IntelliSense completion popup renderer.
 
 use crate::engine::{CompletionItem, CompletionKind};
+use crate::i18n::IntellisenseKey;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui::{
     AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -253,9 +254,9 @@ pub fn render_completion_popup(
     }
 
     // Subtle keybinding footer (progressively hides lower-priority hints on narrow split panes)
-    let nav_hint = view.t("intellisense.popup.hint.navigate");
-    let accept_hint = view.t("intellisense.popup.hint.accept");
-    let dismiss_hint = view.t("intellisense.popup.hint.dismiss");
+    let nav_hint = view.msg(IntellisenseKey::PopupHintNavigate);
+    let accept_hint = view.msg(IntellisenseKey::PopupHintAccept);
+    let dismiss_hint = view.msg(IntellisenseKey::PopupHintDismiss);
     let counter = format!("{}/{}", selected_idx + 1, items.len());
 
     let mut hints_row = div()
@@ -433,7 +434,7 @@ fn render_completion_row(
     let ct = theme.components;
     let motion = view.effective_motion();
     let (icon, badge_tone) = kind_visual_tokens(item.kind);
-    let badge_text = view.t(item.kind.badge_i18n_key()).into_owned();
+    let badge_text = view.msg(item.kind.badge_msg_key());
 
     // Build label with contiguous bold/accent matched runs (strictly single-line, protected min-width)
     let mut label_el = div()

@@ -1,5 +1,6 @@
 //! Non-obtrusive per-pane OSC 133 command block gutter stripes and floating action pills.
 
+use crate::i18n::CommandBlocksKey;
 use crate::state::{
     CommandBlocksConfig, current_unix_ms, format_duration_ms, format_exit_code, format_hms_in_tz,
     format_running_duration_ms,
@@ -534,14 +535,17 @@ fn render_block_action_pill(
                             )
                             .motion(motion),
                     )
-                    .child(view.t("command_blocks.badge.running").into_owned()),
+                    .child(view.msg(CommandBlocksKey::BadgeRunning)),
             );
         }
         CommandBlockState::Finished { exit_code } if config.show_exit_code => {
             let (badge_text, tone) = match exit_code {
-                Some(0) => ("✓ 0".to_string(), Tone::Success),
-                Some(code) => (format!("✗ {}", format_exit_code(code)), Tone::Danger),
-                None => ("✓".to_string(), Tone::Success),
+                Some(0) => (SharedString::new_static("✓ 0"), Tone::Success),
+                Some(code) => (
+                    SharedString::from(format!("✗ {}", format_exit_code(code))),
+                    Tone::Danger,
+                ),
+                None => (SharedString::new_static("✓"), Tone::Success),
             };
             pill = pill.child(Badge::new(badge_text, ct).tone(tone).size(ControlSize::Xs));
         }
@@ -595,11 +599,7 @@ fn render_block_action_pill(
 
     // Collapsed hidden-lines count badge
     if block.collapsed && block.hidden_lines > 0 {
-        let count_str = block.hidden_lines.to_string();
-        let collapsed_label = view.t_args(
-            "command_blocks.badge.collapsed_lines",
-            &[("count", &count_str)],
-        );
+        let collapsed_label = view.fmt(CommandBlocksKey::badge_collapsed_lines(block.hidden_lines));
         pill = pill.child(
             Badge::new(collapsed_label, ct)
                 .tone(Tone::Neutral)
@@ -619,9 +619,9 @@ fn render_block_action_pill(
     let session_id = ctx.session_id;
     let block_id = block.id;
     let collapse_label = if block.collapsed {
-        view.t("command_blocks.action.expand").into_owned()
+        view.msg(CommandBlocksKey::ActionExpand)
     } else {
-        view.t("command_blocks.action.collapse").into_owned()
+        view.msg(CommandBlocksKey::ActionCollapse)
     };
     let toggle_id = SharedString::from(format!("cmd-block-toggle-{pane_id_u64}-{}", block_id.0));
     let sink_toggle = Rc::clone(sink);
@@ -667,7 +667,7 @@ fn render_block_action_pill(
 
     // Copy Cmd & Copy Output buttons
     if config.show_copy_actions {
-        let copy_cmd_label = view.t("command_blocks.action.copy_cmd").into_owned();
+        let copy_cmd_label = view.msg(CommandBlocksKey::ActionCopyCmd);
         let copy_cmd_id =
             SharedString::from(format!("cmd-block-copy-cmd-{pane_id_u64}-{}", block_id.0));
         let sink_cmd = Rc::clone(sink);
@@ -705,7 +705,7 @@ fn render_block_action_pill(
             );
         }
 
-        let copy_out_label = view.t("command_blocks.action.copy_output").into_owned();
+        let copy_out_label = view.msg(CommandBlocksKey::ActionCopyOutput);
         let copy_out_id =
             SharedString::from(format!("cmd-block-copy-out-{pane_id_u64}-{}", block_id.0));
         let sink_out = Rc::clone(sink);
@@ -746,7 +746,7 @@ fn render_block_action_pill(
 
     // Optional AI "Explain & Fix" trigger on failed blocks (ONLY visible when `pawsh.ai` is enabled!)
     if should_show_explain_fix_button(block.state, view.commands) {
-        let explain_label = view.t("command_blocks.action.explain_fix").into_owned();
+        let explain_label = view.msg(CommandBlocksKey::ActionExplainFix);
         let explain_id =
             SharedString::from(format!("cmd-block-ai-explain-{pane_id_u64}-{}", block_id.0));
         let sink_explain = Rc::clone(sink);

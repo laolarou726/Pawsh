@@ -1,11 +1,12 @@
 //! Interactive SFTP transfer conflict resolution broker and "Apply to all" state machine.
 
+use crate::i18n::SftpKey;
 use crate::state::SftpInstanceKey;
 use crate::transfers::TransferDirection;
 use parking_lot::Mutex;
 use pawsh_ssh::{ConflictTargetInfo, TransferConflictPolicy};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
 /// Unique identifier for an interactive transfer conflict prompt.
@@ -43,6 +44,7 @@ struct PendingConflict {
 /// Thread-safe broker bridging async SFTP transfer tasks with the GPUI Transfer Conflict Modal.
 pub struct ConflictBroker {
     next_id: AtomicU64,
+    pending_len: AtomicUsize,
     inner: Mutex<ConflictBrokerState>,
 }
 
@@ -62,6 +64,7 @@ impl ConflictBroker {
     pub fn new() -> Self {
         Self {
             next_id: AtomicU64::new(1),
+            pending_len: AtomicUsize::new(0),
             inner: Mutex::new(ConflictBrokerState::default()),
         }
     }
@@ -143,6 +146,7 @@ impl ConflictBroker {
             snapshot,
             responder: tx,
         });
+        self.pending_len.store(guard.queue.len(), Ordering::Release);
         (id, rx)
     }
 
@@ -164,9 +168,15 @@ impl ConflictBroker {
         self.inner.lock().queue.front().map(|p| p.snapshot.clone())
     }
 
+    /// Lock-free check for whether any interactive conflict prompt is currently pending.
+    #[inline]
+    pub fn has_pending(&self) -> bool {
+        self.pending_len.load(Ordering::Acquire) > 0
+    }
+
     /// Number of currently queued conflict prompts awaiting user input.
     pub fn pending_count(&self) -> usize {
-        self.inner.lock().queue.len()
+        self.pending_len.load(Ordering::Acquire)
     }
 
     /// Toggles the "Apply to all" checkbox state on a pending conflict prompt.
@@ -222,6 +232,7 @@ impl ConflictBroker {
                 }
                 guard.queue = remaining;
             }
+            self.pending_len.store(guard.queue.len(), Ordering::Release);
             key
         };
 
@@ -246,6 +257,7 @@ impl ConflictBroker {
                 }
             }
             guard.queue = remaining;
+            self.pending_len.store(guard.queue.len(), Ordering::Release);
         }
         for tx in responders {
             let _ = tx.send(ConflictResolution::Cancel);
@@ -257,7 +269,9 @@ impl ConflictBroker {
         let responders: Vec<_> = {
             let mut guard = self.inner.lock();
             guard.batch_overrides.clear();
-            guard.queue.drain(..).map(|p| p.responder).collect()
+            let out = guard.queue.drain(..).map(|p| p.responder).collect();
+            self.pending_len.store(0, Ordering::Release);
+            out
         };
         for tx in responders {
             let _ = tx.send(ConflictResolution::Cancel);
@@ -276,13 +290,18 @@ pub const fn next_conflict_policy(policy: TransferConflictPolicy) -> TransferCon
     }
 }
 
+/// Typed translation key for a [`TransferConflictPolicy`]'s short UI label.
+pub const fn conflict_policy_key(policy: TransferConflictPolicy) -> SftpKey {
+    match policy {
+        TransferConflictPolicy::Ask => SftpKey::ConflictPolicyAsk,
+        TransferConflictPolicy::Overwrite => SftpKey::ConflictPolicyOverwrite,
+        TransferConflictPolicy::OverwriteIfNewer => SftpKey::ConflictPolicyOverwriteNewer,
+        TransferConflictPolicy::Rename => SftpKey::ConflictPolicyRename,
+        TransferConflictPolicy::Skip => SftpKey::ConflictPolicySkip,
+    }
+}
+
 /// Translation key for a [`TransferConflictPolicy`]'s short UI label.
 pub const fn conflict_policy_i18n_key(policy: TransferConflictPolicy) -> &'static str {
-    match policy {
-        TransferConflictPolicy::Ask => "sftp.conflict.policy.ask",
-        TransferConflictPolicy::Overwrite => "sftp.conflict.policy.overwrite",
-        TransferConflictPolicy::OverwriteIfNewer => "sftp.conflict.policy.overwrite_newer",
-        TransferConflictPolicy::Rename => "sftp.conflict.policy.rename",
-        TransferConflictPolicy::Skip => "sftp.conflict.policy.skip",
-    }
+    conflict_policy_key(policy).key()
 }

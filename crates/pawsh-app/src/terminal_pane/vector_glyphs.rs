@@ -5,7 +5,11 @@
 //! Eliminates font glyph gaps, vertical baseline drift, and broken TUI borders across every
 //! font family and DPI scale while avoiding text-shaping overhead on box/graph heavy frames.
 
-use gpui::{Bounds, Hsla, PathBuilder, Window, fill, point, px, size};
+use crate::terminal_pane::prep::VectorGlyphDraw;
+use gpui::{
+    Bounds, Hsla, PathBuilder, Pixels, StrikethroughStyle, UnderlineStyle, Window, fill, point, px,
+    size,
+};
 
 /// Returns `true` when `ch` is painted directly via exact cell-aligned vector geometry.
 #[inline]
@@ -104,23 +108,25 @@ pub fn build_vector_glyph_primitives(
     }
 }
 
-/// Paints a single cell-aligned vector glyph directly into the GPUI `window`.
-pub fn paint_vector_glyph(
+/// Paints a single cell-aligned vector glyph directly into the GPUI `window`, reusing
+/// `scratch` across cells to avoid per-cell heap allocations.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_vector_glyph_with_scratch(
     ch: char,
     cell_x: f32,
     cell_y: f32,
     cell_w: f32,
     cell_h: f32,
     color: Hsla,
+    scratch: &mut Vec<VectorPrimitive>,
     window: &mut Window,
 ) {
-    let mut primitives = Vec::with_capacity(8);
-    build_vector_glyph_primitives(ch, cell_w, cell_h, &mut primitives);
-    if primitives.is_empty() {
+    build_vector_glyph_primitives(ch, cell_w, cell_h, scratch);
+    if scratch.is_empty() {
         return;
     }
 
-    for prim in primitives {
+    for prim in &*scratch {
         match prim {
             VectorPrimitive::Rect(r) => {
                 let mut c = color;
@@ -164,6 +170,254 @@ pub fn paint_vector_glyph(
                 }
             }
         }
+    }
+}
+
+/// Paints a single cell-aligned vector glyph directly into the GPUI `window`.
+pub fn paint_vector_glyph(
+    ch: char,
+    cell_x: f32,
+    cell_y: f32,
+    cell_w: f32,
+    cell_h: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let mut primitives = Vec::with_capacity(8);
+    paint_vector_glyph_with_scratch(
+        ch,
+        cell_x,
+        cell_y,
+        cell_w,
+        cell_h,
+        color,
+        &mut primitives,
+        window,
+    );
+}
+
+/// Returns `true` if `ch` is a full-cell-width horizontal box/block/shade character whose
+/// adjacent identical-color cells coalesce losslessly into a single stretched quad (or two
+/// stretched quads for double horizontal rule `═`).
+#[inline]
+#[must_use]
+pub const fn is_horizontally_coalesceable_vector_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x2500 // ─
+        | 0x2501 // ━
+        | 0x2550 // ═
+        | 0x2580..=0x2588 // ▀ ▁..█
+        | 0x2591..=0x2594 // ░ ▒ ▓ ▔
+    )
+}
+
+/// Full-cell-width horizontal strip emitted by [`horizontal_coalesce_strips`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HorizontalVectorStrip {
+    pub y: f32,
+    pub h: f32,
+    pub alpha_mul: f32,
+}
+
+impl HorizontalVectorStrip {
+    #[inline]
+    const fn new(y: f32, h: f32, alpha_mul: f32) -> Self {
+        Self { y, h, alpha_mul }
+    }
+}
+
+/// Returns the `(primary, optional_secondary)` full-width cell-local strip(s)
+/// for a horizontally-coalesceable character `ch`, matching `build_vector_glyph_primitives` exactly.
+#[inline]
+#[must_use]
+pub fn horizontal_coalesce_strips(
+    ch: char,
+    cell_w: f32,
+    cell_h: f32,
+) -> Option<(HorizontalVectorStrip, Option<HorizontalVectorStrip>)> {
+    if !is_horizontally_coalesceable_vector_char(ch) {
+        return None;
+    }
+    let w = cell_w.max(2.0);
+    let h = cell_h.max(2.0);
+    let cp = ch as u32;
+    match cp {
+        0x2500 | 0x2501 => {
+            let (light, heavy, _) = stroke_metrics(w, h);
+            let t = if cp == 0x2501 { heavy } else { light };
+            let cy = (h * 0.5).floor();
+            let y = (cy - t * 0.5).clamp(0.0, (h - t).max(0.0));
+            Some((HorizontalVectorStrip::new(y, t.max(0.5), 1.0), None))
+        }
+        0x2550 => {
+            let (light, _, dbl_off) = stroke_metrics(w, h);
+            let cy = (h * 0.5).floor();
+            let half_l = light * 0.5;
+            let hy_t = (cy - dbl_off - half_l).clamp(0.0, (h - light).max(0.0));
+            let hy_b = (cy + dbl_off - half_l).clamp(0.0, (h - light).max(0.0));
+            let lh = light.max(0.5);
+            Some((
+                HorizontalVectorStrip::new(hy_t, lh, 1.0),
+                Some(HorizontalVectorStrip::new(hy_b, lh, 1.0)),
+            ))
+        }
+        0x2580 => {
+            let hh = (h * 0.5).floor();
+            Some((HorizontalVectorStrip::new(0.0, hh.max(0.5), 1.0), None))
+        }
+        0x2581..=0x2588 => {
+            let eighths = (cp - 0x2580) as f32 / 8.0;
+            let bh = (h * eighths).round().clamp(1.0, h);
+            Some((HorizontalVectorStrip::new(h - bh, bh.max(0.5), 1.0), None))
+        }
+        0x2591 => Some((HorizontalVectorStrip::new(0.0, h.max(0.5), 0.25), None)),
+        0x2592 => Some((HorizontalVectorStrip::new(0.0, h.max(0.5), 0.50), None)),
+        0x2593 => Some((HorizontalVectorStrip::new(0.0, h.max(0.5), 0.75), None)),
+        0x2594 => {
+            let bh = (h / 8.0).round().clamp(1.0, h);
+            Some((HorizontalVectorStrip::new(0.0, bh.max(0.5), 1.0), None))
+        }
+        _ => None,
+    }
+}
+
+/// Coalesces a row's vector glyph draws into minimal quads/fallback draws:
+/// - Adjacent full-width horizontal box/block/shade glyphs (`─━═▀▁..█░▒▓▔`) sharing identical
+///   `(ch, fg)` emit 1 stretched quad (2 for `═`) across the entire contiguous column span.
+/// - All other vector glyphs reuse `scratch` with zero per-cell heap allocations.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_vector_glyph_row(
+    vector_glyphs: &[VectorGlyphDraw],
+    grid_left: f32,
+    row_y: f32,
+    cell_width: f32,
+    cell_h: f32,
+    underline_y_offset: Pixels,
+    strikethrough_y_offset: Pixels,
+    scratch: &mut Vec<VectorPrimitive>,
+    window: &mut Window,
+) {
+    let row_y_px = px(row_y);
+    let cell_w_px = px(cell_width);
+    let len = vector_glyphs.len();
+    let mut idx = 0usize;
+
+    while idx < len {
+        let vg = vector_glyphs[idx];
+        if let Some((strip_a, strip_b)) = horizontal_coalesce_strips(vg.ch, cell_width, cell_h) {
+            let start_col = vg.col;
+            let mut end_idx = idx + 1;
+            let mut prev_col = start_col;
+            while end_idx < len {
+                let next = vector_glyphs[end_idx];
+                if next.col == prev_col.saturating_add(1)
+                    && next.ch == vg.ch
+                    && next.fg == vg.fg
+                {
+                    prev_col = next.col;
+                    end_idx += 1;
+                } else {
+                    break;
+                }
+            }
+            let span_cols = (end_idx - idx) as f32;
+            let span_x = grid_left + f32::from(start_col) * cell_width;
+            let span_w = (span_cols * cell_width).max(0.5);
+
+            let mut c_a = vg.fg;
+            c_a.a *= strip_a.alpha_mul;
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(px(span_x), px(row_y + strip_a.y)),
+                    size(px(span_w), px(strip_a.h)),
+                ),
+                c_a,
+            ));
+            if let Some(sb) = strip_b {
+                let mut c_b = vg.fg;
+                c_b.a *= sb.alpha_mul;
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(px(span_x), px(row_y + sb.y)),
+                        size(px(span_w), px(sb.h)),
+                    ),
+                    c_b,
+                ));
+            }
+
+            // Paint any underline/strikethrough decorations present on cells in the coalesced span.
+            for item in &vector_glyphs[idx..end_idx] {
+                if item.underline_kind != 0 || item.strikeout {
+                    let gx = grid_left + f32::from(item.col) * cell_width;
+                    paint_vector_cell_decorations(
+                        item,
+                        gx,
+                        row_y_px,
+                        cell_w_px,
+                        underline_y_offset,
+                        strikethrough_y_offset,
+                        window,
+                    );
+                }
+            }
+            idx = end_idx;
+            continue;
+        }
+
+        let gx = grid_left + f32::from(vg.col) * cell_width;
+        paint_vector_glyph_with_scratch(vg.ch, gx, row_y, cell_width, cell_h, vg.fg, scratch, window);
+        if vg.underline_kind != 0 || vg.strikeout {
+            paint_vector_cell_decorations(
+                &vg,
+                gx,
+                row_y_px,
+                cell_w_px,
+                underline_y_offset,
+                strikethrough_y_offset,
+                window,
+            );
+        }
+        idx += 1;
+    }
+}
+
+#[inline]
+fn paint_vector_cell_decorations(
+    vg: &VectorGlyphDraw,
+    gx: f32,
+    row_y_px: Pixels,
+    cell_w_px: Pixels,
+    underline_y_offset: Pixels,
+    strikethrough_y_offset: Pixels,
+    window: &mut Window,
+) {
+    if vg.underline_kind != 0 {
+        let (thickness, wavy) = match vg.underline_kind {
+            2 => (2.0, false),
+            3 => (1.5, true),
+            _ => (1.0, false),
+        };
+        window.paint_underline(
+            point(px(gx), row_y_px + underline_y_offset),
+            cell_w_px,
+            &UnderlineStyle {
+                thickness: px(thickness),
+                color: Some(vg.underline_color),
+                wavy,
+            },
+        );
+    }
+    if vg.strikeout {
+        window.paint_strikethrough(
+            point(px(gx), row_y_px + strikethrough_y_offset),
+            cell_w_px,
+            &StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(vg.fg),
+            },
+        );
     }
 }
 
@@ -478,6 +732,41 @@ fn emit_box_arms(
 
     let has_v_dbl = up == Arm::Double || down == Arm::Double;
     let has_h_dbl = left == Arm::Double || right == Arm::Double;
+
+    // Fast single-rect emission for straight continuous rules (`─`, `━`, `═`, `│`, `┃`, `║`),
+    // avoiding two overlapping half-cell quads per cell.
+    if up == Arm::None && down == Arm::None && left == right && left != Arm::None {
+        match left {
+            Arm::Light | Arm::Heavy => {
+                let t = if left == Arm::Heavy { heavy } else { light };
+                let y = (cy - t * 0.5).clamp(0.0, (h - t).max(0.0));
+                out.push(rect(0.0, y, w, t));
+            }
+            Arm::Double => {
+                out.push(rect(0.0, hy_t, w, light));
+                out.push(rect(0.0, hy_b, w, light));
+            }
+            Arm::None => {}
+        }
+        let _ = half_h;
+        return;
+    }
+    if left == Arm::None && right == Arm::None && up == down && up != Arm::None {
+        match up {
+            Arm::Light | Arm::Heavy => {
+                let t = if up == Arm::Heavy { heavy } else { light };
+                let x = (cx - t * 0.5).clamp(0.0, (w - t).max(0.0));
+                out.push(rect(x, 0.0, t, h));
+            }
+            Arm::Double => {
+                out.push(rect(vx_l, 0.0, light, h));
+                out.push(rect(vx_r, 0.0, light, h));
+            }
+            Arm::None => {}
+        }
+        let _ = half_h;
+        return;
+    }
 
     // Horizontal junction extents for single/heavy arms so corners join seamlessly with 0px gap.
     let v_span_half = if has_v_dbl {
@@ -979,5 +1268,60 @@ mod tests {
                 (0.0, 20.0)
             ])]
         );
+    }
+
+    #[test]
+    fn horizontal_coalesce_strips_match_primitives_and_straight_rules_emit_minimal_rects() {
+        let mut prims = Vec::new();
+        let (w, h) = (9.0, 18.0);
+
+        // Straight single/heavy rules emit 1 full-cell rect; double rules emit 2 full-cell rects.
+        for (ch, expected_count) in [
+            ('─', 1usize),
+            ('━', 1),
+            ('│', 1),
+            ('┃', 1),
+            ('═', 2),
+            ('║', 2),
+        ] {
+            build_vector_glyph_primitives(ch, w, h, &mut prims);
+            assert_eq!(
+                prims.len(),
+                expected_count,
+                "unexpected rect count for {ch:?}"
+            );
+        }
+
+        // Every horizontally-coalesceable char's strip geometry matches `build_vector_glyph_primitives` bit-for-bit.
+        let coalesce_chars: Vec<char> = [
+            0x2500u32, 0x2501, 0x2550, 0x2580, 0x2581, 0x2582, 0x2583, 0x2584, 0x2585, 0x2586,
+            0x2587, 0x2588, 0x2591, 0x2592, 0x2593, 0x2594,
+        ]
+        .into_iter()
+        .map(|cp| char::from_u32(cp).unwrap())
+        .collect();
+
+        for ch in coalesce_chars {
+            assert!(is_horizontally_coalesceable_vector_char(ch));
+            build_vector_glyph_primitives(ch, w, h, &mut prims);
+            let (a, b) = horizontal_coalesce_strips(ch, w, h).expect("strip expected");
+            let mut expected = vec![VectorPrimitive::Rect(VectorRect {
+                x: 0.0,
+                y: a.y,
+                w,
+                h: a.h,
+                alpha_mul: a.alpha_mul,
+            })];
+            if let Some(sb) = b {
+                expected.push(VectorPrimitive::Rect(VectorRect {
+                    x: 0.0,
+                    y: sb.y,
+                    w,
+                    h: sb.h,
+                    alpha_mul: sb.alpha_mul,
+                }));
+            }
+            assert_eq!(prims, expected, "strip mismatch for U+{:04X}", ch as u32);
+        }
     }
 }

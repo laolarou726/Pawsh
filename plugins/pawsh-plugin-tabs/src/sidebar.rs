@@ -8,6 +8,7 @@
 //!   drag-and-drop reordering across tabs and groups.
 
 use crate::PLUGIN_ID;
+use crate::i18n::TabsKey;
 use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, TabsState};
 use gpui::{
     AnyElement, DragMoveEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -75,14 +76,11 @@ pub fn render_tabs_sidebar(
             .variant(ButtonVariant::Ghost)
             .box_size(24.0)
             .icon_size(ICON_SM)
-            .tooltip(
-                if all_collapsed {
-                    view.t("tabs.sidebar.expand_all")
-                } else {
-                    view.t("tabs.sidebar.collapse_all")
-                }
-                .into_owned(),
-            )
+            .tooltip(if all_collapsed {
+                view.msg(TabsKey::SidebarExpandAll)
+            } else {
+                view.msg(TabsKey::SidebarCollapseAll)
+            })
             .motion(motion)
             .on_click(move |window, cx| {
                 collapse_all_sink(
@@ -103,7 +101,7 @@ pub fn render_tabs_sidebar(
                 .variant(ButtonVariant::Ghost)
                 .box_size(24.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.t("tabs.sidebar.new_group").into_owned())
+                .tooltip(view.msg(TabsKey::SidebarNewGroup))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     new_grp_sink(
@@ -118,7 +116,7 @@ pub fn render_tabs_sidebar(
                 .variant(ButtonVariant::Subtle)
                 .box_size(24.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.t("tabs.sidebar.new_tab").into_owned())
+                .tooltip(view.msg(TabsKey::SidebarNewTab))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     new_tab_sink(HostAction::OpenLocalTab, window, cx);
@@ -152,7 +150,7 @@ pub fn render_tabs_sidebar(
                         .text_color(ct.text)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(view.t("tabs.sidebar.title").into_owned()),
+                        .child(view.msg(TabsKey::SidebarTitle)),
                 ),
         )
         .child(header_actions);
@@ -177,7 +175,7 @@ pub fn render_tabs_sidebar(
     if !pinned_tabs.is_empty() {
         let mut sec = div().flex().flex_col().gap(px(2.0)).child(
             div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.t("tabs.sidebar.pinned").into_owned(), ct)
+                SectionHeader::new(view.msg(TabsKey::SidebarPinned), ct)
                     .trailing(pinned_tabs.len().to_string()),
             ),
         );
@@ -206,7 +204,7 @@ pub fn render_tabs_sidebar(
             rendered_any_group = true;
             groups_sec = groups_sec.child(
                 div().px(px(12.0)).py(px(2.0)).child(
-                    SectionHeader::new(view.t("tabs.sidebar.groups").into_owned(), ct)
+                    SectionHeader::new(view.msg(TabsKey::SidebarGroups), ct)
                         .trailing(state.groups.len().to_string()),
                 ),
             );
@@ -265,7 +263,7 @@ pub fn render_tabs_sidebar(
     if !ungrouped_tabs.is_empty() {
         let mut sec = div().flex().flex_col().gap(px(2.0)).child(
             div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.t("tabs.sidebar.ungrouped").into_owned(), ct)
+                SectionHeader::new(view.msg(TabsKey::SidebarUngrouped), ct)
                     .trailing(ungrouped_tabs.len().to_string()),
             ),
         );
@@ -304,11 +302,10 @@ fn render_sidebar_group_header(
     let ct = &theme.components;
     let motion = view.effective_motion();
     let group_id = group.id;
-    let label = if group.name.trim().is_empty() {
-        let n = group_id.to_string();
-        view.t_args("tabs.group.default_name", &[("n", n.as_str())])
+    let label: SharedString = if group.name.trim().is_empty() {
+        view.fmt(TabsKey::group_default_name(group_id))
     } else {
-        group.name.clone()
+        SharedString::from(group.name.clone())
     };
     let is_drop_into = drag_indicator == Some(DragDropIndicator::IntoGroup(group_id));
 
@@ -526,14 +523,11 @@ fn render_sidebar_tab_node(
             .box_size(20.0)
             .icon_size(11.0)
             .active(is_pinned)
-            .tooltip(
-                if is_pinned {
-                    view.t("tabs.menu.unpin")
-                } else {
-                    view.t("tabs.menu.pin")
-                }
-                .into_owned(),
-            )
+            .tooltip(if is_pinned {
+                view.msg(TabsKey::MenuUnpin)
+            } else {
+                view.msg(TabsKey::MenuPin)
+            })
             .motion(motion)
             .on_click(move |window, cx| {
                 cx.stop_propagation();
@@ -552,7 +546,7 @@ fn render_sidebar_tab_node(
                 .danger_hover(true)
                 .box_size(20.0)
                 .icon_size(11.0)
-                .tooltip(view.t("tabs.menu.close").into_owned())
+                .tooltip(view.msg(TabsKey::MenuClose))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -575,7 +569,7 @@ fn render_sidebar_tab_node(
     } else {
         ct.text_muted
     };
-    let unread_tip = has_unread.then(|| view.t("tabs.tab.unread_tooltip").into_owned());
+    let unread_tip = has_unread.then(|| view.msg(TabsKey::TabUnreadTooltip));
     let unread_ct = *ct;
     let accent_col = theme.accent;
     let pane_count = panes.len();

@@ -478,7 +478,10 @@ impl TerminalEngine {
         }
 
         // Safety flush if a prior synchronized update frame exceeded its timeout cap.
-        let _ = self.flush_expired_sync_update(Instant::now());
+        // Gate `Instant::now()` behind the O(1) `Option::is_some()` active check.
+        if self.is_sync_update_active() {
+            let _ = self.flush_expired_sync_update(Instant::now());
+        }
 
         // Non-blocking, bounded observer hook dispatch (~1 ns when no observers registered).
         self.observers
@@ -1052,6 +1055,12 @@ impl TerminalEngine {
     /// Returns `true` if any OSC 133 semantic shell marker has been observed in this session.
     pub fn has_osc133(&self) -> bool {
         self.blocks.has_osc133()
+    }
+
+    /// Returns `true` if one or more OSC 133 command blocks are currently collapsed.
+    #[inline]
+    pub(crate) fn has_collapsed_blocks(&self) -> bool {
+        self.blocks.collapsed_count() > 0
     }
 
     /// Toggles the collapsed state of the specified command block, returning `true` if updated.

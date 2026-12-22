@@ -8,18 +8,19 @@ use std::io::{Read, Write};
 #[cfg(not(target_os = "windows"))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc as std_mpsc;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, LocalShellConfig, SessionControlEvent,
     SessionId, SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::sync::mpsc;
 
 /// Read window size per PTY `read()` syscall (64 KiB).
@@ -30,6 +31,67 @@ const PTY_READ_SLAB_BYTES: usize = PTY_READ_BUF_BYTES * 4;
 const PTY_WRITE_QUEUE_CAPACITY: usize = 256;
 /// Maximum coalesced write payload flushed in a single `write_all` call.
 const PTY_WRITE_COALESCE_MAX: usize = 64 * 1024;
+/// Inline capacity for small interactive writes (keystrokes, CSI/OSC replies) so
+/// `LocalPtyTransport::write` avoids per-keystroke heap allocations.
+const PTY_INLINE_WRITE_CAP: usize = 64;
+
+enum PtyWriteChunk {
+    Inline {
+        len: u8,
+        buf: [u8; PTY_INLINE_WRITE_CAP],
+    },
+    Heap(Vec<u8>),
+}
+
+impl PtyWriteChunk {
+    #[inline]
+    fn from_slice(data: &[u8]) -> Self {
+        if data.len() <= PTY_INLINE_WRITE_CAP {
+            let mut buf = [0u8; PTY_INLINE_WRITE_CAP];
+            buf[..data.len()].copy_from_slice(data);
+            Self::Inline {
+                len: data.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(data.to_vec())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Process-wide map of live local PTY session IDs to their spawned shell PIDs,
+/// enabling single-snapshot batched foreground-process polling on Windows.
+fn local_pty_pid_registry() -> &'static RwLock<FxHashMap<SessionId, u32>> {
+    static REGISTRY: OnceLock<RwLock<FxHashMap<SessionId, u32>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(FxHashMap::default()))
+}
+
+fn register_local_pty_pid(session_id: SessionId, pid: u32) {
+    if pid != 0 {
+        local_pty_pid_registry().write().insert(session_id, pid);
+    }
+}
+
+fn unregister_local_pty_pid(session_id: SessionId) {
+    local_pty_pid_registry().write().remove(&session_id);
+}
+
+/// Looks up the active spawned shell PIDs for a batch of local PTY sessions under a single read lock.
+pub(crate) fn lookup_local_pty_pids(session_ids: &[SessionId]) -> Vec<Option<u32>> {
+    let guard = local_pty_pid_registry().read();
+    session_ids
+        .iter()
+        .map(|sid| guard.get(sid).copied())
+        .collect()
+}
 
 /// Cross-platform local PTY transport backed by `portable-pty`.
 pub struct LocalPtyTransport {
@@ -37,7 +99,7 @@ pub struct LocalPtyTransport {
     target: SessionTarget,
     config: LocalShellConfig,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    write_tx: Mutex<Option<std_mpsc::SyncSender<Vec<u8>>>>,
+    write_tx: Mutex<Option<std_mpsc::SyncSender<PtyWriteChunk>>>,
     child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
     started: AtomicBool,
     closed: Arc<AtomicBool>,
@@ -213,7 +275,7 @@ impl SessionTransport for LocalPtyTransport {
         };
 
         // Dedicated single-hop FIFO writer thread coalescing back-to-back writes.
-        let (write_tx, write_rx) = std_mpsc::sync_channel::<Vec<u8>>(PTY_WRITE_QUEUE_CAPACITY);
+        let (write_tx, write_rx) = std_mpsc::sync_channel::<PtyWriteChunk>(PTY_WRITE_QUEUE_CAPACITY);
         let session_id = self.session_id;
         let writer_closed = Arc::clone(&self.closed);
         if let Err(err) = std::thread::Builder::new()
@@ -229,10 +291,14 @@ impl SessionTransport for LocalPtyTransport {
             )));
         }
 
+        let child_pid = child.process_id();
         *self.master.lock() = Some(pair.master);
         *self.write_tx.lock() = Some(write_tx);
         *self.child.lock() = Some(child);
         self.closed.store(false, Ordering::Release);
+        if let Some(pid) = child_pid {
+            register_local_pty_pid(self.session_id, pid);
+        }
 
         let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
         let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
@@ -257,6 +323,7 @@ impl SessionTransport for LocalPtyTransport {
             })
         {
             self.closed.store(true, Ordering::Release);
+            unregister_local_pty_pid(self.session_id);
             let child = self.child.lock().take();
             let write_tx = self.write_tx.lock().take();
             let master = self.master.lock().take();
@@ -288,8 +355,10 @@ impl SessionTransport for LocalPtyTransport {
             guard.clone().ok_or(TransportError::Closed)?
         };
 
-        // Fast single-hop FIFO enqueue without touching Tokio's blocking pool.
-        match tx.try_send(data.to_vec()) {
+        // Fast single-hop FIFO enqueue without touching Tokio's blocking pool
+        // and without heap allocation for small (<= 64 B) interactive writes.
+        let chunk = PtyWriteChunk::from_slice(data);
+        match tx.try_send(chunk) {
             Ok(()) => Ok(()),
             Err(std_mpsc::TrySendError::Disconnected(_)) => Err(TransportError::Closed),
             Err(std_mpsc::TrySendError::Full(payload)) => tokio::task::spawn_blocking(move || {
@@ -316,6 +385,7 @@ impl SessionTransport for LocalPtyTransport {
 
     async fn close(&self) -> Result<(), TransportError> {
         self.closed.store(true, Ordering::Release);
+        unregister_local_pty_pid(self.session_id);
 
         let write_tx = self.write_tx.lock().take();
         let child = self.child.lock().take();
@@ -381,6 +451,7 @@ impl SessionTransport for LocalPtyTransport {
 impl Drop for LocalPtyTransport {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
+        unregister_local_pty_pid(self.session_id);
         let write_tx = self.write_tx.lock().take();
         let child = self.child.lock().take();
         let master = self.master.lock().take();
@@ -394,22 +465,29 @@ impl Drop for LocalPtyTransport {
 fn run_pty_writer_loop(
     session_id: SessionId,
     mut writer: Box<dyn Write + Send>,
-    rx: std_mpsc::Receiver<Vec<u8>>,
+    rx: std_mpsc::Receiver<PtyWriteChunk>,
     closed_flag: Arc<AtomicBool>,
 ) {
     let mut batch = Vec::with_capacity(1024);
 
     while let Ok(first) = rx.recv() {
-        batch.clear();
-        batch.extend_from_slice(&first);
-        while batch.len() < PTY_WRITE_COALESCE_MAX {
-            match rx.try_recv() {
-                Ok(more) => batch.extend_from_slice(&more),
-                Err(_) => break,
+        let payload: &[u8] = match rx.try_recv() {
+            Ok(second) => {
+                batch.clear();
+                batch.extend_from_slice(first.as_slice());
+                batch.extend_from_slice(second.as_slice());
+                while batch.len() < PTY_WRITE_COALESCE_MAX {
+                    match rx.try_recv() {
+                        Ok(more) => batch.extend_from_slice(more.as_slice()),
+                        Err(_) => break,
+                    }
+                }
+                &batch
             }
-        }
+            Err(_) => first.as_slice(),
+        };
 
-        if let Err(err) = writer.write_all(&batch).and_then(|()| writer.flush()) {
+        if let Err(err) = writer.write_all(payload).and_then(|()| writer.flush()) {
             if !closed_flag.load(Ordering::Acquire) {
                 tracing::debug!(%session_id, error = %err, "PTY writer loop exited on I/O error");
             }
@@ -427,20 +505,21 @@ fn run_pty_reader_loop(
     output_tx: mpsc::Sender<Bytes>,
     control_tx: mpsc::UnboundedSender<SessionControlEvent>,
 ) {
+    // Persistent L1/L2-hot read buffer initialized once: avoids per-read 64 KiB `memset`
+    // zero-fills and lets `BytesMut::reserve` reclaim the 256 KiB slab in place when
+    // downstream consumers keep up.
+    let mut read_buf = vec![0u8; PTY_READ_BUF_BYTES].into_boxed_slice();
     let mut slab = BytesMut::with_capacity(PTY_READ_SLAB_BYTES);
 
     loop {
-        if slab.len() < PTY_READ_BUF_BYTES {
-            if slab.capacity() < PTY_READ_BUF_BYTES {
-                slab = BytesMut::with_capacity(PTY_READ_SLAB_BYTES);
-            }
-            slab.resize(PTY_READ_BUF_BYTES, 0);
-        }
-
-        match reader.read(&mut slab[..PTY_READ_BUF_BYTES]) {
+        match reader.read(&mut read_buf) {
             Ok(0) => break,
             Ok(n) => {
-                let chunk = slab.split_to(n).freeze();
+                if slab.capacity() < n {
+                    slab.reserve(PTY_READ_SLAB_BYTES.max(n));
+                }
+                slab.extend_from_slice(&read_buf[..n]);
+                let chunk = slab.split().freeze();
                 // Bounded blocking send cleanly propagates OS kernel PTY backpressure.
                 if output_tx.blocking_send(chunk).is_err() {
                     break;
@@ -460,6 +539,7 @@ fn run_pty_reader_loop(
     // can drain/close the PTY slave immediately without deadlocking in tty_close().
     drop(output_tx);
     drop(reader);
+    unregister_local_pty_pid(session_id);
 
     let maybe_child = child_arc.lock().take();
     let (exit_code, reason) = if let Some(mut child) = maybe_child {
@@ -577,7 +657,7 @@ fn is_ignored_helper_process(exe_name: &str) -> bool {
 /// display name of the deepest non-helper descendant process (breaking ties by highest PID).
 ///
 /// Returns `None` when the shell has no active user child processes (idle at prompt).
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg(test)]
 fn select_foreground_descendant_name(
     shell_pid: u32,
     processes: &[(u32, u32, String)],
@@ -638,6 +718,120 @@ fn select_foreground_descendant_name(
     best.map(|(_, _, name)| name)
 }
 
+/// Compact raw process entry `(pid, ppid, utf16_offset, utf16_len)` indexing into a shared
+/// UTF-16 pool so Windows process tree walks decode `String`s ONLY for actual descendants
+/// of tracked shells (0–2 decodes per idle tab instead of ~300 per tab).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct CompactWinProcess {
+    pid: u32,
+    ppid: u32,
+    name_offset: u32,
+    name_len: u16,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn select_foreground_descendants_utf16(
+    shell_pids: &[u32],
+    entries: &[CompactWinProcess],
+    utf16_pool: &[u16],
+) -> Vec<Option<String>> {
+    use std::collections::VecDeque;
+
+    if shell_pids.is_empty() {
+        return Vec::new();
+    }
+
+    let mut children_by_parent: FxHashMap<u32, Vec<usize>> =
+        FxHashMap::with_capacity_and_hasher(entries.len() / 2 + 8, FxBuildHasher);
+    for (idx, proc_entry) in entries.iter().enumerate() {
+        if proc_entry.pid == 0 || proc_entry.pid == proc_entry.ppid {
+            continue;
+        }
+        children_by_parent
+            .entry(proc_entry.ppid)
+            .or_default()
+            .push(idx);
+    }
+
+    let mut visited: FxHashSet<u32> = FxHashSet::default();
+    let mut queue: VecDeque<(u32, usize)> = VecDeque::new();
+    let mut results = Vec::with_capacity(shell_pids.len());
+
+    for &shell_pid in shell_pids {
+        if shell_pid == 0 || !children_by_parent.contains_key(&shell_pid) {
+            results.push(None);
+            continue;
+        }
+
+        visited.clear();
+        queue.clear();
+        visited.insert(shell_pid);
+        queue.push_back((shell_pid, 0));
+
+        let mut best: Option<(usize, u32, String)> = None;
+
+        while let Some((parent_pid, depth)) = queue.pop_front() {
+            let Some(children) = children_by_parent.get(&parent_pid) else {
+                continue;
+            };
+            let next_depth = depth + 1;
+            for &entry_idx in children {
+                let child = entries[entry_idx];
+                if !visited.insert(child.pid) {
+                    continue;
+                }
+                queue.push_back((child.pid, next_depth));
+
+                let start = child.name_offset as usize;
+                let end = start.saturating_add(usize::from(child.name_len));
+                let Some(raw_u16) = utf16_pool.get(start..end) else {
+                    continue;
+                };
+                let exe_name = String::from_utf16_lossy(raw_u16);
+                if is_ignored_helper_process(&exe_name) {
+                    continue;
+                }
+                let Some(display) = normalize_process_display_name(&exe_name) else {
+                    continue;
+                };
+                let is_better = match &best {
+                    None => true,
+                    Some((best_depth, best_pid, _)) => {
+                        next_depth > *best_depth
+                            || (next_depth == *best_depth && child.pid > *best_pid)
+                    }
+                };
+                if is_better {
+                    best = Some((next_depth, child.pid, display));
+                }
+            }
+        }
+
+        results.push(best.map(|(_, _, name)| name));
+    }
+
+    results
+}
+
+/// Batched multi-PID foreground-process lookup.
+///
+/// On Windows, takes a single `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)` across all
+/// `shell_pids` and decodes UTF-16 image names only for actual descendants of those shells.
+/// On non-Windows platforms (where foreground groups are read O(1) per PTY via `tcgetpgrp`),
+/// returns `vec![None; shell_pids.len()]`; prefer [`crate::poll_foreground_process_names`]
+/// for cross-platform worker polling.
+pub fn foreground_process_names_for_pids(shell_pids: &[u32]) -> Vec<Option<String>> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_foreground_child_names_batch(shell_pids)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![None; shell_pids.len()]
+    }
+}
+
 /// Parses a NUL-delimited Linux `/proc/{pid}/cmdline` payload into a compact display command.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn format_unix_cmdline(raw: &[u8]) -> Option<String> {
@@ -672,6 +866,17 @@ fn format_unix_cmdline(raw: &[u8]) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn windows_foreground_child_name(shell_pid: u32) -> Option<String> {
+    if shell_pid == 0 {
+        return None;
+    }
+    windows_foreground_child_names_batch(&[shell_pid])
+        .into_iter()
+        .next()
+        .flatten()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_foreground_child_names_batch(shell_pids: &[u32]) -> Vec<Option<String>> {
     use std::ffi::c_void;
 
     type Handle = *mut c_void;
@@ -711,10 +916,14 @@ fn windows_foreground_child_name(shell_pid: u32) -> Option<String> {
         }
     }
 
+    if shell_pids.is_empty() || shell_pids.iter().all(|&pid| pid == 0) {
+        return vec![None; shell_pids.len()];
+    }
+
     // SAFETY: Standard Win32 Toolhelp32 snapshot of process entries with valid flags.
     let raw_handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw_handle.is_null() || raw_handle == INVALID_HANDLE_VALUE {
-        return None;
+        return vec![None; shell_pids.len()];
     }
     let snapshot = SnapshotGuard(raw_handle);
 
@@ -731,7 +940,8 @@ fn windows_foreground_child_name(shell_pid: u32) -> Option<String> {
         sz_exe_file: [0u16; 260],
     };
 
-    let mut processes: Vec<(u32, u32, String)> = Vec::with_capacity(128);
+    let mut entries: Vec<CompactWinProcess> = Vec::with_capacity(256);
+    let mut utf16_pool: Vec<u16> = Vec::with_capacity(4096);
     // SAFETY: `snapshot.0` is valid and `entry.dw_size` is initialized to `size_of::<ProcessEntry32W>()`.
     let mut ok = unsafe { Process32FirstW(snapshot.0, &raw mut entry) };
     while ok != 0 {
@@ -740,13 +950,19 @@ fn windows_foreground_child_name(shell_pid: u32) -> Option<String> {
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(entry.sz_exe_file.len());
-        let name = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]);
-        processes.push((entry.th32_process_id, entry.th32_parent_process_id, name));
+        let name_offset = utf16_pool.len() as u32;
+        utf16_pool.extend_from_slice(&entry.sz_exe_file[..nul_pos]);
+        entries.push(CompactWinProcess {
+            pid: entry.th32_process_id,
+            ppid: entry.th32_parent_process_id,
+            name_offset,
+            name_len: nul_pos as u16,
+        });
         // SAFETY: `snapshot.0` is valid and `entry` remains properly sized.
         ok = unsafe { Process32NextW(snapshot.0, &raw mut entry) };
     }
 
-    select_foreground_descendant_name(shell_pid, &processes)
+    select_foreground_descendants_utf16(shell_pids, &entries, &utf16_pool)
 }
 
 #[cfg(target_os = "linux")]
@@ -867,6 +1083,66 @@ mod tests {
             select_foreground_descendant_name(100, &cyclic),
             Some("node".to_string())
         );
+    }
+
+    #[test]
+    fn select_foreground_descendants_utf16_batches_multiple_shells_and_skips_helpers() {
+        let raw = [
+            (100u32, 1u32, "pwsh.exe"),
+            (101, 100, "conhost.exe"),
+            (200, 100, "cargo.exe"),
+            (201, 200, "rustc.exe"),
+            (205, 200, "link.exe"),
+            (300, 1, "pwsh.exe"),
+            (301, 300, "OpenConsole.exe"),
+            (400, 402, "cmd.exe"),
+            (401, 400, "python.exe"),
+            (402, 401, "pytest.exe"),
+            (999, 1, "unrelated_app.exe"),
+        ];
+        let mut pool: Vec<u16> = Vec::new();
+        let mut entries: Vec<CompactWinProcess> = Vec::new();
+        for (pid, ppid, name) in raw {
+            let off = pool.len() as u32;
+            let u16s: Vec<u16> = name.encode_utf16().collect();
+            pool.extend_from_slice(&u16s);
+            entries.push(CompactWinProcess {
+                pid,
+                ppid,
+                name_offset: off,
+                name_len: u16s.len() as u16,
+            });
+        }
+
+        let out = select_foreground_descendants_utf16(&[100, 300, 400, 0, 777], &entries, &pool);
+        assert_eq!(
+            out,
+            vec![
+                Some("link".to_string()),
+                None,
+                Some("pytest".to_string()),
+                None,
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn pty_write_chunk_handles_inline_and_heap_payloads() {
+        let small = b"\x1b[A";
+        let chunk_small = PtyWriteChunk::from_slice(small);
+        assert!(matches!(chunk_small, PtyWriteChunk::Inline { .. }));
+        assert_eq!(chunk_small.as_slice(), small);
+
+        let exact = [b'x'; PTY_INLINE_WRITE_CAP];
+        let chunk_exact = PtyWriteChunk::from_slice(&exact);
+        assert!(matches!(chunk_exact, PtyWriteChunk::Inline { .. }));
+        assert_eq!(chunk_exact.as_slice(), &exact);
+
+        let large = vec![b'y'; PTY_INLINE_WRITE_CAP + 17];
+        let chunk_large = PtyWriteChunk::from_slice(&large);
+        assert!(matches!(chunk_large, PtyWriteChunk::Heap(_)));
+        assert_eq!(chunk_large.as_slice(), large.as_slice());
     }
 
     #[test]

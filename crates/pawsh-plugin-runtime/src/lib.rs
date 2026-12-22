@@ -509,4 +509,96 @@ pawsh.set_status_segment({ id = "live_seg", text = "Version 2" })
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn external_host_fast_paths_empty_hooks_and_purges_dynamic_i18n_on_reload_and_unload() {
+        let root = make_temp_dir("fastpath-i18n");
+        let ext_root = external_plugins_dir(&root);
+        let plugin_dir = ext_root.join("i18n-lua");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            r#"
+id = "com.example.i18n_ext"
+name = "i18n Ext"
+version = "1.0.0"
+entry = "init.lua"
+capabilities = ["SESSION_HOOKS"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("init.lua"),
+            r#"
+pawsh.i18n_register("en", "ext_i18n", { banner = "V1 Banner" })
+pawsh.i18n_register("zh-CN", "ext_i18n", { banner = "V1 横幅" })
+pawsh.on_session_event("session_bell", function(ev)
+    pawsh.log("info", "bell:" .. pawsh.i18n_t("ext_i18n.banner"))
+end)
+"#,
+        )
+        .unwrap();
+
+        let ext_host = ExternalPluginHost::for_config_dir(&root);
+        assert_eq!(ext_host.active_plugin_count(), 0);
+        assert!(ext_host.active_hook_flags().is_empty());
+        // Zero active plugins -> fast-path returns empty without locking or serializing.
+        assert!(
+            ext_host
+                .dispatch_host_event(&HostEvent::SessionBell {
+                    session_id: SessionId::new(),
+                })
+                .is_empty()
+        );
+
+        let mut core_host = PluginHost::new();
+        let bridge_id = core_host.register(ext_host.as_pawsh_plugin()).unwrap();
+        core_host
+            .activate_plugin(&bridge_id, &PluginsConfig::default(), &root)
+            .unwrap();
+
+        assert_eq!(ext_host.active_plugin_count(), 1);
+        assert_eq!(
+            ext_host.active_hook_flags(),
+            pawsh_plugin_api::HookFlags::ON_BELL
+        );
+        // Unsubscribed event fast-paths out cleanly.
+        assert!(
+            ext_host
+                .dispatch_host_event(&HostEvent::CwdChanged {
+                    session_id: SessionId::new(),
+                    cwd: "/tmp".to_string(),
+                })
+                .is_empty()
+        );
+
+        // Dynamic translations are visible on core_host.i18n() in both locales.
+        assert_eq!(core_host.i18n().t("ext_i18n.banner"), "V1 Banner");
+        core_host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        assert_eq!(core_host.i18n().t("ext_i18n.banner"), "V1 横幅");
+
+        // Reload replaces old dynamic keys cleanly.
+        std::fs::write(
+            plugin_dir.join("init.lua"),
+            r#"
+pawsh.i18n_register("en", "ext_i18n", { banner_v2 = "V2 Banner" })
+"#,
+        )
+        .unwrap();
+        ext_host.reload_plugin_dir(&plugin_dir).unwrap();
+        core_host.i18n().set_locale(pawsh_core::Locale::En);
+        assert_eq!(core_host.i18n().t("ext_i18n.banner"), "ext_i18n.banner");
+        assert_eq!(core_host.i18n().t("ext_i18n.banner_v2"), "V2 Banner");
+        assert!(ext_host.active_hook_flags().is_empty());
+
+        // Unloading purges dynamic translations completely.
+        assert!(ext_host.unload_plugin(&PluginId::from("com.example.i18n_ext")));
+        assert_eq!(ext_host.active_plugin_count(), 0);
+        assert_eq!(
+            core_host.i18n().t("ext_i18n.banner_v2"),
+            "ext_i18n.banner_v2"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

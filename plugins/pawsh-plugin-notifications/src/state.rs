@@ -1,6 +1,7 @@
 //! Configuration, trigger evaluation, OSC 9/99/777 rate-limiting & history tracking,
 //! formatting helpers, and runtime state for `pawsh.notifications`.
 
+use crate::i18n::NotificationsKey;
 use pawsh_core::{PaneId, SessionId, TabId, global_i18n};
 use pawsh_plugin_api::{
     NotificationUrgency, TerminalNotificationPayload, TerminalNotificationSource,
@@ -924,19 +925,16 @@ pub fn evaluate_command_finished(
     let title = match (failed_code, dur_str.as_deref()) {
         (Some(code), Some(dur)) if config.include_exit_code => {
             let code_s = format_exit_code(code);
-            i18n.t_args(
-                "notifications.toast.failed_code_dur",
-                &[("code", &code_s), ("duration", dur)],
-            )
+            i18n.fmt(NotificationsKey::toast_failed_code_dur(&code_s, dur))
         }
         (Some(code), None) if config.include_exit_code => {
             let code_s = format_exit_code(code);
-            i18n.t_args("notifications.toast.failed_code", &[("code", &code_s)])
+            i18n.fmt(NotificationsKey::toast_failed_code(&code_s))
         }
-        (Some(_), Some(dur)) => i18n.t_args("notifications.toast.failed_dur", &[("duration", dur)]),
-        (Some(_), None) => i18n.t("notifications.toast.failed").into_owned(),
-        (None, Some(dur)) => i18n.t_args("notifications.toast.succeeded_dur", &[("duration", dur)]),
-        (None, None) => i18n.t("notifications.toast.succeeded").into_owned(),
+        (Some(_), Some(dur)) => i18n.fmt(NotificationsKey::toast_failed_dur(dur)),
+        (Some(_), None) => i18n.msg(NotificationsKey::ToastFailed).into_owned(),
+        (None, Some(dur)) => i18n.fmt(NotificationsKey::toast_succeeded_dur(dur)),
+        (None, None) => i18n.msg(NotificationsKey::ToastSucceeded).into_owned(),
     };
 
     let session_label = if ev.session_title.trim().is_empty() {
@@ -950,15 +948,12 @@ pub fn evaluate_command_finished(
         String::new()
     };
     let body = if preview.is_empty() {
-        i18n.t_args(
-            "notifications.toast.body_session_only",
-            &[("session", session_label)],
-        )
+        i18n.fmt(NotificationsKey::toast_body_session_only(session_label))
     } else {
-        i18n.t_args(
-            "notifications.toast.body_with_cmd",
-            &[("command", &preview), ("session", session_label)],
-        )
+        i18n.fmt(NotificationsKey::toast_body_with_cmd(
+            &preview,
+            session_label,
+        ))
     };
 
     let tag = command_notification_tag(ev.window_id, ev.tab_id, ev.pane_id, ev.block_id);
@@ -1004,17 +999,13 @@ pub fn evaluate_terminal_notification(
     let session_label = ev.session_title.trim();
     let base_title = match clean_title {
         Some(title) => title,
-        None if !session_label.is_empty() => i18n.t_args(
-            "notifications.toast.osc_title_session",
-            &[("session", session_label)],
-        ),
-        None => i18n.t("notifications.toast.osc_title").into_owned(),
+        None if !session_label.is_empty() => {
+            i18n.fmt(NotificationsKey::toast_osc_title_session(session_label))
+        }
+        None => i18n.msg(NotificationsKey::ToastOscTitle).into_owned(),
     };
     let title = if notif.urgency == NotificationUrgency::Critical {
-        i18n.t_args(
-            "notifications.toast.osc_critical_prefix",
-            &[("title", &base_title)],
-        )
+        i18n.fmt(NotificationsKey::toast_osc_critical_prefix(&base_title))
     } else {
         base_title
     };
@@ -1025,17 +1016,14 @@ pub fn evaluate_terminal_notification(
         } else {
             session_label
         };
-        i18n.t_args(
-            "notifications.toast.body_session_only",
-            &[("session", fallback_session)],
-        )
+        i18n.fmt(NotificationsKey::toast_body_session_only(fallback_session))
     } else if !session_label.is_empty()
         && notif.title.as_deref().is_some_and(|t| !t.trim().is_empty())
     {
-        i18n.t_args(
-            "notifications.toast.osc_body_with_session",
-            &[("body", &clean_body), ("session", session_label)],
-        )
+        i18n.fmt(NotificationsKey::toast_osc_body_with_session(
+            &clean_body,
+            session_label,
+        ))
     } else {
         clean_body
     };
@@ -1071,11 +1059,8 @@ pub fn evaluate_bell(
     } else {
         binding.title.trim()
     };
-    let title = i18n.t("notifications.toast.bell_title").into_owned();
-    let body = i18n.t_args(
-        "notifications.toast.bell_body",
-        &[("session", session_label)],
-    );
+    let title = i18n.msg(NotificationsKey::ToastBellTitle).into_owned();
+    let body = i18n.fmt(NotificationsKey::toast_bell_body(session_label));
     let tag = bell_notification_tag(binding.window_id, binding.tab_id, binding.pane_id);
     Some(NotificationPayload { tag, title, body })
 }
@@ -1085,7 +1070,7 @@ pub fn build_test_notification() -> NotificationPayload {
     let i18n = global_i18n();
     NotificationPayload {
         tag: TEST_NOTIFICATION_TAG.to_string(),
-        title: i18n.t("notifications.toast.test_title").into_owned(),
-        body: i18n.t("notifications.toast.test_body").into_owned(),
+        title: i18n.msg(NotificationsKey::ToastTestTitle).into_owned(),
+        body: i18n.msg(NotificationsKey::ToastTestBody).into_owned(),
     }
 }

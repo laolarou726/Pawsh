@@ -9,11 +9,12 @@
 //! - **FinalShell** (`conn/*.json` file or folder)
 
 use crate::PLUGIN_ID;
+use crate::i18n::{SshKey, localize, localize_fmt};
 use crate::plugin::SshSharedState;
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{
@@ -90,18 +91,22 @@ impl ImportFormatChoice {
         }
     }
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn message_key(self) -> SshKey {
         match self {
-            Self::Auto => "ssh.import.fmt_auto",
-            Self::TermiusJson => "ssh.import.fmt_termius_json",
-            Self::TermiusCsv => "ssh.import.fmt_termius_csv",
-            Self::TabbyYaml => "ssh.import.fmt_tabby",
-            Self::MobaXterm => "ssh.import.fmt_mobaxterm",
-            Self::Xshell => "ssh.import.fmt_xshell",
-            Self::PuttyReg => "ssh.import.fmt_putty_reg",
-            Self::PuttyRegistry => "ssh.import.fmt_putty_registry",
-            Self::FinalShell => "ssh.import.fmt_finalshell",
+            Self::Auto => SshKey::ImportFmtAuto,
+            Self::TermiusJson => SshKey::ImportFmtTermiusJson,
+            Self::TermiusCsv => SshKey::ImportFmtTermiusCsv,
+            Self::TabbyYaml => SshKey::ImportFmtTabby,
+            Self::MobaXterm => SshKey::ImportFmtMobaXterm,
+            Self::Xshell => SshKey::ImportFmtXshell,
+            Self::PuttyReg => SshKey::ImportFmtPuttyReg,
+            Self::PuttyRegistry => SshKey::ImportFmtPuttyRegistry,
+            Self::FinalShell => SshKey::ImportFmtFinalShell,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
     }
 }
 
@@ -280,10 +285,7 @@ impl HostImporterUiState {
             ImportInputMode::Path => {
                 let raw = self.source_path.trim();
                 if raw.is_empty() {
-                    let msg = t_fallback(
-                        "ssh.import.err_path_required",
-                        "Enter a file or directory path to preview.",
-                    );
+                    let msg = localize(SshKey::ImportErrPathRequired);
                     self.error = Some(msg.clone());
                     return Err(msg);
                 }
@@ -296,10 +298,7 @@ impl HostImporterUiState {
             }
             ImportInputMode::Paste => {
                 if self.paste_content.trim().is_empty() {
-                    let msg = t_fallback(
-                        "ssh.import.err_paste_required",
-                        "Paste export text before previewing.",
-                    );
+                    let msg = localize(SshKey::ImportErrPasteRequired);
                     self.error = Some(msg.clone());
                     return Err(msg);
                 }
@@ -338,10 +337,7 @@ impl HostImporterUiState {
         #[cfg(not(windows))]
         {
             let _ = existing_saved;
-            let msg = t_fallback(
-                "ssh.import.err_registry_windows_only",
-                "Reading the live PuTTY registry is only supported on Windows. Use a PuTTY .reg export file on this platform.",
-            );
+            let msg = localize(SshKey::ImportErrRegistryWindowsOnly);
             self.error = Some(msg.clone());
             Err(msg)
         }
@@ -396,10 +392,7 @@ impl HostImporterUiState {
             .collect();
 
         if selected_indices.is_empty() {
-            let msg = t_fallback(
-                "ssh.import.err_nothing_selected",
-                "Select at least one host to import.",
-            );
+            let msg = localize(SshKey::ImportErrNothingSelected);
             self.error = Some(msg.clone());
             return Err(msg);
         }
@@ -493,20 +486,11 @@ impl HostImporterUiState {
         self.refresh_duplicate_flags(&shared.saved_profiles);
         self.last_merge_summary = Some(summary);
 
-        let added_s = summary.added.to_string();
-        let overwritten_s = summary.overwritten.to_string();
-        let skipped_s = summary.skipped_duplicates.to_string();
-        let msg = t_args_fallback(
-            "ssh.import.merge_summary",
-            &[
-                ("added", &added_s),
-                ("overwritten", &overwritten_s),
-                ("skipped", &skipped_s),
-            ],
-            &format!(
-                "Import complete: {added_s} added · {overwritten_s} updated · {skipped_s} skipped."
-            ),
-        );
+        let msg = localize_fmt(SshKey::merge_summary(
+            summary.added,
+            summary.overwritten,
+            summary.skipped_duplicates,
+        ));
         self.banner = Some(ImportBanner {
             tone: if summary.changed_any() {
                 Tone::Success
@@ -605,33 +589,13 @@ fn format_imported_address(host: &ImportedHost, default_user: &str) -> String {
     }
 }
 
-fn auth_hint_i18n_key(hint: &ImportedAuthHint) -> &'static str {
+const fn auth_hint_key(hint: &ImportedAuthHint) -> SshKey {
     match hint {
-        ImportedAuthHint::Auto => "ssh.import.auth_auto",
-        ImportedAuthHint::Agent => "ssh.import.auth_agent",
-        ImportedAuthHint::Password => "ssh.import.auth_password",
-        ImportedAuthHint::PrivateKey { .. } => "ssh.import.auth_private_key",
-        ImportedAuthHint::KeyboardInteractive => "ssh.import.auth_kbi",
-    }
-}
-
-#[inline]
-fn t_fallback(key: &str, fallback: &str) -> String {
-    let localized = pawsh_core::t(key);
-    if localized.as_ref() == key {
-        fallback.to_string()
-    } else {
-        localized.into_owned()
-    }
-}
-
-#[inline]
-fn t_args_fallback(key: &str, args: &[(&str, &str)], fallback: &str) -> String {
-    let localized = pawsh_core::t_args(key, args);
-    if localized == key {
-        fallback.to_string()
-    } else {
-        localized
+        ImportedAuthHint::Auto => SshKey::ImportAuthAuto,
+        ImportedAuthHint::Agent => SshKey::ImportAuthAgent,
+        ImportedAuthHint::Password => SshKey::ImportAuthPassword,
+        ImportedAuthHint::PrivateKey { .. } => SshKey::ImportAuthPrivateKey,
+        ImportedAuthHint::KeyboardInteractive => SshKey::ImportAuthKbi,
     }
 }
 
@@ -673,7 +637,7 @@ pub fn render_host_importer_modal(
         format_chips = format_chips.child(
             Chip::new(
                 ("ssh-import-fmt", choice as usize),
-                view.t(choice.i18n_key()).into_owned(),
+                view.msg(choice.message_key()),
                 ct,
             )
             .tone(Tone::Accent)
@@ -698,8 +662,8 @@ pub fn render_host_importer_modal(
     let mode_seg = SegmentedControl::new(
         "ssh-import-mode-seg",
         vec![
-            SegmentedItem::new(view.t("ssh.import.mode_path").into_owned()).icon(IconName::Folder),
-            SegmentedItem::new(view.t("ssh.import.mode_paste").into_owned()).icon(IconName::Copy),
+            SegmentedItem::new(view.msg(SshKey::ImportModePath)).icon(IconName::Folder),
+            SegmentedItem::new(view.msg(SshKey::ImportModePaste)).icon(IconName::Copy),
         ],
         mode_idx,
         ct,
@@ -742,7 +706,7 @@ pub fn render_host_importer_modal(
         .child(
             Button::new(
                 "ssh-import-preview-btn",
-                view.t("ssh.import.preview_btn").into_owned(),
+                view.msg(SshKey::ImportPreviewBtn),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -764,7 +728,7 @@ pub fn render_host_importer_modal(
         left_btns = left_btns.child(
             Button::new(
                 "ssh-import-putty-reg-btn",
-                view.t("ssh.import.read_windows_registry").into_owned(),
+                view.msg(SshKey::ImportReadWindowsRegistry),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -786,10 +750,7 @@ pub fn render_host_importer_modal(
 
     action_row = action_row.child(left_btns);
     if let Some(detected) = imp.live_detected_format() {
-        let label = view.t_args(
-            "ssh.import.detected_format",
-            &[("format", detected.display_name())],
-        );
+        let label = view.fmt(SshKey::detected_format(detected.display_name()));
         action_row = action_row.child(Badge::new(label, ct).tone(Tone::Accent));
     }
 
@@ -802,7 +763,7 @@ pub fn render_host_importer_modal(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            view.t("ssh.import.section_format").into_owned(),
+            view.msg(SshKey::ImportSectionFormat),
             ct,
         ))
         .child(format_chips)
@@ -845,8 +806,7 @@ pub fn render_host_importer_modal(
     let close_sink = Rc::clone(sink);
     let merge_sink = Rc::clone(sink);
     let selected_count = imp.selected_count();
-    let count_str = selected_count.to_string();
-    let merge_label = view.t_args("ssh.import.merge_btn", &[("count", &count_str)]);
+    let merge_label = view.fmt(SshKey::merge_btn(selected_count));
 
     let footer = div()
         .w_full()
@@ -856,11 +816,7 @@ pub fn render_host_importer_modal(
         .justify_end()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "ssh-import-close",
-                view.t("ssh.editor.cancel").into_owned(),
-                ct,
-            )
+            Button::new("ssh-import-close", view.msg(SshKey::EditorCancel), ct)
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Md)
             .motion(motion)
@@ -898,9 +854,9 @@ pub fn render_host_importer_modal(
         .max_width(640.0)
         .max_height(modal_max_h)
         .icon(IconName::Download)
-        .title(view.t("ssh.import.title").into_owned())
+        .title(view.msg(SshKey::ImportTitle))
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("ssh.tooltip.close").into_owned())
+        .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)
         .footer(footer)
         .child(body.smooth_scroll());
@@ -954,7 +910,7 @@ fn render_path_input(
                 } else {
                     theme.text_muted
                 })
-                .child(view.t("ssh.import.field_path").into_owned()),
+                .child(view.msg(SshKey::ImportFieldPath)),
         )
         .child(
             TextInput::new(
@@ -963,7 +919,7 @@ fn render_path_input(
                 ct,
             )
             .selection(sel_anchor, sel_cursor)
-            .placeholder(view.t("ssh.import.placeholder_path").into_owned())
+            .placeholder(view.msg(SshKey::ImportPlaceholderPath))
             .focused(is_focused)
             .size(ControlSize::Md)
             .motion(motion)
@@ -1013,12 +969,8 @@ fn render_paste_input(
     } else {
         text.lines().count().max(1)
     };
-    let lines_s = line_count.to_string();
-    let chars_s = text.chars().count().to_string();
-    let stats_text = view.t_args(
-        "ssh.import.paste_stats",
-        &[("lines", &lines_s), ("chars", &chars_s)],
-    );
+    let char_count = text.chars().count();
+    let stats_text = view.fmt(SshKey::paste_stats(line_count, char_count));
 
     let border_color = if is_focused {
         theme.accent
@@ -1026,17 +978,17 @@ fn render_paste_input(
         ct.border_subtle
     };
 
-    let preview_display = if text.is_empty() {
-        view.t("ssh.import.placeholder_paste").into_owned()
+    let preview_display: SharedString = if text.is_empty() {
+        view.msg(SshKey::ImportPlaceholderPaste)
     } else {
         // Bound rendered preview snippet to keep GPUI text shaping instant on huge exports.
         let max_preview_chars = 6_000;
-        if text.chars().count() > max_preview_chars {
+        if char_count > max_preview_chars {
             let mut truncated: String = text.chars().take(max_preview_chars).collect();
             truncated.push_str("\n…");
-            truncated
+            truncated.into()
         } else {
-            text.clone()
+            text.clone().into()
         }
     };
 
@@ -1063,7 +1015,7 @@ fn render_paste_input(
                         } else {
                             theme.text_muted
                         })
-                        .child(view.t("ssh.import.field_paste").into_owned()),
+                        .child(view.msg(SshKey::ImportFieldPaste)),
                 )
                 .child(
                     div()
@@ -1080,7 +1032,7 @@ fn render_paste_input(
                         .child(
                             Button::new(
                                 "ssh-import-paste-clip",
-                                view.t("ssh.import.paste_clipboard").into_owned(),
+                                view.msg(SshKey::ImportPasteClipboard),
                                 ct,
                             )
                             .variant(ButtonVariant::Secondary)
@@ -1105,7 +1057,7 @@ fn render_paste_input(
                         .child(
                             Button::new(
                                 "ssh-import-clear-paste",
-                                view.t("ssh.editor.clear").into_owned(),
+                                view.msg(SshKey::EditorClear),
                                 ct,
                             )
                             .variant(ButtonVariant::Ghost)
@@ -1171,19 +1123,12 @@ fn render_preview_section(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let total_s = imp.preview_entries.len().to_string();
-    let selected_s = imp.selected_count().to_string();
-    let dup_s = imp.duplicate_count().to_string();
-    let skipped_s = imp.skipped_count.to_string();
-    let summary_text = view.t_args(
-        "ssh.import.summary_counts",
-        &[
-            ("total", &total_s),
-            ("selected", &selected_s),
-            ("duplicates", &dup_s),
-            ("skipped", &skipped_s),
-        ],
-    );
+    let summary_text = view.fmt(SshKey::summary_counts(
+        imp.preview_entries.len(),
+        imp.selected_count(),
+        imp.duplicate_count(),
+        imp.skipped_count,
+    ));
 
     let all_sink = Rc::clone(sink);
     let none_sink = Rc::clone(sink);
@@ -1203,7 +1148,7 @@ fn render_preview_section(
                 .justify_between()
                 .gap(px(8.0))
                 .child(SectionHeader::new(
-                    view.t("ssh.import.section_preview").into_owned(),
+                    view.msg(SshKey::ImportSectionPreview),
                     ct,
                 ))
                 .child(
@@ -1215,7 +1160,7 @@ fn render_preview_section(
                         .child(
                             Button::new(
                                 "ssh-import-sel-all",
-                                view.t("ssh.import.select_all").into_owned(),
+                                view.msg(SshKey::ImportSelectAll),
                                 ct,
                             )
                             .variant(ButtonVariant::Ghost)
@@ -1236,7 +1181,7 @@ fn render_preview_section(
                         .child(
                             Button::new(
                                 "ssh-import-sel-none",
-                                view.t("ssh.import.select_none").into_owned(),
+                                view.msg(SshKey::ImportSelectNone),
                                 ct,
                             )
                             .variant(ButtonVariant::Ghost)
@@ -1264,13 +1209,12 @@ fn render_preview_section(
         );
 
     if !imp.warnings.is_empty() {
-        let warn_count_s = imp.warnings.len().to_string();
         let mut warn_box = div().w_full().flex().flex_col().gap(px(3.0)).child(
             div()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.warning)
-                .child(view.t_args("ssh.import.warnings_heading", &[("count", &warn_count_s)])),
+                .child(view.fmt(SshKey::warnings_heading(imp.warnings.len()))),
         );
         for (idx, w) in imp.warnings.iter().take(8).enumerate() {
             let line = if let Some(ref entry) = w.entry {
@@ -1297,7 +1241,7 @@ fn render_preview_section(
 
     if imp.preview_entries.is_empty() {
         sec = sec.child(
-            EmptyState::new(view.t("ssh.import.empty_preview").into_owned(), ct)
+            EmptyState::new(view.msg(SshKey::ImportEmptyPreview), ct)
                 .icon(IconName::Server)
                 .motion(motion),
         );
@@ -1310,7 +1254,7 @@ fn render_preview_section(
     for (idx, entry) in imp.preview_entries.iter().enumerate() {
         let toggle_sink = Rc::clone(sink);
         let addr = format_imported_address(&entry.host, &default_user);
-        let auth_lbl = view.t(auth_hint_i18n_key(&entry.host.auth)).into_owned();
+        let auth_lbl = view.msg(auth_hint_key(&entry.host.auth));
 
         let mut badges = div()
             .flex()
@@ -1332,8 +1276,7 @@ fn render_preview_section(
         }
         if entry.is_duplicate {
             badges = badges.child(
-                Badge::new(view.t("ssh.import.badge_duplicate").into_owned(), ct)
-                    .tone(Tone::Warning),
+                Badge::new(view.msg(SshKey::ImportBadgeDuplicate), ct).tone(Tone::Warning),
             );
         }
 
@@ -1428,16 +1371,16 @@ fn render_preview_section(
 
     sec = sec
         .child(SectionHeader::new(
-            view.t("ssh.import.section_duplicates").into_owned(),
+            view.msg(SshKey::ImportSectionDuplicates),
             ct,
         ))
         .child(
             SegmentedControl::new(
                 "ssh-import-dup-policy",
                 vec![
-                    SegmentedItem::new(view.t("ssh.import.dup_skip").into_owned()),
-                    SegmentedItem::new(view.t("ssh.import.dup_overwrite").into_owned()),
-                    SegmentedItem::new(view.t("ssh.import.dup_keep_both").into_owned()),
+                    SegmentedItem::new(view.msg(SshKey::ImportDupSkip)),
+                    SegmentedItem::new(view.msg(SshKey::ImportDupOverwrite)),
+                    SegmentedItem::new(view.msg(SshKey::ImportDupKeepBoth)),
                 ],
                 dup_idx,
                 ct,

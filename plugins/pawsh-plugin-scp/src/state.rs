@@ -165,13 +165,14 @@ pub enum ScpUiMsg {
 
 /// Thread-safe shared state powering `ScpPlugin` and `ScpUiPlugin`.
 pub struct ScpSharedState {
-    active: AtomicBool,
-    revision: AtomicU64,
+    active: Arc<AtomicBool>,
+    revision: Arc<AtomicU64>,
+    notify: Arc<tokio::sync::Notify>,
     next_transfer_id: AtomicU64,
     config: RwLock<ScpConfig>,
     cwds: RwLock<HashMap<SessionId, String>>,
     hover_by_pane: RwLock<HashMap<PaneId, DropHoverState>>,
-    transfers: RwLock<Vec<ScpTransferRecord>>,
+    transfers: Arc<RwLock<Vec<ScpTransferRecord>>>,
     editing_fallback_dir: AtomicBool,
     fallback_dir_draft: RwLock<TextEditState>,
     session_registry: Arc<SshSessionRegistry>,
@@ -195,13 +196,14 @@ impl ScpSharedState {
     /// Creates state wired to an injectable [`SshSessionRegistry`] for deterministic unit tests.
     pub fn with_session_registry(session_registry: Arc<SshSessionRegistry>) -> Self {
         Self {
-            active: AtomicBool::new(false),
-            revision: AtomicU64::new(1),
+            active: Arc::new(AtomicBool::new(false)),
+            revision: Arc::new(AtomicU64::new(1)),
+            notify: Arc::new(tokio::sync::Notify::new()),
             next_transfer_id: AtomicU64::new(1),
             config: RwLock::new(ScpConfig::default()),
             cwds: RwLock::new(HashMap::new()),
             hover_by_pane: RwLock::new(HashMap::new()),
-            transfers: RwLock::new(Vec::new()),
+            transfers: Arc::new(RwLock::new(Vec::new())),
             editing_fallback_dir: AtomicBool::new(false),
             fallback_dir_draft: RwLock::new(TextEditState::default()),
             session_registry,
@@ -210,8 +212,45 @@ impl ScpSharedState {
         }
     }
 
+    /// Returns the shared [`tokio::sync::Notify`] signaled on every state revision bump.
+    pub fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notify)
+    }
+
     pub fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// Schedules a single one-shot wake after a completed/cancelled toast expires so the UI
+    /// drops it smoothly without running a perpetual idle polling timer.
+    fn schedule_toast_expiry_wake(&self, id: ScpTransferId, delay: Duration) {
+        let handle = self
+            .runtime_handle
+            .read()
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok());
+        let Some(handle) = handle else {
+            return;
+        };
+        let active = Arc::clone(&self.active);
+        let revision = Arc::clone(&self.revision);
+        let notify = Arc::clone(&self.notify);
+        let transfers = Arc::clone(&self.transfers);
+        handle.spawn(async move {
+            tokio::time::sleep(delay + Duration::from_millis(25)).await;
+            if !active.load(Ordering::Acquire) {
+                return;
+            }
+            let still_visible = transfers
+                .read()
+                .iter()
+                .any(|r| r.id == id && !r.toast_dismissed);
+            if still_visible {
+                revision.fetch_add(1, Ordering::Release);
+                notify.notify_waiters();
+            }
+        });
     }
 
     pub fn revision(&self) -> u64 {
@@ -255,7 +294,9 @@ impl ScpSharedState {
     }
 
     pub fn sync_services(&self, services: &ServiceRegistry) {
-        if let Some(async_svc) = services.get::<AsyncRuntimeService>() {
+        if self.runtime_handle.read().is_none()
+            && let Some(async_svc) = services.get::<AsyncRuntimeService>()
+        {
             *self.runtime_handle.write() = Some(async_svc.handle().clone());
         }
     }
@@ -475,6 +516,7 @@ impl ScpSharedState {
         res: Result<SftpTransferSummary, SftpError>,
         cancel_token: &TransferCancelToken,
     ) {
+        let mut schedule_expiry = false;
         let mut list = self.transfers.write();
         if let Some(rec) = list.iter_mut().find(|r| r.id == id) {
             rec.speed_bytes_per_sec = 0;
@@ -483,6 +525,7 @@ impl ScpSharedState {
             }
             if cancel_token.is_cancelled() || matches!(res, Err(SftpError::Cancelled)) {
                 rec.status = ScpTransferStatus::Cancelled;
+                schedule_expiry = !rec.toast_dismissed;
             } else {
                 match res {
                     Ok(summary) => {
@@ -499,9 +542,11 @@ impl ScpSharedState {
                             files_transferred: summary.files_transferred,
                             directories_created: summary.directories_created,
                         };
+                        schedule_expiry = !rec.toast_dismissed;
                     }
                     Err(SftpError::Cancelled) => {
                         rec.status = ScpTransferStatus::Cancelled;
+                        schedule_expiry = !rec.toast_dismissed;
                     }
                     Err(err) => {
                         rec.status = ScpTransferStatus::Failed(err.to_string());
@@ -511,6 +556,10 @@ impl ScpSharedState {
         }
         drop(list);
         self.bump_revision();
+        if schedule_expiry {
+            let delay = Duration::from_millis(self.config.read().auto_dismiss_ms);
+            self.schedule_toast_expiry_wake(id, delay);
+        }
     }
 
     fn update_progress(&self, id: ScpTransferId, p: &TransferProgress) {
@@ -555,8 +604,13 @@ impl ScpSharedState {
             rec.status = ScpTransferStatus::Cancelled;
             rec.speed_bytes_per_sec = 0;
             rec.finished_at = Some(Instant::now());
+            let should_schedule = !rec.toast_dismissed;
             drop(list);
             self.bump_revision();
+            if should_schedule {
+                let delay = Duration::from_millis(self.config.read().auto_dismiss_ms);
+                self.schedule_toast_expiry_wake(id, delay);
+            }
             return true;
         }
         false

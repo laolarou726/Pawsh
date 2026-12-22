@@ -9,6 +9,19 @@ use pawsh_core::{
 use std::hint::black_box;
 use tempfile::TempDir;
 
+pawsh_core::define_catalog! {
+    catalog BenchKey (namespace = "bench_typed") {
+        StatusOk => "status.ok" {
+            en: "Connected",
+            zh_cn: "已连接",
+        },
+        Greeting => "greeting" (fn greeting(user, count)) {
+            en: "Hello, {user}! You have {count, plural, one {# active session} other {# active sessions}}.",
+            zh_cn: "你好，{user}！当前有 {count} 个活动会话。",
+        },
+    }
+}
+
 const BENCH_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     "bench",
     Locale::En,
@@ -117,6 +130,52 @@ fn bench_i18n(c: &mut Criterion) {
     group.bench_function("format_args", |b| {
         let args = [("user", "alice"), ("count", "4")];
         b.iter(|| black_box(reg_zh.t_args(black_box("bench.greeting"), black_box(&args))));
+    });
+
+    // New architecture fast-path benchmarks
+    let snap_en = reg_en.snapshot();
+    let snap_zh = reg_zh.snapshot();
+
+    group.bench_function("msg_static", |b| {
+        b.iter(|| black_box(snap_zh.msg(black_box(BenchKey::StatusOk))));
+    });
+
+    group.bench_function("fmt_plural", |b| {
+        b.iter(|| {
+            black_box(snap_en.fmt(BenchKey::greeting(black_box("alice"), black_box(4usize))))
+        });
+    });
+
+    group.bench_function("get_parts", |b| {
+        b.iter(|| {
+            black_box(snap_zh.get_parts(black_box(&["bench", ".", "status.ok"])))
+        });
+    });
+
+    let switch_reg = I18nRegistry::with_core_bundles(Locale::En);
+    switch_reg.register_bundles(&owner, &[BENCH_BUNDLE_EN, BENCH_BUNDLE_ZH]);
+    let mut toggle = false;
+    group.bench_function("set_locale", |b| {
+        b.iter(|| {
+            toggle = !toggle;
+            let next = if toggle { Locale::ZhCn } else { Locale::En };
+            black_box(switch_reg.set_locale(black_box(next)))
+        });
+    });
+
+    let batch_owners: Vec<PluginId> = (0..32)
+        .map(|i| PluginId::new(format!("pawsh.bench.p{i}")))
+        .collect();
+    group.bench_function("batch_register", |b| {
+        b.iter(|| {
+            let reg = I18nRegistry::with_core_bundles(Locale::En);
+            reg.batch(|tx| {
+                for id in &batch_owners {
+                    tx.register_bundles(id, BenchKey::BUNDLES);
+                }
+            });
+            black_box(reg.revision())
+        });
     });
 
     group.finish();

@@ -2,12 +2,15 @@
 //! and Preferences tab (`TAB_MUX = "mux"`).
 
 use crate::PLUGIN_ID;
+use crate::i18n::MuxKey;
 use crate::plugin::MuxSessionRuntimeInfo;
 use crate::transport::{MuxMode, MuxPluginConfig};
 use crate::ui_plugin::{MuxDraftField, MuxUiMsg, MuxUiState};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div, px,
 };
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Modal, SectionHeader,
@@ -51,8 +54,8 @@ pub fn render_mux_panel_modal(
     let mode_seg = SegmentedControl::new(
         "mux-panel-mode",
         vec![
-            SegmentedItem::new(view.t("mux.panel.tab_tmux").into_owned()),
-            SegmentedItem::new(view.t("mux.panel.tab_daemon").into_owned()),
+            SegmentedItem::new(view.msg(MuxKey::PanelTabTmux)),
+            SegmentedItem::new(view.msg(MuxKey::PanelTabDaemon)),
         ],
         mode_idx,
         ct,
@@ -71,7 +74,7 @@ pub fn render_mux_panel_modal(
 
     // Active sessions list
     let mut active_sec = div().flex().flex_col().gap(px(6.0)).child(
-        SectionHeader::new(view.t("mux.panel.sec_active_sessions").into_owned(), ct)
+        SectionHeader::new(view.msg(MuxKey::PanelSecActiveSessions), ct)
             .trailing(active_sessions.len().to_string()),
     );
     if active_sessions.is_empty() {
@@ -79,24 +82,19 @@ pub fn render_mux_panel_modal(
             div()
                 .text_size(px(11.5))
                 .text_color(theme.text_muted)
-                .child(view.t("mux.panel.no_active").into_owned()),
+                .child(view.msg(MuxKey::PanelNoActive)),
         );
     } else {
         let mut rows = div().flex().flex_col().gap(px(4.0));
         for (idx, sess) in active_sessions.iter().enumerate() {
             let detail = match sess.mode {
                 MuxMode::TmuxCc => {
-                    let w = sess.window_count.to_string();
-                    let p = sess.pane_count.to_string();
-                    view.t_args(
-                        "mux.panel.info_windows_panes",
-                        &[("windows", &w), ("panes", &p)],
-                    )
+                    view.fmt(MuxKey::panel_info_windows_panes(
+                        sess.window_count,
+                        sess.pane_count,
+                    ))
                 }
-                MuxMode::PawshMux => {
-                    let c = sess.attached_clients.to_string();
-                    view.t_args("mux.panel.info_clients", &[("clients", &c)])
-                }
+                MuxMode::PawshMux => view.fmt(MuxKey::panel_info_clients(sess.attached_clients)),
             };
             rows = rows.child(
                 div()
@@ -133,7 +131,7 @@ pub fn render_mux_panel_modal(
                             )
                             .child(
                                 div().flex_shrink_0().child(
-                                    Badge::new(view.t(sess.mode.i18n_key()).into_owned(), ct)
+                                    Badge::new(view.msg(sess.mode.message_key()), ct)
                                         .tone(Tone::Accent),
                                 ),
                             ),
@@ -152,8 +150,8 @@ pub fn render_mux_panel_modal(
 
     // Attach form
     let sec_title = match draft.mode {
-        MuxMode::TmuxCc => view.t("mux.panel.sec_tmux_attach").into_owned(),
-        MuxMode::PawshMux => view.t("mux.panel.sec_daemon_attach").into_owned(),
+        MuxMode::TmuxCc => view.msg(MuxKey::PanelSecTmuxAttach),
+        MuxMode::PawshMux => view.msg(MuxKey::PanelSecDaemonAttach),
     };
     let mut form = div()
         .flex()
@@ -161,9 +159,9 @@ pub fn render_mux_panel_modal(
         .gap(px(8.0))
         .child(SectionHeader::new(sec_title, ct))
         .child(render_field(
-            &view.t("mux.panel.field_session"),
+            view.msg(MuxKey::PanelFieldSession),
             MuxDraftField::SessionName,
-            &view.t("mux.panel.placeholder_session"),
+            view.msg(MuxKey::PanelPlaceholderSession),
             ui_state,
             view,
             motion,
@@ -173,9 +171,9 @@ pub fn render_mux_panel_modal(
     match draft.mode {
         MuxMode::TmuxCc => {
             form = form.child(render_field(
-                &view.t("mux.panel.field_ssh_host"),
+                view.msg(MuxKey::PanelFieldSshHost),
                 MuxDraftField::SshHost,
-                &view.t("mux.panel.placeholder_ssh_host"),
+                view.msg(MuxKey::PanelPlaceholderSshHost),
                 ui_state,
                 view,
                 motion,
@@ -184,9 +182,9 @@ pub fn render_mux_panel_modal(
         }
         MuxMode::PawshMux => {
             form = form.child(render_field(
-                &view.t("mux.panel.field_endpoint"),
+                view.msg(MuxKey::PanelFieldEndpoint),
                 MuxDraftField::Endpoint,
-                &view.t("mux.panel.placeholder_endpoint"),
+                view.msg(MuxKey::PanelPlaceholderEndpoint),
                 ui_state,
                 view,
                 motion,
@@ -197,7 +195,7 @@ pub fn render_mux_panel_modal(
 
     if let Some(ref err_key) = draft.validation_error {
         form = form.child(
-            Banner::new("mux-panel-err", view.t(err_key).into_owned(), ct)
+            Banner::new("mux-panel-err", view.tr_dyn(err_key), ct)
                 .tone(Tone::Danger)
                 .motion(motion),
         );
@@ -208,8 +206,8 @@ pub fn render_mux_panel_modal(
     let attach_sink = Rc::clone(sink);
     let dismiss_sink = Rc::clone(sink);
     let attach_label = match draft.mode {
-        MuxMode::TmuxCc => view.t("mux.panel.btn_attach_tmux").into_owned(),
-        MuxMode::PawshMux => view.t("mux.panel.btn_attach_mux").into_owned(),
+        MuxMode::TmuxCc => view.msg(MuxKey::PanelBtnAttachTmux),
+        MuxMode::PawshMux => view.msg(MuxKey::PanelBtnAttachMux),
     };
 
     let footer = div()
@@ -227,7 +225,7 @@ pub fn render_mux_panel_modal(
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .truncate()
-                .child(view.t("mux.panel.footer_hint").into_owned()),
+                .child(view.msg(MuxKey::PanelFooterHint)),
         )
         .child(
             div()
@@ -238,38 +236,30 @@ pub fn render_mux_panel_modal(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    Button::new(
-                        "mux-panel-detach",
-                        view.t("mux.panel.btn_detach").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        detach_sink(
-                            HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::DetachActive),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Button::new("mux-panel-detach", view.msg(MuxKey::PanelBtnDetach), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            detach_sink(
+                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::DetachActive),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
-                    Button::new(
-                        "mux-panel-close",
-                        view.t("mux.panel.btn_close").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        close_sink(
-                            HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::ClosePanel),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Button::new("mux-panel-close", view.msg(CoreKey::CommonClose), ct)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            close_sink(
+                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::ClosePanel),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
                     Button::new("mux-panel-attach", attach_label, ct)
@@ -291,10 +281,10 @@ pub fn render_mux_panel_modal(
         .width(card_w)
         .max_height(max_h)
         .scrollable(true)
-        .title(view.t("mux.panel.title").into_owned())
+        .title(view.msg(MuxKey::PanelTitle))
         .icon(IconName::Layers)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("mux.panel.tooltip_close").into_owned())
+        .close_tooltip(view.msg(CoreKey::CommonClose))
         .footer(footer)
         .motion(motion)
         .on_dismiss(move |window, cx| {
@@ -322,25 +312,20 @@ pub fn render_mux_settings_tab(
     let motion = view.effective_motion();
     let open_sink = Rc::clone(sink);
     let sync_sink = Rc::clone(sink);
-    let scroll_kb = (config.scrollback_bytes / 1024).to_string();
-    let saved_count = config.saved_profiles.len().to_string();
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(SectionHeader::new(
-            view.t("mux.settings.sec_tmux").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(MuxKey::SettingsSecTmux), ct))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     SettingRow::new(
                         "mux-tmux-binary-row",
-                        view.t("mux.settings.tmux_binary_title").into_owned(),
+                        view.msg(MuxKey::SettingsTmuxBinaryTitle),
                         ct,
                     )
                     .control(Badge::new(config.tmux_binary.clone(), ct).tone(Tone::Neutral))
@@ -349,7 +334,7 @@ pub fn render_mux_settings_tab(
                 .child(
                     ToggleRow::new(
                         "mux-sync-layout-toggle",
-                        view.t("mux.settings.sync_layout_title").into_owned(),
+                        view.msg(MuxKey::SettingsSyncLayoutTitle),
                         config.native_layout_sync,
                         ct,
                     )
@@ -363,22 +348,21 @@ pub fn render_mux_settings_tab(
                     }),
                 ),
         )
-        .child(SectionHeader::new(
-            view.t("mux.settings.sec_daemon").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(MuxKey::SettingsSecDaemon), ct))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     SettingRow::new(
                         "mux-scrollback-row",
-                        view.t("mux.settings.scrollback_title").into_owned(),
+                        view.msg(MuxKey::SettingsScrollbackTitle),
                         ct,
                     )
                     .control(
                         Badge::new(
-                            view.t_args("mux.settings.scrollback_kb", &[("kb", &scroll_kb)]),
+                            view.fmt(MuxKey::settings_scrollback_kb(
+                                config.scrollback_bytes / 1024,
+                            )),
                             ct,
                         )
                         .tone(Tone::Accent),
@@ -388,13 +372,13 @@ pub fn render_mux_settings_tab(
                 .child(
                     SettingRow::new(
                         "mux-saved-profiles-row",
-                        view.t_args("mux.settings.saved_profiles", &[("count", &saved_count)]),
+                        view.fmt(MuxKey::settings_saved_profiles(config.saved_profiles.len())),
                         ct,
                     )
                     .control(
                         Button::new(
                             "mux-settings-open-panel",
-                            view.t("mux.settings.open_panel").into_owned(),
+                            view.msg(MuxKey::SettingsOpenPanel),
                             ct,
                         )
                         .variant(ButtonVariant::Subtle)
@@ -416,9 +400,9 @@ pub fn render_mux_settings_tab(
 }
 
 fn render_field(
-    label: &str,
+    label: SharedString,
     field: MuxDraftField,
-    placeholder: &str,
+    placeholder: SharedString,
     ui_state: &MuxUiState,
     view: &WorkspaceRenderView<'_>,
     motion: pawsh_ui::MotionPolicy,
@@ -441,12 +425,12 @@ fn render_field(
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child(label.to_string()),
+                .child(label),
         )
         .child(
             TextInput::new(field.element_id(), state.text().to_string(), ct)
                 .selection(state.selection_anchor(), state.cursor())
-                .placeholder(placeholder.to_string())
+                .placeholder(placeholder)
                 .focused(focused)
                 .size(ControlSize::Sm)
                 .motion(motion)

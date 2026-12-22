@@ -33,7 +33,7 @@ use gpui::{
 };
 use parking_lot::RwLock;
 use pawsh_core::{
-    PluginId, SessionId, SessionWatermark, TabId, format_hex_color, parse_hex_color, t_static,
+    PluginId, SessionId, SessionWatermark, TabId, format_hex_color, parse_hex_color,
 };
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
@@ -90,6 +90,13 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::TITLEBAR_UI
     .union(PluginCapabilities::CONFIG_STORAGE)
     .union(PluginCapabilities::SERVICES);
 
+const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_OUTPUT_BURST
+    .union(HookFlags::ON_ACTIVE_TAB_CHANGED)
+    .union(HookFlags::ON_TAB_LIFECYCLE)
+    .union(HookFlags::ON_SESSION_CLOSED)
+    .union(HookFlags::ON_TERMINAL_PROGRESS)
+    .union(HookFlags::ON_LOCALE_CHANGED);
+
 /// Constructs the paired zero-UI (`PawshPlugin`) and GPUI 0.3 (`UiPlugin`) instances for `pawsh.tabs`.
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
     let shared = Arc::new(RwLock::new(TabsState::default()));
@@ -138,14 +145,7 @@ impl PawshPlugin for TabsPlugin {
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         self.shared.write().activate_with(ctx.raw_config());
-        ctx.subscribe_hooks(
-            HookFlags::ON_OUTPUT_BURST
-                | HookFlags::ON_ACTIVE_TAB_CHANGED
-                | HookFlags::ON_TAB_LIFECYCLE
-                | HookFlags::ON_SESSION_CLOSED
-                | HookFlags::ON_TERMINAL_PROGRESS
-                | HookFlags::ON_LOCALE_CHANGED,
-        )?;
+        ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
 
         let provider: Arc<dyn TabOrganizationProvider> =
             Arc::new(TabsOrganizationService::new(Arc::clone(&self.shared)));
@@ -1023,6 +1023,17 @@ impl UiPlugin for TabsUiPlugin {
         35
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        SUBSCRIBED_HOOKS
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        matches!(
+            view.active_overlay.map(OverlayId::as_str),
+            Some(OVERLAY_RENAME_MODAL | OVERLAY_WATERMARK_MODAL)
+        )
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -1314,7 +1325,7 @@ impl UiPlugin for TabsUiPlugin {
                 .icon_size(ICON_TOOLBAR)
                 .active(sidebar_open)
                 .tooltip_with_shortcut(
-                    view.t("tabs.sidebar.toggle_tooltip").into_owned(),
+                    view.msg(i18n::TabsKey::SidebarToggleTooltip),
                     if cfg!(target_os = "macos") {
                         "⌘⌥B"
                     } else {
@@ -1438,7 +1449,7 @@ impl UiPlugin for TabsUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_SETTINGS_SLUG.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: t_static("tabs.settings.tab_label").into_owned(),
+            label: i18n::TabsKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(IconName::Layers.asset_path().to_string()),
             priority: 42,
         }]

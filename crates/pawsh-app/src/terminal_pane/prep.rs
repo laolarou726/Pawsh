@@ -17,15 +17,16 @@
 //!   dedicated `grapheme_lru` (cap 1024).
 
 use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, ResolvedFontBundle};
-use crate::terminal_pane::vector_glyphs::is_vector_geometry_char;
-use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black};
+use crate::terminal_pane::vector_glyphs::{VectorPrimitive, is_vector_geometry_char};
+use gpui::{Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black};
 use lru::LruCache;
 use pawsh_core::{
-    CellFlags, CompactCell, HighlightSpan, HighlightStyle, PackedColor, RowFlags, RowHighlighter,
-    SelectionPoint, TerminalRow, TerminalSelection, TerminalSnapshot,
+    CellFlags, CompactCell, HighlightSpan, PackedColor, RowFlags, RowHighlighter,
+    SearchMatchSnapshot, SelectionPoint, TerminalRow, TerminalSelection, TerminalSnapshot,
 };
 use pawsh_ui::{ResolvedTheme, rgb_to_hsla};
-use rustc_hash::FxHasher;
+use rustc_hash::{FxBuildHasher, FxHasher};
+use std::cell::{RefCell, RefMut};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -271,6 +272,83 @@ struct GraphemeCacheKey {
     font_gen: u64,
 }
 
+/// Whole-frame cache key enabling O(1) skip of the entire row loop when the immutable
+/// snapshot row slice (`Arc::ptr_eq`) and all render parameters are unchanged.
+struct LastFrameKey {
+    rows: Arc<[Arc<TerminalRow>]>,
+    row_count: usize,
+    cols: u16,
+    display_offset: usize,
+    selection: Option<TerminalSelection>,
+    theme_gen: u64,
+    font_gen: u64,
+    highlight_gen: u64,
+    bold_as_bright: bool,
+    allow_tier1: bool,
+}
+
+impl LastFrameKey {
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        snapshot: &TerminalSnapshot,
+        row_count: usize,
+        theme_gen: u64,
+        font_gen: u64,
+        highlight_gen: u64,
+        bold_as_bright: bool,
+        allow_tier1: bool,
+    ) -> bool {
+        Arc::ptr_eq(&self.rows, &snapshot.rows)
+            && self.row_count == row_count
+            && self.cols == snapshot.size.cols
+            && self.display_offset == snapshot.display_offset
+            && self.selection == snapshot.selection
+            && self.theme_gen == theme_gen
+            && self.font_gen == font_gen
+            && self.highlight_gen == highlight_gen
+            && self.bold_as_bright == bold_as_bright
+            && self.allow_tier1 == allow_tier1
+    }
+}
+
+/// Cached deduplicated 2px scrollbar search tick Y offsets (relative to `track_top`).
+struct CachedSearchTicks {
+    snapshot: Arc<SearchMatchSnapshot>,
+    total_lines: usize,
+    oldest_abs: u64,
+    track_h_bits: u32,
+    offsets: Vec<f32>,
+}
+
+/// Cached shaped background watermark reused across frames until text/color/font/size changes.
+struct CachedWatermark<TLine> {
+    text: SharedString,
+    color_bits: [u32; 4],
+    font_gen: u64,
+    wm_px_bits: u32,
+    line: Arc<TLine>,
+}
+
+/// Pre-converted highlight style (`rgb_to_hsla` hoisted once per span instead of per cell).
+#[derive(Clone, Copy, Debug)]
+struct ResolvedHighlightStyle {
+    fg: Option<Hsla>,
+    bg: Option<Hsla>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResolvedHighlightSpan {
+    start_col: u16,
+    end_col: u16,
+    priority: u16,
+    style: ResolvedHighlightStyle,
+}
+
 struct RowSlot<TLine> {
     row: Arc<TerminalRow>,
     key: RowSlotKey,
@@ -421,7 +499,7 @@ fn resolve_run_style_key(
     row: &TerminalRow,
     fg: Hsla,
     theme: &ResolvedTheme,
-    hl: Option<HighlightStyle>,
+    hl: Option<ResolvedHighlightStyle>,
 ) -> RunStyleKey {
     let bold = cell.flags.contains(CellFlags::BOLD) || hl.is_some_and(|s| s.bold);
     let italic = cell.flags.contains(CellFlags::ITALIC) || hl.is_some_and(|s| s.italic);
@@ -455,14 +533,15 @@ fn resolve_run_style_key(
     }
 }
 
-/// Resolves the active [`HighlightStyle`] covering `col` from a sorted slice of [`HighlightSpan`]s
-/// using a monotonically advancing cursor (`O(1)` amortized for disjoint spans, zero allocations).
+/// Resolves the active [`ResolvedHighlightStyle`] covering `col` from a sorted slice of
+/// [`ResolvedHighlightSpan`]s using a monotonically advancing cursor (`O(1)` amortized for
+/// disjoint spans, zero allocations, and zero per-cell RGB→HSLA conversions).
 #[inline]
 fn highlight_style_at(
-    spans: &[HighlightSpan],
+    spans: &[ResolvedHighlightSpan],
     cursor: &mut usize,
     col: u16,
-) -> Option<HighlightStyle> {
+) -> Option<ResolvedHighlightStyle> {
     while *cursor < spans.len() && spans[*cursor].end_col <= col {
         *cursor += 1;
     }
@@ -500,9 +579,10 @@ pub trait RowTextShaper<TLine> {
 /// Per-pane two-tier row render cache and reusable scratch buffers.
 pub struct TerminalCanvasCache<TLine> {
     row_slots: Vec<Option<RowSlot<TLine>>>,
-    shaped_row_lru: LruCache<RowContentKey, Arc<CachedRowVisual<TLine>>>,
-    grapheme_lru: LruCache<GraphemeCacheKey, TLine>,
+    shaped_row_lru: LruCache<RowContentKey, Arc<CachedRowVisual<TLine>>, FxBuildHasher>,
+    grapheme_lru: LruCache<GraphemeCacheKey, TLine, FxBuildHasher>,
     blank_row: Arc<CachedRowVisual<TLine>>,
+    last_frame: Option<(LastFrameKey, FramePrepStats)>,
     last_font_gen: u64,
     last_theme_gen: u64,
     last_highlight_gen: u64,
@@ -520,6 +600,10 @@ pub struct TerminalCanvasCache<TLine> {
     scratch_hl_text: String,
     scratch_hl_col_map: Vec<u16>,
     scratch_hl_spans: Vec<HighlightSpan>,
+    scratch_resolved_hl: Vec<ResolvedHighlightSpan>,
+    vector_scratch: RefCell<Vec<VectorPrimitive>>,
+    cached_search_ticks: Option<CachedSearchTicks>,
+    cached_watermark: Option<CachedWatermark<TLine>>,
 }
 
 impl<TLine: Clone> Default for TerminalCanvasCache<TLine> {
@@ -532,9 +616,16 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     pub fn new() -> Self {
         Self {
             row_slots: Vec::with_capacity(64),
-            shaped_row_lru: LruCache::new(NonZeroUsize::new(SHAPED_ROW_LRU_CAP).unwrap()),
-            grapheme_lru: LruCache::new(NonZeroUsize::new(GRAPHEME_LRU_CAP).unwrap()),
+            shaped_row_lru: LruCache::with_hasher(
+                NonZeroUsize::new(SHAPED_ROW_LRU_CAP).unwrap(),
+                FxBuildHasher,
+            ),
+            grapheme_lru: LruCache::with_hasher(
+                NonZeroUsize::new(GRAPHEME_LRU_CAP).unwrap(),
+                FxBuildHasher,
+            ),
             blank_row: Arc::new(CachedRowVisual::Blank),
+            last_frame: None,
             last_font_gen: 0,
             last_theme_gen: 0,
             last_highlight_gen: 0,
@@ -550,6 +641,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             scratch_hl_text: String::with_capacity(256),
             scratch_hl_col_map: Vec::with_capacity(256),
             scratch_hl_spans: Vec::with_capacity(16),
+            scratch_resolved_hl: Vec::with_capacity(16),
+            vector_scratch: RefCell::new(Vec::new()),
+            cached_search_ticks: None,
+            cached_watermark: None,
         }
     }
 
@@ -558,12 +653,123 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         self.row_slots.clear();
         self.shaped_row_lru.clear();
         self.grapheme_lru.clear();
+        self.last_frame = None;
+        self.cached_search_ticks = None;
+        self.cached_watermark = None;
     }
 
     /// Returns the prepared row visuals for the most recent [`Self::prepare_frame`] call.
     #[inline]
     pub fn prepared_rows(&self) -> &[Arc<CachedRowVisual<TLine>>] {
         &self.frame_rows
+    }
+
+    /// Borrows the per-pane reusable vector-glyph primitive scratch buffer during `paint`.
+    #[inline]
+    pub(crate) fn borrow_vector_scratch(&self) -> RefMut<'_, Vec<VectorPrimitive>> {
+        self.vector_scratch.borrow_mut()
+    }
+
+    /// Ensures cached deduplicated 2px scrollbar search tick Y offsets (relative to `track_top`)
+    /// are up-to-date for `(search, total_lines, oldest_abs, track_h)`, avoiding per-frame O(N)
+    /// scans over up to 100k search matches.
+    pub(crate) fn ensure_search_tick_offsets(
+        &mut self,
+        search: &Arc<SearchMatchSnapshot>,
+        total_lines: usize,
+        oldest_abs: u64,
+        track_h: f32,
+    ) -> &[f32] {
+        let track_h_bits = track_h.to_bits();
+        let hit = self.cached_search_ticks.as_ref().is_some_and(|c| {
+            Arc::ptr_eq(&c.snapshot, search)
+                && c.total_lines == total_lines
+                && c.oldest_abs == oldest_abs
+                && c.track_h_bits == track_h_bits
+        });
+        if !hit {
+            let mut offsets = self
+                .cached_search_ticks
+                .take()
+                .map_or_else(Vec::new, |mut prev| {
+                    prev.offsets.clear();
+                    prev.offsets
+                });
+            if total_lines > 0 && !search.matches.is_empty() {
+                let denom = total_lines as f32;
+                let span_h = (track_h - 2.0).max(0.0);
+                let mut last_bucket: i32 = i32::MIN;
+                for m in &*search.matches {
+                    let rel = m.abs_line.saturating_sub(oldest_abs) as f32;
+                    let frac = (rel / denom).clamp(0.0, 1.0);
+                    let rel_y = frac * span_h;
+                    let bucket = (rel_y * 0.5).floor() as i32;
+                    if bucket == last_bucket {
+                        continue;
+                    }
+                    last_bucket = bucket;
+                    offsets.push(rel_y);
+                }
+            }
+            self.cached_search_ticks = Some(CachedSearchTicks {
+                snapshot: Arc::clone(search),
+                total_lines,
+                oldest_abs,
+                track_h_bits,
+                offsets,
+            });
+        }
+        self.cached_search_ticks
+            .as_ref()
+            .map_or(&[], |c| c.offsets.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn clear_search_ticks(&mut self) {
+        self.cached_search_ticks = None;
+    }
+
+    #[inline]
+    pub(crate) fn cached_search_tick_offsets(&self) -> &[f32] {
+        self.cached_search_ticks
+            .as_ref()
+            .map_or(&[], |c| c.offsets.as_slice())
+    }
+
+    /// Returns a cached shaped watermark line keyed by `(text, color, font_gen, wm_px)`,
+    /// invoking `build` only when watermark content, color, font, or scaled pixel size changes.
+    pub(crate) fn get_or_build_watermark(
+        &mut self,
+        text: &SharedString,
+        color: Hsla,
+        font_gen: u64,
+        wm_px: f32,
+        build: impl FnOnce() -> TLine,
+    ) -> Arc<TLine> {
+        let color_bits = hsla_bits(color);
+        let wm_px_bits = wm_px.to_bits();
+        if let Some(cached) = &self.cached_watermark
+            && cached.font_gen == font_gen
+            && cached.wm_px_bits == wm_px_bits
+            && cached.color_bits == color_bits
+            && cached.text == *text
+        {
+            return Arc::clone(&cached.line);
+        }
+        let line = Arc::new(build());
+        self.cached_watermark = Some(CachedWatermark {
+            text: text.clone(),
+            color_bits,
+            font_gen,
+            wm_px_bits,
+            line: Arc::clone(&line),
+        });
+        line
+    }
+
+    #[inline]
+    pub(crate) fn clear_watermark(&mut self) {
+        self.cached_watermark = None;
     }
 
     /// Prepares all visible rows (`0..visible_rows`) of `snapshot` using the two-tier
@@ -586,31 +792,51 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     ) -> FramePrepStats {
         let active_highlighter = highlighter.filter(|h| h.is_enabled());
         let highlight_gen = active_highlighter.map_or(0, |h| h.revision().max(1));
+        let row_count = visible_rows.min(snapshot.rows.len());
+
+        // 0. O(1) whole-frame hit: skip row loop and all Arc refcount churn on unchanged frames
+        // (e.g. cursor blink ticks, mouse hovers, overlay animations).
+        if let Some((prev_key, prev_stats)) = &self.last_frame
+            && prev_key.matches(
+                snapshot,
+                row_count,
+                theme.theme_gen,
+                font_gen,
+                highlight_gen,
+                bold_as_bright,
+                allow_tier1,
+            )
+            && self.frame_rows.len() == row_count
+        {
+            return *prev_stats;
+        }
 
         if self.last_font_gen != font_gen {
             self.grapheme_lru.clear();
             self.shaped_row_lru.clear();
             self.row_slots.clear();
+            self.cached_watermark = None;
+            self.last_frame = None;
             self.last_font_gen = font_gen;
         }
         if self.last_theme_gen != theme.theme_gen {
             self.shaped_row_lru.clear();
             self.row_slots.clear();
+            self.last_frame = None;
             self.last_theme_gen = theme.theme_gen;
         }
         if self.last_highlight_gen != highlight_gen {
             self.shaped_row_lru.clear();
             self.row_slots.clear();
+            self.last_frame = None;
             self.last_highlight_gen = highlight_gen;
         }
 
-        let row_count = visible_rows.min(snapshot.rows.len());
         if self.row_slots.len() < row_count {
             self.row_slots.resize_with(row_count, || None);
         } else if self.row_slots.len() > row_count {
             self.row_slots.truncate(row_count);
         }
-        self.frame_rows.clear();
         if self.frame_rows.capacity() < row_count {
             self.frame_rows.reserve(row_count - self.frame_rows.len());
         }
@@ -637,7 +863,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     self.row_slots[row_idx] = None;
                 }
                 stats.blank_skips += 1;
-                self.frame_rows.push(Arc::clone(&self.blank_row));
+                set_frame_row_ref(&mut self.frame_rows, row_idx, &self.blank_row);
                 continue;
             }
 
@@ -650,14 +876,14 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 allow_tier1,
             };
 
-            // 2. Per-row immutable identity slot hit (0 allocs, 0 scans, 0 shaping, 0 highlight calls).
+            // 2. Per-row immutable identity slot hit (0 allocs, 0 scans, 0 shaping, 0 Arc churn when in-place).
             if let Some(slot) = &self.row_slots[row_idx]
                 && Arc::ptr_eq(&slot.row, row)
                 && slot.key == slot_key
             {
                 stats.slot_hits += 1;
                 accumulate_cached_counts(&slot.visual, &mut stats);
-                self.frame_rows.push(Arc::clone(&slot.visual));
+                set_frame_row_ref(&mut self.frame_rows, row_idx, &slot.visual);
                 continue;
             }
 
@@ -683,7 +909,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     key: slot_key,
                     visual: Arc::clone(&cached),
                 });
-                self.frame_rows.push(cached);
+                set_frame_row_owned(&mut self.frame_rows, row_idx, cached);
                 continue;
             }
 
@@ -719,8 +945,40 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 key: slot_key,
                 visual: Arc::clone(&visual),
             });
-            self.frame_rows.push(visual);
+            set_frame_row_owned(&mut self.frame_rows, row_idx, visual);
         }
+
+        self.frame_rows.truncate(row_count);
+
+        let steady_stats = FramePrepStats {
+            total_rows: row_count,
+            slot_hits: row_count.saturating_sub(stats.blank_skips),
+            lru_hits: 0,
+            blank_skips: stats.blank_skips,
+            tier1_builds: 0,
+            tier2_builds: 0,
+            bg_quads: stats.bg_quads,
+            ascii_glyphs: stats.ascii_glyphs,
+            shape_calls: 0,
+            grapheme_hits: 0,
+            text_runs: 0,
+            inline_images: 0,
+        };
+        self.last_frame = Some((
+            LastFrameKey {
+                rows: Arc::clone(&snapshot.rows),
+                row_count,
+                cols: snapshot.size.cols,
+                display_offset,
+                selection,
+                theme_gen: theme.theme_gen,
+                font_gen,
+                highlight_gen,
+                bold_as_bright,
+                allow_tier1,
+            },
+            steady_stats,
+        ));
 
         stats
     }
@@ -797,7 +1055,27 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         visual
     }
 
-    /// Evaluates `highlighter` into `self.scratch_hl_spans` for an ASCII Tier 1 row using
+    /// Converts sorted `scratch_hl_spans` into `scratch_resolved_hl`, hoisting `rgb_to_hsla`
+    /// once per highlight span instead of per cell.
+    fn resolve_highlight_spans(&mut self) {
+        self.scratch_resolved_hl.clear();
+        for span in &self.scratch_hl_spans {
+            self.scratch_resolved_hl.push(ResolvedHighlightSpan {
+                start_col: span.start_col,
+                end_col: span.end_col,
+                priority: span.priority,
+                style: ResolvedHighlightStyle {
+                    fg: span.style.fg.map(|rgb| rgb_to_hsla(rgb, 1.0)),
+                    bg: span.style.bg.map(|rgb| rgb_to_hsla(rgb, 1.0)),
+                    bold: span.style.bold,
+                    italic: span.style.italic,
+                    underline: span.style.underline,
+                },
+            });
+        }
+    }
+
+    /// Evaluates `highlighter` into `self.scratch_resolved_hl` for an ASCII Tier 1 row using
     /// `self.scratch_hl_text` (1 byte == 1 column; zero heap allocations after warmup).
     fn compute_tier1_highlights(
         &mut self,
@@ -806,6 +1084,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         highlighter: Option<&dyn RowHighlighter>,
     ) {
         self.scratch_hl_spans.clear();
+        self.scratch_resolved_hl.clear();
         let (Some(hl), Some(lv)) = (highlighter, last_vis) else {
             return;
         };
@@ -831,9 +1110,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             self.scratch_hl_spans
                 .sort_unstable_by_key(|s| (s.start_col, s.priority));
         }
+        self.resolve_highlight_spans();
     }
 
-    /// Evaluates `highlighter` into `self.scratch_hl_spans` for a UTF-8 / wide Tier 2 row,
+    /// Evaluates `highlighter` into `self.scratch_resolved_hl` for a UTF-8 / wide Tier 2 row,
     /// filling `self.scratch_hl_text` and `self.scratch_hl_col_map` in a single pass.
     fn compute_tier2_highlights(
         &mut self,
@@ -842,6 +1122,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         highlighter: Option<&dyn RowHighlighter>,
     ) {
         self.scratch_hl_spans.clear();
+        self.scratch_resolved_hl.clear();
         let (Some(hl), Some(lv)) = (highlighter, last_vis) else {
             return;
         };
@@ -887,6 +1168,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             self.scratch_hl_spans
                 .sort_unstable_by_key(|s| (s.start_col, s.priority));
         }
+        self.resolve_highlight_spans();
     }
 
     /// Single-pass Tier 1 ASCII direct row builder: ZERO `String`s, ZERO `Font` clones,
@@ -909,9 +1191,13 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let last_vis = row.last_visible_col.map(|c| c as usize);
 
         self.compute_tier1_highlights(cells, last_vis, highlighter);
-        let has_hl = !self.scratch_hl_spans.is_empty();
-        let hl_has_bg = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.bg.is_some());
-        let hl_has_ul = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.underline);
+        let has_hl = !self.scratch_resolved_hl.is_empty();
+        let hl_has_bg = has_hl
+            && self
+                .scratch_resolved_hl
+                .iter()
+                .any(|s| s.style.bg.is_some());
+        let hl_has_ul = has_hl && self.scratch_resolved_hl.iter().any(|s| s.style.underline);
         let track_bg = has_explicit_bg || hl_has_bg;
         let track_decs = has_decorations || hl_has_ul;
 
@@ -946,18 +1232,18 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
 
             let hl_style = if has_hl && !selected {
-                highlight_style_at(&self.scratch_hl_spans, &mut hl_cursor, col_u16)
+                highlight_style_at(&self.scratch_resolved_hl, &mut hl_cursor, col_u16)
             } else {
                 None
             };
             if let Some(hl) = hl_style {
-                if let Some(rgb) = hl.fg
+                if let Some(hsla) = hl.fg
                     && !cell.flags.contains(CellFlags::HIDDEN)
                 {
-                    fg = rgb_to_hsla(rgb, 1.0);
+                    fg = hsla;
                 }
-                if let Some(rgb) = hl.bg {
-                    maybe_bg = Some(rgb_to_hsla(rgb, 1.0));
+                if let Some(hsla) = hl.bg {
+                    maybe_bg = Some(hsla);
                 }
             }
 
@@ -1079,8 +1365,12 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let last_vis = row.last_visible_col.map(|c| c as usize);
 
         self.compute_tier2_highlights(cells, last_vis, highlighter);
-        let has_hl = !self.scratch_hl_spans.is_empty();
-        let hl_has_bg = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.bg.is_some());
+        let has_hl = !self.scratch_resolved_hl.is_empty();
+        let hl_has_bg = has_hl
+            && self
+                .scratch_resolved_hl
+                .iter()
+                .any(|s| s.style.bg.is_some());
         let track_bg = has_explicit_bg || hl_has_bg;
 
         if !track_bg && let Some((s, e)) = sel_range {
@@ -1114,18 +1404,18 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
 
             let hl_style = if has_hl && !selected {
-                highlight_style_at(&self.scratch_hl_spans, &mut hl_cursor, col_u16)
+                highlight_style_at(&self.scratch_resolved_hl, &mut hl_cursor, col_u16)
             } else {
                 None
             };
             if let Some(hl) = hl_style {
-                if let Some(rgb) = hl.fg
+                if let Some(hsla) = hl.fg
                     && !cell.flags.contains(CellFlags::HIDDEN)
                 {
-                    fg = rgb_to_hsla(rgb, 1.0);
+                    fg = hsla;
                 }
-                if let Some(rgb) = hl.bg {
-                    maybe_bg = Some(rgb_to_hsla(rgb, 1.0));
+                if let Some(hsla) = hl.bg {
+                    maybe_bg = Some(hsla);
                 }
             }
 
@@ -1433,6 +1723,34 @@ fn push_decoration_cell(
 }
 
 #[inline]
+fn set_frame_row_ref<TLine>(
+    frame_rows: &mut Vec<Arc<CachedRowVisual<TLine>>>,
+    row_idx: usize,
+    visual: &Arc<CachedRowVisual<TLine>>,
+) {
+    if let Some(slot) = frame_rows.get_mut(row_idx) {
+        if !Arc::ptr_eq(slot, visual) {
+            *slot = Arc::clone(visual);
+        }
+    } else {
+        frame_rows.push(Arc::clone(visual));
+    }
+}
+
+#[inline]
+fn set_frame_row_owned<TLine>(
+    frame_rows: &mut Vec<Arc<CachedRowVisual<TLine>>>,
+    row_idx: usize,
+    visual: Arc<CachedRowVisual<TLine>>,
+) {
+    if let Some(slot) = frame_rows.get_mut(row_idx) {
+        *slot = visual;
+    } else {
+        frame_rows.push(visual);
+    }
+}
+
+#[inline]
 fn accumulate_cached_counts<TLine>(visual: &CachedRowVisual<TLine>, stats: &mut FramePrepStats) {
     match visual {
         CachedRowVisual::Blank => {}
@@ -1558,7 +1876,10 @@ pub mod bench_prep {
 mod tests {
     use super::bench_prep::HeadlessPanePrep;
     use super::*;
-    use pawsh_core::{ColorSpec, CursorState, RgbColor, TerminalModeFlags, TerminalSize};
+    use pawsh_core::{
+        ColorSpec, CursorState, HighlightStyle, RgbColor, SearchQuery, TerminalModeFlags,
+        TerminalSize,
+    };
 
     fn make_row_from_cells(cells: Vec<CompactCell>, generation: u64) -> Arc<TerminalRow> {
         let mut hasher = FxHasher::default();
@@ -2436,5 +2757,105 @@ mod tests {
         assert_eq!(vg1.len(), 2);
         assert_eq!((vg1[0].col, vg1[0].ch), (0, '│'));
         assert_eq!((vg1[1].col, vg1[1].ch), (3, '│'));
+    }
+
+    #[test]
+    fn whole_frame_hit_search_tick_cache_and_watermark_cache_work_cleanly() {
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+
+        let mut row0 = vec![CompactCell::blank(); 20];
+        row0[0].ch = 'o';
+        row0[1].ch = 'k';
+        let blank = vec![CompactCell::blank(); 20];
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(20, 2),
+            rows: vec![make_row_from_cells(row0, 1), make_row_from_cells(blank, 1)].into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 100,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 0b11,
+            abs_top_line: 100,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
+        };
+
+        // Frame 1 builds row 0 and skips blank row 1.
+        let s1 = prep.prepare_frame(&snap, &theme, true);
+        assert_eq!(s1.tier1_builds, 1);
+        assert_eq!(s1.blank_skips, 1);
+        let row0_ptr = Arc::as_ptr(&prep.cache.prepared_rows()[0]);
+
+        // Frame 2 hits O(1) whole-frame fast path with identical steady-state stats & zero Arc churn.
+        let s2 = prep.prepare_frame(&snap, &theme, true);
+        assert_eq!(s2.tier1_builds, 0);
+        assert_eq!(s2.slot_hits, 1);
+        assert_eq!(s2.blank_skips, 1);
+        assert_eq!(s2.ascii_glyphs, s1.ascii_glyphs);
+        assert_eq!(Arc::as_ptr(&prep.cache.prepared_rows()[0]), row0_ptr);
+
+        // Search tick bucket cache deduplicates 5,000 matches into <= 200 buckets and hits cache.
+        let matches: Vec<pawsh_core::SearchMatch> = (0..5_000u64)
+            .map(|line| pawsh_core::SearchMatch {
+                abs_line: line,
+                start_col: 0,
+                end_col: 4,
+            })
+            .collect();
+        let search_snap = Arc::new(SearchMatchSnapshot {
+            query: SearchQuery::default(),
+            matches: Arc::from(matches),
+            active_index: Some(0),
+            capped: false,
+            generation: 1,
+            error: None,
+        });
+        let offsets_len = prep
+            .cache
+            .ensure_search_tick_offsets(&search_snap, 5_000, 0, 400.0)
+            .len();
+        assert!(offsets_len > 0 && offsets_len <= 205);
+        let cached_ptr = prep.cache.cached_search_tick_offsets().as_ptr();
+        let offsets_len2 = prep
+            .cache
+            .ensure_search_tick_offsets(&search_snap, 5_000, 0, 400.0)
+            .len();
+        assert_eq!(offsets_len, offsets_len2);
+        assert_eq!(prep.cache.cached_search_tick_offsets().as_ptr(), cached_ptr);
+
+        // Watermark cache reuses Arc on identical key and rebuilds on size/text change.
+        let mut builds = 0usize;
+        let text = SharedString::from("PROD");
+        let color = gpui::white();
+        let wm1 = prep.cache.get_or_build_watermark(&text, color, 1, 48.0, || {
+            builds += 1;
+            bench_prep::HeadlessLine {
+                run_count: 1,
+                byte_len: 4,
+            }
+        });
+        let wm2 = prep.cache.get_or_build_watermark(&text, color, 1, 48.0, || {
+            builds += 1;
+            bench_prep::HeadlessLine {
+                run_count: 1,
+                byte_len: 4,
+            }
+        });
+        assert_eq!(builds, 1);
+        assert!(Arc::ptr_eq(&wm1, &wm2));
+
+        let wm3 = prep.cache.get_or_build_watermark(&text, color, 1, 64.0, || {
+            builds += 1;
+            bench_prep::HeadlessLine {
+                run_count: 1,
+                byte_len: 4,
+            }
+        });
+        assert_eq!(builds, 2);
+        assert!(!Arc::ptr_eq(&wm1, &wm3));
     }
 }

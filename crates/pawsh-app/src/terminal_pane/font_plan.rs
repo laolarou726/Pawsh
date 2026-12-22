@@ -6,12 +6,18 @@ use gpui::{
     Font, FontFallbacks, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Pixels, Point,
     SharedString, TextRun, Window, WindowTextSystem, px,
 };
+use parking_lot::RwLock;
 use pawsh_core::TerminalSize;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 static NEXT_FONT_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Maximum distinct `(FontConfigKey, scale_factor_bits)` bundles cached process-wide so
+/// opening new tabs, split panes, or windows reuses pre-shaped 4×95 ASCII glyph atlases.
+const PROCESS_FONT_BUNDLE_CACHE_CAP: usize = 16;
 
 /// Matches GPUI `text_system::UNDERLINE_DESCENT_OFFSET_FACTOR` for 0px Tier 1 / Tier 2 parity.
 const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
@@ -322,10 +328,10 @@ where
 }
 
 /// Cached lowercase -> canonical system font name map (enumerated once per process).
-fn cached_system_font_map(text_system: &WindowTextSystem) -> &'static HashMap<String, String> {
-    static FONT_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+fn cached_system_font_map(text_system: &WindowTextSystem) -> &'static FxHashMap<String, String> {
+    static FONT_MAP: OnceLock<FxHashMap<String, String>> = OnceLock::new();
     FONT_MAP.get_or_init(|| {
-        let mut map = HashMap::new();
+        let mut map = FxHashMap::with_hasher(FxBuildHasher);
         for name in text_system.all_font_names() {
             map.entry(name.to_ascii_lowercase()).or_insert(name);
         }
@@ -531,6 +537,54 @@ impl ResolvedFontBundle {
         window: &Window,
     ) -> Arc<Self> {
         Self::resolve_with_features(user_chain, font_size, line_height_mult, false, &[], window)
+    }
+
+    /// Process-wide cached font bundle lookup keyed by `(FontConfigKey, scale_factor_bits)`.
+    ///
+    /// Eliminates redundant 4×95 ASCII glyph atlas shaping and system-font resolution when
+    /// opening new tabs, split panes, or secondary windows with identical font settings.
+    pub fn resolve_cached(key: &FontConfigKey, window: &Window) -> Arc<Self> {
+        type CacheEntry = ((FontConfigKey, u32), Arc<ResolvedFontBundle>);
+        static CACHE: OnceLock<RwLock<Vec<CacheEntry>>> = OnceLock::new();
+
+        let scale_bits = window.scale_factor().to_bits();
+        let cache = CACHE.get_or_init(|| RwLock::new(Vec::with_capacity(PROCESS_FONT_BUNDLE_CACHE_CAP)));
+
+        {
+            let guard = cache.read();
+            if let Some((_, bundle)) = guard
+                .iter()
+                .rev()
+                .find(|((k, s), _)| *s == scale_bits && k == key)
+            {
+                return Arc::clone(bundle);
+            }
+        }
+
+        let font_size = f32::from_bits(key.font_size_bits);
+        let line_height_mult = f32::from_bits(key.line_height_bits);
+        let bundle = Self::resolve_with_features(
+            &key.chain,
+            font_size,
+            line_height_mult,
+            key.ligatures_enabled,
+            &key.font_features,
+            window,
+        );
+
+        let mut guard = cache.write();
+        if let Some((_, existing)) = guard
+            .iter()
+            .rev()
+            .find(|((k, s), _)| *s == scale_bits && k == key)
+        {
+            return Arc::clone(existing);
+        }
+        if guard.len() >= PROCESS_FONT_BUNDLE_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(((key.clone(), scale_bits), Arc::clone(&bundle)));
+        bundle
     }
 
     /// Resolves fonts, metrics, baseline alignment, OpenType ligature/feature settings, and the

@@ -27,12 +27,12 @@ use crate::core_settings::{
     SettingsModalMotion, TAB_ABOUT, TerminalAdvancedActionHandler, ordered_settings_tabs,
     render_core_settings_modal, resolve_active_settings_tab,
 };
-use crate::i18n::init_app_i18n;
+use crate::i18n::{AppSettingsKey, WorkbenchKey, init_app_i18n};
 use crate::logging_init::LogRuntime;
 use crate::oobe::{
     OobeFinishCallback, OobeLaunchConfig, OobeResult, OobeThemeOption, open_oobe_window,
 };
-use crate::power_monitor::{PowerMonitorGuard, PowerNetEvent, spawn_power_monitor};
+use crate::power_monitor::{PowerMonitorGuard, PowerNetEvent, subscribe_power_monitor};
 use crate::session_manager::SessionManager;
 use crate::terminal_pane::effects::TerminalVisualEffects;
 use crate::terminal_pane::{
@@ -71,23 +71,25 @@ use pawsh_config::{
 };
 use pawsh_core::{
     BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState,
-    EnvironmentVisualStyle, HighlightSpan, LayoutNode, MinimapSnapshot, NoticeLevel,
-    NotificationProtocol, Osc133Marker, PaneId, PluginId, RgbColor, RowHighlighter,
+    EnvironmentVisualStyle, HighlightSpan, I18nSnapshot, LayoutNode, Locale, MinimapSnapshot,
+    NoticeLevel, NotificationProtocol, Osc133Marker, PaneId, PluginId, RgbColor, RowHighlighter,
     SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionNotice,
     SessionScrollMetrics, SessionTarget, SpatialDirection, SplitDirection, TabId,
     TerminalInputEvent, TerminalNotificationUrgency, TerminalProgressState as CoreProgressState,
     TerminalProtocolEvent, TerminalSize, ThemeTone, TransportControl, WindowId, global_i18n,
 };
+use pawsh_motion::system::{detect_os_reduce_motion_cached, refresh_os_reduce_motion_cache};
 use pawsh_motion::{
     MotionExt, MotionTokens, PageTransitionController, PrepaintMotionElement, PresenceController,
-    PresenceSlot, TransitionDirection, TransitionPreset, detect_os_reduce_motion,
+    PresenceSlot, TransitionDirection, TransitionPreset,
 };
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, CommandInterceptDecision, HookFlags, HostAction, HostEvent,
-    KeybindingsSnapshotProvider, NotificationUrgency, OverlayId, PluginHost, PluginState,
-    SearchOverlayStore, SessionCwdUpdate, SettingsSnapshotProvider, TabOrganizationProvider,
-    TerminalBarDock, TerminalNotificationPayload, TerminalNotificationSource,
-    TerminalProgressState, TerminalProgressUpdate, TerminalSessionInspector, WorkspaceHub,
+    KeybindingsSnapshotProvider, NotificationUrgency, ObserverInterest, OverlayId, PluginHost,
+    PluginState, SearchOverlayStore, SessionCwdUpdate, SettingsSnapshotProvider,
+    TabOrganizationProvider, TerminalBarDock, TerminalNotificationPayload,
+    TerminalNotificationSource, TerminalProgressState, TerminalProgressUpdate,
+    TerminalSessionInspector, WorkspaceHub,
 };
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::a11y::{A11yBounds, A11yController, A11yNodeId};
@@ -96,9 +98,10 @@ use pawsh_ui::window_chrome::{
     gpui_background_appearance, pawsh_window_options, render_client_resize_handles,
 };
 use pawsh_ui::{
-    ActiveCursorContext, HostActionSink, ModifierCancelReason, MotionPolicy, PaneOverlayContext,
-    ResolvedTheme, SystemAccentWatcher, UiExtensionRegistry, WhenExt, WorkspaceRenderView,
-    appearance_tone, detect_system_accent, host_action_sink, rgb_to_hsla,
+    ActiveCursorContext, ActiveSessionSummary, HostActionSink, I18nUiExt, ModifierCancelReason,
+    MotionPolicy, PaneOverlayContext, ResolvedTheme, SessionSummary, SystemAccentWatcher,
+    TabSummary, UiExtensionRegistry, WhenExt, WorkspaceRenderView, appearance_tone,
+    detect_system_accent_cached, host_action_sink, refresh_system_accent_cache, rgb_to_hsla,
     spawn_system_accent_watcher,
 };
 use plugin_window::PluginWindowView;
@@ -112,6 +115,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
 use window_modes::{QuakeWindowController, SystemTrayController};
 use workspace_persistence::{
     RestoredPaneSpec, capture_closed_tab_entry, capture_window_snapshot,
@@ -162,17 +166,63 @@ impl TerminalSessionInspector for WorkbenchSessionInspector {
     }
 }
 
+/// Lazily serialized config snapshot backing [`WorkbenchSettingsSnapshotProvider`] so startup
+/// and routine local saves pay zero `AppConfig -> toml::Table` serialization cost when cloud sync
+/// is inactive.
+struct LazySettingsSnapshot {
+    revision: u64,
+    config: AppConfig,
+    cached_table: Option<toml::Table>,
+}
+
+impl LazySettingsSnapshot {
+    fn new(config: AppConfig) -> Self {
+        Self {
+            revision: 0,
+            config,
+            cached_table: None,
+        }
+    }
+
+    fn update_lazy(&mut self, config: AppConfig) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.config = config;
+        self.cached_table = None;
+        self.revision
+    }
+
+    fn update_with_table(&mut self, config: AppConfig, table: toml::Table) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.config = config;
+        self.cached_table = Some(table);
+        self.revision
+    }
+}
+
 /// Thread-safe Core implementation of [`SettingsSnapshotProvider`] registered in
 /// [`pawsh_plugin_api::ServiceRegistry`] so `pawsh.cloud_sync` reads current serialized settings
 /// from background Tokio tasks without blocking GPUI or coupling `pawsh-plugin-api` to `pawsh-config`.
 struct WorkbenchSettingsSnapshotProvider {
-    snapshot: Arc<RwLock<(u64, toml::Table)>>,
+    snapshot: Arc<RwLock<LazySettingsSnapshot>>,
     config_root: PathBuf,
 }
 
 impl SettingsSnapshotProvider for WorkbenchSettingsSnapshotProvider {
     fn current_config_table(&self) -> (u64, toml::Table) {
-        self.snapshot.read().clone()
+        {
+            let guard = self.snapshot.read();
+            if let Some(ref table) = guard.cached_table {
+                return (guard.revision, table.clone());
+            }
+        }
+        let mut guard = self.snapshot.write();
+        let rev = guard.revision;
+        if let Some(ref table) = guard.cached_table {
+            return (rev, table.clone());
+        }
+        let table = config_to_toml_table(&guard.config);
+        guard.cached_table = Some(table.clone());
+        (rev, table)
     }
 
     fn config_root(&self) -> PathBuf {
@@ -226,33 +276,212 @@ fn config_to_toml_table(config: &AppConfig) -> toml::Table {
     }
 }
 
+fn hash_toml_value(value: &toml::Value, hasher: &mut FxHasher) {
+    std::mem::discriminant(value).hash(hasher);
+    match value {
+        toml::Value::String(s) => s.hash(hasher),
+        toml::Value::Integer(i) => i.hash(hasher),
+        toml::Value::Float(f) => f.to_bits().hash(hasher),
+        toml::Value::Boolean(b) => b.hash(hasher),
+        toml::Value::Datetime(dt) => dt.to_string().hash(hasher),
+        toml::Value::Array(items) => {
+            items.len().hash(hasher);
+            for item in items {
+                hash_toml_value(item, hasher);
+            }
+        }
+        toml::Value::Table(tbl) => {
+            tbl.len().hash(hasher);
+            for (k, v) in tbl {
+                k.hash(hasher);
+                hash_toml_value(v, hasher);
+            }
+        }
+    }
+}
+
 /// Computes a deterministic hash over sync-relevant `config.toml` sections (excluding machine-local
 /// `[logging]`, `[update]`, and `[plugins.settings."pawsh.cloud_sync"]`) so cloud-sync metadata
 /// updates and updater timestamp writes never trigger recursive auto-sync loops.
+///
+/// Walks the existing `toml::Table` directly without cloning or re-serializing to a TOML string.
 fn sync_relevant_config_hash(table: &toml::Table) -> u64 {
-    let mut filtered = table.clone();
-    filtered.remove("logging");
-    filtered.remove("update");
-    if let Some(plugins) = filtered
-        .get_mut("plugins")
-        .and_then(toml::Value::as_table_mut)
-    {
-        if let Some(settings) = plugins
-            .get_mut("settings")
-            .and_then(toml::Value::as_table_mut)
-        {
-            settings.remove("pawsh.cloud_sync");
+    let mut hasher = FxHasher::default();
+    for (k, v) in table {
+        if k == "logging" || k == "update" {
+            continue;
         }
-        if let Some(enabled) = plugins
-            .get_mut("enabled")
-            .and_then(toml::Value::as_table_mut)
+        k.hash(&mut hasher);
+        if k == "plugins"
+            && let Some(plugins_tbl) = v.as_table()
         {
-            enabled.remove("pawsh.cloud_sync");
+            0x706c_7567_u32.hash(&mut hasher);
+            for (pk, pv) in plugins_tbl {
+                pk.hash(&mut hasher);
+                if (pk == "settings" || pk == "enabled")
+                    && let Some(sub) = pv.as_table()
+                {
+                    0x7375_6231_u32.hash(&mut hasher);
+                    for (sk, sv) in sub {
+                        if sk == "pawsh.cloud_sync" {
+                            continue;
+                        }
+                        sk.hash(&mut hasher);
+                        hash_toml_value(sv, &mut hasher);
+                    }
+                } else {
+                    hash_toml_value(pv, &mut hasher);
+                }
+            }
+        } else {
+            hash_toml_value(v, &mut hasher);
         }
     }
-    let serialized = toml::to_string(&filtered).unwrap_or_default();
+    hasher.finish()
+}
+
+fn hash_connection_state(state: &ConnectionState, hasher: &mut FxHasher) {
+    std::mem::discriminant(state).hash(hasher);
+    match state {
+        ConnectionState::Connecting
+        | ConnectionState::Authenticating
+        | ConnectionState::Connected => {}
+        ConnectionState::Reconnecting { attempt } => attempt.hash(hasher),
+        ConnectionState::Disconnected { reason } => reason.hash(hasher),
+        ConnectionState::Failed { error } => error.hash(hasher),
+    }
+}
+
+fn hash_json_value(value: &serde_json::Value, hasher: &mut FxHasher) {
+    std::mem::discriminant(value).hash(hasher);
+    match value {
+        serde_json::Value::Null => {}
+        serde_json::Value::Bool(b) => b.hash(hasher),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                0u8.hash(hasher);
+                u.hash(hasher);
+            } else if let Some(i) = n.as_i64() {
+                1u8.hash(hasher);
+                i.hash(hasher);
+            } else if let Some(f) = n.as_f64() {
+                2u8.hash(hasher);
+                f.to_bits().hash(hasher);
+            }
+        }
+        serde_json::Value::String(s) => s.hash(hasher),
+        serde_json::Value::Array(items) => {
+            items.len().hash(hasher);
+            for item in items {
+                hash_json_value(item, hasher);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            map.len().hash(hasher);
+            for (k, v) in map {
+                k.hash(hasher);
+                hash_json_value(v, hasher);
+            }
+        }
+    }
+}
+
+fn hash_layout_leaves(
+    node: &LayoutNode,
+    sessions: &HashMap<SessionId, CoreSessionMeta>,
+    hasher: &mut FxHasher,
+) {
+    match node {
+        LayoutNode::Leaf {
+            pane_id,
+            session_id,
+        } => {
+            pane_id.hash(hasher);
+            session_id.hash(hasher);
+            if let Some(meta) = sessions.get(session_id) {
+                1u8.hash(hasher);
+                meta.title.hash(hasher);
+                meta.running_command.hash(hasher);
+                hash_connection_state(&meta.connection_state, hasher);
+                meta.size.cols.hash(hasher);
+                meta.size.rows.hash(hasher);
+                meta.target.transport_id.hash(hasher);
+                meta.target.icon_path.hash(hasher);
+                meta.target.color_tag.hash(hasher);
+                meta.target.subtitle.hash(hasher);
+            } else {
+                0u8.hash(hasher);
+            }
+        }
+        LayoutNode::Split { first, second, .. } => {
+            hash_layout_leaves(first, sessions, hasher);
+            hash_layout_leaves(second, sessions, hasher);
+        }
+    }
+}
+
+fn compute_active_session_fingerprint(state: &CoreState) -> u64 {
     let mut hasher = FxHasher::default();
-    serialized.hash(&mut hasher);
+    state.active_tab.hash(&mut hasher);
+    state
+        .config
+        .terminal
+        .show_running_command_in_title
+        .hash(&mut hasher);
+    if let Some(meta) = state.active_session_meta() {
+        1u8.hash(&mut hasher);
+        meta.id.hash(&mut hasher);
+        meta.title.hash(&mut hasher);
+        meta.running_command.hash(&mut hasher);
+        hash_connection_state(&meta.connection_state, &mut hasher);
+        meta.size.cols.hash(&mut hasher);
+        meta.size.rows.hash(&mut hasher);
+        meta.size.cell_width_px.hash(&mut hasher);
+        meta.size.cell_height_px.hash(&mut hasher);
+        meta.target.transport_id.hash(&mut hasher);
+        meta.target.label.hash(&mut hasher);
+        meta.target.subtitle.hash(&mut hasher);
+        meta.target.icon_path.hash(&mut hasher);
+        meta.target.color_tag.hash(&mut hasher);
+        meta.target.env_tag.hash(&mut hasher);
+        hash_json_value(&meta.target.payload, &mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn compute_workspace_summaries_fingerprint(state: &CoreState) -> u64 {
+    let mut hasher = FxHasher::default();
+    state.active_tab.hash(&mut hasher);
+    state
+        .config
+        .terminal
+        .show_running_command_in_title
+        .hash(&mut hasher);
+    state.tabs.len().hash(&mut hasher);
+    for tab in &state.tabs {
+        tab.id.hash(&mut hasher);
+        tab.title.hash(&mut hasher);
+        tab.custom_title.hash(&mut hasher);
+        tab.custom_color.hash(&mut hasher);
+        tab.focused_pane.hash(&mut hasher);
+        if let Some(pv) = &tab.plugin_view {
+            1u8.hash(&mut hasher);
+            pv.plugin_id.hash(&mut hasher);
+            pv.icon_path.hash(&mut hasher);
+            pv.bound_session.hash(&mut hasher);
+            if let Some(sid) = pv.bound_session
+                && let Some(meta) = state.sessions.get(&sid)
+            {
+                hash_connection_state(&meta.connection_state, &mut hasher);
+            }
+        } else {
+            0u8.hash(&mut hasher);
+            tab.layout.pane_count().hash(&mut hasher);
+            hash_layout_leaves(&tab.layout, &state.sessions, &mut hasher);
+        }
+    }
     hasher.finish()
 }
 
@@ -505,9 +734,11 @@ pub struct PawshWorkbench {
     pub updater: Arc<UpdateManager>,
     pub search_overlay_store: Arc<SearchOverlayStore>,
     session_workers_map: Arc<RwLock<HashMap<SessionId, SessionWorkerHandle>>>,
-    settings_snapshot_mirror: Arc<RwLock<(u64, toml::Table)>>,
+    settings_snapshot_mirror: Arc<RwLock<LazySettingsSnapshot>>,
     keybindings_snapshot_mirror: Arc<RwLock<(KeybindingsConfig, Vec<KeybindingConflict>)>>,
-    last_sync_config_hash: u64,
+    cached_keybinding_conflicts: Vec<KeybindingConflict>,
+    last_sync_config_hash: Option<u64>,
+    last_sync_baseline_config: Option<AppConfig>,
     suppress_config_saved_event: bool,
     active_highlighter: Option<Arc<dyn RowHighlighter>>,
     highlighter_mirror: Arc<RwLock<Option<Arc<dyn RowHighlighter>>>>,
@@ -515,21 +746,34 @@ pub struct PawshWorkbench {
     pub(super) observer_bridge: SessionObserverBridge,
     observer_line_queue: ObserverLineQueue,
     backdrop_blur_cache: backdrop_blur::BackdropBlurCache,
-    last_seen_locale_rev: u64,
+    cached_i18n: Arc<I18nSnapshot>,
+    cached_i18n_rev: u64,
+    last_drawer_animating: bool,
+    cached_workspace_summaries_key: Option<u64>,
+    cached_tab_summaries: Vec<TabSummary>,
+    cached_all_sessions: Vec<ActiveSessionSummary>,
+    cached_active_session_key: Option<u64>,
+    cached_active_session: Option<SessionSummary>,
+    pub(super) last_seen_shared_rev: u64,
+    pub(super) last_seen_locale_rev: u64,
     last_seen_appearance_rev: u64,
     last_seen_config_watch_rev: u64,
     last_seen_tab_transfer_rev: u64,
     #[cfg(feature = "external-plugins")]
     last_seen_external_plugins_rev: u64,
+    pub(super) fg_cmd_poll_notify: Arc<Notify>,
     save_debounce_task: Option<Task<()>>,
     workspace_save_task: Option<Task<()>>,
     notice_dismiss_task: Option<Task<()>>,
     profile_refresh_task: Option<Task<()>>,
+    focus_probe_task: Option<Task<()>>,
+    appearance_probe_task: Option<Task<()>>,
     _appearance_sub: Subscription,
     _activation_sub: Subscription,
     _global_sub: Option<Subscription>,
     _control_pump_task: Task<()>,
     _observer_line_pump_task: Task<()>,
+    _observer_interest_task: Task<()>,
     _fg_cmd_poll_task: Task<()>,
     _power_monitor_task: Task<()>,
     _power_monitor_guard: PowerMonitorGuard,
@@ -611,6 +855,7 @@ impl PawshWorkbench {
             workspace_hub,
             log_runtime,
             updater,
+            initial_shared_rev,
             initial_locale_rev,
             initial_appearance_rev,
             initial_config_watch_rev,
@@ -627,6 +872,7 @@ impl PawshWorkbench {
                 Arc::clone(&shared.workspace_hub),
                 Arc::clone(&shared.log_runtime),
                 Arc::clone(&shared.updater),
+                shared.revision,
                 shared.locale_revision,
                 shared.appearance_revision,
                 shared.config_watch_revision,
@@ -652,6 +898,7 @@ impl PawshWorkbench {
                 0,
                 0,
                 0,
+                0,
             )
         };
         #[cfg(feature = "external-plugins")]
@@ -668,10 +915,9 @@ impl PawshWorkbench {
             Arc::new(RwLock::new(HashMap::new()));
         let highlighter_mirror: Arc<RwLock<Option<Arc<dyn RowHighlighter>>>> =
             Arc::new(RwLock::new(None));
-        let initial_config_table = config_to_toml_table(&config);
-        let initial_sync_hash = sync_relevant_config_hash(&initial_config_table);
-        let settings_snapshot_mirror: Arc<RwLock<(u64, toml::Table)>> =
-            Arc::new(RwLock::new((0, initial_config_table)));
+        let last_sync_baseline_config = Some(config.clone());
+        let settings_snapshot_mirror: Arc<RwLock<LazySettingsSnapshot>> =
+            Arc::new(RwLock::new(LazySettingsSnapshot::new(config.clone())));
         let keybindings_snapshot_mirror: Arc<RwLock<(KeybindingsConfig, Vec<KeybindingConflict>)>> =
             Arc::new(RwLock::new((config.keybindings.clone(), Vec::new())));
         let root_dir_for_sync = config_store.root_dir().to_path_buf();
@@ -724,19 +970,18 @@ impl PawshWorkbench {
         let root_dir = config_store.root_dir().to_path_buf();
         plugin_host.activate_configured(&effective_plugins_cfg, &root_dir);
 
-        let mut startup_actions: Vec<HostAction> = Vec::new();
-        for desc in plugin_host.descriptors(&effective_plugins_cfg) {
-            if plugin_host.is_active(&desc.manifest.id) {
-                let raw_cfg = effective_plugins_cfg.raw_settings(desc.manifest.id.as_str());
-                startup_actions.extend(ui_extensions.activate(
+        let active_descriptors = plugin_host.descriptors(&effective_plugins_cfg);
+        let ui_entries = active_descriptors
+            .iter()
+            .filter(|desc| plugin_host.is_active(&desc.manifest.id))
+            .map(|desc| {
+                (
                     &desc.manifest.id,
-                    raw_cfg,
-                    &root_dir,
-                    window,
-                    cx,
-                ));
-            }
-        }
+                    effective_plugins_cfg.raw_settings(desc.manifest.id.as_str()),
+                )
+            });
+        let mut startup_actions: Vec<HostAction> =
+            ui_extensions.activate_batch(ui_entries, &root_dir, window, cx);
 
         // Dispatch plugin CLI flags to active plugins before computing initial appearance.
         for (flag, value) in &cli_opts.plugin_flags {
@@ -759,7 +1004,7 @@ impl PawshWorkbench {
             initial_quake_hotkey,
             cx,
         );
-        {
+        let cached_keybinding_conflicts = {
             let platform = KeybindingPlatform::current();
             let split_close = plugin_host
                 .commands()
@@ -773,11 +1018,12 @@ impl PawshWorkbench {
             );
             let mut guard = keybindings_snapshot_mirror.write();
             guard.0 = config.keybindings.clone();
-            guard.1 = conflicts;
-        }
+            guard.1.clone_from(&conflicts);
+            conflicts
+        };
 
         let system_tone = appearance_tone(window.appearance());
-        let system_accent = detect_system_accent();
+        let system_accent = detect_system_accent_cached();
         let initial_appearance_ev = HostEvent::SystemAppearanceChanged { tone: system_tone };
         startup_actions.extend(plugin_host.dispatch_host_event(&initial_appearance_ev));
         startup_actions.extend(ui_extensions.handle_event(&initial_appearance_ev, window, cx));
@@ -788,7 +1034,7 @@ impl PawshWorkbench {
         startup_actions.extend(ui_extensions.handle_event(&initial_accent_ev, window, cx));
 
         let theme = ui_extensions.resolve_appearance_for(system_tone, system_accent);
-        let os_reduce_motion = detect_os_reduce_motion();
+        let os_reduce_motion = detect_os_reduce_motion_cached();
         let motion = resolve_workbench_motion_policy(
             &ui_extensions,
             os_reduce_motion,
@@ -824,15 +1070,8 @@ impl PawshWorkbench {
             WorkbenchStartupMode::RestoreWindow(persisted_win)
                 if !persisted_win.tabs.is_empty() =>
             {
-                let mut local_profiles = pawsh_term::discover_local_profiles_fast();
-                if let Some(ref pref) = config.terminal.default_profile
-                    && !pref.trim().is_empty()
-                    && !local_profiles.profiles.iter().any(|p| {
-                        p.id.eq_ignore_ascii_case(pref) || p.name.eq_ignore_ascii_case(pref)
-                    })
-                {
-                    local_profiles = pawsh_term::discover_local_profiles();
-                }
+                let local_profiles = pawsh_term::cached_local_profiles()
+                    .unwrap_or_else(pawsh_term::discover_local_profiles_fast);
                 let default_local = local_profiles.resolve_default(
                     config.terminal.default_profile.as_deref(),
                     config.terminal.default_shell.as_deref(),
@@ -953,52 +1192,56 @@ impl PawshWorkbench {
                 .unwrap_or(true)
         });
 
-        // Observe OS Light/Dark appearance & reduced-motion changes live (Feature 2), also
-        // refreshing OS accent color on platforms where appearance changes notify accent updates.
-        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+        // Observe OS Light/Dark appearance & reduced-motion changes live (Feature 2), offloading
+        // blocking OS accent & reduced-motion probes onto the background executor so UI frames
+        // never stall on DWM/registry/subprocess queries.
+        let appearance_win_handle = window.window_handle();
+        let appearance_sub = cx.observe_window_appearance(window, move |this, window, cx| {
             let next_tone = appearance_tone(window.appearance());
-            let next_accent = detect_system_accent();
-            let next_reduce = detect_os_reduce_motion();
-            let tone_changed = this.system_tone != next_tone;
-            let accent_changed = this.system_accent != next_accent;
-            let reduce_changed = this.os_reduce_motion != next_reduce;
-            if tone_changed || accent_changed || reduce_changed {
+            if this.system_tone != next_tone {
                 let mut follow = VecDeque::new();
-                if tone_changed {
-                    this.system_tone = next_tone;
-                    this.broadcast_host_event(
-                        &HostEvent::SystemAppearanceChanged { tone: next_tone },
-                        &mut follow,
-                        window,
-                        cx,
-                    );
-                }
-                if accent_changed {
-                    this.system_accent = next_accent;
-                    this.broadcast_host_event(
-                        &HostEvent::SystemAccentChanged {
-                            accent: next_accent,
-                        },
-                        &mut follow,
-                        window,
-                        cx,
-                    );
-                }
-                if reduce_changed {
-                    this.os_reduce_motion = next_reduce;
-                }
+                this.system_tone = next_tone;
+                this.broadcast_host_event(
+                    &HostEvent::SystemAppearanceChanged { tone: next_tone },
+                    &mut follow,
+                    window,
+                    cx,
+                );
                 this.refresh_appearance(window, cx);
                 if !follow.is_empty() {
                     this.dispatch_host_actions(follow.into(), window, cx);
                 }
                 this.bump_shared_appearance_revision(cx);
             }
+            let win_h = appearance_win_handle;
+            this.appearance_probe_task = Some(cx.spawn(async move |weak, cx| {
+                let (next_reduce, next_accent) = cx
+                    .background_executor()
+                    .spawn(async {
+                        (
+                            refresh_os_reduce_motion_cache(),
+                            refresh_system_accent_cache(),
+                        )
+                    })
+                    .await;
+                let _ = win_h.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |wb, cx| {
+                        wb.apply_os_probe_updates(next_reduce, next_accent, window, cx);
+                    });
+                });
+            }));
         });
 
-        // Re-check OS reduced-motion & accent preferences on focus, hide Quake visor on blur,
-        // restore tray state on activation, and cancel modifier hold gestures on blur.
-        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+        // Re-check OS reduced-motion & accent preferences off the UI thread on focus, propagate
+        // window-active state to terminal panes (pausing cursor blink while unfocused), hide Quake
+        // visor on blur, restore tray state on activation, and cancel modifier hold gestures on blur.
+        let activation_win_handle = window.window_handle();
+        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
+            let active = window.is_window_active();
+            for pane in this.pane_views.values() {
+                pane.update(cx, |p, cx| p.set_window_active(active, cx));
+            }
+            if !active {
                 if this.ui_extensions.has_modifier_observers() {
                     let actions = this.ui_extensions.dispatch_modifier_gesture_cancel(
                         ModifierCancelReason::WindowBlur,
@@ -1024,32 +1267,23 @@ impl PawshWorkbench {
             if this.refresh_a11y_active_hint() {
                 this.sync_active_terminal_a11y(cx);
             }
-            let next_reduce = detect_os_reduce_motion();
-            let next_accent = detect_system_accent();
-            let reduce_changed = this.os_reduce_motion != next_reduce;
-            let accent_changed = this.system_accent != next_accent;
-            if reduce_changed || accent_changed {
-                let mut follow = VecDeque::new();
-                if reduce_changed {
-                    this.os_reduce_motion = next_reduce;
-                }
-                if accent_changed {
-                    this.system_accent = next_accent;
-                    this.broadcast_host_event(
-                        &HostEvent::SystemAccentChanged {
-                            accent: next_accent,
-                        },
-                        &mut follow,
-                        window,
-                        cx,
-                    );
-                }
-                this.refresh_appearance(window, cx);
-                if !follow.is_empty() {
-                    this.dispatch_host_actions(follow.into(), window, cx);
-                }
-                this.bump_shared_appearance_revision(cx);
-            }
+            let win_h = activation_win_handle;
+            this.focus_probe_task = Some(cx.spawn(async move |weak, cx| {
+                let (next_reduce, next_accent) = cx
+                    .background_executor()
+                    .spawn(async {
+                        (
+                            refresh_os_reduce_motion_cache(),
+                            refresh_system_accent_cache(),
+                        )
+                    })
+                    .await;
+                let _ = win_h.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |wb, cx| {
+                        wb.apply_os_probe_updates(next_reduce, next_accent, window, cx);
+                    });
+                });
+            }));
         });
 
         // Observe cross-window global updates (live locale, appearance/motion sync,
@@ -1058,6 +1292,7 @@ impl PawshWorkbench {
         let global_sub = cx.has_global::<AppSharedContext>().then(|| {
             cx.observe_global::<AppSharedContext>(move |this, cx| {
                 let (
+                    shared_rev,
                     locale_rev,
                     appearance_rev,
                     config_watch_rev,
@@ -1085,6 +1320,7 @@ impl PawshWorkbench {
                         .then(|| shared.last_config_watch_event.clone())
                         .flatten();
                     (
+                        shared.revision,
                         shared.locale_revision,
                         shared.appearance_revision,
                         shared.config_watch_revision,
@@ -1096,14 +1332,22 @@ impl PawshWorkbench {
                         configs,
                     )
                 };
+                let mut should_notify = false;
+                if shared_rev != this.last_seen_shared_rev {
+                    this.last_seen_shared_rev = shared_rev;
+                    should_notify = true;
+                }
                 if locale_rev != this.last_seen_locale_rev {
                     this.last_seen_locale_rev = locale_rev;
+                    this.refresh_i18n_snapshot();
                     this.ui_extensions.refresh_settings_tabs();
-                    let active_locale = global_i18n().locale();
+                    let active_locale = this.cached_i18n.locale();
                     this.a11y.set_locale(active_locale);
+                    this.sync_root_a11y_focus_scope();
                     let _ = this
                         .plugin_host
                         .dispatch_host_event(&HostEvent::LocaleChanged(active_locale));
+                    should_notify = true;
                 }
                 if appearance_rev != this.last_seen_appearance_rev {
                     this.last_seen_appearance_rev = appearance_rev;
@@ -1114,6 +1358,7 @@ impl PawshWorkbench {
                         shared_configs,
                         cx,
                     );
+                    should_notify = true;
                 }
                 if config_watch_rev != this.last_seen_config_watch_rev {
                     this.last_seen_config_watch_rev = config_watch_rev;
@@ -1128,6 +1373,7 @@ impl PawshWorkbench {
                             });
                         });
                     }
+                    should_notify = true;
                 }
                 if tab_transfer_rev != this.last_seen_tab_transfer_rev {
                     this.last_seen_tab_transfer_rev = tab_transfer_rev;
@@ -1140,6 +1386,7 @@ impl PawshWorkbench {
                             });
                         });
                     });
+                    should_notify = true;
                 }
                 #[cfg(feature = "external-plugins")]
                 {
@@ -1157,9 +1404,12 @@ impl PawshWorkbench {
                             this.resync_keybindings(cx);
                             this.refresh_highlighter(cx);
                         }
+                        should_notify = true;
                     }
                 }
-                cx.notify();
+                if should_notify {
+                    cx.notify();
+                }
             })
         });
 
@@ -1192,14 +1442,15 @@ impl PawshWorkbench {
             }
         });
 
-        // Lightweight background OS sleep/wake & network-route change monitor (Feature 13).
-        let (mut power_rx, power_guard) = spawn_power_monitor(sessions.runtime().handle());
+        // Shared process-wide background OS sleep/wake & network-route change monitor (Feature 13).
+        let (mut power_rx, power_guard) = subscribe_power_monitor(sessions.runtime().handle());
         let power_window_handle = window.window_handle();
         let power_monitor_task = cx.spawn(async move |this, cx| {
             loop {
-                let next = std::future::poll_fn(|wcx| power_rx.poll_recv(wcx)).await;
-                let Some(ev) = next else {
-                    break;
+                let ev = match power_rx.recv().await {
+                    Ok(ev) => ev,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
                 };
                 let still_alive = power_window_handle
                     .update(cx, |_, window, cx| {
@@ -1278,11 +1529,32 @@ impl PawshWorkbench {
             })
         });
 
-        // Lightweight 1s foreground-process fallback poller for local shells without OSC 133
-        // (0 OS syscalls when OSC 133 is active or `show_running_command_in_title` is false).
+        // Batched 1s foreground-process fallback poller for local shells without OSC 133:
+        // sleeps with zero wakeups on `fg_cmd_poll_notify` when no eligible local session exists,
+        // and samples all eligible tabs in a single OS process snapshot via `poll_foreground_process_names`.
+        let fg_cmd_poll_notify = Arc::new(Notify::new());
+        let fg_cmd_poll_notify_loop = Arc::clone(&fg_cmd_poll_notify);
         let fg_window_handle = window.window_handle();
         let fg_cmd_poll_task = cx.spawn(async move |this, cx| {
             loop {
+                let mut woken = std::pin::pin!(fg_cmd_poll_notify_loop.notified());
+                woken.as_mut().enable();
+
+                let has_targets: Option<bool> = this
+                    .update(cx, |wb, _| {
+                        wb.state.config.terminal.show_running_command_in_title
+                            && wb.state.has_non_osc133_live_local_session()
+                    })
+                    .ok();
+                match has_targets {
+                    None => break,
+                    Some(false) => {
+                        woken.await;
+                        continue;
+                    }
+                    Some(true) => {}
+                }
+
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let targets: Option<Vec<(SessionId, SessionWorkerHandle)>> = this
                     .update(cx, |wb, _| {
@@ -1312,9 +1584,13 @@ impl PawshWorkbench {
                 let sampled: Vec<(SessionId, Option<String>)> = cx
                     .background_executor()
                     .spawn(async move {
+                        let refs: Vec<&SessionWorkerHandle> =
+                            targets.iter().map(|(_, w)| w).collect();
+                        let names = pawsh_term::poll_foreground_process_names(&refs);
                         targets
                             .into_iter()
-                            .map(|(sid, worker)| (sid, worker.foreground_process_name()))
+                            .zip(names)
+                            .map(|((sid, _), name)| (sid, name))
                             .collect()
                     })
                     .await;
@@ -1332,7 +1608,6 @@ impl PawshWorkbench {
                             }
                             if changed {
                                 wb.sync_window_title(window);
-                                Self::bump_shared_ui_revision(cx);
                                 cx.notify();
                             }
                         });
@@ -1345,9 +1620,17 @@ impl PawshWorkbench {
         });
 
         let initial_visual_effects = resolve_visual_effects_from_host(&plugin_host);
-        let (observer_bridge, observer_line_queue) = SessionObserverBridge::new(
+        let observer_registry_watch = Arc::clone(plugin_host.output_observers());
+        let initial_interest_rev = observer_registry_watch.interest_revision();
+        let (mut observer_bridge, observer_line_queue) = SessionObserverBridge::new(
             Arc::clone(sessions.runtime()),
             Arc::clone(plugin_host.output_observers()),
+        );
+        observer_bridge.set_hook_line_subscribers(
+            plugin_host.wants_line_output()
+                && !plugin_host
+                    .output_observers()
+                    .has_interest(ObserverInterest::LINE),
         );
         let observer_line_queue_pump = observer_line_queue.clone();
         let observer_window_handle = window.window_handle();
@@ -1366,10 +1649,26 @@ impl PawshWorkbench {
                 }
             }
         });
+        let observer_interest_task = cx.spawn(async move |this, cx| {
+            let mut last_rev = initial_interest_rev;
+            loop {
+                (last_rev, _) = observer_registry_watch.wait_interest_change(last_rev).await;
+                let still_alive = this
+                    .update(cx, |wb, _| {
+                        wb.sync_all_session_observers();
+                    })
+                    .is_ok();
+                if !still_alive {
+                    break;
+                }
+            }
+        });
 
         let a11y = A11yController::new(state.active_window_title(), initial_locale);
         a11y.attach_gpui_window(window);
         let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
+        let cached_i18n_rev = global_i18n().revision();
+        let cached_i18n = global_i18n().snapshot();
 
         let mut wb = Self {
             state,
@@ -1412,7 +1711,9 @@ impl PawshWorkbench {
             session_workers_map,
             settings_snapshot_mirror,
             keybindings_snapshot_mirror,
-            last_sync_config_hash: initial_sync_hash,
+            cached_keybinding_conflicts,
+            last_sync_config_hash: None,
+            last_sync_baseline_config,
             suppress_config_saved_event: false,
             active_highlighter,
             highlighter_mirror,
@@ -1420,21 +1721,34 @@ impl PawshWorkbench {
             observer_bridge,
             observer_line_queue,
             backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+            cached_i18n,
+            cached_i18n_rev,
+            last_drawer_animating: false,
+            cached_workspace_summaries_key: None,
+            cached_tab_summaries: Vec::new(),
+            cached_all_sessions: Vec::new(),
+            cached_active_session_key: None,
+            cached_active_session: None,
+            last_seen_shared_rev: initial_shared_rev,
             last_seen_locale_rev: initial_locale_rev,
             last_seen_appearance_rev: initial_appearance_rev,
             last_seen_config_watch_rev: initial_config_watch_rev,
             last_seen_tab_transfer_rev: initial_tab_transfer_rev,
             #[cfg(feature = "external-plugins")]
             last_seen_external_plugins_rev: initial_external_plugins_rev,
+            fg_cmd_poll_notify,
             save_debounce_task: None,
             workspace_save_task: None,
             notice_dismiss_task: None,
             profile_refresh_task: None,
+            focus_probe_task: None,
+            appearance_probe_task: None,
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,
             _global_sub: global_sub,
             _control_pump_task: control_pump_task,
             _observer_line_pump_task: observer_line_pump_task,
+            _observer_interest_task: observer_interest_task,
             _fg_cmd_poll_task: fg_cmd_poll_task,
             _power_monitor_task: power_monitor_task,
             _power_monitor_guard: power_guard,
@@ -1606,12 +1920,17 @@ impl PawshWorkbench {
             .detach();
         }
 
-        // Kick off full local profile discovery (vswhere + wsl) off the UI thread.
-        wb.refresh_local_profiles_async(cx);
+        // Kick off cached full local profile discovery (vswhere + wsl) off the UI thread.
+        wb.discover_local_profiles_in_background(false, cx);
+        if wb.state.config.terminal.show_running_command_in_title
+            && wb.state.has_non_osc133_live_local_session()
+        {
+            wb.fg_cmd_poll_notify.notify_one();
+        }
         wb.sync_window_title(window);
         wb.sync_root_a11y_focus_scope();
         if wb.state.settings_open {
-            a11y::push_settings_modal_scope(&mut wb.a11y, global_i18n().locale());
+            a11y::push_settings_modal_scope(&mut wb.a11y, wb.cached_i18n.locale());
         }
         if wb.state.config.workspace.restore_workspace {
             wb.schedule_workspace_state_save(window, cx);
@@ -1620,14 +1939,25 @@ impl PawshWorkbench {
         wb
     }
 
-    /// Re-scans local terminal profiles (including `vswhere.exe` and `wsl.exe` on Windows)
-    /// on a background thread and updates Core state + dynamic Command Palette entries.
-    pub fn refresh_local_profiles_async(&mut self, cx: &mut Context<Self>) {
+    fn discover_local_profiles_in_background(
+        &mut self,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let rt_handle = self.sessions.runtime().handle().clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rt_handle.spawn(async move {
+            let catalog = if force_refresh {
+                pawsh_term::refresh_local_profiles_async().await
+            } else {
+                pawsh_term::discover_local_profiles_async().await
+            };
+            let _ = tx.send(catalog);
+        });
         let task = cx.spawn(async move |this, cx| {
-            let catalog = cx
-                .background_executor()
-                .spawn(async { pawsh_term::discover_local_profiles() })
-                .await;
+            let Ok(catalog) = rx.await else {
+                return;
+            };
             let _ = this.update(cx, |wb, cx| {
                 if wb.state.local_profiles != catalog {
                     wb.state.local_profiles = catalog;
@@ -1640,6 +1970,12 @@ impl PawshWorkbench {
             });
         });
         self.profile_refresh_task = Some(task);
+    }
+
+    /// Re-scans local terminal profiles (including `vswhere.exe` and `wsl.exe` on Windows)
+    /// on a background thread and updates Core state + dynamic Command Palette entries.
+    pub fn refresh_local_profiles_async(&mut self, cx: &mut Context<Self>) {
+        self.discover_local_profiles_in_background(true, cx);
     }
 
     pub fn make_action_sink(cx: &Context<Self>) -> HostActionSink {
@@ -1747,6 +2083,7 @@ impl PawshWorkbench {
             cx,
         );
         let conflicts = self.current_keybinding_conflicts();
+        self.cached_keybinding_conflicts.clone_from(&conflicts);
         let mut guard = self.keybindings_snapshot_mirror.write();
         guard.0 = self.state.config.keybindings.clone();
         guard.1 = conflicts;
@@ -2009,10 +2346,106 @@ impl PawshWorkbench {
         })
     }
 
+    /// Refreshes [`Self::cached_i18n`] only when `global_i18n().revision()` advances
+    /// (1 `AtomicU64` compare per frame instead of repeated `ArcSwap::load_full()` calls).
+    #[inline]
+    pub(crate) fn refresh_i18n_snapshot(&mut self) {
+        let rev = global_i18n().revision();
+        if rev != self.cached_i18n_rev {
+            self.cached_i18n = global_i18n().snapshot();
+            self.cached_i18n_rev = rev;
+        }
+    }
+
+    /// Returns a cloned handle to the up-to-date cached [`I18nSnapshot`].
+    #[inline]
+    pub(crate) fn i18n_snapshot(&mut self) -> Arc<I18nSnapshot> {
+        self.refresh_i18n_snapshot();
+        Arc::clone(&self.cached_i18n)
+    }
+
+    /// Ensures [`Self::cached_active_session`] matches the current [`CoreState`] without
+    /// allocating when unchanged.
+    #[inline]
+    fn ensure_active_session_cached(&mut self) {
+        let key = compute_active_session_fingerprint(&self.state);
+        if self.cached_active_session_key != Some(key) {
+            self.cached_active_session = self.state.build_active_session_summary();
+            self.cached_active_session_key = Some(key);
+        }
+    }
+
+    /// Ensures [`Self::cached_tab_summaries`] and [`Self::cached_all_sessions`] match the
+    /// current [`CoreState`] without allocating when unchanged.
+    #[inline]
+    fn ensure_workspace_summaries_cached(&mut self) {
+        let key = compute_workspace_summaries_fingerprint(&self.state);
+        if self.cached_workspace_summaries_key != Some(key) {
+            self.cached_tab_summaries = self.state.build_tab_summaries();
+            self.cached_all_sessions = self.state.build_all_session_summaries();
+            self.cached_workspace_summaries_key = Some(key);
+        }
+    }
+
+    /// Unified single-window locale synchronization used by Preferences, OOBE skip/finish,
+    /// and external `config.toml` hot-reload.
+    pub(crate) fn sync_active_locale(
+        &mut self,
+        resolved: Locale,
+        broadcast_to_window: bool,
+        queue: &mut VecDeque<HostAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        pawsh_core::set_global_locale(resolved);
+        self.refresh_i18n_snapshot();
+        self.a11y.set_locale(resolved);
+        self.sync_root_a11y_focus_scope();
+        self.ui_extensions.refresh_settings_tabs();
+        if broadcast_to_window {
+            self.broadcast_host_event(&HostEvent::LocaleChanged(resolved), queue, window, cx);
+        }
+    }
+
+    /// Applies updated OS reduced-motion and system-accent probe results gathered off the UI thread.
+    fn apply_os_probe_updates(
+        &mut self,
+        next_reduce: bool,
+        next_accent: Option<RgbColor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reduce_changed = self.os_reduce_motion != next_reduce;
+        let accent_changed = self.system_accent != next_accent;
+        if !reduce_changed && !accent_changed {
+            return;
+        }
+        let mut follow = VecDeque::new();
+        if reduce_changed {
+            self.os_reduce_motion = next_reduce;
+        }
+        if accent_changed {
+            self.system_accent = next_accent;
+            self.broadcast_host_event(
+                &HostEvent::SystemAccentChanged {
+                    accent: next_accent,
+                },
+                &mut follow,
+                window,
+                cx,
+            );
+        }
+        self.refresh_appearance(window, cx);
+        if !follow.is_empty() {
+            self.dispatch_host_actions(follow.into(), window, cx);
+        }
+        self.bump_shared_appearance_revision(cx);
+    }
+
     /// Lightweight input-path variant of [`Self::with_render_view`] that skips allocating
-    /// `plugin_descriptors`, `active_env_style`, and (when typing directly into a terminal
-    /// with no overlay/settings open) `tabs`, `all_sessions`, `active_settings_tab`, and
-    /// `active_cursor`.
+    /// `plugin_descriptors`, `active_env_style`, and (whenever no overlay/popover/settings modal
+    /// is open) `tabs`, `all_sessions`, and `active_settings_tab`, while borrowing cached
+    /// `i18n` and `active_session` summaries with zero per-keystroke clones.
     pub fn with_input_view<R>(
         &mut self,
         include_cursor: bool,
@@ -2025,45 +2458,46 @@ impl PawshWorkbench {
             &mut gpui::App,
         ) -> R,
     ) -> R {
-        let i18n = global_i18n().snapshot();
-        let fast_text_path = !include_cursor
-            && !self.state.settings_open
+        self.refresh_i18n_snapshot();
+        self.ensure_active_session_cached();
+        let fast_terminal_path = !self.state.settings_open
             && self.state.active_overlay.is_none()
             && self.state.active_popover.is_none();
-        let tabs = if fast_text_path {
-            Vec::new()
-        } else {
-            self.state.build_tab_summaries()
-        };
-        let all_sessions = if fast_text_path {
-            Vec::new()
-        } else {
-            self.state.build_all_session_summaries()
-        };
-        let active_session = self.state.build_active_session_summary();
+        if !fast_terminal_path {
+            self.ensure_workspace_summaries_cached();
+        }
         let active_cursor = include_cursor
             .then(|| self.build_active_cursor_context(cx))
             .flatten();
-        let active_settings_tab = (!fast_text_path).then(|| {
-            resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
-                .to_string()
-        });
+        let active_settings_tab = (!fast_terminal_path)
+            .then(|| resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions))
+            .map(str::to_string);
+        let tabs: &[TabSummary] = if fast_terminal_path {
+            &[]
+        } else {
+            &self.cached_tab_summaries
+        };
+        let all_sessions: &[ActiveSessionSummary] = if fast_terminal_path {
+            &[]
+        } else {
+            &self.cached_all_sessions
+        };
 
         let view = WorkspaceRenderView {
             window_id: self.state.window_id,
             theme: &self.theme,
             motion: &self.motion,
-            i18n: &i18n,
+            i18n: &self.cached_i18n,
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
-            tabs: &tabs,
+            tabs,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
-            active_session: active_session.as_ref(),
+            active_session: self.cached_active_session.as_ref(),
             active_cursor: active_cursor.as_ref(),
             active_env_style: None,
-            all_sessions: &all_sessions,
+            all_sessions,
             zoomed_pane: self.state.zoomed_pane,
             font_zoom_percent: self.state.font_zoom_percent(),
             window_focused: window.is_window_active(),
@@ -2095,13 +2529,16 @@ impl PawshWorkbench {
             &mut gpui::App,
         ) -> R,
     ) -> R {
-        let i18n = global_i18n().snapshot();
-        let tabs = self.state.build_tab_summaries();
-        let active_session = self.state.build_active_session_summary();
-        let all_sessions = self.state.build_all_session_summaries();
+        self.refresh_i18n_snapshot();
+        self.ensure_active_session_cached();
+        self.ensure_workspace_summaries_cached();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
-        let plugin_descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+        let plugin_descriptors = if self.state.settings_open || self.settings_motion.phase().is_mounted() {
+            self.plugin_host.descriptors(&self.state.config.plugins)
+        } else {
+            Vec::new()
+        };
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
@@ -2110,17 +2547,17 @@ impl PawshWorkbench {
             window_id: self.state.window_id,
             theme: &self.theme,
             motion: &self.motion,
-            i18n: &i18n,
+            i18n: &self.cached_i18n,
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
-            tabs: &tabs,
+            tabs: &self.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
-            active_session: active_session.as_ref(),
+            active_session: self.cached_active_session.as_ref(),
             active_cursor: active_cursor.as_ref(),
             active_env_style: active_env_style.as_ref(),
-            all_sessions: &all_sessions,
+            all_sessions: &self.cached_all_sessions,
             zoomed_pane: self.state.zoomed_pane,
             font_zoom_percent: self.state.font_zoom_percent(),
             window_focused: window.is_window_active(),
@@ -2149,12 +2586,13 @@ impl PawshWorkbench {
         cx: &gpui::App,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
-        let i18n = global_i18n().snapshot();
+        let fresh_i18n = (global_i18n().revision() != self.cached_i18n_rev)
+            .then(|| global_i18n().snapshot());
+        let i18n_ref: &Arc<I18nSnapshot> = fresh_i18n.as_ref().unwrap_or(&self.cached_i18n);
         let tabs = self.state.build_tab_summaries();
         let active_session = self.state.build_active_session_summary();
         let all_sessions = self.state.build_all_session_summaries();
         let active_env_style = self.resolve_active_env_style();
-        let plugin_descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
@@ -2163,7 +2601,7 @@ impl PawshWorkbench {
             window_id: self.state.window_id,
             theme: &self.theme,
             motion: &self.motion,
-            i18n: &i18n,
+            i18n: i18n_ref,
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
@@ -2185,7 +2623,7 @@ impl PawshWorkbench {
             reduce_motion: cx.reduce_motion(),
             commands: self.plugin_host.commands(),
             quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &plugin_descriptors,
+            plugin_descriptors: &[],
             services: self.plugin_host.services(),
         };
 
@@ -2215,7 +2653,7 @@ impl PawshWorkbench {
     /// updates the OS window backdrop, and pushes the new appearance to every isolated
     /// `TerminalPaneView`.
     pub fn refresh_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.os_reduce_motion = detect_os_reduce_motion();
+        self.os_reduce_motion = detect_os_reduce_motion_cached();
         self.theme = self
             .ui_extensions
             .resolve_appearance_for(self.system_tone, self.system_accent);
@@ -2251,9 +2689,16 @@ impl PawshWorkbench {
     }
 
     /// Synchronizes [`SessionObserverBridge`] subscriptions across all open sessions after live
-    /// plugin toggles so enabling/disabling `pawsh.triggers`, `pawsh.recorder`, or `pawsh.ai`
-    /// attaches/detaches immediately with zero restart.
+    /// plugin toggles or dynamic observer interest changes so enabling/disabling `pawsh.triggers`,
+    /// `pawsh.recorder`, or `pawsh.ai` attaches/detaches `LINE` and `RAW_OUTPUT` independently
+    /// with zero restart.
     pub(super) fn sync_all_session_observers(&mut self) {
+        let hook_only = self.plugin_host.wants_line_output()
+            && !self
+                .plugin_host
+                .output_observers()
+                .has_interest(ObserverInterest::LINE);
+        self.observer_bridge.set_hook_line_subscribers(hook_only);
         let pairs: Vec<(SessionId, Option<PaneId>, SessionWorkerHandle)> = self
             .state
             .tabs
@@ -2310,7 +2755,7 @@ impl PawshWorkbench {
                     accent: self.system_accent,
                 });
         }
-        self.os_reduce_motion = detect_os_reduce_motion();
+        self.os_reduce_motion = detect_os_reduce_motion_cached();
         self.theme = self
             .ui_extensions
             .resolve_appearance_for(self.system_tone, self.system_accent);
@@ -2681,8 +3126,8 @@ impl PawshWorkbench {
             self.state.config.ui.oobe_completed = true;
             // Restore persisted locale in case the user previewed another language before skipping.
             let persisted = self.state.config.ui.resolved_locale();
-            pawsh_core::set_global_locale(persisted);
-            self.a11y.set_locale(persisted);
+            let mut unused_queue = VecDeque::new();
+            self.sync_active_locale(persisted, false, &mut unused_queue, window, cx);
             self.schedule_debounced_save(cx);
             cx.notify();
             return;
@@ -2770,8 +3215,8 @@ impl PawshWorkbench {
         let mut plugin_host = PluginHost::with_global_i18n();
         let mut ui_extensions = UiExtensionRegistry::new();
         let (domain_plugins, ui_plugins) = create_builtin_plugins(config_store.root_dir());
-        for plugin in domain_plugins {
-            if let Err(err) = plugin_host.register(plugin) {
+        for res in plugin_host.register_batch(domain_plugins) {
+            if let Err(err) = res {
                 tracing::warn!(%err, "failed to register domain plugin in new window");
             }
         }
@@ -2782,9 +3227,7 @@ impl PawshWorkbench {
         {
             tracing::warn!(%err, "failed to register external plugin runtime in new window");
         }
-        for ui_plugin in ui_plugins {
-            ui_extensions.register(ui_plugin);
-        }
+        ui_extensions.register_batch(ui_plugins);
 
         let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
@@ -2932,25 +3375,39 @@ impl PawshWorkbench {
         let config = self.state.config.clone();
 
         // Update thread-safe SettingsSnapshotProvider mirror for `pawsh.cloud_sync`.
-        let next_table = config_to_toml_table(&config);
-        let next_sync_hash = sync_relevant_config_hash(&next_table);
-        let next_rev = {
-            let mut guard = self.settings_snapshot_mirror.write();
-            guard.0 = guard.0.saturating_add(1);
-            guard.1 = next_table;
-            guard.0
-        };
-        if !self.suppress_config_saved_event && next_sync_hash != self.last_sync_config_hash {
-            self.last_sync_config_hash = next_sync_hash;
-            if self
+        // Skip full AppConfig -> toml::Table serialization whenever cloud sync is not subscribed.
+        let wants_config_saved = !self.suppress_config_saved_event
+            && self
                 .plugin_host
                 .hook_mask()
-                .is_active(HookFlags::ON_CONFIG_SAVED)
-            {
+                .is_active(HookFlags::ON_CONFIG_SAVED);
+        if wants_config_saved {
+            let baseline_hash = if let Some(h) = self.last_sync_config_hash {
+                h
+            } else {
+                let h = self.last_sync_baseline_config.take().map_or(0, |baseline| {
+                    sync_relevant_config_hash(&config_to_toml_table(&baseline))
+                });
+                self.last_sync_config_hash = Some(h);
+                h
+            };
+            let next_table = config_to_toml_table(&config);
+            let next_sync_hash = sync_relevant_config_hash(&next_table);
+            let next_rev = self
+                .settings_snapshot_mirror
+                .write()
+                .update_with_table(config.clone(), next_table);
+            if next_sync_hash != baseline_hash {
+                self.last_sync_config_hash = Some(next_sync_hash);
                 let _ = self
                     .plugin_host
                     .dispatch_host_event(&HostEvent::ConfigSaved { revision: next_rev });
             }
+        } else {
+            let _ = self
+                .settings_snapshot_mirror
+                .write()
+                .update_lazy(config.clone());
         }
 
         let task = cx.spawn(async move |_this, cx| {
@@ -2999,6 +3456,7 @@ impl PawshWorkbench {
         let search_store = Arc::clone(&self.search_overlay_store);
         let custom_sb_active = self.ui_extensions.has_pane_scrollbar();
         let custom_sb_inset = self.ui_extensions.pane_scrollbar_inset_px();
+        let has_pane_overlays = self.ui_extensions.has_pane_overlays();
         let is_local = target.is_local();
 
         let on_file_hover: Option<FileHoverCallback> =
@@ -3008,6 +3466,8 @@ impl PawshWorkbench {
             Some(Self::make_overlay_sync_callback(cx));
         let on_a11y_event: Option<A11yEventCallback> = Some(Self::make_a11y_event_callback(cx));
         let a11y_active_hint = Arc::clone(&self.a11y_active_hint);
+        let window_active = window.is_window_active();
+        let drawer_animating = self.last_drawer_animating;
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -3025,6 +3485,13 @@ impl PawshWorkbench {
                 cx,
             );
             pane.set_is_local(is_local);
+            if !window_active {
+                pane.set_window_active(false, cx);
+            }
+            if drawer_animating {
+                pane.set_sidebar_animating(true, cx);
+            }
+            pane.set_command_blocks_overlay_active(has_pane_overlays);
             pane.set_on_file_hover(on_file_hover);
             pane.set_on_overlay_sync(on_overlay_sync);
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
@@ -3074,15 +3541,24 @@ impl PawshWorkbench {
                 self.session_workers_map
                     .write()
                     .insert(session_id, handle.clone());
+                let hook_only = self.plugin_host.wants_line_output()
+                    && !self
+                        .plugin_host
+                        .output_observers()
+                        .has_interest(ObserverInterest::LINE);
+                self.observer_bridge.set_hook_line_subscribers(hook_only);
                 self.observer_bridge
                     .attach_session(session_id, Some(pane_id), &handle);
+                if target.is_local() && self.state.config.terminal.show_running_command_in_title {
+                    self.fg_cmd_poll_notify.notify_one();
+                }
                 if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
                     pane.update(cx, |pane, cx| {
                         pane.bind_worker(handle, dirty_notify, cx);
                     });
                 }
                 self.sync_workspace_hub();
-                Self::bump_shared_ui_revision(cx);
+                self.bump_shared_ui_revision(cx);
                 let mut follow = VecDeque::new();
                 self.broadcast_host_event(
                     &HostEvent::SessionOpened {
@@ -3119,7 +3595,7 @@ impl PawshWorkbench {
         bundle: DetachedSessionBundle,
         focused: bool,
         visible: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let sink = Self::make_action_sink(cx);
@@ -3137,6 +3613,7 @@ impl PawshWorkbench {
         let search_store = Arc::clone(&self.search_overlay_store);
         let custom_sb_active = self.ui_extensions.has_pane_scrollbar();
         let custom_sb_inset = self.ui_extensions.pane_scrollbar_inset_px();
+        let has_pane_overlays = self.ui_extensions.has_pane_overlays();
         let is_local = bundle.meta.target.is_local();
         let initial_size = bundle.meta.size;
 
@@ -3146,6 +3623,8 @@ impl PawshWorkbench {
             Some(Self::make_overlay_sync_callback(cx));
         let on_a11y_event: Option<A11yEventCallback> = Some(Self::make_a11y_event_callback(cx));
         let a11y_active_hint = Arc::clone(&self.a11y_active_hint);
+        let window_active = window.is_window_active();
+        let drawer_animating = self.last_drawer_animating;
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -3163,6 +3642,13 @@ impl PawshWorkbench {
                 cx,
             );
             pane.set_is_local(is_local);
+            if !window_active {
+                pane.set_window_active(false, cx);
+            }
+            if drawer_animating {
+                pane.set_sidebar_animating(true, cx);
+            }
+            pane.set_command_blocks_overlay_active(has_pane_overlays);
             pane.set_on_file_hover(on_file_hover);
             pane.set_on_overlay_sync(on_overlay_sync);
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
@@ -3196,8 +3682,17 @@ impl PawshWorkbench {
         self.session_workers_map
             .write()
             .insert(session_id, worker_for_pane.clone());
+        let hook_only = self.plugin_host.wants_line_output()
+            && !self
+                .plugin_host
+                .output_observers()
+                .has_interest(ObserverInterest::LINE);
+        self.observer_bridge.set_hook_line_subscribers(hook_only);
         self.observer_bridge
             .attach_session(session_id, Some(pane_id), &worker_for_pane);
+        if is_local && self.state.config.terminal.show_running_command_in_title {
+            self.fg_cmd_poll_notify.notify_one();
+        }
         pane_entity.update(cx, |pane, cx| {
             pane.bind_worker(worker_for_pane, dirty_notify, cx);
             pane.refresh_snapshot_from_worker(cx);
@@ -3424,7 +3919,7 @@ impl PawshWorkbench {
             self.sessions.close_session(sid);
             self.state.sessions.remove(&sid);
             self.sync_workspace_hub();
-            Self::bump_shared_ui_revision(cx);
+            self.bump_shared_ui_revision(cx);
             let mut follow = VecDeque::new();
             self.broadcast_host_event(
                 &HostEvent::SessionClosed { session_id: sid },
@@ -3479,7 +3974,7 @@ impl PawshWorkbench {
             closed_sessions.push(sid);
         }
         self.sync_workspace_hub();
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_ui_revision(cx);
 
         let mut follow = VecDeque::new();
         self.broadcast_host_event(&HostEvent::TabClosed { tab_id }, &mut follow, window, cx);
@@ -3654,7 +4149,7 @@ impl PawshWorkbench {
             self.start_session_worker(pane_id, session_id, &target, size, window, cx);
         }
         self.sync_workspace_hub();
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_ui_revision(cx);
         cx.notify();
     }
 
@@ -3762,15 +4257,15 @@ impl PawshWorkbench {
         let can_execute = pending.can_execute();
         self.command_guard_pending = Some(pending);
 
-        let i18n = global_i18n().snapshot();
+        let i18n = self.i18n_snapshot();
         let modal_title = if blocked {
-            i18n.t("core.cmd_guard.title_blocked")
+            i18n.msg(WorkbenchKey::CmdGuardTitleBlocked)
         } else {
-            i18n.t("core.cmd_guard.title")
+            i18n.msg(WorkbenchKey::CmdGuardTitle)
         };
         a11y::push_command_guard_modal_scope(
             &mut self.a11y,
-            modal_title.as_ref(),
+            &modal_title,
             wants_typed,
             blocked,
             can_execute,
@@ -4003,7 +4498,7 @@ impl PawshWorkbench {
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_ui_revision(cx);
         cx.notify();
 
         Some(DetachedTabTransfer {
@@ -4044,8 +4539,8 @@ impl PawshWorkbench {
         let mut plugin_host = PluginHost::with_global_i18n();
         let mut ui_extensions = UiExtensionRegistry::new();
         let (domain_plugins, ui_plugins) = create_builtin_plugins(config_store.root_dir());
-        for plugin in domain_plugins {
-            if let Err(err) = plugin_host.register(plugin) {
+        for res in plugin_host.register_batch(domain_plugins) {
+            if let Err(err) = res {
                 tracing::warn!(%err, "failed to register domain plugin in torn-off window");
             }
         }
@@ -4058,9 +4553,7 @@ impl PawshWorkbench {
         {
             tracing::warn!(%err, "failed to register external plugin runtime in torn-off window");
         }
-        for ui_plugin in ui_plugins {
-            ui_extensions.register(ui_plugin);
-        }
+        ui_extensions.register_batch(ui_plugins);
 
         let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
@@ -4118,11 +4611,16 @@ impl PawshWorkbench {
                 place_after,
             });
         if cx.has_global::<AppSharedContext>() {
+            let mut next_transfer_rev = self.last_seen_tab_transfer_rev;
+            let mut next_shared_rev = self.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_tab_transfer_revision();
+                next_transfer_rev = shared.tab_transfer_revision;
+                next_shared_rev = shared.revision;
             });
+            self.last_seen_tab_transfer_rev = next_transfer_rev;
+            self.last_seen_shared_rev = next_shared_rev;
         }
-        cx.refresh_windows();
     }
 
     /// Processes outgoing cross-window adopt requests and incoming live tab merges.
@@ -4149,11 +4647,16 @@ impl PawshWorkbench {
         }
         if sent_any {
             if cx.has_global::<AppSharedContext>() {
+                let mut next_transfer_rev = self.last_seen_tab_transfer_rev;
+                let mut next_shared_rev = self.last_seen_shared_rev;
                 cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                     shared.bump_tab_transfer_revision();
+                    next_transfer_rev = shared.tab_transfer_revision;
+                    next_shared_rev = shared.revision;
                 });
+                self.last_seen_tab_transfer_rev = next_transfer_rev;
+                self.last_seen_shared_rev = next_shared_rev;
             }
-            cx.refresh_windows();
             // If we handed away our last live tab to another window, close this empty shell window cleanly!
             if self.state.tabs.is_empty() {
                 self.force_closing = true;
@@ -4246,7 +4749,7 @@ impl PawshWorkbench {
         }
         window.activate_window();
         self.schedule_workspace_state_save(window, cx);
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_ui_revision(cx);
         cx.notify();
     }
 
@@ -4463,7 +4966,7 @@ impl PawshWorkbench {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
         self.schedule_workspace_state_save(window, cx);
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_ui_revision(cx);
         cx.notify();
     }
 
@@ -4531,13 +5034,12 @@ impl PawshWorkbench {
                 self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
                 self.state.always_on_top = self.state.config.window.always_on_top;
 
-                let next_table = config_to_toml_table(&self.state.config);
-                self.last_sync_config_hash = sync_relevant_config_hash(&next_table);
-                {
-                    let mut guard = self.settings_snapshot_mirror.write();
-                    guard.0 = guard.0.saturating_add(1);
-                    guard.1 = next_table;
-                }
+                self.last_sync_config_hash = None;
+                self.last_sync_baseline_config = Some(self.state.config.clone());
+                let _ = self
+                    .settings_snapshot_mirror
+                    .write()
+                    .update_lazy(self.state.config.clone());
 
                 // Live-apply logging & updater preferences.
                 self.log_runtime
@@ -4548,15 +5050,10 @@ impl PawshWorkbench {
                 let mut follow = VecDeque::new();
                 if self.state.config.ui.locale != prev_locale {
                     let resolved = self.state.config.ui.resolved_locale();
-                    pawsh_core::set_global_locale(resolved);
-                    self.a11y.set_locale(resolved);
-                    self.ui_extensions.refresh_settings_tabs();
-                    self.broadcast_host_event(
-                        &HostEvent::LocaleChanged(resolved),
-                        &mut follow,
-                        window,
-                        cx,
-                    );
+                    self.sync_active_locale(resolved, true, &mut follow, window, cx);
+                }
+                if self.state.config.terminal.show_running_command_in_title {
+                    self.fg_cmd_poll_notify.notify_one();
                 }
 
                 // Apply plugin enable/disable diffs and per-plugin config updates.
@@ -4661,15 +5158,15 @@ impl PawshWorkbench {
                     %error,
                     "external configuration hot-reload failed; keeping active settings"
                 );
-                let i18n = global_i18n().snapshot();
+                let i18n = self.i18n_snapshot();
                 let file_name = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("config.toml");
-                let msg = i18n.t_args(
-                    "core.config_reload.failed",
-                    &[("file", file_name), ("error", error.as_str())],
-                );
+                let msg = i18n.fmt(WorkbenchKey::config_reload_failed(
+                    file_name,
+                    error.as_str(),
+                ));
                 let notice_sid = self
                     .state
                     .active_pane_and_session()
@@ -4733,13 +5230,15 @@ impl PawshWorkbench {
         }
     }
 
-    /// Synchronizes custom scrollbar / minimap state and right-edge column inset to every pane.
+    /// Synchronizes custom scrollbar / minimap state, overlay-sync gating, and right-edge column inset to every pane.
     pub(super) fn sync_all_pane_scrollbars(&mut self, cx: &mut Context<Self>) {
         let active = self.ui_extensions.has_pane_scrollbar();
         let inset = self.ui_extensions.pane_scrollbar_inset_px();
+        let has_overlays = self.ui_extensions.has_pane_overlays();
         for pane in self.pane_views.values() {
             pane.update(cx, |p, cx| {
                 p.set_custom_scrollbar(active, inset, cx);
+                p.set_command_blocks_overlay_active(has_overlays);
             });
         }
         cx.notify();
@@ -4749,7 +5248,7 @@ impl PawshWorkbench {
     pub(super) fn apply_tab_reorder(&mut self, order: &[TabId], cx: &mut Context<Self>) {
         if self.state.reorder_tabs(order) {
             self.sync_workspace_hub();
-            Self::bump_shared_ui_revision(cx);
+            self.bump_shared_ui_revision(cx);
             cx.notify();
         }
     }
@@ -4809,7 +5308,7 @@ impl PawshWorkbench {
             self.force_closing = true;
             self.system_tray.remove_tray_icon();
             self.workspace_hub.unregister_window(self.state.window_id);
-            Self::bump_shared_ui_revision(cx);
+            self.bump_shared_ui_revision(cx);
             backdrop_blur::remove_window_backdrop_blur(window, cx);
             self.observer_bridge.detach_all();
             self.sessions.close_all();
@@ -4849,23 +5348,23 @@ impl PawshWorkbench {
         self.close_confirm_intent = intent;
         self.close_confirm_remember = false;
         self.close_confirm_open = true;
-        let i18n = global_i18n().snapshot();
+        let i18n = self.i18n_snapshot();
         let (title_key, confirm_key) = match intent {
             CloseConfirmIntent::CloseWindow => (
-                "core.close_confirm.title_window",
-                "core.close_confirm.confirm_window",
+                WorkbenchKey::CloseConfirmTitleWindow,
+                WorkbenchKey::CloseConfirmWindow,
             ),
             CloseConfirmIntent::QuitApp => (
-                "core.close_confirm.title_quit",
-                "core.close_confirm.confirm_quit",
+                WorkbenchKey::CloseConfirmTitleQuit,
+                WorkbenchKey::CloseConfirmQuit,
             ),
         };
         a11y::push_close_confirm_modal_scope(
             &mut self.a11y,
-            i18n.t(title_key).as_ref(),
-            i18n.t("core.close_confirm.dont_ask_again").as_ref(),
-            i18n.t("core.close_confirm.cancel").as_ref(),
-            i18n.t(confirm_key).as_ref(),
+            &i18n.msg(title_key),
+            &i18n.msg(WorkbenchKey::CloseConfirmDontAskAgain),
+            &i18n.msg(WorkbenchKey::CloseConfirmCancel),
+            &i18n.msg(confirm_key),
         );
         if self.ui_extensions.has_modifier_observers() {
             let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
@@ -4932,7 +5431,7 @@ impl PawshWorkbench {
         self.force_closing = true;
         self.system_tray.remove_tray_icon();
         self.workspace_hub.unregister_window(self.state.window_id);
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_ui_revision(cx);
         backdrop_blur::remove_window_backdrop_blur(window, cx);
         match intent {
             CloseConfirmIntent::CloseWindow => {
@@ -5023,12 +5522,14 @@ impl PawshWorkbench {
         self.state.base_font_size = self.state.config.terminal.font_size;
         self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
 
-        let next_table = config_to_toml_table(&self.state.config);
-        self.last_sync_config_hash = sync_relevant_config_hash(&next_table);
-        {
-            let mut guard = self.settings_snapshot_mirror.write();
-            guard.0 = guard.0.saturating_add(1);
-            guard.1 = next_table;
+        self.last_sync_config_hash = None;
+        self.last_sync_baseline_config = Some(self.state.config.clone());
+        let _ = self
+            .settings_snapshot_mirror
+            .write()
+            .update_lazy(self.state.config.clone());
+        if self.state.config.terminal.show_running_command_in_title {
+            self.fg_cmd_poll_notify.notify_one();
         }
 
         let mut follow = VecDeque::new();
@@ -5139,6 +5640,13 @@ impl PawshWorkbench {
                             title_dirty = true;
                         }
                         meta.connection_state = new_state.clone();
+                        if matches!(new_state, ConnectionState::Connected)
+                            && meta.target.is_local()
+                            && !meta.has_osc133
+                            && self.state.config.terminal.show_running_command_in_title
+                        {
+                            self.fg_cmd_poll_notify.notify_one();
+                        }
                         needs_notify = true;
                         hub_dirty = true;
                     }
@@ -5513,13 +6021,12 @@ impl PawshWorkbench {
         }
         if hub_dirty {
             self.sync_workspace_hub();
-            Self::bump_shared_ui_revision(cx);
+            self.bump_shared_ui_revision(cx);
         }
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
         if needs_notify {
-            Self::bump_shared_ui_revision(cx);
             cx.notify();
         }
     }
@@ -5589,14 +6096,18 @@ impl Render for PawshWorkbench {
             }
         }
 
-        // Build lightweight read-only workspace view once per workbench chrome render.
-        let i18n = global_i18n().snapshot();
-        let tabs = self.state.build_tab_summaries();
-        let active_session = self.state.build_active_session_summary();
-        let all_sessions = self.state.build_all_session_summaries();
+        // Build lightweight read-only workspace view once per workbench chrome render,
+        // reusing cached i18n snapshot, tab/session summaries, and keybinding conflicts.
+        self.refresh_i18n_snapshot();
+        self.ensure_active_session_cached();
+        self.ensure_workspace_summaries_cached();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
-        let plugin_descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+        let plugin_descriptors = if settings_phase.is_mounted() {
+            self.plugin_host.descriptors(&self.state.config.plugins)
+        } else {
+            Vec::new()
+        };
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
@@ -5610,21 +6121,22 @@ impl Render for PawshWorkbench {
                 .tick_with_cx(window, cx, &self.motion);
         }
 
+        let i18n: &Arc<I18nSnapshot> = &self.cached_i18n;
         let view = WorkspaceRenderView {
             window_id: self.state.window_id,
             theme: &self.theme,
             motion: &self.motion,
-            i18n: &i18n,
+            i18n,
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
-            tabs: &tabs,
+            tabs: &self.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
-            active_session: active_session.as_ref(),
+            active_session: self.cached_active_session.as_ref(),
             active_cursor: active_cursor.as_ref(),
             active_env_style: active_env_style.as_ref(),
-            all_sessions: &all_sessions,
+            all_sessions: &self.cached_all_sessions,
             zoomed_pane: self.state.zoomed_pane,
             font_zoom_percent: self.state.font_zoom_percent(),
             window_focused: window.is_window_active(),
@@ -5667,8 +6179,11 @@ impl Render for PawshWorkbench {
             .render_right_drawers(&view, window, &sink);
         let drawer_animating =
             sidebars.iter().any(|s| s.is_animating) || right_drawers.iter().any(|d| d.is_animating);
-        for pane in self.pane_views.values() {
-            pane.update(cx, |p, cx| p.set_sidebar_animating(drawer_animating, cx));
+        if drawer_animating != self.last_drawer_animating {
+            self.last_drawer_animating = drawer_animating;
+            for pane in self.pane_views.values() {
+                pane.update(cx, |p, cx| p.set_sidebar_animating(drawer_animating, cx));
+            }
         }
 
         // 3. Top & Bottom Terminal Accessory Bars (e.g. Telemetry, Multi-Window Broadcast)
@@ -5812,13 +6327,13 @@ impl Render for PawshWorkbench {
                                         .motion(self.motion)
                                         .child(
                                             EmptyState::new(
-                                                i18n.t("core.plugin_view.unavailable").into_owned(),
+                                                i18n.msg_shared(WorkbenchKey::PluginViewUnavailable),
                                                 &self.theme.components,
                                             )
                                             .icon(IconName::Sliders)
                                             .motion(self.motion)
                                             .action(
-                                                i18n.t("core.tooltip.close_tab").into_owned(),
+                                                i18n.msg_shared(WorkbenchKey::TooltipCloseTab),
                                                 move |window, cx| {
                                                     close_tab_sink(
                                                         HostAction::CloseTab(active_tab_id),
@@ -5878,10 +6393,10 @@ impl Render for PawshWorkbench {
         };
 
         // 5. Core Preferences Floating Centered Modal (presence-driven enter & click-through exit!)
-        let keybinding_conflicts = if settings_phase.is_mounted() {
-            self.current_keybinding_conflicts()
+        let keybinding_conflicts: &[KeybindingConflict] = if settings_phase.is_mounted() {
+            &self.cached_keybinding_conflicts
         } else {
-            Vec::new()
+            &[]
         };
         let settings_modal = settings_phase.is_mounted().then(|| {
             let modal_motion = SettingsModalMotion {
@@ -5895,7 +6410,7 @@ impl Render for PawshWorkbench {
                 &self.state.terminal_ui,
                 &self.state.keybindings_ui,
                 &self.state.config.keybindings,
-                &keybinding_conflicts,
+                keybinding_conflicts,
                 &self.state.config.workspace,
                 &self.state.config.window,
                 &self.state.config.ui,
@@ -6020,7 +6535,7 @@ impl Render for PawshWorkbench {
                 self.close_confirm_remember,
                 focused_a11y_node,
                 (close_confirm_phase, close_confirm_progress),
-                &i18n,
+                i18n,
                 &self.theme,
                 self.motion,
                 &cb,
@@ -6037,7 +6552,7 @@ impl Render for PawshWorkbench {
                     pending,
                     focused_a11y_node,
                     (command_guard_phase, command_guard_progress),
-                    &i18n,
+                    i18n,
                     &self.theme,
                     self.motion,
                     &cb,
@@ -6115,7 +6630,7 @@ impl Render for PawshWorkbench {
             .full_width(toast_full_w)
             .icon(icon)
             .close_icon(IconName::Close)
-            .dismiss_tooltip(i18n.t("core.tooltip.dismiss").into_owned())
+            .dismiss_tooltip(i18n.msg_shared(WorkbenchKey::TooltipDismiss))
             .presence(notice_phase, notice_progress)
             .motion(self.motion);
             if !notice_exiting {
@@ -6141,11 +6656,8 @@ impl Render for PawshWorkbench {
             let open_sink = sink.clone();
             let weak_dismiss = cx.weak_entity();
             let dismiss_ver = release.version.clone();
-            let toast_msg = i18n.t_args(
-                "core.updates.toast_message",
-                &[("version", &release.version)],
-            );
-            let update_btn_label = i18n.t("core.updates.toast_action").into_owned();
+            let toast_msg = i18n.fmt_shared(AppSettingsKey::updates_toast_message(&release.version));
+            let update_btn_label = i18n.msg_shared(AppSettingsKey::UpdatesToastAction);
             let update_toast = Toast::new("pawsh-update-toast", toast_msg, &self.theme.components)
                 .tone(Tone::Accent)
                 .full_width(toast_full_w)
@@ -6158,7 +6670,7 @@ impl Render for PawshWorkbench {
                     );
                 })
                 .close_icon(IconName::Close)
-                .dismiss_tooltip(i18n.t("core.tooltip.dismiss").into_owned())
+                .dismiss_tooltip(i18n.msg_shared(WorkbenchKey::TooltipDismiss))
                 .motion(self.motion)
                 .on_dismiss(move |_window, cx| {
                     let _ = weak_dismiss.update(cx, |wb, cx| {
@@ -6596,7 +7108,7 @@ mod motion_policy_tests {
             let commands = pawsh_plugin_api::CommandRegistry::new();
             let services = pawsh_plugin_api::ServiceRegistry::new();
             let tab_id = TabId::new();
-            let tabs = vec![pawsh_ui::TabSummary {
+            let tabs = vec![TabSummary {
                 id: tab_id,
                 title: "Shell".to_string(),
                 transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
@@ -6895,7 +7407,7 @@ mod motion_policy_tests {
                 &config.update,
                 true,
             );
-            let (_power_rx, power_guard) = spawn_power_monitor(sessions.runtime().handle());
+            let (_power_rx, power_guard) = subscribe_power_monitor(sessions.runtime().handle());
             let workspace_hub = Arc::new(WorkspaceHubState::new());
             let plugin_host = PluginHost::with_global_i18n();
             let ui_extensions = UiExtensionRegistry::new();
@@ -6936,6 +7448,7 @@ mod motion_policy_tests {
             let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
             let control_pump_task = cx.spawn(async move |_, _| {});
             let observer_line_pump_task = cx.spawn(async move |_, _| {});
+            let observer_interest_task = cx.spawn(async move |_, _| {});
             let fg_cmd_poll_task = cx.spawn(async move |_, _| {});
             let power_monitor_task = cx.spawn(async move |_, _| {});
             let system_accent_task = cx.spawn(async move |_, _| {});
@@ -6948,6 +7461,8 @@ mod motion_policy_tests {
             let a11y = A11yController::new(state.active_window_title(), global_i18n().locale());
             a11y.attach_gpui_window(window);
             let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
+            let cached_i18n_rev = global_i18n().revision();
+            let cached_i18n = global_i18n().snapshot();
 
             let mut wb = Self {
                 state,
@@ -6988,12 +7503,16 @@ mod motion_policy_tests {
                 updater,
                 search_overlay_store: Arc::new(SearchOverlayStore::new()),
                 session_workers_map: Arc::new(RwLock::new(HashMap::new())),
-                settings_snapshot_mirror: Arc::new(RwLock::new((0, toml::Table::new()))),
+                settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
+                    config.clone(),
+                ))),
                 keybindings_snapshot_mirror: Arc::new(RwLock::new((
                     KeybindingsConfig::default(),
                     Vec::new(),
                 ))),
-                last_sync_config_hash: 0,
+                cached_keybinding_conflicts: Vec::new(),
+                last_sync_config_hash: None,
+                last_sync_baseline_config: Some(config.clone()),
                 suppress_config_saved_event: false,
                 active_highlighter: None,
                 highlighter_mirror: Arc::new(RwLock::new(None)),
@@ -7001,21 +7520,34 @@ mod motion_policy_tests {
                 observer_bridge,
                 observer_line_queue,
                 backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+                cached_i18n,
+                cached_i18n_rev,
+                last_drawer_animating: false,
+                cached_workspace_summaries_key: None,
+                cached_tab_summaries: Vec::new(),
+                cached_all_sessions: Vec::new(),
+                cached_active_session_key: None,
+                cached_active_session: None,
+                last_seen_shared_rev: 0,
                 last_seen_locale_rev: 0,
                 last_seen_appearance_rev: 0,
                 last_seen_config_watch_rev: 0,
                 last_seen_tab_transfer_rev: 0,
                 #[cfg(feature = "external-plugins")]
                 last_seen_external_plugins_rev: 0,
+                fg_cmd_poll_notify: Arc::new(Notify::new()),
                 save_debounce_task: None,
                 workspace_save_task: None,
                 notice_dismiss_task: None,
                 profile_refresh_task: None,
+                focus_probe_task: None,
+                appearance_probe_task: None,
                 _appearance_sub: appearance_sub,
                 _activation_sub: activation_sub,
                 _global_sub: None,
                 _control_pump_task: control_pump_task,
                 _observer_line_pump_task: observer_line_pump_task,
+                _observer_interest_task: observer_interest_task,
                 _fg_cmd_poll_task: fg_cmd_poll_task,
                 _power_monitor_task: power_monitor_task,
                 _power_monitor_guard: power_guard,

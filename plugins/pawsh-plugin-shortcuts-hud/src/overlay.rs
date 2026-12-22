@@ -7,6 +7,7 @@
 //!   dismiss the overlay and execute the selected action immediately.
 
 use crate::catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog_with_overrides};
+use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, HudMode, ShortcutsHudShared};
 use crate::{CMD_TOGGLE_HUD, ICON_SHORTCUTS_HUD, OVERLAY_HUD, PLUGIN_ID};
 use gpui::{
@@ -132,26 +133,20 @@ pub fn render_shortcuts_hud_overlay(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .whitespace_nowrap()
-                .child(view.t("shortcuts_hud.hud.title").into_owned()),
+                .child(view.msg(ShortcutsHudKey::HudTitle)),
         );
 
     if is_pinned {
         header_left = header_left
             .child(
-                Badge::new(view.t("shortcuts_hud.hud.pinned_badge").into_owned(), ct)
+                Badge::new(view.msg(ShortcutsHudKey::HudPinnedBadge), ct)
                     .tone(Tone::Accent)
                     .size(ControlSize::Xs),
             )
             .child(
-                Badge::new(
-                    view.t_args(
-                        "shortcuts_hud.hud.count_badge",
-                        &[("n", &total_entries.to_string())],
-                    ),
-                    ct,
-                )
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+                Badge::new(view.fmt(ShortcutsHudKey::hud_count_badge(total_entries)), ct)
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
             );
     } else {
         let mut trigger_pills = div()
@@ -168,17 +163,14 @@ pub fn render_shortcuts_hud_overlay(
                 .text_size(px(11.5))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
-                .child(view.t("shortcuts_hud.hud.release_to_dismiss").into_owned()),
+                .child(view.msg(ShortcutsHudKey::HudReleaseToDismiss)),
         );
     }
 
     if conflict_count > 0 {
         header_left = header_left.child(
             Badge::new(
-                view.t_args(
-                    "shortcuts_hud.hud.conflict_badge",
-                    &[("n", &conflict_count.to_string())],
-                ),
+                view.fmt(ShortcutsHudKey::hud_conflict_badge(conflict_count)),
                 ct,
             )
             .tone(Tone::Warning)
@@ -199,17 +191,13 @@ pub fn render_shortcuts_hud_overlay(
             .child(
                 Button::new(
                     "shortcuts-hud-edit-keybindings-btn",
-                    view.t("shortcuts_hud.hud.edit_keybindings_btn")
-                        .into_owned(),
+                    view.msg(ShortcutsHudKey::HudEditKeybindingsBtn),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
                 .size(ControlSize::Xs)
                 .icon(IconName::Edit)
-                .tooltip(
-                    view.t("shortcuts_hud.hud.edit_keybindings_tooltip")
-                        .into_owned(),
-                )
+                .tooltip(view.msg(ShortcutsHudKey::HudEditKeybindingsTooltip))
                 .motion(motion)
                 .on_click(dispatch_msg(sink, HudMessage::OpenKeybindingsEditor)),
             )
@@ -219,7 +207,7 @@ pub fn render_shortcuts_hud_overlay(
                     .box_size(26.0)
                     .icon_size(ICON_SM)
                     .radius(6.0)
-                    .tooltip(view.t("shortcuts_hud.hud.settings_tooltip").into_owned())
+                    .tooltip(view.msg(ShortcutsHudKey::HudSettingsTooltip))
                     .motion(motion)
                     .on_click(dispatch_msg(sink, HudMessage::OpenSettings)),
             );
@@ -227,13 +215,13 @@ pub fn render_shortcuts_hud_overlay(
         header_right = header_right.child(
             Button::new(
                 "shortcuts-hud-pin-btn",
-                view.t("shortcuts_hud.hud.pin_btn").into_owned(),
+                view.msg(ShortcutsHudKey::HudPinBtn),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Xs)
             .icon(IconName::Star)
-            .tooltip(view.t("shortcuts_hud.hud.pin_tooltip").into_owned())
+            .tooltip(view.msg(ShortcutsHudKey::HudPinTooltip))
             .motion(motion)
             .on_click(dispatch_msg(sink, HudMessage::PinHud)),
         );
@@ -245,7 +233,7 @@ pub fn render_shortcuts_hud_overlay(
             .box_size(26.0)
             .icon_size(ICON_SM)
             .radius(6.0)
-            .tooltip(view.t("shortcuts_hud.hud.close_tooltip").into_owned())
+            .tooltip(view.msg(ShortcutsHudKey::HudCloseTooltip))
             .motion(motion)
             .on_click(dispatch_msg(sink, HudMessage::CloseHud)),
     );
@@ -278,11 +266,11 @@ pub fn render_shortcuts_hud_overlay(
             ct,
         )
         .state(&state.filter)
-        .placeholder(view.t("shortcuts_hud.hud.search_placeholder").into_owned())
+        .placeholder(view.msg(ShortcutsHudKey::HudSearchPlaceholder))
         .focused(state.filter_focused)
         .size(ControlSize::Md)
         .clear_icon(IconName::Close)
-        .clear_tooltip(view.t("shortcuts_hud.hud.clear_filter").into_owned())
+        .clear_tooltip(view.msg(ShortcutsHudKey::HudClearFilter))
         .motion(motion)
         .on_focus(move |window, cx| {
             focus_sink(
@@ -325,12 +313,12 @@ pub fn render_shortcuts_hud_overlay(
 
     // Scrollable category cards body
     let body_content = if groups.is_empty() {
-        let mut empty = EmptyState::new(view.t("shortcuts_hud.hud.empty.title").into_owned(), ct)
+        let mut empty = EmptyState::new(view.msg(ShortcutsHudKey::HudEmptyTitle), ct)
             .icon(IconName::Search)
             .motion(motion);
         if !query.trim().is_empty() {
             empty = empty.action(
-                view.t("shortcuts_hud.hud.clear_filter").into_owned(),
+                view.msg(ShortcutsHudKey::HudClearFilter),
                 dispatch_msg(sink, HudMessage::ClearFilter),
             );
         }
@@ -413,12 +401,11 @@ pub fn render_shortcuts_hud_overlay(
 
     // Footer bar
     let footer_hint = if is_pinned {
-        view.t_args(
-            "shortcuts_hud.hud.footer.pinned",
-            &[("trigger", state.config.trigger_key.inline_label())],
-        )
+        view.fmt(ShortcutsHudKey::hud_footer_pinned(
+            state.config.trigger_key.inline_label(),
+        ))
     } else {
-        view.t("shortcuts_hud.hud.footer.hold").into_owned()
+        view.msg(ShortcutsHudKey::HudFooterHold)
     };
 
     let toggle_hint = view
@@ -636,7 +623,7 @@ fn render_category_card(
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
-                        .child(view.t(category.i18n_key()).into_owned()),
+                        .child(view.msg(category.key())),
                 ),
         )
         .child(
@@ -689,21 +676,15 @@ fn render_shortcut_row(
 
     if entry.has_conflict {
         keys_group = keys_group.child(
-            Badge::new(
-                view.t("shortcuts_hud.hud.conflict_row_badge").into_owned(),
-                ct,
-            )
-            .tone(Tone::Warning)
-            .size(ControlSize::Xs),
+            Badge::new(view.msg(ShortcutsHudKey::HudConflictRowBadge), ct)
+                .tone(Tone::Warning)
+                .size(ControlSize::Xs),
         );
     } else if entry.is_customized {
         keys_group = keys_group.child(
-            Badge::new(
-                view.t("shortcuts_hud.hud.custom_row_badge").into_owned(),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .size(ControlSize::Xs),
+            Badge::new(view.msg(ShortcutsHudKey::HudCustomRowBadge), ct)
+                .tone(Tone::Accent)
+                .size(ControlSize::Xs),
         );
     }
 
@@ -715,7 +696,7 @@ fn render_shortcut_row(
                 .rounded(px(4.0))
                 .text_size(px(10.0))
                 .text_color(ct.text_muted)
-                .child(view.t("shortcuts_hud.hud.unbound_dash").into_owned()),
+                .child(view.msg(ShortcutsHudKey::HudUnboundDash)),
         );
     } else {
         for key in &entry.keycaps {

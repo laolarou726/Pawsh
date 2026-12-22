@@ -1,6 +1,7 @@
 //! Core data models, configuration schema, and low-allocation human-readable formatters
 //! for `pawsh.telemetry`.
 
+use crate::i18n::TelemetryKey;
 use pawsh_plugin_api::TerminalBarDock;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -187,14 +188,20 @@ impl TelemetryPosition {
         }
     }
 
+    /// Typed translation key under the `"telemetry"` i18n namespace.
+    #[inline]
+    pub const fn message_key(self) -> TelemetryKey {
+        match self {
+            Self::TopBar => TelemetryKey::PositionTopBar,
+            Self::BottomBar => TelemetryKey::PositionBottomBar,
+            Self::StatusBar => TelemetryKey::PositionStatusBar,
+        }
+    }
+
     /// Translation key under the `"telemetry"` i18n namespace.
     #[inline]
     pub const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::TopBar => "telemetry.position.top_bar",
-            Self::BottomBar => "telemetry.position.bottom_bar",
-            Self::StatusBar => "telemetry.position.status_bar",
-        }
+        self.message_key().key()
     }
 }
 
@@ -223,15 +230,21 @@ impl TelemetryStyle {
         }
     }
 
+    /// Typed translation key under the `"telemetry"` i18n namespace.
+    #[inline]
+    pub const fn message_key(self) -> TelemetryKey {
+        match self {
+            Self::Compact => TelemetryKey::StyleCompact,
+            Self::Bars => TelemetryKey::StyleBars,
+            Self::Detailed => TelemetryKey::StyleDetailed,
+            Self::Minimal => TelemetryKey::StyleMinimal,
+        }
+    }
+
     /// Translation key under the `"telemetry"` i18n namespace.
     #[inline]
     pub const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Compact => "telemetry.style.compact",
-            Self::Bars => "telemetry.style.bars",
-            Self::Detailed => "telemetry.style.detailed",
-            Self::Minimal => "telemetry.style.minimal",
-        }
+        self.message_key().key()
     }
 }
 

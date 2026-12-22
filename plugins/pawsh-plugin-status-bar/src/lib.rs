@@ -366,6 +366,14 @@ impl UiPlugin for StatusBarUiPlugin {
         10
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        SUBSCRIBED_HOOKS
+    }
+
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        false
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,

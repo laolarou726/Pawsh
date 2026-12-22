@@ -1,10 +1,11 @@
 //! Floating top-right per-pane search bar overlay for `pawsh.search`.
 
 use crate::PLUGIN_ID;
+use crate::i18n::SearchKey;
 use crate::state::{PaneSearchSession, SearchMessage, format_match_counter};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::SessionId;
 use pawsh_plugin_api::HostAction;
@@ -44,9 +45,9 @@ pub fn render_search_bar(
         comp,
     )
     .selection(anchor, cursor)
-    .placeholder(view.t("search.bar.placeholder").into_owned())
+    .placeholder(view.msg(SearchKey::BarPlaceholder))
     .clear_icon(IconName::Close)
-    .clear_tooltip(view.t("search.bar.clear").into_owned())
+    .clear_tooltip(view.msg(SearchKey::BarClear))
     .focused(session.input_focused)
     .size(ControlSize::Sm)
     .motion(motion)
@@ -82,24 +83,25 @@ pub fn render_search_bar(
     // Status badge: regex error / searching / "3 / 128" / "No results".
     let (status_text, status_color) = if let Some(snap) = &session.last_snapshot {
         if snap.error.is_some() {
-            (view.t("search.bar.regex_error").into_owned(), comp.danger)
+            (view.msg(SearchKey::BarRegexError), comp.danger)
         } else if snap.matches.is_empty() && !session.input.is_empty() {
-            (view.t("search.bar.no_results").into_owned(), comp.warning)
+            (view.msg(SearchKey::BarNoResults), comp.warning)
         } else if !snap.matches.is_empty() {
             (
-                format_match_counter(snap.active_index, snap.matches.len(), snap.capped),
+                SharedString::from(format_match_counter(
+                    snap.active_index,
+                    snap.matches.len(),
+                    snap.capped,
+                )),
                 theme.text_muted,
             )
         } else {
-            (String::new(), theme.text_muted)
+            (SharedString::new_static(""), theme.text_muted)
         }
     } else if session.searching {
-        (
-            view.t("search.bar.searching").into_owned(),
-            theme.text_muted,
-        )
+        (view.msg(SearchKey::BarSearching), theme.text_muted)
     } else {
-        (String::new(), theme.text_muted)
+        (SharedString::new_static(""), theme.text_muted)
     };
 
     let has_matches = session
@@ -111,7 +113,7 @@ pub fn render_search_bar(
         ("search-opt-case", session_id.as_u64()),
         "Aa",
         session.case_sensitive,
-        view.t("search.bar.case_tooltip").into_owned(),
+        view.msg(SearchKey::BarCaseTooltip),
         theme,
         motion,
         Rc::clone(sink),
@@ -121,7 +123,7 @@ pub fn render_search_bar(
         ("search-opt-word", session_id.as_u64()),
         "\\b",
         session.whole_word,
-        view.t("search.bar.word_tooltip").into_owned(),
+        view.msg(SearchKey::BarWordTooltip),
         theme,
         motion,
         Rc::clone(sink),
@@ -131,7 +133,7 @@ pub fn render_search_bar(
         ("search-opt-regex", session_id.as_u64()),
         ".*",
         session.use_regex,
-        view.t("search.bar.regex_tooltip").into_owned(),
+        view.msg(SearchKey::BarRegexTooltip),
         theme,
         motion,
         Rc::clone(sink),
@@ -148,7 +150,7 @@ pub fn render_search_bar(
     .box_size(24.0)
     .icon_size(14.0)
     .disabled(!has_matches)
-    .tooltip(view.t("search.bar.prev_tooltip").into_owned())
+    .tooltip(view.msg(SearchKey::BarPrevTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
         prev_sink(
@@ -168,7 +170,7 @@ pub fn render_search_bar(
     .box_size(24.0)
     .icon_size(14.0)
     .disabled(!has_matches)
-    .tooltip(view.t("search.bar.next_tooltip").into_owned())
+    .tooltip(view.msg(SearchKey::BarNextTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
         next_sink(
@@ -187,7 +189,7 @@ pub fn render_search_bar(
     .variant(ButtonVariant::Ghost)
     .box_size(24.0)
     .icon_size(14.0)
-    .tooltip(view.t("search.bar.close_tooltip").into_owned())
+    .tooltip(view.msg(SearchKey::BarCloseTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
         close_sink(
@@ -275,7 +277,7 @@ fn render_option_toggle(
     id: (&'static str, u64),
     label: &'static str,
     active: bool,
-    tooltip_text: String,
+    tooltip_text: SharedString,
     theme: &pawsh_ui::ResolvedTheme,
     motion: pawsh_ui::MotionPolicy,
     sink: HostActionSink,

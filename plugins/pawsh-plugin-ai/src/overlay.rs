@@ -9,6 +9,7 @@
 
 use crate::PLUGIN_ID;
 use crate::config::AiProviderKind;
+use crate::i18n::AiKey;
 use crate::providers::{FailedCommandDiagnosis, OutputSummary};
 use crate::safety::{AiCommandProposal, ElevatedWarningBanner, UserCommandIntent};
 use crate::state::{
@@ -19,6 +20,7 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, ComponentTheme, ControlSize, Divider,
@@ -133,9 +135,9 @@ pub fn render_ai_overlay(
             SegmentedControl::new(
                 "ai-overlay-mode-seg",
                 vec![
-                    SegmentedItem::new(view.t("ai.mode.generate").into_owned()),
-                    SegmentedItem::new(view.t("ai.mode.explain").into_owned()),
-                    SegmentedItem::new(view.t("ai.mode.summarize").into_owned()),
+                    SegmentedItem::new(view.msg(AiKey::ModeGenerate)),
+                    SegmentedItem::new(view.msg(AiKey::ModeExplain)),
+                    SegmentedItem::new(view.msg(AiKey::ModeSummarize)),
                 ],
                 mode_idx,
                 ct,
@@ -175,10 +177,7 @@ pub fn render_ai_overlay(
         .gap(px(6.0))
         .child(
             Badge::new(
-                view.t_args(
-                    "ai.context.shell",
-                    &[("shell", snap.context.shell.as_prompt_str())],
-                ),
+                view.fmt(AiKey::context_shell(snap.context.shell.as_prompt_str())),
                 ct,
             )
             .tone(Tone::Neutral)
@@ -186,23 +185,20 @@ pub fn render_ai_overlay(
         )
         .child(
             Badge::new(
-                view.t_args("ai.context.os", &[("os", snap.context.os.as_prompt_str())]),
+                view.fmt(AiKey::context_os(snap.context.os.as_prompt_str())),
                 ct,
             )
             .tone(Tone::Neutral)
             .size(ControlSize::Xs),
         )
         .child(
-            Badge::new(
-                view.t_args("ai.context.env", &[("env", snap.context.env_tier.label())]),
-                ct,
-            )
-            .tone(env_tone)
-            .size(ControlSize::Xs),
+            Badge::new(view.fmt(AiKey::context_env(snap.context.env_tier.label())), ct)
+                .tone(env_tone)
+                .size(ControlSize::Xs),
         );
     if let Some(cwd) = snap.context.cwd.as_deref().filter(|s| !s.is_empty()) {
         ctx_bar = ctx_bar.child(
-            Badge::new(view.t_args("ai.context.cwd", &[("cwd", cwd)]), ct)
+            Badge::new(view.fmt(AiKey::context_cwd(cwd)), ct)
                 .tone(Tone::Neutral)
                 .size(ControlSize::Xs),
         );
@@ -258,7 +254,7 @@ pub fn render_ai_overlay(
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ct.text)
-                                .child(view.t("ai.preview.diagnosis").into_owned()),
+                                .child(view.msg(AiKey::PreviewDiagnosis)),
                         )
                         .child(
                             div()
@@ -292,10 +288,10 @@ pub fn render_ai_overlay(
         .width(modal_w)
         .max_height(modal_max_h)
         .scrollable(true)
-        .title(view.t("ai.overlay.title").into_owned())
+        .title(view.msg(AiKey::OverlayTitle))
         .icon(IconName::Sparkles)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("ai.action.close").into_owned())
+        .close_tooltip(view.msg(CoreKey::CommonClose))
         .motion(motion)
         .on_dismiss(dispatch(sink, AiMessage::CloseOverlay))
         .child(body)
@@ -311,9 +307,9 @@ fn render_generate_section(
 ) -> AnyElement {
     let sink_sel = Rc::clone(sink);
     let btn_label = if snap.busy {
-        view.t("ai.status.busy").into_owned()
+        view.msg(AiKey::StatusBusy)
     } else {
-        view.t("ai.action.generate").into_owned()
+        view.msg(AiKey::ActionGenerate)
     };
     div()
         .w_full()
@@ -323,7 +319,7 @@ fn render_generate_section(
         .child(
             div().flex_1().min_w(px(0.0)).child(
                 TextInput::new("ai-prompt-input", snap.prompt_text.clone(), ct)
-                    .placeholder(view.t("ai.placeholder.prompt").into_owned())
+                    .placeholder(view.msg(AiKey::PlaceholderPrompt))
                     .focused(snap.prompt_focused)
                     .selection(snap.prompt_anchor, snap.prompt_cursor)
                     .size(ControlSize::Md)
@@ -368,9 +364,9 @@ fn render_explain_failed_section(
     sink: &HostActionSink,
 ) -> AnyElement {
     let btn_label = if snap.busy {
-        view.t("ai.status.busy").into_owned()
+        view.msg(AiKey::StatusBusy)
     } else {
-        view.t("ai.action.explain_fix").into_owned()
+        view.msg(AiKey::ActionExplainFix)
     };
 
     if let Some(rec) = &snap.last_failed {
@@ -392,10 +388,10 @@ fn render_explain_failed_section(
                             .font_family("monospace")
                             .text_color(ct.text)
                             .truncate()
-                            .child(view.t_args(
-                                "ai.failed.last_command",
-                                &[("code", &rec.exit_code.to_string()), ("cmd", &rec.command)],
-                            )),
+                            .child(view.fmt(AiKey::failed_last_command(
+                                rec.exit_code,
+                                &rec.command,
+                            ))),
                     )
                     .child(
                         Button::new("ai-btn-explain-failed", btn_label, ct)
@@ -409,14 +405,10 @@ fn render_explain_failed_section(
             )
             .into_any_element()
     } else {
-        Banner::new(
-            "ai-no-failed-cmd",
-            view.t("ai.failed.none").into_owned(),
-            ct,
-        )
-        .tone(Tone::Neutral)
-        .motion(motion)
-        .into_any_element()
+        Banner::new("ai-no-failed-cmd", view.msg(AiKey::FailedNone), ct)
+            .tone(Tone::Neutral)
+            .motion(motion)
+            .into_any_element()
     }
 }
 
@@ -429,9 +421,9 @@ fn render_summarize_section(
 ) -> AnyElement {
     let sink_sel = Rc::clone(sink);
     let btn_label = if snap.busy {
-        view.t("ai.status.busy").into_owned()
+        view.msg(AiKey::StatusBusy)
     } else {
-        view.t("ai.action.summarize").into_owned()
+        view.msg(AiKey::ActionSummarize)
     };
     div()
         .w_full()
@@ -441,7 +433,7 @@ fn render_summarize_section(
         .child(
             div().flex_1().min_w(px(0.0)).child(
                 TextInput::new("ai-output-input", snap.output_text.clone(), ct)
-                    .placeholder(view.t("ai.placeholder.output").into_owned())
+                    .placeholder(view.msg(AiKey::PlaceholderOutput))
                     .focused(snap.output_focused)
                     .selection(snap.output_anchor, snap.output_cursor)
                     .size(ControlSize::Md)
@@ -506,10 +498,10 @@ fn render_command_preview_card(
             card = card.child(
                 Banner::new(
                     "ai-prod-warning-banner",
-                    view.t("ai.safety.prod_body").into_owned(),
+                    view.msg(AiKey::SafetyProdBody),
                     ct,
                 )
-                .title(view.t("ai.safety.prod_title").into_owned())
+                .title(view.msg(AiKey::SafetyProdTitle))
                 .tone(Tone::Danger)
                 .motion(motion),
             );
@@ -518,10 +510,10 @@ fn render_command_preview_card(
             card = card.child(
                 Banner::new(
                     "ai-staging-warning-banner",
-                    view.t("ai.safety.staging_body").into_owned(),
+                    view.msg(AiKey::SafetyStagingBody),
                     ct,
                 )
-                .title(view.t("ai.safety.staging_title").into_owned())
+                .title(view.msg(AiKey::SafetyStagingTitle))
                 .tone(Tone::Warning)
                 .motion(motion),
             );
@@ -541,7 +533,7 @@ fn render_command_preview_card(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
-                        .child(view.t("ai.preview.heading").into_owned()),
+                        .child(view.msg(AiKey::PreviewHeading)),
                 )
                 .child(
                     Badge::new(proposal.env_tier.label(), ct)
@@ -581,7 +573,7 @@ fn render_command_preview_card(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text_muted)
-                        .child(view.t("ai.preview.explanation").into_owned()),
+                        .child(view.msg(AiKey::PreviewExplanation)),
                 )
                 .child(
                     div()
@@ -612,7 +604,7 @@ fn render_command_preview_card(
                 IconName::Check,
                 ct,
             )
-            .label(view.t("ai.safety.confirm_elevated").into_owned())
+            .label(view.msg(AiKey::SafetyConfirmElevated))
             .motion(motion)
             .on_toggle(dispatch(sink, AiMessage::ToggleElevatedConfirmed)),
         );
@@ -630,7 +622,7 @@ fn render_command_preview_card(
         .child(
             Button::new(
                 "ai-btn-insert-prompt",
-                view.t("ai.action.insert_prompt").into_owned(),
+                view.msg(AiKey::ActionInsertPrompt),
                 ct,
             )
             .variant(ButtonVariant::Primary)
@@ -646,7 +638,7 @@ fn render_command_preview_card(
             )),
         )
         .child(
-            Button::new("ai-btn-copy-cmd", view.t("ai.action.copy").into_owned(), ct)
+            Button::new("ai-btn-copy-cmd", view.msg(CoreKey::CommonCopy), ct)
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
                 .icon(IconName::Copy)
@@ -662,7 +654,7 @@ fn render_command_preview_card(
             .child(
                 Button::new(
                     "ai-btn-run-confirm",
-                    view.t("ai.action.run_confirm").into_owned(),
+                    view.msg(AiKey::ActionRunConfirm),
                     ct,
                 )
                 .variant(ButtonVariant::Danger)
@@ -679,29 +671,21 @@ fn render_command_preview_card(
                 )),
             )
             .child(
-                Button::new(
-                    "ai-btn-run-cancel",
-                    view.t("ai.action.cancel").into_owned(),
-                    ct,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .motion(motion)
-                .on_click(dispatch(sink, AiMessage::CancelRunConfirmation)),
+                Button::new("ai-btn-run-cancel", view.msg(CoreKey::CommonCancel), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(dispatch(sink, AiMessage::CancelRunConfirmation)),
             );
     } else {
         actions = actions.child(
-            Button::new(
-                "ai-btn-run-arm",
-                view.t("ai.action.run_arm").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Zap)
-            .disabled(action_blocked)
-            .motion(motion)
-            .on_click(dispatch(sink, AiMessage::ArmRunConfirmation)),
+            Button::new("ai-btn-run-arm", view.msg(AiKey::ActionRunArm), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Zap)
+                .disabled(action_blocked)
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::ArmRunConfirmation)),
         );
     }
 
@@ -722,7 +706,7 @@ fn render_summary_card(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
-                .child(view.t("ai.summary.heading").into_owned()),
+                .child(view.msg(AiKey::SummaryHeading)),
         )
         .child(
             div()
@@ -734,7 +718,7 @@ fn render_summary_card(
     if !summary.root_causes.is_empty() {
         card = card.child(render_bullet_section(
             "root-causes",
-            &view.t("ai.summary.root_causes"),
+            view.msg(AiKey::SummaryRootCauses),
             &summary.root_causes,
             Tone::Danger,
             ct,
@@ -743,7 +727,7 @@ fn render_summary_card(
     if !summary.key_metrics.is_empty() {
         card = card.child(render_bullet_section(
             "metrics",
-            &view.t("ai.summary.metrics"),
+            view.msg(AiKey::SummaryMetrics),
             &summary.key_metrics,
             Tone::Accent,
             ct,
@@ -752,7 +736,7 @@ fn render_summary_card(
     if !summary.next_steps.is_empty() {
         card = card.child(render_bullet_section(
             "next-steps",
-            &view.t("ai.summary.next_steps"),
+            view.msg(AiKey::SummaryNextSteps),
             &summary.next_steps,
             Tone::Success,
             ct,
@@ -764,7 +748,7 @@ fn render_summary_card(
 
 fn render_bullet_section(
     section_id: &'static str,
-    heading: &str,
+    heading: impl Into<SharedString>,
     items: &[String],
     tone: Tone,
     ct: &ComponentTheme,
@@ -775,7 +759,7 @@ fn render_bullet_section(
             .text_size(px(11.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
-            .child(heading.to_string()),
+            .child(heading.into()),
     );
     for (idx, item) in items.iter().enumerate() {
         col = col.child(

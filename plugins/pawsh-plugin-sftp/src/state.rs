@@ -10,6 +10,7 @@ use crate::bookmarks::{
     normalize_host_key, remove_bookmark, rename_bookmark,
 };
 use crate::conflict::{ConflictBroker, ConflictPromptId, ConflictResolution, next_conflict_policy};
+use crate::i18n::SftpKey;
 use crate::preview::{
     MAX_PREVIEW_IMAGE_BYTES, MAX_PREVIEW_TEXT_BYTES, PreviewContentKind, PreviewFileHint,
     RemotePreviewState, classify_preview_extension, is_probably_binary, launch_external_editor,
@@ -69,12 +70,16 @@ impl SearchPatternMode {
         }
     }
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn message_key(self) -> SftpKey {
         match self {
-            Self::Substring => "sftp.rsearch.mode.substring",
-            Self::Glob => "sftp.rsearch.mode.glob",
-            Self::Regex => "sftp.rsearch.mode.regex",
+            Self::Substring => SftpKey::RsearchModeSubstring,
+            Self::Glob => SftpKey::RsearchModeGlob,
+            Self::Regex => SftpKey::RsearchModeRegex,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
     }
 
     pub fn build_pattern(self, query: &str, case_sensitive: bool) -> RemoteSearchPattern {
@@ -766,13 +771,17 @@ pub struct SftpSharedState {
     active: AtomicBool,
     drawer_open: AtomicBool,
     queue_expanded: AtomicBool,
+    has_focused_input: AtomicBool,
+    has_open_preview: AtomicBool,
     revision: AtomicU64,
+    notify: Arc<tokio::sync::Notify>,
     next_edit_id: AtomicU64,
     config: RwLock<SftpConfig>,
     instances: RwLock<HashMap<SftpInstanceKey, SftpSessionPane>>,
     focused_instance: RwLock<Option<SftpInstanceKey>>,
     last_active_ssh_session: RwLock<Option<SessionId>>,
     session_cwds: RwLock<HashMap<SessionId, String>>,
+    ssh_profiles_service: RwLock<Option<Arc<RwLock<Vec<SshProfile>>>>>,
     saved_profiles: RwLock<Vec<SshProfile>>,
     profiles_loaded: AtomicBool,
     pub transfers: Arc<TransferQueue>,
@@ -799,13 +808,17 @@ impl SftpSharedState {
             active: AtomicBool::new(false),
             drawer_open: AtomicBool::new(false),
             queue_expanded: AtomicBool::new(false),
+            has_focused_input: AtomicBool::new(false),
+            has_open_preview: AtomicBool::new(false),
             revision: AtomicU64::new(1),
+            notify: Arc::new(tokio::sync::Notify::new()),
             next_edit_id: AtomicU64::new(1),
             config: RwLock::new(SftpConfig::default()),
             instances: RwLock::new(HashMap::new()),
             focused_instance: RwLock::new(None),
             last_active_ssh_session: RwLock::new(None),
             session_cwds: RwLock::new(HashMap::new()),
+            ssh_profiles_service: RwLock::new(None),
             saved_profiles: RwLock::new(Vec::new()),
             profiles_loaded: AtomicBool::new(false),
             transfers: Arc::new(TransferQueue::new()),
@@ -816,8 +829,26 @@ impl SftpSharedState {
         }
     }
 
+    /// Returns the shared [`tokio::sync::Notify`] signaled on every state revision bump.
+    pub fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notify)
+    }
+
+    /// Lock-free check for whether any SFTP inline input currently has focus.
+    #[inline]
+    pub fn has_focused_input(&self) -> bool {
+        self.has_focused_input.load(Ordering::Acquire)
+    }
+
+    /// Lock-free check for whether any SFTP instance has an open preview/quick-edit modal.
+    #[inline]
+    pub fn has_open_preview(&self) -> bool {
+        self.has_open_preview.load(Ordering::Acquire)
+    }
+
     pub fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::Release);
+        self.notify.notify_waiters();
     }
 
     pub fn revision(&self) -> u64 {
@@ -902,13 +933,30 @@ impl SftpSharedState {
         }
         self.session_cwds.write().clear();
         *self.focused_instance.write() = None;
+        *self.ssh_profiles_service.write() = None;
+        self.has_focused_input.store(false, Ordering::Release);
+        self.has_open_preview.store(false, Ordering::Release);
         drop(sessions_to_cleanup);
         self.bump_revision();
     }
 
     pub fn sync_services(&self, services: &ServiceRegistry) {
-        if let Some(async_svc) = services.get::<AsyncRuntimeService>() {
+        if self.runtime_handle.read().is_none()
+            && let Some(async_svc) = services.get::<AsyncRuntimeService>()
+        {
             *self.runtime_handle.write() = Some(async_svc.handle().clone());
+        }
+        let next_profiles = services.get::<RwLock<Vec<SshProfile>>>();
+        let unchanged = {
+            let cur = self.ssh_profiles_service.read();
+            match (cur.as_ref(), next_profiles.as_ref()) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        };
+        if !unchanged {
+            *self.ssh_profiles_service.write() = next_profiles;
         }
     }
 
@@ -946,8 +994,12 @@ impl SftpSharedState {
             .collect()
     }
 
-    /// Returns cached `~/.ssh/config` profiles, loading lazily on background Tokio thread once.
+    /// Returns SSH profiles from the shared `pawsh-plugin-ssh` service when available (avoiding
+    /// redundant `~/.ssh/config` disk parses), falling back to a one-time background disk load.
     pub fn saved_profiles(self: &Arc<Self>) -> Vec<SshProfile> {
+        if let Some(shared_profiles) = self.ssh_profiles_service.read().as_ref() {
+            return shared_profiles.read().clone();
+        }
         if !self.profiles_loaded.swap(true, Ordering::AcqRel) {
             let shared = Arc::clone(self);
             let handle = self.tokio_handle();
@@ -1219,6 +1271,10 @@ impl SftpSharedState {
                     changed = true;
                 }
             }
+            if changed {
+                let any_preview = guard.values().any(|p| p.snap.preview.is_some());
+                self.has_open_preview.store(any_preview, Ordering::Release);
+            }
         }
         for key in keys_to_cancel_conflicts {
             self.conflicts.cancel_for_instance(key);
@@ -1259,8 +1315,10 @@ impl SftpSharedState {
         pane.snap.input_buffer = pane.snap.input_edit.text().to_string();
         if matches!(input, SftpActiveInput::None) {
             *self.focused_instance.write() = None;
+            self.has_focused_input.store(false, Ordering::Release);
         } else {
             *self.focused_instance.write() = Some(key);
+            self.has_focused_input.store(true, Ordering::Release);
         }
         self.bump_revision();
     }
@@ -1275,6 +1333,7 @@ impl SftpSharedState {
         }
         pane.snap.input_edit.set_selection(anchor, cursor);
         *self.focused_instance.write() = Some(key);
+        self.has_focused_input.store(true, Ordering::Release);
         self.bump_revision();
     }
 
@@ -1327,6 +1386,7 @@ impl SftpSharedState {
         }
         if *self.focused_instance.read() == Some(key) {
             *self.focused_instance.write() = None;
+            self.has_focused_input.store(false, Ordering::Release);
         }
         self.bump_revision();
     }
@@ -1372,6 +1432,7 @@ impl SftpSharedState {
         };
         if *self.focused_instance.read() == Some(key) {
             *self.focused_instance.write() = None;
+            self.has_focused_input.store(false, Ordering::Release);
         }
 
         let trimmed = text.trim();
@@ -1441,7 +1502,9 @@ impl SftpSharedState {
                 self.set_banner(
                     key,
                     false,
-                    pawsh_core::t("sftp.notice.editor_updated").into_owned(),
+                    pawsh_core::global_i18n()
+                        .msg(SftpKey::NoticeEditorUpdated)
+                        .into_owned(),
                 );
                 config_to_save = Some(updated);
             }
@@ -1693,7 +1756,7 @@ impl SftpSharedState {
         self.set_banner(
             key,
             false,
-            pawsh_core::t_args("sftp.notice.bookmark_added", &[("name", &bm.label)]),
+            pawsh_core::global_i18n().fmt(SftpKey::notice_bookmark_added(&bm.label)),
         );
         Some(out_cfg)
     }
@@ -1711,7 +1774,9 @@ impl SftpSharedState {
         self.set_banner(
             key,
             false,
-            pawsh_core::t("sftp.notice.bookmark_removed").into_owned(),
+            pawsh_core::global_i18n()
+                .msg(SftpKey::NoticeBookmarkRemoved)
+                .into_owned(),
         );
         Some(out_cfg)
     }
@@ -1734,10 +1799,7 @@ impl SftpSharedState {
         self.set_banner(
             key,
             false,
-            pawsh_core::t_args(
-                "sftp.notice.bookmark_renamed",
-                &[("name", new_label.trim())],
-            ),
+            pawsh_core::global_i18n().fmt(SftpKey::notice_bookmark_renamed(new_label.trim())),
         );
         Some(out_cfg)
     }
@@ -1789,10 +1851,10 @@ impl SftpSharedState {
             self.set_banner(
                 source_key,
                 false,
-                pawsh_core::t_args(
-                    "sftp.notice.drag_download_started",
-                    &[("name", &name), ("dir", &dir_label)],
-                ),
+                pawsh_core::global_i18n().fmt(SftpKey::notice_drag_download_started(
+                    &name,
+                    &dir_label,
+                )),
             );
         }
         for entry in entries {
@@ -2017,7 +2079,7 @@ impl SftpSharedState {
                     pane.sync_active_edit_snapshots();
                     pane.snap.status_banner = Some((
                         false,
-                        pawsh_core::t_args("sftp.notice.edit_opened", &[("name", &entry.name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_edit_opened(&entry.name)),
                     ));
                 }
             }
@@ -2090,7 +2152,7 @@ impl SftpSharedState {
             pane.sync_active_edit_snapshots();
             pane.snap.status_banner = Some((
                 false,
-                pawsh_core::t_args("sftp.notice.edit_closed", &[("name", &name)]),
+                pawsh_core::global_i18n().fmt(SftpKey::notice_edit_closed(&name)),
             ));
             Some(item.session)
         };
@@ -2119,6 +2181,7 @@ impl SftpSharedState {
                 entry.metadata.permissions,
                 entry.metadata.mtime,
             ));
+            self.has_open_preview.store(true, Ordering::Release);
             pane.client.clone()
         };
         self.bump_revision();
@@ -2223,9 +2286,13 @@ impl SftpSharedState {
     }
 
     pub fn close_preview(&self, key: SftpInstanceKey) {
-        if let Some(pane) = self.instances.write().get_mut(&key) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
             pane.cleanup_preview();
         }
+        let any_preview = guard.values().any(|p| p.snap.preview.is_some());
+        self.has_open_preview.store(any_preview, Ordering::Release);
+        drop(guard);
         self.bump_revision();
     }
 
@@ -2280,10 +2347,8 @@ impl SftpSharedState {
                             prev.mark_saved(new_len);
                             pane.snap.status_banner = Some((
                                 false,
-                                pawsh_core::t_args(
-                                    "sftp.notice.preview_saved",
-                                    &[("name", &file_name)],
-                                ),
+                                pawsh_core::global_i18n()
+                                    .fmt(SftpKey::notice_preview_saved(&file_name)),
                             ));
                         }
                         Err(ref err) => {
@@ -2447,8 +2512,12 @@ impl SftpSharedState {
                             pane.snap.remote_loading = false;
                             pane.snap.selected_remote = None;
                             pane.sync_bookmarks(&cfg);
-                            pane.snap.status_banner =
-                                Some((false, pawsh_core::t("sftp.notice.attached").into_owned()));
+                            pane.snap.status_banner = Some((
+                                false,
+                                pawsh_core::global_i18n()
+                                    .msg(SftpKey::NoticeAttached)
+                                    .into_owned(),
+                            ));
                             match initial_ls {
                                 Ok(entries) => {
                                     pane.snap.remote_entries = entries;
@@ -2584,6 +2653,14 @@ impl SftpSharedState {
                 (None, Vec::new())
             }
         };
+        {
+            let any_preview = self
+                .instances
+                .read()
+                .values()
+                .any(|p| p.snap.preview.is_some());
+            self.has_open_preview.store(any_preview, Ordering::Release);
+        }
         drop(edit_sessions);
         self.bump_revision();
 
@@ -2670,7 +2747,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.mkdir", &[("name", &display_name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_mkdir(&display_name)),
                     );
                     shared.spawn_refresh_remote(key);
                 }
@@ -2702,7 +2779,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.renamed", &[("name", &new_name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_renamed(&new_name)),
                     );
                     shared.spawn_refresh_remote(key);
                 }
@@ -2729,7 +2806,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.chmod", &[("mode", &octal)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_chmod(&octal)),
                     );
                     shared.spawn_refresh_remote(key);
                 }
@@ -2767,7 +2844,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.deleted", &[("name", &entry.name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_deleted(&entry.name)),
                     );
                     shared.spawn_refresh_remote(key);
                 }
@@ -2841,7 +2918,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.uploaded", &[("name", &name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_uploaded(&name)),
                     );
                     shared.spawn_refresh_remote(key);
                 }
@@ -2850,7 +2927,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.skipped", &[("name", &name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_skipped(&name)),
                     );
                 }
                 Err(SftpError::Cancelled) => {
@@ -2946,7 +3023,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.downloaded", &[("name", &entry.name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_downloaded(&entry.name)),
                     );
                     shared.spawn_refresh_local(key);
                 }
@@ -2955,7 +3032,7 @@ impl SftpSharedState {
                     shared.set_banner(
                         key,
                         false,
-                        pawsh_core::t_args("sftp.notice.skipped", &[("name", &entry.name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_skipped(&entry.name)),
                     );
                 }
                 Err(SftpError::Cancelled) => {
@@ -3043,10 +3120,8 @@ impl SftpSharedState {
                             shared.set_banner(
                                 key,
                                 false,
-                                pawsh_core::t_args(
-                                    "sftp.notice.uploaded",
-                                    &[("name", &item.label)],
-                                ),
+                                pawsh_core::global_i18n()
+                                    .fmt(SftpKey::notice_uploaded(&item.label)),
                             );
                             shared.spawn_refresh_remote(key);
                         }
@@ -3054,10 +3129,8 @@ impl SftpSharedState {
                             shared.set_banner(
                                 key,
                                 false,
-                                pawsh_core::t_args(
-                                    "sftp.notice.downloaded",
-                                    &[("name", &item.label)],
-                                ),
+                                pawsh_core::global_i18n()
+                                    .fmt(SftpKey::notice_downloaded(&item.label)),
                             );
                             shared.spawn_refresh_local(key);
                         }
@@ -3200,7 +3273,7 @@ async fn sync_remote_edit_once(
                     };
                     pane.snap.status_banner = Some((
                         false,
-                        pawsh_core::t_args("sftp.notice.edit_uploaded", &[("name", file_name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_edit_uploaded(file_name)),
                     ));
                     refresh = true;
                 }
@@ -3214,7 +3287,7 @@ async fn sync_remote_edit_once(
                     };
                     pane.snap.status_banner = Some((
                         true,
-                        pawsh_core::t_args("sftp.notice.edit_conflict", &[("name", file_name)]),
+                        pawsh_core::global_i18n().fmt(SftpKey::notice_edit_conflict(file_name)),
                     ));
                 }
                 Err(SftpError::Cancelled) => {}
@@ -3266,8 +3339,12 @@ fn spawn_epoch_reopen_watcher(
                             binding,
                             epoch: new_epoch,
                         };
-                        pane.snap.status_banner =
-                            Some((false, pawsh_core::t("sftp.notice.reopened").into_owned()));
+                        pane.snap.status_banner = Some((
+                            false,
+                            pawsh_core::global_i18n()
+                                .msg(SftpKey::NoticeReopened)
+                                .into_owned(),
+                        ));
                     }
                     shared.bump_revision();
                     shared.spawn_refresh_remote(key);

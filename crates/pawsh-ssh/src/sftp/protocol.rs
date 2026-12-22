@@ -3,6 +3,7 @@
 //! Operates directly over any `AsyncRead + AsyncWrite` stream (including `russh::ChannelStream`
 //! after requesting the `"sftp"` subsystem), with zero extra crate dependencies.
 
+use bytes::{Buf, Bytes, BytesMut};
 use std::collections::HashMap;
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -95,7 +96,7 @@ impl FileAttributes {
 #[derive(Clone, Debug)]
 pub struct RawPacket {
     pub packet_type: u8,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 /// Decoded `SSH_FXP_STATUS` payload.
@@ -256,7 +257,8 @@ impl<'a> PacketReader<'a> {
         Ok(val)
     }
 
-    pub fn read_bytes(&mut self) -> io::Result<Vec<u8>> {
+    /// Reads a length-prefixed byte slice directly from the packet buffer without copying.
+    pub fn read_bytes_slice(&mut self) -> io::Result<&'a [u8]> {
         let len = self.read_u32()? as usize;
         if len > self.remaining() {
             return Err(io::Error::new(
@@ -269,12 +271,16 @@ impl<'a> PacketReader<'a> {
         }
         let slice = &self.data[self.pos..self.pos + len];
         self.pos += len;
-        Ok(slice.to_vec())
+        Ok(slice)
+    }
+
+    pub fn read_bytes(&mut self) -> io::Result<Vec<u8>> {
+        self.read_bytes_slice().map(<[u8]>::to_vec)
     }
 
     pub fn read_str(&mut self) -> io::Result<String> {
-        let raw = self.read_bytes()?;
-        Ok(String::from_utf8_lossy(&raw).into_owned())
+        let raw = self.read_bytes_slice()?;
+        Ok(String::from_utf8_lossy(raw).into_owned())
     }
 
     pub fn read_attrs(&mut self) -> io::Result<FileAttributes> {
@@ -297,8 +303,8 @@ impl<'a> PacketReader<'a> {
         if (flags & SSH_FILEXFER_ATTR_EXTENDED) != 0 {
             let count = self.read_u32()?;
             for _ in 0..count {
-                let _ext_type = self.read_bytes()?;
-                let _ext_data = self.read_bytes()?;
+                let _ext_type = self.read_bytes_slice()?;
+                let _ext_data = self.read_bytes_slice()?;
             }
         }
         Ok(attrs)
@@ -341,7 +347,11 @@ impl<'a> PacketReader<'a> {
     }
 }
 
-/// Reads a single framed SFTP packet from `reader`.
+/// Initial allocation ceiling for incoming packets before growing lazily,
+/// preventing malformed huge headers from pre-allocating 4 MiB before hitting EOF.
+const INITIAL_PACKET_ALLOC_CAP: usize = 128 * 1024;
+
+/// Reads a single framed SFTP packet from `reader` without redundant zero-fills or payload copies.
 pub async fn read_packet<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<RawPacket> {
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf).await?;
@@ -352,10 +362,24 @@ pub async fn read_packet<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Raw
             format!("invalid SFTP packet length: {packet_len}"),
         ));
     }
-    let mut body = vec![0u8; packet_len];
-    reader.read_exact(&mut body).await?;
-    let packet_type = body[0];
-    let payload = body[1..].to_vec();
+
+    let mut buf = BytesMut::with_capacity(packet_len.min(INITIAL_PACKET_ALLOC_CAP));
+    let mut limited = reader.take(packet_len as u64);
+    while buf.len() < packet_len {
+        if buf.len() == buf.capacity() {
+            buf.reserve((packet_len - buf.len()).min(INITIAL_PACKET_ALLOC_CAP));
+        }
+        let n = limited.read_buf(&mut buf).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "unexpected EOF while reading SFTP packet body",
+            ));
+        }
+    }
+
+    let mut payload = buf.freeze();
+    let packet_type = payload.get_u8();
     Ok(RawPacket {
         packet_type,
         payload,
@@ -435,5 +459,71 @@ mod tests {
         let ver = decode_server_version(&framed[5..]).unwrap();
         assert_eq!(ver.version, 3);
         assert!(ver.supports_posix_rename());
+    }
+
+    #[tokio::test]
+    async fn read_packet_handles_back_to_back_large_and_minimal_frames_without_overread() {
+        use tokio::io::BufReader;
+
+        let mut wire = Vec::new();
+
+        // Packet 1: minimal 1-byte body (packet_type only, empty payload).
+        wire.extend_from_slice(&PacketWriter::new(SSH_FXP_INIT).finish());
+
+        // Packet 2: 32 KiB DATA payload.
+        let chunk: Vec<u8> = (0..(32 * 1024)).map(|i| (i % 251) as u8).collect();
+        let mut w2 = PacketWriter::with_capacity(SSH_FXP_DATA, chunk.len() + 8);
+        w2.write_u32(42);
+        w2.write_bytes(&chunk);
+        wire.extend_from_slice(&w2.finish());
+
+        // Packet 3: large >128 KiB payload exercising lazy reserve growth.
+        let big: Vec<u8> = (0..(180 * 1024)).map(|i| ((i * 7) % 253) as u8).collect();
+        let mut w3 = PacketWriter::with_capacity(SSH_FXP_DATA, big.len() + 8);
+        w3.write_u32(43);
+        w3.write_bytes(&big);
+        wire.extend_from_slice(&w3.finish());
+
+        let mut reader = BufReader::with_capacity(64 * 1024, io::Cursor::new(wire));
+
+        let p1 = read_packet(&mut reader).await.unwrap();
+        assert_eq!(p1.packet_type, SSH_FXP_INIT);
+        assert!(p1.payload.is_empty());
+
+        let p2 = read_packet(&mut reader).await.unwrap();
+        assert_eq!(p2.packet_type, SSH_FXP_DATA);
+        let mut r2 = PacketReader::new(&p2.payload);
+        assert_eq!(r2.read_u32().unwrap(), 42);
+        assert_eq!(r2.read_bytes_slice().unwrap(), chunk.as_slice());
+
+        let p3 = read_packet(&mut reader).await.unwrap();
+        assert_eq!(p3.packet_type, SSH_FXP_DATA);
+        let mut r3 = PacketReader::new(&p3.payload);
+        assert_eq!(r3.read_u32().unwrap(), 43);
+        assert_eq!(r3.read_bytes_slice().unwrap(), big.as_slice());
+
+        // Stream is exhausted cleanly.
+        let eof_err = read_packet(&mut reader).await.unwrap_err();
+        assert_eq!(eof_err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn read_packet_rejects_zero_oversized_and_truncated_frames() {
+        let mut zero_len = io::Cursor::new(0u32.to_be_bytes().to_vec());
+        let err = read_packet(&mut zero_len).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let over = (MAX_SFTP_PACKET_LEN as u32 + 1).to_be_bytes().to_vec();
+        let mut over_len = io::Cursor::new(over);
+        let err = read_packet(&mut over_len).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Header claims 100 bytes, stream only has 5.
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&100u32.to_be_bytes());
+        truncated.extend_from_slice(&[SSH_FXP_DATA, 0, 0, 0, 1]);
+        let mut cur = io::Cursor::new(truncated);
+        let err = read_packet(&mut cur).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

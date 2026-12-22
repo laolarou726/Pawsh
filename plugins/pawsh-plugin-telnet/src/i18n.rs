@@ -1,259 +1,344 @@
-//! Complete English (`en`) and Simplified Chinese (`zh-CN`) translation bundles for `pawsh.telnet`.
+//! Complete English (`en`) and Simplified Chinese (`zh-CN`) translation catalogs for `pawsh.telnet`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
 
-pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "telnet",
-    Locale::En,
-    &[
-        ("dialog.title", "Telnet & Raw TCP Connection"),
-        ("dialog.mode_telnet", "Telnet (RFC 854)"),
-        ("dialog.mode_raw_tcp", "Raw TCP"),
-        ("dialog.sec_target", "ENDPOINT & PROTOCOL"),
-        ("dialog.field_name", "Profile Name (optional)"),
-        ("dialog.placeholder_name", "e.g. Core Switch or Local Redis"),
-        ("dialog.field_host", "Hostname / IP *"),
-        ("dialog.placeholder_host", "192.168.1.1 or router.lan"),
-        ("dialog.field_port", "Port *"),
-        ("dialog.field_term_type", "Terminal Type (TTYPE)"),
-        ("dialog.field_timeout", "Timeout (s)"),
-        ("dialog.field_keepalive", "Keepalive (s)"),
-        ("dialog.field_local_echo", "Local Echo"),
-        ("dialog.echo_auto", "Auto"),
-        ("dialog.echo_on", "On"),
-        ("dialog.echo_off", "Off"),
-        ("dialog.field_eol", "Line Ending"),
-        ("dialog.hex_view", "Hex View"),
-        ("dialog.sec_saved", "SAVED TELNET / TCP HOSTS"),
-        ("dialog.no_saved", "No saved Telnet or Raw TCP hosts yet."),
-        ("dialog.btn_save", "Save Host"),
-        ("dialog.btn_connect", "Connect"),
-        ("dialog.btn_cancel", "Cancel"),
-        ("dialog.btn_edit", "Edit"),
-        ("dialog.btn_delete", "Delete"),
-        (
-            "dialog.err_host_required",
-            "Hostname or IP address is required.",
-        ),
-        (
-            "dialog.err_host_invalid",
-            "Hostname must not contain whitespace.",
-        ),
-        (
-            "dialog.err_port_invalid",
-            "Port must be between 1 and 65535.",
-        ),
-        ("dialog.footer_hint", "Tab next field · ↵ Connect"),
-        ("bar.mode_telnet", "TELNET"),
-        ("bar.mode_raw_tcp", "RAW TCP"),
-        ("bar.echo_auto", "Echo: Auto"),
-        ("bar.echo_on", "Echo: On"),
-        ("bar.echo_off", "Echo: Off"),
-        ("bar.hex_view", "HEX View"),
-        ("bar.send_break", "BRK"),
-        ("bar.send_ayt", "AYT"),
-        ("bar.hex_placeholder", "Hex bytes (e.g. 50 49 4E 47 0D 0A)"),
-        ("bar.send_hex", "Send Hex"),
-        ("bar.hex_sent", "Sent {count} byte(s)"),
-        ("hex_err_empty", "Enter at least one hex byte."),
-        (
-            "hex_err_odd",
-            "Hex token must have an even number of digits.",
-        ),
-        ("hex_err_char", "Input contains non-hexadecimal characters."),
-        ("hex_err_token", "Invalid hexadecimal byte token."),
-        ("status.naws", "NAWS"),
-        ("status.sga", "SGA"),
-        ("status.remote_echo", "R-ECHO"),
-        ("status.hex", "HEX"),
-        ("qc.badge_telnet", "Telnet"),
-        ("qc.badge_raw_tcp", "Raw TCP"),
-        ("qc.connect_telnet", "Telnet {endpoint}"),
-        ("qc.connect_tcp", "Raw TCP {endpoint}"),
-        ("settings.tab_label", "Telnet / TCP"),
-        ("settings.sec_defaults", "DEFAULT TELNET & RAW TCP SETTINGS"),
-        ("settings.sec_actions", "QUICK ACTIONS"),
-        ("settings.term_type", "Default Terminal Type"),
-        ("settings.local_echo", "Default Local Echo"),
-        ("settings.line_ending", "Default Line Ending"),
-        ("settings.timeout", "Connection Timeout"),
-        ("settings.keepalive", "Keepalive Interval"),
-        ("settings.keepalive_off", "Off"),
-        ("settings.open_telnet", "New Telnet Connection"),
-        ("settings.open_raw_tcp", "New Raw TCP Connection"),
-        ("tooltip.close", "Close"),
-    ],
-);
+pawsh_core::define_catalog! {
+    /// Compile-time checked translation keys for the `"telnet"` namespace.
+    pub catalog TelnetKey (namespace = "telnet") {
+        DialogTitle => "dialog.title" {
+            en: "Telnet & Raw TCP Connection",
+            zh_cn: "Telnet 与 Raw TCP 连接",
+        },
+        DialogModeTelnet => "dialog.mode_telnet" {
+            en: "Telnet (RFC 854)",
+            zh_cn: "Telnet (RFC 854)",
+        },
+        DialogModeRawTcp => "dialog.mode_raw_tcp" {
+            en: "Raw TCP",
+            zh_cn: "Raw TCP",
+        },
+        DialogSecTarget => "dialog.sec_target" {
+            en: "ENDPOINT & PROTOCOL",
+            zh_cn: "目标地址与协议",
+        },
+        DialogFieldName => "dialog.field_name" {
+            en: "Profile Name (optional)",
+            zh_cn: "配置名称（可选）",
+        },
+        DialogPlaceholderName => "dialog.placeholder_name" {
+            en: "e.g. Core Switch or Local Redis",
+            zh_cn: "例如 核心交换机 或 本地 Redis",
+        },
+        DialogFieldHost => "dialog.field_host" {
+            en: "Hostname / IP *",
+            zh_cn: "主机名 / IP *",
+        },
+        DialogPlaceholderHost => "dialog.placeholder_host" {
+            en: "192.168.1.1 or router.lan",
+            zh_cn: "192.168.1.1 或 router.lan",
+        },
+        DialogFieldPort => "dialog.field_port" {
+            en: "Port *",
+            zh_cn: "端口 *",
+        },
+        DialogFieldTermType => "dialog.field_term_type" {
+            en: "Terminal Type (TTYPE)",
+            zh_cn: "终端类型 (TTYPE)",
+        },
+        DialogFieldTimeout => "dialog.field_timeout" {
+            en: "Timeout (s)",
+            zh_cn: "超时（秒）",
+        },
+        DialogFieldKeepalive => "dialog.field_keepalive" {
+            en: "Keepalive (s)",
+            zh_cn: "保活间隔（秒）",
+        },
+        DialogFieldLocalEcho => "dialog.field_local_echo" {
+            en: "Local Echo",
+            zh_cn: "本地回显",
+        },
+        DialogEchoAuto => "dialog.echo_auto" {
+            en: "Auto",
+            zh_cn: "自动",
+        },
+        DialogEchoOn => "dialog.echo_on" {
+            en: "On",
+            zh_cn: "开启",
+        },
+        DialogEchoOff => "dialog.echo_off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        DialogFieldEol => "dialog.field_eol" {
+            en: "Line Ending",
+            zh_cn: "换行符",
+        },
+        DialogHexView => "dialog.hex_view" {
+            en: "Hex View",
+            zh_cn: "十六进制显示",
+        },
+        DialogSecSaved => "dialog.sec_saved" {
+            en: "SAVED TELNET / TCP HOSTS",
+            zh_cn: "已保存的 Telnet / TCP 主机",
+        },
+        DialogNoSaved => "dialog.no_saved" {
+            en: "No saved Telnet or Raw TCP hosts yet.",
+            zh_cn: "暂无已保存的 Telnet 或 Raw TCP 主机。",
+        },
+        DialogBtnSave => "dialog.btn_save" {
+            en: "Save Host",
+            zh_cn: "保存主机",
+        },
+        DialogBtnConnect => "dialog.btn_connect" {
+            en: "Connect",
+            zh_cn: "连接",
+        },
+        DialogBtnCancel => "dialog.btn_cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        DialogBtnEdit => "dialog.btn_edit" {
+            en: "Edit",
+            zh_cn: "编辑",
+        },
+        DialogBtnDelete => "dialog.btn_delete" {
+            en: "Delete",
+            zh_cn: "删除",
+        },
+        DialogErrHostRequired => "dialog.err_host_required" {
+            en: "Hostname or IP address is required.",
+            zh_cn: "请输入主机名或 IP 地址。",
+        },
+        DialogErrHostInvalid => "dialog.err_host_invalid" {
+            en: "Hostname must not contain whitespace.",
+            zh_cn: "主机名不能包含空白字符。",
+        },
+        DialogErrPortInvalid => "dialog.err_port_invalid" {
+            en: "Port must be between 1 and 65535.",
+            zh_cn: "端口必须在 1 至 65535 之间。",
+        },
+        DialogFooterHint => "dialog.footer_hint" {
+            en: "Tab next field · ↵ Connect",
+            zh_cn: "Tab 切换字段 · ↵ 连接",
+        },
+        BarModeTelnet => "bar.mode_telnet" {
+            en: "TELNET",
+            zh_cn: "TELNET",
+        },
+        BarModeRawTcp => "bar.mode_raw_tcp" {
+            en: "RAW TCP",
+            zh_cn: "RAW TCP",
+        },
+        BarEchoAuto => "bar.echo_auto" {
+            en: "Echo: Auto",
+            zh_cn: "回显：自动",
+        },
+        BarEchoOn => "bar.echo_on" {
+            en: "Echo: On",
+            zh_cn: "回显：开启",
+        },
+        BarEchoOff => "bar.echo_off" {
+            en: "Echo: Off",
+            zh_cn: "回显：关闭",
+        },
+        BarHexView => "bar.hex_view" {
+            en: "HEX View",
+            zh_cn: "HEX 视图",
+        },
+        BarSendBreak => "bar.send_break" {
+            en: "BRK",
+            zh_cn: "中断",
+        },
+        BarSendAyt => "bar.send_ayt" {
+            en: "AYT",
+            zh_cn: "探测",
+        },
+        BarHexPlaceholder => "bar.hex_placeholder" {
+            en: "Hex bytes (e.g. 50 49 4E 47 0D 0A)",
+            zh_cn: "输入十六进制字节（如 50 49 4E 47 0D 0A）",
+        },
+        BarSendHex => "bar.send_hex" {
+            en: "Send Hex",
+            zh_cn: "发送 Hex",
+        },
+        BarHexSent => "bar.hex_sent" (fn bar_hex_sent(count)) {
+            en: "Sent {count, plural, one {# byte} other {# bytes}}",
+            zh_cn: "已发送 {count} 字节",
+        },
+        HexErrEmpty => "hex_err_empty" {
+            en: "Enter at least one hex byte.",
+            zh_cn: "请至少输入一个十六进制字节。",
+        },
+        HexErrOdd => "hex_err_odd" {
+            en: "Hex token must have an even number of digits.",
+            zh_cn: "十六进制字段必须包含偶数个字符。",
+        },
+        HexErrChar => "hex_err_char" {
+            en: "Input contains non-hexadecimal characters.",
+            zh_cn: "输入包含非法的十六进制字符。",
+        },
+        HexErrToken => "hex_err_token" {
+            en: "Invalid hexadecimal byte token.",
+            zh_cn: "无效的十六进制字节格式。",
+        },
+        StatusNaws => "status.naws" {
+            en: "NAWS",
+            zh_cn: "NAWS",
+        },
+        StatusSga => "status.sga" {
+            en: "SGA",
+            zh_cn: "SGA",
+        },
+        StatusRemoteEcho => "status.remote_echo" {
+            en: "R-ECHO",
+            zh_cn: "远端回显",
+        },
+        StatusHex => "status.hex" {
+            en: "HEX",
+            zh_cn: "HEX",
+        },
+        QcBadgeTelnet => "qc.badge_telnet" {
+            en: "Telnet",
+            zh_cn: "Telnet",
+        },
+        QcBadgeRawTcp => "qc.badge_raw_tcp" {
+            en: "Raw TCP",
+            zh_cn: "Raw TCP",
+        },
+        QcConnectTelnet => "qc.connect_telnet" (fn qc_connect_telnet(endpoint)) {
+            en: "Telnet {endpoint}",
+            zh_cn: "Telnet {endpoint}",
+        },
+        QcConnectTcp => "qc.connect_tcp" (fn qc_connect_tcp(endpoint)) {
+            en: "Raw TCP {endpoint}",
+            zh_cn: "Raw TCP {endpoint}",
+        },
+        SettingsTabLabel => "settings.tab_label" {
+            en: "Telnet / TCP",
+            zh_cn: "Telnet / TCP",
+        },
+        SettingsSecDefaults => "settings.sec_defaults" {
+            en: "DEFAULT TELNET & RAW TCP SETTINGS",
+            zh_cn: "默认 Telnet 与 Raw TCP 设置",
+        },
+        SettingsSecActions => "settings.sec_actions" {
+            en: "QUICK ACTIONS",
+            zh_cn: "快捷操作",
+        },
+        SettingsTermType => "settings.term_type" {
+            en: "Default Terminal Type",
+            zh_cn: "默认终端类型",
+        },
+        SettingsLocalEcho => "settings.local_echo" {
+            en: "Default Local Echo",
+            zh_cn: "默认本地回显",
+        },
+        SettingsLineEnding => "settings.line_ending" {
+            en: "Default Line Ending",
+            zh_cn: "默认换行符",
+        },
+        SettingsTimeout => "settings.timeout" {
+            en: "Connection Timeout",
+            zh_cn: "连接超时",
+        },
+        SettingsKeepalive => "settings.keepalive" {
+            en: "Keepalive Interval",
+            zh_cn: "保活间隔",
+        },
+        SettingsKeepaliveOff => "settings.keepalive_off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        SettingsOpenTelnet => "settings.open_telnet" {
+            en: "New Telnet Connection",
+            zh_cn: "新建 Telnet 连接",
+        },
+        SettingsOpenRawTcp => "settings.open_raw_tcp" {
+            en: "New Raw TCP Connection",
+            zh_cn: "新建 Raw TCP 连接",
+        },
+        TooltipClose => "tooltip.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+    }
+}
 
-pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "telnet",
-    Locale::ZhCn,
-    &[
-        ("dialog.title", "Telnet 与 Raw TCP 连接"),
-        ("dialog.mode_telnet", "Telnet (RFC 854)"),
-        ("dialog.mode_raw_tcp", "Raw TCP"),
-        ("dialog.sec_target", "目标地址与协议"),
-        ("dialog.field_name", "配置名称（可选）"),
-        ("dialog.placeholder_name", "例如 核心交换机 或 本地 Redis"),
-        ("dialog.field_host", "主机名 / IP *"),
-        ("dialog.placeholder_host", "192.168.1.1 或 router.lan"),
-        ("dialog.field_port", "端口 *"),
-        ("dialog.field_term_type", "终端类型 (TTYPE)"),
-        ("dialog.field_timeout", "超时（秒）"),
-        ("dialog.field_keepalive", "保活间隔（秒）"),
-        ("dialog.field_local_echo", "本地回显"),
-        ("dialog.echo_auto", "自动"),
-        ("dialog.echo_on", "开启"),
-        ("dialog.echo_off", "关闭"),
-        ("dialog.field_eol", "换行符"),
-        ("dialog.hex_view", "十六进制显示"),
-        ("dialog.sec_saved", "已保存的 Telnet / TCP 主机"),
-        ("dialog.no_saved", "暂无已保存的 Telnet 或 Raw TCP 主机。"),
-        ("dialog.btn_save", "保存主机"),
-        ("dialog.btn_connect", "连接"),
-        ("dialog.btn_cancel", "取消"),
-        ("dialog.btn_edit", "编辑"),
-        ("dialog.btn_delete", "删除"),
-        ("dialog.err_host_required", "请输入主机名或 IP 地址。"),
-        ("dialog.err_host_invalid", "主机名不能包含空白字符。"),
-        ("dialog.err_port_invalid", "端口必须在 1 至 65535 之间。"),
-        ("dialog.footer_hint", "Tab 切换字段 · ↵ 连接"),
-        ("bar.mode_telnet", "TELNET"),
-        ("bar.mode_raw_tcp", "RAW TCP"),
-        ("bar.echo_auto", "回显：自动"),
-        ("bar.echo_on", "回显：开启"),
-        ("bar.echo_off", "回显：关闭"),
-        ("bar.hex_view", "HEX 视图"),
-        ("bar.send_break", "中断"),
-        ("bar.send_ayt", "探测"),
-        (
-            "bar.hex_placeholder",
-            "输入十六进制字节（如 50 49 4E 47 0D 0A）",
-        ),
-        ("bar.send_hex", "发送 Hex"),
-        ("bar.hex_sent", "已发送 {count} 字节"),
-        ("hex_err_empty", "请至少输入一个十六进制字节。"),
-        ("hex_err_odd", "十六进制字段必须包含偶数个字符。"),
-        ("hex_err_char", "输入包含非法的十六进制字符。"),
-        ("hex_err_token", "无效的十六进制字节格式。"),
-        ("status.naws", "NAWS"),
-        ("status.sga", "SGA"),
-        ("status.remote_echo", "远端回显"),
-        ("status.hex", "HEX"),
-        ("qc.badge_telnet", "Telnet"),
-        ("qc.badge_raw_tcp", "Raw TCP"),
-        ("qc.connect_telnet", "Telnet {endpoint}"),
-        ("qc.connect_tcp", "Raw TCP {endpoint}"),
-        ("settings.tab_label", "Telnet / TCP"),
-        ("settings.sec_defaults", "默认 Telnet 与 Raw TCP 设置"),
-        ("settings.sec_actions", "快捷操作"),
-        ("settings.term_type", "默认终端类型"),
-        ("settings.local_echo", "默认本地回显"),
-        ("settings.line_ending", "默认换行符"),
-        ("settings.timeout", "连接超时"),
-        ("settings.keepalive", "保活间隔"),
-        ("settings.keepalive_off", "关闭"),
-        ("settings.open_telnet", "新建 Telnet 连接"),
-        ("settings.open_raw_tcp", "新建 Raw TCP 连接"),
-        ("tooltip.close", "关闭"),
-    ],
-);
+pawsh_core::define_catalog! {
+    /// Compile-time checked command palette translation keys contributed by `pawsh.telnet`.
+    pub catalog TelnetCmdKey (namespace = "cmd") {
+        CategoryTelnet => "category.telnet" {
+            en: "Telnet / TCP",
+            zh_cn: "Telnet / TCP",
+        },
+        ConnectTitle => "pawsh.telnet.connect.title" {
+            en: "Telnet: New Connection",
+            zh_cn: "Telnet：新建连接",
+        },
+        ConnectDesc => "pawsh.telnet.connect.desc" {
+            en: "Open the RFC 854 Telnet & saved hosts connection dialog",
+            zh_cn: "打开 RFC 854 Telnet 连接与已保存主机管理弹窗",
+        },
+        ConnectRawTcpTitle => "pawsh.telnet.connect_raw_tcp.title" {
+            en: "Raw TCP: New Connection",
+            zh_cn: "Raw TCP：新建连接",
+        },
+        ConnectRawTcpDesc => "pawsh.telnet.connect_raw_tcp.desc" {
+            en: "Open a raw bidirectional TCP socket debugger session (Redis, SMTP, HTTP, custom)",
+            zh_cn: "打开原始双向 TCP 套接字调试会话（Redis、SMTP、HTTP 或自定义协议）",
+        },
+        ToggleLocalEchoTitle => "pawsh.telnet.toggle_local_echo.title" {
+            en: "Telnet / TCP: Cycle Local Echo",
+            zh_cn: "Telnet / TCP：切换本地回显",
+        },
+        ToggleLocalEchoDesc => "pawsh.telnet.toggle_local_echo.desc" {
+            en: "Cycle Local Echo mode (Auto / On / Off) on the active Telnet or Raw TCP session",
+            zh_cn: "在当前 Telnet 或 Raw TCP 会话中循环切换本地回显模式（自动 / 开启 / 关闭）",
+        },
+        ToggleHexModeTitle => "pawsh.telnet.toggle_hex_mode.title" {
+            en: "Telnet / TCP: Toggle Hex Display Mode",
+            zh_cn: "Telnet / TCP：切换十六进制显示",
+        },
+        ToggleHexModeDesc => "pawsh.telnet.toggle_hex_mode.desc" {
+            en: "Toggle canonical Hex+ASCII display on the active Telnet or Raw TCP session",
+            zh_cn: "在当前 Telnet 或 Raw TCP 会话中开启或关闭 Hex+ASCII 十六进制视图",
+        },
+    }
+}
 
-pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::En,
-    &[
-        ("category.telnet", "Telnet / TCP"),
-        ("pawsh.telnet.connect.title", "Telnet: New Connection"),
-        (
-            "pawsh.telnet.connect.desc",
-            "Open the RFC 854 Telnet & saved hosts connection dialog",
-        ),
-        (
-            "pawsh.telnet.connect_raw_tcp.title",
-            "Raw TCP: New Connection",
-        ),
-        (
-            "pawsh.telnet.connect_raw_tcp.desc",
-            "Open a raw bidirectional TCP socket debugger session (Redis, SMTP, HTTP, custom)",
-        ),
-        (
-            "pawsh.telnet.toggle_local_echo.title",
-            "Telnet / TCP: Cycle Local Echo",
-        ),
-        (
-            "pawsh.telnet.toggle_local_echo.desc",
-            "Cycle Local Echo mode (Auto / On / Off) on the active Telnet or Raw TCP session",
-        ),
-        (
-            "pawsh.telnet.toggle_hex_mode.title",
-            "Telnet / TCP: Toggle Hex Display Mode",
-        ),
-        (
-            "pawsh.telnet.toggle_hex_mode.desc",
-            "Toggle canonical Hex+ASCII display on the active Telnet or Raw TCP session",
-        ),
-    ],
-);
+pub const BUNDLE_EN: TranslationBundle = TelnetKey::BUNDLE_EN;
+pub const BUNDLE_ZH_CN: TranslationBundle = TelnetKey::BUNDLE_ZH_CN;
+pub const CMD_BUNDLE_EN: TranslationBundle = TelnetCmdKey::BUNDLE_EN;
+pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TelnetCmdKey::BUNDLE_ZH_CN;
 
-pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::ZhCn,
-    &[
-        ("category.telnet", "Telnet / TCP"),
-        ("pawsh.telnet.connect.title", "Telnet：新建连接"),
-        (
-            "pawsh.telnet.connect.desc",
-            "打开 RFC 854 Telnet 连接与已保存主机管理弹窗",
-        ),
-        ("pawsh.telnet.connect_raw_tcp.title", "Raw TCP：新建连接"),
-        (
-            "pawsh.telnet.connect_raw_tcp.desc",
-            "打开原始双向 TCP 套接字调试会话（Redis、SMTP、HTTP 或自定义协议）",
-        ),
-        (
-            "pawsh.telnet.toggle_local_echo.title",
-            "Telnet / TCP：切换本地回显",
-        ),
-        (
-            "pawsh.telnet.toggle_local_echo.desc",
-            "在当前 Telnet 或 Raw TCP 会话中循环切换本地回显模式（自动 / 开启 / 关闭）",
-        ),
-        (
-            "pawsh.telnet.toggle_hex_mode.title",
-            "Telnet / TCP：切换十六进制显示",
-        ),
-        (
-            "pawsh.telnet.toggle_hex_mode.desc",
-            "在当前 Telnet 或 Raw TCP 会话中开启或关闭 Hex+ASCII 十六进制视图",
-        ),
-    ],
-);
-
-pub const BUNDLES: &[TranslationBundle] =
-    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
+pub const BUNDLES: &[TranslationBundle] = &[
+    TelnetKey::BUNDLE_EN,
+    TelnetKey::BUNDLE_ZH_CN,
+    TelnetCmdKey::BUNDLE_EN,
+    TelnetCmdKey::BUNDLE_ZH_CN,
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use pawsh_core::Locale;
 
     #[test]
-    fn en_and_zh_cn_translation_bundles_have_exact_key_parity() {
-        let en_keys: BTreeSet<&str> = BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let zh_keys: BTreeSet<&str> = BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
-        assert_eq!(en_keys, zh_keys, "telnet EN/ZH bundle keys must match 1:1");
-        assert_eq!(en_keys.len(), BUNDLE_EN.entries.len());
-        assert_eq!(zh_keys.len(), BUNDLE_ZH_CN.entries.len());
-        assert!(BUNDLE_EN.entries.iter().all(|(_, v)| !v.is_empty()));
-        assert!(BUNDLE_ZH_CN.entries.iter().all(|(_, v)| !v.is_empty()));
+    fn telnet_catalogs_are_valid_and_support_cldr_plurals() {
+        pawsh_core::assert_catalog_valid!(TelnetKey);
+        pawsh_core::assert_catalog_valid!(TelnetCmdKey);
 
-        let cmd_en: BTreeSet<&str> = CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: BTreeSet<&str> = CMD_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
-        assert_eq!(cmd_en, cmd_zh, "telnet cmd EN/ZH keys must match 1:1");
-        assert_eq!(cmd_en.len(), CMD_BUNDLE_EN.entries.len());
-        assert_eq!(cmd_zh.len(), CMD_BUNDLE_ZH_CN.entries.len());
-        assert!(CMD_BUNDLE_EN.entries.iter().all(|(_, v)| !v.is_empty()));
-        assert!(CMD_BUNDLE_ZH_CN.entries.iter().all(|(_, v)| !v.is_empty()));
+        assert_eq!(
+            TelnetKey::bar_hex_sent(1usize).format_static(Locale::En),
+            "Sent 1 byte"
+        );
+        assert_eq!(
+            TelnetKey::bar_hex_sent(6usize).format_static(Locale::En),
+            "Sent 6 bytes"
+        );
+        assert_eq!(
+            TelnetKey::bar_hex_sent(6usize).format_static(Locale::ZhCn),
+            "已发送 6 字节"
+        );
     }
 }

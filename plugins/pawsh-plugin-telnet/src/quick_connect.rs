@@ -3,6 +3,7 @@
 
 use crate::ICON_TELNET_PATH;
 use crate::config::{TELNET_TRANSPORT_ID, TelnetProfile, TransportMode, parse_telnet_or_tcp_uri};
+use crate::i18n::TelnetKey;
 use crate::plugin::TelnetSharedState;
 use parking_lot::RwLock;
 use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
@@ -31,17 +32,24 @@ impl QuickConnectProvider for TelnetQuickConnectProvider {
         }
         let profile = parse_telnet_or_tcp_uri(trimmed).ok()?;
         let endpoint = profile.endpoint_string();
-        let (title_key, badge_key) = match profile.mode {
-            TransportMode::Telnet => ("telnet.qc.connect_telnet", "telnet.qc.badge_telnet"),
-            TransportMode::RawTcp => ("telnet.qc.connect_tcp", "telnet.qc.badge_raw_tcp"),
+        let i18n = pawsh_core::global_i18n().snapshot();
+        let (title, badge_key) = match profile.mode {
+            TransportMode::Telnet => (
+                i18n.fmt(TelnetKey::qc_connect_telnet(&endpoint)),
+                TelnetKey::QcBadgeTelnet,
+            ),
+            TransportMode::RawTcp => (
+                i18n.fmt(TelnetKey::qc_connect_tcp(&endpoint)),
+                TelnetKey::QcBadgeRawTcp,
+            ),
         };
 
         Some(QuickConnectEntry {
             id: format!("telnet:direct:{}:{endpoint}", profile.mode.scheme()),
             provider_id: TELNET_TRANSPORT_ID.to_string(),
-            title: pawsh_core::t_args(title_key, &[("endpoint", &endpoint)]),
+            title,
             subtitle: profile.display_subtitle(),
-            badge: Some(pawsh_core::t(badge_key).into_owned()),
+            badge: Some(i18n.msg(badge_key).into_owned()),
             icon_path: Some(ICON_TELNET_PATH.to_string()),
             color_tag: None,
             favorite: false,
@@ -81,19 +89,20 @@ impl QuickConnectProvider for TelnetQuickConnectProvider {
                 .then_with(|| a.display_name().cmp(&b.display_name()))
         });
 
+        let i18n = pawsh_core::global_i18n().snapshot();
         matches
             .into_iter()
             .map(|host| {
                 let badge_key = match host.mode {
-                    TransportMode::Telnet => "telnet.qc.badge_telnet",
-                    TransportMode::RawTcp => "telnet.qc.badge_raw_tcp",
+                    TransportMode::Telnet => TelnetKey::QcBadgeTelnet,
+                    TransportMode::RawTcp => TelnetKey::QcBadgeRawTcp,
                 };
                 QuickConnectEntry {
                     id: format!("telnet:host:{}", host.id),
                     provider_id: TELNET_TRANSPORT_ID.to_string(),
                     title: host.display_name(),
                     subtitle: host.display_subtitle(),
-                    badge: Some(pawsh_core::t(badge_key).into_owned()),
+                    badge: Some(i18n.msg(badge_key).into_owned()),
                     icon_path: Some(ICON_TELNET_PATH.to_string()),
                     color_tag: host.color_tag.clone(),
                     favorite: host.favorite,

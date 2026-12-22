@@ -26,7 +26,7 @@ pub use state::{
     MIN_BACKGROUND_OPACITY, MIN_SHADER_INTENSITY, VisualShaderDescriptor, VisualShaderPreset,
     WindowEffectsConfig, WindowEffectsDescriptorHandle, WindowEffectsMessage, WindowEffectsState,
     WindowEffectsVisualDescriptor, format_backdrop_badge, format_backdrop_badge_i18n,
-    normalize_tint_hex, parse_backdrop_mode, sanitize_image_path,
+    format_backdrop_badge_shared, normalize_tint_hex, parse_backdrop_mode, sanitize_image_path,
 };
 
 use gpui::{
@@ -35,9 +35,10 @@ use gpui::{
 };
 use pawsh_core::{PluginId, SurfaceStyle};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, HostEvent, KeybindingSpec, OverlayId, PawshPlugin,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor, StatusAlign,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
+    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState, TooltipView};
 use pawsh_ui::{
@@ -318,6 +319,19 @@ impl UiPlugin for WindowEffectsUiPlugin {
         30
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        let popover_open = view
+            .active_popover
+            .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
+        popover_open
+            || (Self::tab_is_interactive(view)
+                && (self.wallpaper_path_focused || self.wallpaper_tint_focused))
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -373,7 +387,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_ACRYLIC.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("window_effects.tab.acrylic").into_owned(),
+            label: i18n::WindowEffectsKey::TabAcrylic.key().to_string(),
             icon_path: Some(IconName::Layers.asset_path().to_string()),
             priority: 30,
         }]
@@ -424,7 +438,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
-        let badge = format_backdrop_badge_i18n(
+        let badge = format_backdrop_badge_shared(
             guard.config.backdrop_mode,
             guard.config.window_opacity,
             view.i18n.as_ref(),
@@ -457,7 +471,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
             rgba(0x00000000).into()
         };
         let radius_xs = ct.radius_xs;
-        let tip = view.t("window_effects.statusbar.tooltip").into_owned();
+        let tip = view.msg(i18n::WindowEffectsKey::StatusbarTooltip);
         let comp_copy = *ct;
 
         vec![

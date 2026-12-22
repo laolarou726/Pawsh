@@ -8,6 +8,7 @@
 //! resolution.
 
 use crate::crypto::sha256_hex;
+use crate::i18n::CloudSyncKey;
 use crate::vault::{VaultContributorScopeData, VaultCredentialItem, VaultSshKeyPair};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -198,18 +199,23 @@ pub enum ConflictCategory {
 
 impl ConflictCategory {
     #[must_use]
-    pub fn i18n_key(&self) -> &'static str {
+    pub const fn message_key(&self) -> CloudSyncKey {
         match self {
-            Self::Settings => "cloud_sync.conflict.cat.settings",
-            Self::SshHost => "cloud_sync.conflict.cat.ssh_host",
-            Self::SshTunnel => "cloud_sync.conflict.cat.ssh_tunnel",
-            Self::Credential => "cloud_sync.conflict.cat.credential",
-            Self::SshKey => "cloud_sync.conflict.cat.ssh_key",
-            Self::Snippet => "cloud_sync.conflict.cat.snippet",
-            Self::Trigger => "cloud_sync.conflict.cat.trigger",
-            Self::CustomTheme => "cloud_sync.conflict.cat.theme",
-            Self::PluginScope(_) => "cloud_sync.conflict.cat.plugin_scope",
+            Self::Settings => CloudSyncKey::ConflictCatSettings,
+            Self::SshHost => CloudSyncKey::ConflictCatSshHost,
+            Self::SshTunnel => CloudSyncKey::ConflictCatSshTunnel,
+            Self::Credential => CloudSyncKey::ConflictCatCredential,
+            Self::SshKey => CloudSyncKey::ConflictCatSshKey,
+            Self::Snippet => CloudSyncKey::ConflictCatSnippet,
+            Self::Trigger => CloudSyncKey::ConflictCatTrigger,
+            Self::CustomTheme => CloudSyncKey::ConflictCatTheme,
+            Self::PluginScope(_) => CloudSyncKey::ConflictCatPluginScope,
         }
+    }
+
+    #[must_use]
+    pub fn i18n_key(&self) -> &'static str {
+        self.message_key().key()
     }
 }
 

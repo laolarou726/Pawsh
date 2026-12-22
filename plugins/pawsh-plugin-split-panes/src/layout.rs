@@ -4,6 +4,7 @@
 //! Uses zero-allocation GPUI tuple `ElementId`s (`(&'static str, u64)`) throughout so hot
 //! layout trees avoid per-frame `format!()` string allocations.
 
+use crate::i18n::{SplitPanesCmdKey, SplitPanesKey};
 use crate::{
     CMD_BREAK_TO_TAB, CMD_EQUALIZE, CMD_FOCUS_DOWN, CMD_FOCUS_LEFT, CMD_FOCUS_RIGHT, CMD_FOCUS_UP,
     CMD_RESIZE_DOWN, CMD_RESIZE_LEFT, CMD_RESIZE_RIGHT, CMD_RESIZE_UP, CMD_SPLIT_DOWN,
@@ -100,7 +101,7 @@ pub fn render_titlebar_split_buttons(
         titlebar_icon_button(
             "titlebar-split-right",
             IconName::SplitHorizontal,
-            view.t("cmd.split.right.title").into_owned(),
+            view.msg(SplitPanesCmdKey::SplitRightTitle),
             right_shortcut,
             &view.theme.components,
             policy,
@@ -118,7 +119,7 @@ pub fn render_titlebar_split_buttons(
         titlebar_icon_button(
             "titlebar-split-down",
             IconName::SplitVertical,
-            view.t("cmd.split.down.title").into_owned(),
+            view.msg(SplitPanesCmdKey::SplitDownTitle),
             down_shortcut,
             &view.theme.components,
             policy,
@@ -139,7 +140,7 @@ pub fn render_titlebar_split_buttons(
 fn titlebar_icon_button(
     id: &'static str,
     icon: IconName,
-    tooltip: String,
+    tooltip: SharedString,
     shortcut: Option<&str>,
     components: &pawsh_ui::ComponentTheme,
     policy: MotionPolicy,
@@ -491,7 +492,7 @@ fn render_node(
 }
 
 struct LeafDisplayMeta<'a> {
-    title: std::borrow::Cow<'a, str>,
+    title: SharedString,
     icon_path: Option<&'a str>,
     is_remote: bool,
     connection_state: ConnectionState,
@@ -509,12 +510,12 @@ fn resolve_leaf_meta<'a>(
         return LeafDisplayMeta {
             title: if s.title.is_empty() {
                 if s.subtitle.is_empty() {
-                    view.t("split_panes.terminal")
+                    view.msg(SplitPanesKey::Terminal)
                 } else {
-                    std::borrow::Cow::Borrowed(s.subtitle.as_str())
+                    SharedString::new(s.subtitle.as_str())
                 }
             } else {
-                std::borrow::Cow::Borrowed(s.title.as_str())
+                SharedString::new(s.title.as_str())
             },
             icon_path: s.icon_path.as_deref(),
             is_remote: s.transport_id != LOCAL_TRANSPORT_ID,
@@ -526,11 +527,11 @@ fn resolve_leaf_meta<'a>(
         && active.id == session_id
     {
         let title = if !active.title.is_empty() {
-            std::borrow::Cow::Borrowed(active.title.as_str())
+            SharedString::new(active.title.as_str())
         } else if !active.target.label.is_empty() {
-            std::borrow::Cow::Borrowed(active.target.label.as_str())
+            SharedString::new(active.target.label.as_str())
         } else {
-            view.t("split_panes.terminal")
+            view.msg(SplitPanesKey::Terminal)
         };
         return LeafDisplayMeta {
             title,
@@ -541,7 +542,7 @@ fn resolve_leaf_meta<'a>(
     }
 
     LeafDisplayMeta {
-        title: view.t("split_panes.terminal"),
+        title: view.msg(SplitPanesKey::Terminal),
         icon_path: None,
         is_remote: false,
         connection_state: ConnectionState::Connected,
@@ -695,8 +696,8 @@ fn render_pane_header(
     } else {
         IconSource::from(IconName::Terminal)
     };
-    let title_text = meta.title.to_string();
-    let zoomed_label = is_zoomed.then(|| view.t("split_panes.zoomed").into_owned());
+    let title_text = meta.title.clone();
+    let zoomed_label = is_zoomed.then(|| view.msg(SplitPanesKey::Zoomed));
 
     let mut controls = div()
         .flex()
@@ -709,7 +710,7 @@ fn render_pane_header(
             IconName::SplitHorizontal,
             false,
             false,
-            view.t("cmd.split.right.title").into_owned(),
+            view.msg(SplitPanesCmdKey::SplitRightTitle),
             &components,
             policy,
             move |window, cx| {
@@ -729,7 +730,7 @@ fn render_pane_header(
             IconName::SplitVertical,
             false,
             false,
-            view.t("cmd.split.down.title").into_owned(),
+            view.msg(SplitPanesCmdKey::SplitDownTitle),
             &components,
             policy,
             move |window, cx| {
@@ -751,8 +752,7 @@ fn render_pane_header(
             IconName::Restore,
             false,
             false,
-            view.t("cmd.pawsh.split_panes.break_to_tab.title")
-                .into_owned(),
+            view.msg(SplitPanesCmdKey::BreakToTabTitle),
             &components,
             policy,
             move |window, cx| {
@@ -776,7 +776,7 @@ fn render_pane_header(
             },
             is_zoomed,
             false,
-            view.t("cmd.split.toggle_zoom.title").into_owned(),
+            view.msg(SplitPanesCmdKey::SplitToggleZoomTitle),
             &components,
             policy,
             move |window, cx| {
@@ -788,7 +788,7 @@ fn render_pane_header(
             IconName::Close,
             false,
             true,
-            view.t("cmd.split.close_pane.title").into_owned(),
+            view.msg(SplitPanesCmdKey::SplitClosePaneTitle),
             &components,
             policy,
             move |window, cx| {
@@ -898,7 +898,7 @@ fn pane_micro_btn(
     icon: IconName,
     active: bool,
     danger_hover: bool,
-    tooltip: String,
+    tooltip: SharedString,
     components: &pawsh_ui::ComponentTheme,
     policy: MotionPolicy,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,

@@ -404,6 +404,14 @@ impl UiPlugin for NotificationsUiPlugin {
         68
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        SUBSCRIBED_HOOKS
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::tab_is_interactive(view) && self.ignored_focused
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -801,7 +809,7 @@ impl UiPlugin for NotificationsUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_NOTIFICATIONS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("notifications.tab.title").into_owned(),
+            label: i18n::NotificationsKey::TabTitle.key().to_string(),
             icon_path: Some(ICON_BELL_ASSET_PATH.to_string()),
             priority: 68,
         }]

@@ -8,10 +8,60 @@
 //!
 //! On Unix-like systems, discovers `$SHELL` and shells listed in `/etc/shells`.
 
+use parking_lot::RwLock;
 use pawsh_core::{LocalShellConfig, SessionTarget};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Process-wide cache lifetime for discovered local terminal profiles before re-probing.
+const PROFILE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, PartialEq, Eq)]
+struct SettingsFileSignature {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Clone)]
+struct CachedCatalogEntry {
+    catalog: LocalProfileCatalog,
+    captured_at: Instant,
+    settings_sig: Option<SettingsFileSignature>,
+}
+
+#[derive(Default)]
+struct ProfileCacheState {
+    fast: Option<CachedCatalogEntry>,
+    full: Option<CachedCatalogEntry>,
+}
+
+fn profile_cache() -> &'static RwLock<ProfileCacheState> {
+    static CACHE: OnceLock<RwLock<ProfileCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(ProfileCacheState::default()))
+}
+
+fn current_settings_signature() -> Option<SettingsFileSignature> {
+    let path = find_windows_terminal_settings_path()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    Some(SettingsFileSignature {
+        path,
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+fn is_cache_entry_fresh(
+    entry: &CachedCatalogEntry,
+    now: Instant,
+    current_sig: Option<&SettingsFileSignature>,
+) -> bool {
+    now.saturating_duration_since(entry.captured_at) < PROFILE_CACHE_TTL
+        && entry.settings_sig.as_ref() == current_sig
+}
 
 /// Semantic category of a discovered local terminal profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1236,13 +1286,115 @@ pub fn find_windows_terminal_settings_path() -> Option<PathBuf> {
 
 /// Fast local profile discovery (<1ms): reads Windows Terminal `settings.json` + fragments
 /// without spawning external subprocesses (`vswhere.exe` / `wsl.exe`).
+///
+/// Backed by a process-wide cache (30s TTL + Windows Terminal `settings.json` mtime/len check)
+/// so opening additional windows or restoring tabs avoids repeated `PATH` stat scans and file I/O.
+/// Automatically upgrades to the cached full catalog once full discovery has completed.
 pub fn discover_local_profiles_fast() -> LocalProfileCatalog {
-    discover_local_profiles_impl(false)
+    let now = Instant::now();
+    let current_sig = current_settings_signature();
+    {
+        let guard = profile_cache().read();
+        if let Some(ref full) = guard.full
+            && is_cache_entry_fresh(full, now, current_sig.as_ref())
+        {
+            return full.catalog.clone();
+        }
+        if let Some(ref fast) = guard.fast
+            && is_cache_entry_fresh(fast, now, current_sig.as_ref())
+        {
+            return fast.catalog.clone();
+        }
+    }
+
+    let catalog = discover_local_profiles_impl(false);
+    let mut guard = profile_cache().write();
+    guard.fast = Some(CachedCatalogEntry {
+        catalog: catalog.clone(),
+        captured_at: Instant::now(),
+        settings_sig: current_sig,
+    });
+    catalog
 }
 
 /// Full local profile discovery including `vswhere.exe` and `wsl.exe` probes on Windows.
+///
+/// Backed by a process-wide cache (30s TTL + Windows Terminal `settings.json` mtime/len check).
+/// Use [`refresh_local_profiles`] to bypass the cache on explicit user refresh.
 pub fn discover_local_profiles() -> LocalProfileCatalog {
-    discover_local_profiles_impl(true)
+    let now = Instant::now();
+    let current_sig = current_settings_signature();
+    {
+        let guard = profile_cache().read();
+        if let Some(ref full) = guard.full
+            && is_cache_entry_fresh(full, now, current_sig.as_ref())
+        {
+            return full.catalog.clone();
+        }
+    }
+
+    let catalog = discover_local_profiles_impl(true);
+    let mut guard = profile_cache().write();
+    guard.full = Some(CachedCatalogEntry {
+        catalog: catalog.clone(),
+        captured_at: Instant::now(),
+        settings_sig: current_sig,
+    });
+    catalog
+}
+
+/// Forces a fresh full local profile discovery (bypassing and refreshing the process-wide cache).
+pub fn refresh_local_profiles() -> LocalProfileCatalog {
+    let current_sig = current_settings_signature();
+    let catalog = discover_local_profiles_impl(true);
+    let mut guard = profile_cache().write();
+    guard.full = Some(CachedCatalogEntry {
+        catalog: catalog.clone(),
+        captured_at: Instant::now(),
+        settings_sig: current_sig,
+    });
+    guard.fast = None;
+    catalog
+}
+
+/// Clears the process-wide discovered local profile cache so the next lookup re-probes disk/OS.
+pub fn invalidate_local_profiles_cache() {
+    let mut guard = profile_cache().write();
+    guard.fast = None;
+    guard.full = None;
+}
+
+/// Returns the currently cached [`LocalProfileCatalog`] (preferring full over fast) without
+/// performing any filesystem I/O or subprocess probes, or `None` if the cache is cold.
+pub fn cached_local_profiles() -> Option<LocalProfileCatalog> {
+    let guard = profile_cache().read();
+    guard
+        .full
+        .as_ref()
+        .or(guard.fast.as_ref())
+        .map(|entry| entry.catalog.clone())
+}
+
+/// Non-blocking async wrapper running full [`discover_local_profiles`] on Tokio's blocking pool
+/// so UI/async threads never stall on `vswhere.exe` or `wsl.exe`.
+pub async fn discover_local_profiles_async() -> LocalProfileCatalog {
+    tokio::task::spawn_blocking(discover_local_profiles)
+        .await
+        .unwrap_or_default()
+}
+
+/// Non-blocking async wrapper running [`discover_local_profiles_fast`] on Tokio's blocking pool.
+pub async fn discover_local_profiles_fast_async() -> LocalProfileCatalog {
+    tokio::task::spawn_blocking(discover_local_profiles_fast)
+        .await
+        .unwrap_or_default()
+}
+
+/// Non-blocking async wrapper running [`refresh_local_profiles`] on Tokio's blocking pool.
+pub async fn refresh_local_profiles_async() -> LocalProfileCatalog {
+    tokio::task::spawn_blocking(refresh_local_profiles)
+        .await
+        .unwrap_or_default()
 }
 
 fn discover_local_profiles_impl(include_subprocesses: bool) -> LocalProfileCatalog {
@@ -1347,14 +1499,8 @@ fn discover_unix_profiles() -> LocalProfileCatalog {
 
 #[cfg(target_os = "windows")]
 fn find_pwsh_windows(ctx: &WindowsDiscoveryContext) -> Option<PathBuf> {
-    if let Some(path_var) = ctx.get_env("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("pwsh.exe");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
+    // Check the canonical PowerShell 7 installation path first (1 stat) before scanning
+    // potentially dozens of `PATH` entries.
     if let Some(pf) = ctx.get_env("ProgramFiles") {
         let candidate = PathBuf::from(pf)
             .join("PowerShell")
@@ -1362,6 +1508,14 @@ fn find_pwsh_windows(ctx: &WindowsDiscoveryContext) -> Option<PathBuf> {
             .join("pwsh.exe");
         if candidate.is_file() {
             return Some(candidate);
+        }
+    }
+    if let Some(path_var) = ctx.get_env("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("pwsh.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -1871,5 +2025,21 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].effective_product_line_version(), "18");
         assert_eq!(parsed[0].version_label(), "18");
+    }
+
+    #[tokio::test]
+    async fn local_profile_cache_populates_returns_cached_and_invalidates_cleanly() {
+        invalidate_local_profiles_cache();
+        assert!(cached_local_profiles().is_none());
+
+        let first = discover_local_profiles_fast();
+        let cached = cached_local_profiles().expect("fast discovery must populate cache");
+        assert_eq!(first, cached);
+
+        let async_cat = discover_local_profiles_fast_async().await;
+        assert_eq!(async_cat, first);
+
+        invalidate_local_profiles_cache();
+        assert!(cached_local_profiles().is_none());
     }
 }

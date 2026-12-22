@@ -10,7 +10,7 @@ use pawsh_core::{
     SessionTarget, TabId, TerminalSize, WindowId,
 };
 use pawsh_plugin_api::{OverlayId, TerminalProgressUpdate};
-use pawsh_term::{LocalProfileCatalog, discover_local_profiles, discover_local_profiles_fast};
+use pawsh_term::{LocalProfileCatalog, cached_local_profiles, discover_local_profiles_fast};
 use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
 use std::collections::HashMap;
 use std::path::Path;
@@ -343,16 +343,7 @@ impl CoreState {
         initial_cwd: Option<&Path>,
     ) -> (Self, PaneId, SessionId) {
         let initial_size = TerminalSize::default();
-        let mut local_profiles = discover_local_profiles_fast();
-        if let Some(ref pref) = config.terminal.default_profile
-            && !pref.trim().is_empty()
-            && !local_profiles
-                .profiles
-                .iter()
-                .any(|p| p.id.eq_ignore_ascii_case(pref) || p.name.eq_ignore_ascii_case(pref))
-        {
-            local_profiles = discover_local_profiles();
-        }
+        let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
         let mut target = local_profiles.resolve_default(
             config.terminal.default_profile.as_deref(),
             config.terminal.default_shell.as_deref(),
@@ -413,16 +404,7 @@ impl CoreState {
         open_settings: bool,
         settings_tab: Option<String>,
     ) -> Self {
-        let mut local_profiles = discover_local_profiles_fast();
-        if let Some(ref pref) = config.terminal.default_profile
-            && !pref.trim().is_empty()
-            && !local_profiles
-                .profiles
-                .iter()
-                .any(|p| p.id.eq_ignore_ascii_case(pref) || p.name.eq_ignore_ascii_case(pref))
-        {
-            local_profiles = discover_local_profiles();
-        }
+        let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;

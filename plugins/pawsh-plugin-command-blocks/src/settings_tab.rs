@@ -2,6 +2,7 @@
 //! auto-configuration, per-shell status, and copyable integration scripts.
 
 use crate::PLUGIN_ID;
+use crate::i18n::CommandBlocksKey;
 use crate::shell_config::ProfileIntegrationStatus;
 use crate::state::{
     AutoConfigFeedback, AutoConfigFeedbackKind, CommandBlocksMessage, CommandBlocksState, ShellKind,
@@ -37,73 +38,57 @@ fn dispatch_msg(
 fn status_badge_info(
     status: ProfileIntegrationStatus,
     view: &WorkspaceRenderView<'_>,
-) -> (String, Tone) {
+) -> (SharedString, Tone) {
     match status {
         ProfileIntegrationStatus::Configured => (
-            view.t("command_blocks.settings.shell.status.configured")
-                .into_owned(),
+            view.msg(CommandBlocksKey::SettingsShellStatusConfigured),
             Tone::Success,
         ),
         ProfileIntegrationStatus::Outdated => (
-            view.t("command_blocks.settings.shell.status.outdated")
-                .into_owned(),
+            view.msg(CommandBlocksKey::SettingsShellStatusOutdated),
             Tone::Warning,
         ),
         ProfileIntegrationStatus::ManualDetected => (
-            view.t("command_blocks.settings.shell.status.manual")
-                .into_owned(),
+            view.msg(CommandBlocksKey::SettingsShellStatusManual),
             Tone::Accent,
         ),
         ProfileIntegrationStatus::NotConfigured => (
-            view.t("command_blocks.settings.shell.status.not_configured")
-                .into_owned(),
+            view.msg(CommandBlocksKey::SettingsShellStatusNotConfigured),
             Tone::Neutral,
         ),
         ProfileIntegrationStatus::FileMissing => (
-            view.t("command_blocks.settings.shell.status.file_missing")
-                .into_owned(),
+            view.msg(CommandBlocksKey::SettingsShellStatusFileMissing),
             Tone::Neutral,
         ),
     }
 }
 
-fn feedback_message(fb: &AutoConfigFeedback, view: &WorkspaceRenderView<'_>) -> String {
+fn feedback_message(fb: &AutoConfigFeedback, view: &WorkspaceRenderView<'_>) -> SharedString {
     if let Some((path, err)) = fb.report.first_error() {
         let path_str = path.display().to_string();
-        return view.t_args(
-            "command_blocks.settings.shell.feedback.error",
-            &[("path", &path_str), ("error", err)],
-        );
+        return view.fmt(CommandBlocksKey::settings_shell_feedback_error(
+            &path_str, err,
+        ));
     }
 
     let changed = fb.report.changed_labels();
     let targets = changed.join(", ");
     if fb.was_remove {
         if fb.report.removed_count() > 0 {
-            view.t_args(
-                "command_blocks.settings.shell.feedback.removed",
-                &[("targets", &targets)],
-            )
+            view.fmt(CommandBlocksKey::settings_shell_feedback_removed(&targets))
         } else {
-            view.t("command_blocks.settings.shell.feedback.not_installed")
-                .into_owned()
+            view.msg(CommandBlocksKey::SettingsShellFeedbackNotInstalled)
         }
     } else if fb.report.installed_count() > 0 {
-        view.t_args(
-            "command_blocks.settings.shell.feedback.configured",
-            &[("targets", &targets)],
-        )
+        view.fmt(CommandBlocksKey::settings_shell_feedback_configured(
+            &targets,
+        ))
     } else if fb.report.updated_count() > 0 {
-        view.t_args(
-            "command_blocks.settings.shell.feedback.updated",
-            &[("targets", &targets)],
-        )
+        view.fmt(CommandBlocksKey::settings_shell_feedback_updated(&targets))
     } else if fb.report.skipped_manual_count() > 0 && fb.report.already_configured_count() == 0 {
-        view.t("command_blocks.settings.shell.feedback.manual")
-            .into_owned()
+        view.msg(CommandBlocksKey::SettingsShellFeedbackManual)
     } else {
-        view.t("command_blocks.settings.shell.feedback.already")
-            .into_owned()
+        view.msg(CommandBlocksKey::SettingsShellFeedbackAlready)
     }
 }
 
@@ -118,32 +103,24 @@ fn render_auto_configure_card(
     let all_detected_configured = total_detected > 0 && configured_count == total_detected;
 
     let summary_text = if total_detected == 0 {
-        view.t("command_blocks.settings.shell.summary_none_detected")
-            .into_owned()
+        view.msg(CommandBlocksKey::SettingsShellSummaryNoneDetected)
     } else {
-        let cfg_str = configured_count.to_string();
-        let total_str = total_detected.to_string();
-        view.t_args(
-            "command_blocks.settings.shell.summary_counts",
-            &[("configured", &cfg_str), ("total", &total_str)],
-        )
+        view.fmt(CommandBlocksKey::settings_shell_summary_counts(
+            configured_count,
+            total_detected,
+        ))
     };
 
     let cta: AnyElement = if all_detected_configured {
-        Badge::new(
-            view.t("command_blocks.settings.shell.all_configured")
-                .into_owned(),
-            ct,
-        )
-        .tone(Tone::Success)
-        .icon(IconName::Check)
-        .size(ControlSize::Sm)
-        .into_any_element()
+        Badge::new(view.msg(CommandBlocksKey::SettingsShellAllConfigured), ct)
+            .tone(Tone::Success)
+            .icon(IconName::Check)
+            .size(ControlSize::Sm)
+            .into_any_element()
     } else {
         Button::new(
             "cmd-blocks-auto-all",
-            view.t("command_blocks.settings.shell.auto_all")
-                .into_owned(),
+            view.msg(CommandBlocksKey::SettingsShellAutoAll),
             ct,
         )
         .variant(ButtonVariant::Subtle)
@@ -205,10 +182,7 @@ fn render_auto_configure_card(
                                         .text_color(ct.text)
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(
-                                            view.t("command_blocks.settings.shell.auto_card_title")
-                                                .into_owned(),
-                                        ),
+                                        .child(view.msg(CommandBlocksKey::SettingsShellAutoCardTitle)),
                                 )
                                 .child(
                                     div()
@@ -224,10 +198,10 @@ fn render_auto_configure_card(
                 .child(cta),
         )
         .child(
-            div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                view.t("command_blocks.settings.shell.auto_card_subtitle")
-                    .into_owned(),
-            ),
+            div()
+                .text_size(px(11.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(CommandBlocksKey::SettingsShellAutoCardSubtitle)),
         );
 
     if let Some(ref fb) = state.last_feedback {
@@ -244,8 +218,7 @@ fn render_auto_configure_card(
 
         if fb.kind == AutoConfigFeedbackKind::Success && !fb.was_remove && fb.report.any_changed() {
             banner = banner.action(
-                view.t("command_blocks.settings.shell.open_new_tab")
-                    .into_owned(),
+                view.msg(CommandBlocksKey::SettingsShellOpenNewTab),
                 dispatch_msg(sink, CommandBlocksMessage::OpenNewLocalTab),
             );
         }
@@ -321,9 +294,9 @@ pub fn render_settings_tab(
     let (selected_badge_label, selected_badge_tone) = status_badge_info(selected_status, view);
     let copied = state.last_copied_shell == Some(selected_shell);
     let copy_label = if copied {
-        view.t("command_blocks.settings.shell.copied").into_owned()
+        view.msg(CommandBlocksKey::SettingsShellCopied)
     } else {
-        view.t("command_blocks.settings.shell.copy").into_owned()
+        view.msg(CommandBlocksKey::SettingsShellCopy)
     };
     let copy_is_primary = selected_status == ProfileIntegrationStatus::ManualDetected;
 
@@ -338,8 +311,7 @@ pub fn render_settings_tab(
             action_cluster = action_cluster.child(
                 Button::new(
                     "cmd-blocks-auto-shell",
-                    view.t("command_blocks.settings.shell.auto_configure")
-                        .into_owned(),
+                    view.msg(CommandBlocksKey::SettingsShellAutoConfigure),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -356,7 +328,7 @@ pub fn render_settings_tab(
             action_cluster = action_cluster.child(
                 Button::new(
                     "cmd-blocks-update-shell",
-                    view.t("command_blocks.settings.shell.update").into_owned(),
+                    view.msg(CommandBlocksKey::SettingsShellUpdate),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -373,7 +345,7 @@ pub fn render_settings_tab(
             action_cluster = action_cluster.child(
                 Button::new(
                     "cmd-blocks-remove-shell",
-                    view.t("command_blocks.settings.shell.remove").into_owned(),
+                    view.msg(CommandBlocksKey::SettingsShellRemove),
                     ct,
                 )
                 .variant(ButtonVariant::DangerOutline)
@@ -391,7 +363,7 @@ pub fn render_settings_tab(
                 action_cluster = action_cluster.child(
                     Button::new(
                         "cmd-blocks-remove-shell",
-                        view.t("command_blocks.settings.shell.remove").into_owned(),
+                        view.msg(CommandBlocksKey::SettingsShellRemove),
                         ct,
                     )
                     .variant(ButtonVariant::DangerOutline)
@@ -507,7 +479,7 @@ pub fn render_settings_tab(
         snippet_lines = snippet_lines.child(
             div()
                 .whitespace_nowrap()
-                .child(SharedString::from(line.to_string())),
+                .child(SharedString::new_static(line)),
         );
     }
 
@@ -552,8 +524,7 @@ pub fn render_settings_tab(
         snippet_inner = snippet_inner.child(
             Banner::new(
                 "cmd-blocks-manual-note",
-                view.t("command_blocks.settings.shell.manual_note")
-                    .into_owned(),
+                view.msg(CommandBlocksKey::SettingsShellManualNote),
                 ct,
             )
             .tone(Tone::Accent)
@@ -593,11 +564,8 @@ pub fn render_settings_tab(
         .gap(px(8.0))
         .child(
             div().flex_1().min_w(px(0.0)).child(
-                SectionHeader::new(
-                    view.t("command_blocks.settings.section.shell").into_owned(),
-                    ct,
-                )
-                .icon(IconName::Command),
+                SectionHeader::new(view.msg(CommandBlocksKey::SettingsSectionShell), ct)
+                    .icon(IconName::Command),
             ),
         )
         .child(
@@ -605,10 +573,7 @@ pub fn render_settings_tab(
                 .variant(ButtonVariant::Ghost)
                 .box_size(24.0)
                 .icon_size(ICON_SM)
-                .tooltip(
-                    view.t("command_blocks.tooltip.refresh_profiles")
-                        .into_owned(),
-                )
+                .tooltip(view.msg(CommandBlocksKey::TooltipRefreshProfiles))
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -624,12 +589,8 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(
-            SectionHeader::new(
-                view.t("command_blocks.settings.section.general")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::Terminal),
+            SectionHeader::new(view.msg(CommandBlocksKey::SettingsSectionGeneral), ct)
+                .icon(IconName::Terminal),
         )
         .child(
             SettingsGroup::new(ct)
@@ -637,7 +598,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-enabled",
-                        view.t("command_blocks.settings.enabled.title").into_owned(),
+                        view.msg(CommandBlocksKey::SettingsEnabledTitle),
                         cfg.enabled,
                         ct,
                     )
@@ -650,7 +611,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-gutter",
-                        view.t("command_blocks.settings.gutter.title").into_owned(),
+                        view.msg(CommandBlocksKey::SettingsGutterTitle),
                         cfg.show_gutter,
                         ct,
                     )
@@ -665,8 +626,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-exit-code",
-                        view.t("command_blocks.settings.exit_code.title")
-                            .into_owned(),
+                        view.msg(CommandBlocksKey::SettingsExitCodeTitle),
                         cfg.show_exit_code,
                         ct,
                     )
@@ -681,8 +641,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-duration",
-                        view.t("command_blocks.settings.duration.title")
-                            .into_owned(),
+                        view.msg(CommandBlocksKey::SettingsDurationTitle),
                         cfg.show_duration,
                         ct,
                     )
@@ -697,8 +656,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-timestamp",
-                        view.t("command_blocks.settings.timestamp.title")
-                            .into_owned(),
+                        view.msg(CommandBlocksKey::SettingsTimestampTitle),
                         cfg.show_timestamp,
                         ct,
                     )
@@ -713,8 +671,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-copy-actions",
-                        view.t("command_blocks.settings.copy_actions.title")
-                            .into_owned(),
+                        view.msg(CommandBlocksKey::SettingsCopyActionsTitle),
                         cfg.show_copy_actions,
                         ct,
                     )
@@ -729,7 +686,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "cmd-blocks-running",
-                        view.t("command_blocks.settings.running.title").into_owned(),
+                        view.msg(CommandBlocksKey::SettingsRunningTitle),
                         cfg.show_running_indicator,
                         ct,
                     )
@@ -752,7 +709,7 @@ pub fn render_settings_tab(
             div().w_full().flex().justify_end().child(
                 Button::new(
                     "cmd-blocks-reset",
-                    view.t("command_blocks.settings.reset").into_owned(),
+                    view.msg(CommandBlocksKey::SettingsReset),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)

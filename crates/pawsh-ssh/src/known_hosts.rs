@@ -1,17 +1,100 @@
 use crate::ssh_config::glob_match_ci;
+use parking_lot::Mutex;
 use russh::keys::PublicKeyOrCertificate;
 use ssh_key::certificate::CertType;
-use ssh_key::known_hosts::{Entry, HostPatterns, Marker};
+use ssh_key::known_hosts::{HostPatterns, Marker};
 use ssh_key::{Certificate, Fingerprint, HashAlg, PublicKey};
-use std::fs::OpenOptions;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Maximum number of distinct `known_hosts` file paths retained in the process-wide cache.
+const MAX_CACHED_KNOWN_HOSTS_FILES: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    mtime: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Clone, Debug)]
+struct DecodedKeyInfo {
+    algorithm: String,
+    fingerprint_str: String,
+    fingerprint: Fingerprint,
+}
+
+struct CachedKnownHostEntry {
+    marker: Option<Marker>,
+    host_patterns: HostPatterns,
+    raw_key_tail: String,
+    decoded_key: OnceLock<Option<DecodedKeyInfo>>,
+}
+
+impl CachedKnownHostEntry {
+    fn matches_target(&self, target: &HostMatchTarget) -> bool {
+        host_patterns_match_target(&self.host_patterns, target)
+    }
+
+    fn decoded_key(&self) -> Option<&DecodedKeyInfo> {
+        self.decoded_key
+            .get_or_init(|| decode_key_tail(&self.raw_key_tail))
+            .as_ref()
+    }
+}
+
+struct CachedKnownHostsFile {
+    stamp: FileStamp,
+    entries: Vec<CachedKnownHostEntry>,
+    has_any_cert_authority: bool,
+}
+
+static KNOWN_HOSTS_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<CachedKnownHostsFile>>>> =
+    OnceLock::new();
+
+fn known_hosts_cache() -> &'static Mutex<HashMap<PathBuf, Arc<CachedKnownHostsFile>>> {
+    KNOWN_HOSTS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalidate_known_hosts_cache(path: &Path) {
+    if let Some(cache) = KNOWN_HOSTS_CACHE.get() {
+        cache.lock().remove(path);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CACHE_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_KEY_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct HostMatchTarget {
+    canonical: String,
+    canonical_lower: Option<String>,
+    bracketed_22: Option<String>,
+}
+
+impl HostMatchTarget {
+    fn new(host: &str, port: u16) -> Self {
+        let canonical = KnownHostsStore::format_host_token(host, port);
+        let lower = canonical.to_ascii_lowercase();
+        let canonical_lower = (lower != canonical).then_some(lower);
+        let bracketed_22 = (port == 22).then(|| format!("[{host}]:22"));
+        Self {
+            canonical,
+            canonical_lower,
+            bracketed_22,
+        }
+    }
+}
 
 /// Outcome of verifying a server's host key against `known_hosts` (legacy string-fingerprint API).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,17 +193,122 @@ impl KnownHostsStore {
         }
     }
 
+    fn load_cached(&self) -> Result<Option<Arc<CachedKnownHostsFile>>, KnownHostsError> {
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                invalidate_known_hosts_cache(&self.path);
+                return Ok(None);
+            }
+            Err(source) => {
+                return Err(KnownHostsError::Io {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+
+        let stamp = FileStamp {
+            mtime: meta.modified().ok(),
+            len: meta.len(),
+        };
+
+        {
+            let cache = known_hosts_cache().lock();
+            if let Some(cached) = cache.get(&self.path)
+                && cached.stamp == stamp
+            {
+                return Ok(Some(Arc::clone(cached)));
+            }
+        }
+
+        let mut file = match File::open(&self.path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                invalidate_known_hosts_cache(&self.path);
+                return Ok(None);
+            }
+            Err(source) => {
+                return Err(KnownHostsError::Io {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+
+        let opened_meta = file.metadata().map_err(|source| KnownHostsError::Io {
+            path: self.path.clone(),
+            source,
+        })?;
+        let opened_stamp = FileStamp {
+            mtime: opened_meta.modified().ok(),
+            len: opened_meta.len(),
+        };
+
+        let mut contents = String::with_capacity(
+            usize::try_from(opened_stamp.len)
+                .unwrap_or(0)
+                .min(1024 * 1024),
+        );
+        file.read_to_string(&mut contents)
+            .map_err(|source| KnownHostsError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+
+        #[cfg(test)]
+        TEST_CACHE_MISSES.with(|c| c.set(c.get() + 1));
+
+        let mut entries = Vec::new();
+        let mut has_any_cert_authority = false;
+        for raw_line in contents.lines() {
+            if let Some(entry) = parse_cached_line(raw_line) {
+                if entry.marker == Some(Marker::CertAuthority) {
+                    has_any_cert_authority = true;
+                }
+                entries.push(entry);
+            }
+        }
+
+        let parsed = Arc::new(CachedKnownHostsFile {
+            stamp: opened_stamp,
+            entries,
+            has_any_cert_authority,
+        });
+
+        let mut cache = known_hosts_cache().lock();
+        if cache.len() >= MAX_CACHED_KNOWN_HOSTS_FILES && !cache.contains_key(&self.path) {
+            cache.clear();
+        }
+        cache.insert(self.path.clone(), Arc::clone(&parsed));
+
+        Ok(Some(parsed))
+    }
+
     /// Returns `true` if `known_hosts` contains at least one `@cert-authority` entry matching `(host, port)`.
     pub fn has_cert_authority_for(&self, host: &str, port: u16) -> bool {
-        let Ok(contents) = std::fs::read_to_string(&self.path) else {
+        let Ok(Some(cached)) = self.load_cached() else {
             return false;
         };
-        contents.lines().any(|raw_line| {
-            parse_known_hosts_entry(raw_line).is_some_and(|entry| {
-                entry.marker() == Some(&Marker::CertAuthority)
-                    && host_patterns_match(entry.host_patterns(), host, port)
-            })
+        if !cached.has_any_cert_authority {
+            return false;
+        }
+        let target = HostMatchTarget::new(host, port);
+        cached.entries.iter().any(|entry| {
+            entry.marker == Some(Marker::CertAuthority)
+                && entry.matches_target(&target)
+                && entry.decoded_key().is_some()
         })
+    }
+
+    /// Async wrapper for [`Self::has_cert_authority_for`] that offloads filesystem I/O onto
+    /// Tokio's blocking pool.
+    pub async fn has_cert_authority_for_async(&self, host: &str, port: u16) -> bool {
+        let store = self.clone();
+        let host = host.to_string();
+        tokio::task::spawn_blocking(move || store.has_cert_authority_for(&host, port))
+            .await
+            .unwrap_or(false)
     }
 
     /// Verifies a server's [`PublicKeyOrCertificate`] against `known_hosts`, honoring `@revoked`
@@ -137,6 +325,43 @@ impl KnownHostsStore {
             }
             PublicKeyOrCertificate::Certificate(cert) => {
                 self.verify_certificate(host, port, cert, None)
+            }
+        }
+    }
+
+    /// Async wrapper for [`Self::verify_server_key`] that offloads filesystem I/O and parsing onto
+    /// Tokio's blocking pool.
+    pub async fn verify_server_key_async(
+        &self,
+        host: &str,
+        port: u16,
+        server_key: &PublicKeyOrCertificate,
+    ) -> Result<HostKeyVerification, KnownHostsError> {
+        let store = self.clone();
+        let err_path = self.path.clone();
+        let host = host.to_string();
+        match server_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => {
+                let key = key.clone();
+                tokio::task::spawn_blocking(move || store.verify_public_key(&host, port, &key))
+                    .await
+                    .map_err(|err| KnownHostsError::Io {
+                        path: err_path,
+                        source: std::io::Error::other(format!(
+                            "known_hosts verify task failed: {err}"
+                        )),
+                    })?
+            }
+            PublicKeyOrCertificate::Certificate(cert) => {
+                let cert = cert.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.verify_certificate(&host, port, &cert, None)
+                })
+                .await
+                .map_err(|err| KnownHostsError::Io {
+                    path: err_path,
+                    source: std::io::Error::other(format!("known_hosts verify task failed: {err}")),
+                })?
             }
         }
     }
@@ -158,35 +383,28 @@ impl KnownHostsStore {
         let host_fp = Self::fingerprint_sha256(&host_pubkey);
         let ca_fp = cert.signature_key().fingerprint(HashAlg::Sha256);
 
-        let contents = match std::fs::read_to_string(&self.path) {
-            Ok(c) => c,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(HostKeyVerification::Unknown {
-                    fingerprint: host_fp,
-                    key_type,
-                });
-            }
-            Err(source) => {
-                return Err(KnownHostsError::Io {
-                    path: self.path.clone(),
-                    source,
-                });
-            }
+        let Some(cached) = self.load_cached()? else {
+            return Ok(HostKeyVerification::Unknown {
+                fingerprint: host_fp,
+                key_type,
+            });
         };
 
+        let target = HostMatchTarget::new(host, port);
         let mut trusted_cas: Vec<Fingerprint> = Vec::new();
-        for raw_line in contents.lines() {
-            let Some(entry) = parse_known_hosts_entry(raw_line) else {
-                continue;
-            };
-            if !host_patterns_match(entry.host_patterns(), host, port) {
+        for entry in &cached.entries {
+            if !matches!(entry.marker, Some(Marker::Revoked | Marker::CertAuthority)) {
                 continue;
             }
-            match entry.marker() {
+            if !entry.matches_target(&target) {
+                continue;
+            }
+            let Some(decoded) = entry.decoded_key() else {
+                continue;
+            };
+            match entry.marker {
                 Some(Marker::Revoked) => {
-                    let entry_fp = Self::fingerprint_sha256(entry.public_key());
-                    let entry_fp_typed = entry.public_key().fingerprint(HashAlg::Sha256);
-                    if entry_fp == host_fp || entry_fp_typed == ca_fp {
+                    if decoded.fingerprint_str == host_fp || decoded.fingerprint == ca_fp {
                         return Ok(HostKeyVerification::Revoked {
                             fingerprint: host_fp,
                             key_type,
@@ -194,7 +412,7 @@ impl KnownHostsStore {
                     }
                 }
                 Some(Marker::CertAuthority) => {
-                    trusted_cas.push(entry.public_key().fingerprint(HashAlg::Sha256));
+                    trusted_cas.push(decoded.fingerprint);
                 }
                 None => {}
             }
@@ -257,7 +475,25 @@ impl KnownHostsStore {
         }
 
         // Fall back to verifying the underlying host public key against non-marker entries.
-        self.verify_public_key(host, port, &host_pubkey)
+        let host_key_type = host_pubkey.algorithm().as_str().to_string();
+        Ok(match verify_in_entries(&cached, &target, &host_key_type, &host_fp) {
+            KnownHostMatch::Matched => HostKeyVerification::Trusted,
+            KnownHostMatch::Revoked => HostKeyVerification::Revoked {
+                fingerprint: host_fp,
+                key_type: host_key_type,
+            },
+            KnownHostMatch::Unknown => HostKeyVerification::Unknown {
+                fingerprint: host_fp,
+                key_type: host_key_type,
+            },
+            KnownHostMatch::Mismatch {
+                expected_fingerprint,
+            } => HostKeyVerification::Mismatch {
+                expected_fingerprint,
+                actual_fingerprint: host_fp,
+                key_type: host_key_type,
+            },
+        })
     }
 
     /// Verifies a server's [`PublicKey`] against stored `known_hosts` entries (honoring `@revoked`).
@@ -300,73 +536,11 @@ impl KnownHostsStore {
         key_type: &str,
         fingerprint_sha256: &str,
     ) -> Result<KnownHostMatch, KnownHostsError> {
-        let contents = match std::fs::read_to_string(&self.path) {
-            Ok(c) => c,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(KnownHostMatch::Unknown);
-            }
-            Err(source) => {
-                return Err(KnownHostsError::Io {
-                    path: self.path.clone(),
-                    source,
-                });
-            }
+        let Some(cached) = self.load_cached()? else {
+            return Ok(KnownHostMatch::Unknown);
         };
-
-        let mut matched_trusted = false;
-        let mut same_alg_expected: Option<String> = None;
-        let mut any_alg_expected: Option<String> = None;
-
-        for raw_line in contents.lines() {
-            let Some(entry) = parse_known_hosts_entry(raw_line) else {
-                continue;
-            };
-            if !host_patterns_match(entry.host_patterns(), host, port) {
-                continue;
-            }
-
-            let stored_key = entry.public_key();
-            let stored_fp = Self::fingerprint_sha256(stored_key);
-            let stored_alg_val = stored_key.algorithm();
-            let stored_alg = stored_alg_val.as_str();
-
-            match entry.marker() {
-                Some(Marker::Revoked) => {
-                    if stored_fp == fingerprint_sha256
-                        && (key_type.is_empty() || stored_alg == key_type)
-                    {
-                        return Ok(KnownHostMatch::Revoked);
-                    }
-                    continue;
-                }
-                Some(Marker::CertAuthority) => {
-                    // `@cert-authority` trusts certificates signed by this CA, not the bare CA key.
-                    continue;
-                }
-                None => {}
-            }
-
-            if stored_fp == fingerprint_sha256 && (key_type.is_empty() || stored_alg == key_type) {
-                matched_trusted = true;
-            } else {
-                if stored_alg == key_type && same_alg_expected.is_none() {
-                    same_alg_expected = Some(stored_fp.clone());
-                }
-                if any_alg_expected.is_none() {
-                    any_alg_expected = Some(stored_fp);
-                }
-            }
-        }
-
-        if matched_trusted {
-            Ok(KnownHostMatch::Matched)
-        } else if let Some(expected_fingerprint) = same_alg_expected.or(any_alg_expected) {
-            Ok(KnownHostMatch::Mismatch {
-                expected_fingerprint,
-            })
-        } else {
-            Ok(KnownHostMatch::Unknown)
-        }
+        let target = HostMatchTarget::new(host, port);
+        Ok(verify_in_entries(&cached, &target, key_type, fingerprint_sha256))
     }
 
     /// Trusts and appends a server [`PublicKey`] to `known_hosts`, creating parent directories
@@ -383,6 +557,26 @@ impl KnownHostsStore {
             .map_err(|e| KnownHostsError::InvalidKey(e.to_string()))?;
         let host_token = Self::format_host_token(host, port);
         self.append_line(&format!("{host_token} {openssh}"))
+    }
+
+    /// Async wrapper for [`Self::trust_and_append`] that offloads filesystem I/O onto
+    /// Tokio's blocking pool.
+    pub async fn trust_and_append_async(
+        &self,
+        host: &str,
+        port: u16,
+        server_key: &PublicKey,
+    ) -> Result<(), KnownHostsError> {
+        let store = self.clone();
+        let err_path = self.path.clone();
+        let host = host.to_string();
+        let key = server_key.clone();
+        tokio::task::spawn_blocking(move || store.trust_and_append(&host, port, &key))
+            .await
+            .map_err(|err| KnownHostsError::Io {
+                path: err_path,
+                source: std::io::Error::other(format!("known_hosts append task failed: {err}")),
+            })?
     }
 
     /// Replaces any conflicting entries for `(host, port)` and writes the new trusted [`PublicKey`].
@@ -403,10 +597,12 @@ impl KnownHostsStore {
 
         let mut kept_lines: Vec<String> = Vec::new();
         if let Ok(existing) = std::fs::read_to_string(&self.path) {
+            let target = HostMatchTarget::new(host, port);
             for raw_line in existing.lines() {
-                if let Some(entry) = parse_known_hosts_entry(raw_line)
-                    && entry.marker().is_none()
-                    && host_patterns_match(entry.host_patterns(), host, port)
+                if let Some(entry) = parse_cached_line(raw_line)
+                    && entry.marker.is_none()
+                    && entry.matches_target(&target)
+                    && entry.decoded_key().is_some()
                 {
                     // Drop conflicting host entries for this host/port.
                     continue;
@@ -449,7 +645,28 @@ impl KnownHostsStore {
                 source,
             });
         }
+        invalidate_known_hosts_cache(&self.path);
         Ok(())
+    }
+
+    /// Async wrapper for [`Self::replace_host_key`] that offloads filesystem I/O onto
+    /// Tokio's blocking pool.
+    pub async fn replace_host_key_async(
+        &self,
+        host: &str,
+        port: u16,
+        server_key: &PublicKey,
+    ) -> Result<(), KnownHostsError> {
+        let store = self.clone();
+        let err_path = self.path.clone();
+        let host = host.to_string();
+        let key = server_key.clone();
+        tokio::task::spawn_blocking(move || store.replace_host_key(&host, port, &key))
+            .await
+            .map_err(|err| KnownHostsError::Io {
+                path: err_path,
+                source: std::io::Error::other(format!("known_hosts replace task failed: {err}")),
+            })?
     }
 
     /// Appends a newly trusted host key to `known_hosts` (validating the OpenSSH key fields).
@@ -541,6 +758,7 @@ impl KnownHostsStore {
                 path: self.path.clone(),
                 source,
             })?;
+        invalidate_known_hosts_cache(&self.path);
         Ok(())
     }
 }
@@ -571,47 +789,168 @@ fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-fn parse_known_hosts_entry(raw_line: &str) -> Option<Entry> {
+fn verify_in_entries(
+    cached: &CachedKnownHostsFile,
+    target: &HostMatchTarget,
+    key_type: &str,
+    fingerprint_sha256: &str,
+) -> KnownHostMatch {
+    let mut matched_trusted = false;
+    let mut same_alg_expected: Option<String> = None;
+    let mut any_alg_expected: Option<String> = None;
+
+    for entry in &cached.entries {
+        if entry.marker == Some(Marker::CertAuthority) {
+            // `@cert-authority` trusts certificates signed by this CA, not the bare CA key.
+            continue;
+        }
+        if !entry.matches_target(target) {
+            continue;
+        }
+
+        let Some(decoded) = entry.decoded_key() else {
+            continue;
+        };
+        let stored_fp = decoded.fingerprint_str.as_str();
+        let stored_alg = decoded.algorithm.as_str();
+
+        if entry.marker == Some(Marker::Revoked) {
+            if stored_fp == fingerprint_sha256
+                && (key_type.is_empty() || stored_alg == key_type)
+            {
+                return KnownHostMatch::Revoked;
+            }
+            continue;
+        }
+
+        if stored_fp == fingerprint_sha256 && (key_type.is_empty() || stored_alg == key_type) {
+            matched_trusted = true;
+        } else {
+            if stored_alg == key_type && same_alg_expected.is_none() {
+                same_alg_expected = Some(decoded.fingerprint_str.clone());
+            }
+            if any_alg_expected.is_none() {
+                any_alg_expected = Some(decoded.fingerprint_str.clone());
+            }
+        }
+    }
+
+    if matched_trusted {
+        KnownHostMatch::Matched
+    } else if let Some(expected_fingerprint) = same_alg_expected.or(any_alg_expected) {
+        KnownHostMatch::Mismatch {
+            expected_fingerprint,
+        }
+    } else {
+        KnownHostMatch::Unknown
+    }
+}
+
+fn split_first_ws_token(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    match s.find(char::is_whitespace) {
+        Some(idx) => Some((&s[..idx], &s[idx..])),
+        None => Some((s, "")),
+    }
+}
+
+/// Parses only the marker and host pattern field of a `known_hosts` line, deferring base64
+/// public-key decoding until the host pattern actually matches a queried `(host, port)`.
+fn parse_cached_line(raw_line: &str) -> Option<CachedKnownHostEntry> {
     let trimmed = raw_line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
-    match Entry::from_str(trimmed) {
-        Ok(entry) => Some(entry),
+
+    let (first, rest) = split_first_ws_token(trimmed)?;
+    let (marker, hosts_str, key_rest) = if first.starts_with('@') {
+        let marker = match Marker::from_str(first) {
+            Ok(m) => m,
+            Err(err) => {
+                tracing::debug!(?err, "skipping unsupported known_hosts marker");
+                return None;
+            }
+        };
+        let (hosts, after_hosts) = split_first_ws_token(rest)?;
+        (Some(marker), hosts, after_hosts)
+    } else {
+        (None, first, rest)
+    };
+
+    let raw_key_tail = key_rest.trim_start();
+    if raw_key_tail.is_empty() {
+        return None;
+    }
+
+    let host_patterns = match HostPatterns::from_str(hosts_str) {
+        Ok(hp) => hp,
         Err(err) => {
-            tracing::debug!(?err, "skipping unsupported or malformed known_hosts line");
+            tracing::debug!(?err, "skipping malformed known_hosts host pattern");
+            return None;
+        }
+    };
+
+    Some(CachedKnownHostEntry {
+        marker,
+        host_patterns,
+        raw_key_tail: raw_key_tail.to_string(),
+        decoded_key: OnceLock::new(),
+    })
+}
+
+fn decode_key_tail(raw_key_tail: &str) -> Option<DecodedKeyInfo> {
+    #[cfg(test)]
+    TEST_KEY_DECODES.with(|c| c.set(c.get() + 1));
+
+    let parsed = PublicKey::from_openssh(raw_key_tail).or_else(|_| {
+        let normalized = raw_key_tail
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        PublicKey::from_openssh(&normalized)
+    });
+    match parsed {
+        Ok(key) => {
+            let fingerprint = key.fingerprint(HashAlg::Sha256);
+            let fingerprint_str = fingerprint.to_string();
+            let algorithm = key.algorithm().as_str().to_string();
+            Some(DecodedKeyInfo {
+                algorithm,
+                fingerprint_str,
+                fingerprint,
+            })
+        }
+        Err(err) => {
+            tracing::debug!(?err, "skipping unsupported or malformed known_hosts key");
             None
         }
     }
 }
 
-fn host_patterns_match(patterns: &HostPatterns, host: &str, port: u16) -> bool {
+fn host_patterns_match_target(patterns: &HostPatterns, target: &HostMatchTarget) -> bool {
     match patterns {
-        HostPatterns::Patterns(list) => match_plain_patterns(list, host, port),
+        HostPatterns::Patterns(list) => match_plain_patterns(list, target),
         HostPatterns::HashedName { salt, hash } => {
-            let token = KnownHostsStore::format_host_token(host, port);
-            if hmac_sha1(salt, token.as_bytes()) == *hash {
+            if hmac_sha1(salt, target.canonical.as_bytes()) == *hash {
                 return true;
             }
-            let lower = token.to_ascii_lowercase();
-            lower != token && hmac_sha1(salt, lower.as_bytes()) == *hash
+            target
+                .canonical_lower
+                .as_deref()
+                .is_some_and(|lower| hmac_sha1(salt, lower.as_bytes()) == *hash)
         }
     }
 }
 
-fn match_plain_patterns(patterns: &[String], host: &str, port: u16) -> bool {
-    let canonical = KnownHostsStore::format_host_token(host, port);
-    let bracketed_22 = if port == 22 {
-        Some(format!("[{host}]:22"))
-    } else {
-        None
-    };
-
+fn match_plain_patterns(patterns: &[String], target: &HostMatchTarget) -> bool {
     let matches_target = |pat: &str| -> bool {
-        if glob_match_ci(pat, &canonical) {
+        if glob_match_ci(pat, &target.canonical) {
             return true;
         }
-        if let Some(ref b22) = bracketed_22
+        if let Some(ref b22) = target.bracketed_22
             && glob_match_ci(pat, b22)
         {
             return true;
@@ -1056,5 +1395,168 @@ mod tests {
             acc
         });
         assert_eq!(hex, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+    }
+
+    #[test]
+    fn cache_reuses_parsed_entries_and_prefilters_before_key_decoding() {
+        use std::fmt::Write as _;
+
+        let dir = unique_temp_dir("cache-prefilter");
+        let kh_path = dir.join("known_hosts");
+
+        // Build a 250-line file: 248 non-matching hosts (including malformed base64 keys),
+        // 1 target host, and 1 non-matching @cert-authority.
+        let mut content = String::new();
+        for i in 0..200 {
+            let _ = writeln!(content, "other-{i}.example.net {KEY_A_OPENSSH}");
+        }
+        for i in 0..48 {
+            let _ = writeln!(
+                content,
+                "corrupt-{i}.example.net ssh-ed25519 NOT_VALID_BASE64!!!"
+            );
+        }
+        let _ = writeln!(content, "@cert-authority *.ca.corp {KEY_B_OPENSSH}");
+        let _ = writeln!(content, "target.prod.internal\t{KEY_A_OPENSSH} comment");
+        fs::write(&kh_path, &content).unwrap();
+
+        let store = KnownHostsStore::at_path(&kh_path);
+        let key_a = PublicKey::from_openssh(KEY_A_OPENSSH).unwrap();
+        let key_b = PublicKey::from_openssh(KEY_B_OPENSSH).unwrap();
+
+        TEST_CACHE_MISSES.with(|c| c.set(0));
+        TEST_KEY_DECODES.with(|c| c.set(0));
+
+        // 1. First call (`has_cert_authority_for`) parses the file once without decoding ANY key
+        //    since `target.prod.internal` does not match `*.ca.corp`.
+        assert!(!store.has_cert_authority_for("target.prod.internal", 22));
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 1);
+        assert_eq!(TEST_KEY_DECODES.with(std::cell::Cell::get), 0);
+
+        // 2. Subsequent `verify_public_key` for `target.prod.internal` hits the cache (still 1 load)
+        //    and decodes ONLY the single matching line (1 decode, NOT 250!).
+        assert_eq!(
+            store
+                .verify_public_key("target.prod.internal", 22, &key_a)
+                .unwrap(),
+            HostKeyVerification::Trusted
+        );
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 1);
+        assert_eq!(TEST_KEY_DECODES.with(std::cell::Cell::get), 1);
+
+        // 3. Repeating verification for the same host hits BOTH the file cache and the per-entry
+        //    lazy OnceLock key cache (0 additional loads, 0 additional decodes).
+        assert_eq!(
+            store
+                .verify_public_key("target.prod.internal", 22, &key_a)
+                .unwrap(),
+            HostKeyVerification::Trusted
+        );
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 1);
+        assert_eq!(TEST_KEY_DECODES.with(std::cell::Cell::get), 1);
+
+        // 4. Querying an unknown host hits cache and decodes 0 additional keys.
+        assert!(matches!(
+            store
+                .verify_public_key("unknown.prod.internal", 22, &key_a)
+                .unwrap(),
+            HostKeyVerification::Unknown { .. }
+        ));
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 1);
+        assert_eq!(TEST_KEY_DECODES.with(std::cell::Cell::get), 1);
+
+        // 5. Querying a matching @cert-authority host hits cache and decodes ONLY that CA key.
+        assert!(store.has_cert_authority_for("app.ca.corp", 22));
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 1);
+        assert_eq!(TEST_KEY_DECODES.with(std::cell::Cell::get), 2);
+
+        // 6. Mutating via `trust_and_append` invalidates the cache so the new entry is immediately visible.
+        store
+            .trust_and_append("fresh.prod.internal", 2222, &key_b)
+            .unwrap();
+        assert_eq!(
+            store
+                .verify_public_key("fresh.prod.internal", 2222, &key_b)
+                .unwrap(),
+            HostKeyVerification::Trusted
+        );
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 2);
+        assert_eq!(TEST_KEY_DECODES.with(std::cell::Cell::get), 3);
+
+        // 7. External file rewrite changing length invalidates the `(mtime, len)` stamp.
+        fs::write(&kh_path, format!("only.host {KEY_B_OPENSSH}\n")).unwrap();
+        assert_eq!(
+            store.verify_public_key("only.host", 22, &key_b).unwrap(),
+            HostKeyVerification::Trusted
+        );
+        assert!(matches!(
+            store
+                .verify_public_key("target.prod.internal", 22, &key_a)
+                .unwrap(),
+            HostKeyVerification::Unknown { .. }
+        ));
+        assert_eq!(TEST_CACHE_MISSES.with(std::cell::Cell::get), 3);
+
+        // 8. Deleting the file clears cache cleanly and returns Unknown.
+        fs::remove_file(&kh_path).unwrap();
+        assert!(matches!(
+            store.verify_public_key("only.host", 22, &key_b).unwrap(),
+            HostKeyVerification::Unknown { .. }
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn async_known_hosts_wrappers_offload_verify_ca_append_and_replace() {
+        let dir = unique_temp_dir("async-wrappers");
+        let kh_path = dir.join("known_hosts");
+        let store = KnownHostsStore::at_path(&kh_path);
+
+        let key_a = PublicKey::from_openssh(KEY_A_OPENSSH).unwrap();
+        let key_b = PublicKey::from_openssh(KEY_B_OPENSSH).unwrap();
+        let server_a = PublicKeyOrCertificate::PublicKey {
+            key: key_a.clone(),
+            hash_alg: None,
+        };
+        let server_b = PublicKeyOrCertificate::PublicKey {
+            key: key_b.clone(),
+            hash_alg: None,
+        };
+
+        assert!(!store.has_cert_authority_for_async("srv.async.local", 22).await);
+        assert!(matches!(
+            store
+                .verify_server_key_async("srv.async.local", 22, &server_a)
+                .await
+                .unwrap(),
+            HostKeyVerification::Unknown { .. }
+        ));
+
+        store
+            .trust_and_append_async("srv.async.local", 22, &key_a)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .verify_server_key_async("srv.async.local", 22, &server_a)
+                .await
+                .unwrap(),
+            HostKeyVerification::Trusted
+        );
+
+        store
+            .replace_host_key_async("srv.async.local", 22, &key_b)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .verify_server_key_async("srv.async.local", 22, &server_b)
+                .await
+                .unwrap(),
+            HostKeyVerification::Trusted
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

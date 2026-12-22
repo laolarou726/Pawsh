@@ -309,6 +309,16 @@ impl UiPlugin for CommandBlocksUiPlugin {
         40
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_COMMAND_BLOCK
+            | HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        false
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -380,7 +390,7 @@ impl UiPlugin for CommandBlocksUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_COMMAND_BLOCKS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("command_blocks.tab.title").into_owned(),
+            label: i18n::CommandBlocksKey::TabTitle.key().to_string(),
             icon_path: Some(IconName::Terminal.asset_path().to_string()),
             priority: 65,
         }]
@@ -435,6 +445,9 @@ mod tests {
 
     #[test]
     fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
+        pawsh_core::assert_catalog_valid!(i18n::CommandBlocksKey);
+        pawsh_core::assert_catalog_valid!(i18n::CommandBlocksCmdKey);
+
         let en_keys: HashSet<&str> = i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let zh_keys: HashSet<&str> = i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(
@@ -601,6 +614,15 @@ mod tests {
         let ui = CommandBlocksUiPlugin {
             shared: Arc::clone(&shared),
         };
+        assert_eq!(
+            ui.subscribed_events(),
+            HookFlags::ON_COMMAND_BLOCK
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_LOCALE_CHANGED
+        );
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].label, "command_blocks.tab.title");
 
         let mut host = PluginHost::new();
         host.register(Box::new(CommandBlocksPlugin {
@@ -688,6 +710,15 @@ mod tests {
         let ui = CommandBlocksUiPlugin {
             shared: Arc::clone(&shared),
         };
+        assert_eq!(
+            ui.subscribed_events(),
+            HookFlags::ON_COMMAND_BLOCK
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_LOCALE_CHANGED
+        );
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].label, "command_blocks.tab.title");
 
         let mut host = PluginHost::new();
         let id = host.register(Box::new(domain)).unwrap();

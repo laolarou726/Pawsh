@@ -75,10 +75,16 @@ struct WorkerShared {
     images_populated: AtomicBool,
     latest_prompt: ArcSwap<Option<PromptSnapshot>>,
     prompt_populated: AtomicBool,
+    latest_running_command: ArcSwap<Option<Arc<str>>>,
     mode_flags: AtomicU32,
     raw_term_mode: AtomicU32,
     protocol_state: AtomicU16,
     progress_packed: AtomicU16,
+    has_osc133: AtomicBool,
+    has_collapsed_blocks: AtomicBool,
+    /// Set when engine mutations occur while `!is_visible`; lazily synchronized on
+    /// `set_visible(true)` or explicit snapshot/image/prompt reads.
+    snapshot_stale: AtomicBool,
     observers: Arc<ObserverHub>,
     dirty_gate: AtomicBool,
     is_visible: AtomicBool,
@@ -106,14 +112,40 @@ struct WorkerShared {
 impl WorkerShared {
     #[inline]
     fn sync_mode_atomics(&self, engine: &TerminalEngine) {
-        self.mode_flags
-            .store(engine.mode_flags().bits(), Ordering::Release);
-        self.raw_term_mode
-            .store(engine.raw_term_mode_bits(), Ordering::Release);
-        self.protocol_state
-            .store(engine.packed_protocol_state(), Ordering::Release);
-        self.progress_packed
-            .store(engine.progress().to_packed_u16(), Ordering::Release);
+        let next_mode = engine.mode_flags().bits();
+        if self.mode_flags.load(Ordering::Relaxed) != next_mode {
+            self.mode_flags.store(next_mode, Ordering::Release);
+        }
+        let next_raw = engine.raw_term_mode_bits();
+        if self.raw_term_mode.load(Ordering::Relaxed) != next_raw {
+            self.raw_term_mode.store(next_raw, Ordering::Release);
+        }
+        let next_proto = engine.packed_protocol_state();
+        if self.protocol_state.load(Ordering::Relaxed) != next_proto {
+            self.protocol_state.store(next_proto, Ordering::Release);
+        }
+        let next_progress = engine.progress().to_packed_u16();
+        if self.progress_packed.load(Ordering::Relaxed) != next_progress {
+            self.progress_packed.store(next_progress, Ordering::Release);
+        }
+        let has_osc133 = engine.has_osc133();
+        if self.has_osc133.load(Ordering::Relaxed) != has_osc133 {
+            self.has_osc133.store(has_osc133, Ordering::Release);
+        }
+        let has_collapsed = engine.has_collapsed_blocks();
+        if self.has_collapsed_blocks.load(Ordering::Relaxed) != has_collapsed {
+            self.has_collapsed_blocks
+                .store(has_collapsed, Ordering::Release);
+        }
+        if has_osc133 {
+            let next_cmd = engine.running_command();
+            if self.latest_running_command.load().as_deref() != next_cmd {
+                self.latest_running_command
+                    .store(Arc::new(next_cmd.map(Arc::from)));
+            }
+        } else if self.latest_running_command.load().is_some() {
+            self.latest_running_command.store(Arc::new(None));
+        }
     }
 
     #[inline]
@@ -229,10 +261,14 @@ impl SessionWorkerHandle {
             images_populated: AtomicBool::new(false),
             latest_prompt: ArcSwap::from_pointee(initial_prompt),
             prompt_populated: AtomicBool::new(initial_prompt_populated),
+            latest_running_command: ArcSwap::from_pointee(None),
             mode_flags: AtomicU32::new(initial_mode_bits),
             raw_term_mode: AtomicU32::new(initial_raw_mode),
             protocol_state: AtomicU16::new(initial_protocol_state),
             progress_packed: AtomicU16::new(initial_progress),
+            has_osc133: AtomicBool::new(false),
+            has_collapsed_blocks: AtomicBool::new(false),
+            snapshot_stale: AtomicBool::new(false),
             observers,
             dirty_gate: AtomicBool::new(false),
             is_visible: AtomicBool::new(true),
@@ -389,15 +425,51 @@ impl SessionWorkerHandle {
         self.shared.session_id
     }
 
+    /// Synchronizes any deferred hidden-tab snapshot under the engine mutex.
+    ///
+    /// Called only on visibility catch-up (`set_visible(true)`) or when an explicit reader
+    /// queries a hidden tab whose `snapshot_stale` flag is set; visible tabs never hit this path.
+    #[inline(never)]
+    fn sync_if_stale_under_lock(&self) {
+        let _wait_guard = UiWaitGuard::enter(&self.shared.ui_waiting);
+        let mut eng = self.shared.engine.lock();
+        let was_stale = self.shared.snapshot_stale.swap(false, Ordering::AcqRel);
+        if !was_stale && eng.generation() == self.shared.latest_snapshot.load().generation {
+            return;
+        }
+        if eng.is_sync_update_active() {
+            let _ = eng.flush_expired_sync_update(Instant::now());
+        }
+        if eng.sync_update_deadline().is_some() {
+            self.shared.snapshot_stale.store(true, Ordering::Release);
+            return;
+        }
+        self.shared.sync_prompt_if_subscribed(&eng);
+        self.shared.sync_visible_images(&eng);
+        let snap = eng.sync_snapshot();
+        self.shared.sync_mode_atomics(&eng);
+        drop(eng);
+        self.shared.latest_snapshot.store(snap);
+    }
+
     /// Lock-free read of the latest published terminal snapshot (`ArcSwap::load_full`).
+    ///
+    /// For visible panes this is a single atomic check + `ArcSwap::load_full`. For hidden panes
+    /// with deferred output, lazily synchronizes the snapshot on demand.
     #[inline]
     pub fn latest_snapshot(&self) -> Arc<TerminalSnapshot> {
+        if self.shared.snapshot_stale.load(Ordering::Acquire) {
+            self.sync_if_stale_under_lock();
+        }
         self.shared.latest_snapshot.load_full()
     }
 
     /// Lock-free read of viewport-visible inline image placements (zero allocations when empty).
     #[inline]
     pub fn latest_visible_images(&self) -> Arc<[VisibleImagePlacement]> {
+        if self.shared.snapshot_stale.load(Ordering::Acquire) {
+            self.sync_if_stale_under_lock();
+        }
         if !self.shared.images_populated.load(Ordering::Acquire) {
             return empty_visible_images();
         }
@@ -557,8 +629,8 @@ impl SessionWorkerHandle {
         self.shared.is_visible.load(Ordering::Acquire)
     }
 
-    /// Updates pane visibility. Background/hidden tabs suppress UI wakeups completely;
-    /// re-showing a tab immediately catches up if newer snapshots arrived while hidden.
+    /// Updates pane visibility. Background/hidden tabs defer snapshot construction and suppress
+    /// UI wakeups completely; re-showing a tab immediately catches up if newer output arrived.
     pub fn set_visible(&self, visible: bool) {
         if visible {
             self.shared
@@ -567,6 +639,7 @@ impl SessionWorkerHandle {
         }
         let prev = self.shared.is_visible.swap(visible, Ordering::AcqRel);
         if visible && !prev {
+            self.sync_if_stale_under_lock();
             let latest_gen = self.shared.latest_snapshot.load().generation;
             let notified_gen = self.shared.last_notified_gen.load(Ordering::Acquire);
             if latest_gen != notified_gen && !self.shared.dirty_gate.swap(true, Ordering::AcqRel) {
@@ -591,13 +664,20 @@ impl SessionWorkerHandle {
         let mut engine = self.shared.engine.lock();
         let before_gen = engine.generation();
         let out = f(&mut engine);
-        self.shared.sync_mode_atomics(&engine);
-        let new_snap = if engine.generation() == before_gen {
+        let mutated = engine.generation() != before_gen;
+        if mutated || engine.is_sync_update_active() {
+            self.shared.sync_mode_atomics(&engine);
+        }
+        let new_snap = if !mutated {
             None
-        } else {
+        } else if self.shared.is_visible.load(Ordering::Acquire) {
+            self.shared.snapshot_stale.store(false, Ordering::Release);
             self.shared.sync_prompt_if_subscribed(&engine);
             self.shared.sync_visible_images(&engine);
             Some(engine.sync_snapshot())
+        } else {
+            self.shared.snapshot_stale.store(true, Ordering::Release);
+            None
         };
         drop(engine);
 
@@ -627,19 +707,26 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.command_blocks().to_vec())
     }
 
-    /// Returns the most recently reported OSC 7 current working directory, if any.
+    /// Returns the most recently reported OSC 7 current working directory, if any (lock-free).
+    #[inline]
     pub fn cwd(&self) -> Option<String> {
-        self.with_engine(|engine| engine.cwd().map(ToOwned::to_owned))
+        self.latest_snapshot().cwd.as_deref().map(ToOwned::to_owned)
     }
 
-    /// Returns the currently executing OSC 133 command line text, if any.
+    /// Returns the currently executing OSC 133 command line text, if any (lock-free).
+    #[inline]
     pub fn running_command(&self) -> Option<String> {
-        self.with_engine(|engine| engine.running_command().map(ToOwned::to_owned))
+        self.shared
+            .latest_running_command
+            .load()
+            .as_deref()
+            .map(ToOwned::to_owned)
     }
 
-    /// Returns `true` if any OSC 133 semantic shell marker has been observed in this session.
+    /// Returns `true` if any OSC 133 semantic shell marker has been observed in this session (lock-free).
+    #[inline]
     pub fn has_osc133(&self) -> bool {
-        self.with_engine(|engine| engine.has_osc133())
+        self.shared.has_osc133.load(Ordering::Acquire)
     }
 
     /// Queries the active transport for the current foreground process name (local PTY fallback
@@ -650,6 +737,15 @@ impl SessionWorkerHandle {
             guard.as_ref().map(Arc::clone)
         }?;
         transport.foreground_process_name()
+    }
+
+    /// Batched foreground-process poll across multiple session workers.
+    ///
+    /// On Windows, resolves all local PTY sessions with a single `CreateToolhelp32Snapshot`
+    /// call (decoding UTF-16 image names only for actual shell descendants), falling back to
+    /// [`Self::foreground_process_name`] for non-local/custom transports.
+    pub fn poll_foreground_process_names(workers: &[&Self]) -> Vec<Option<String>> {
+        poll_foreground_process_names(workers)
     }
 
     /// Toggles the collapsed state of an OSC 133 command block and immediately publishes
@@ -682,6 +778,9 @@ impl SessionWorkerHandle {
         if (self.shared.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) == 0 {
             return None;
         }
+        if self.shared.snapshot_stale.load(Ordering::Acquire) {
+            self.sync_if_stale_under_lock();
+        }
         if !self.shared.prompt_populated.load(Ordering::Acquire) {
             self.with_engine(|engine| {
                 self.shared.sync_prompt_if_subscribed(engine);
@@ -711,8 +810,23 @@ impl SessionWorkerHandle {
     }
 
     /// Returns lightweight scrollback and monotonic absolute-line metrics for this session.
+    ///
+    /// Lock-free via `latest_snapshot()` whenever no OSC 133 command block is collapsed.
+    #[inline]
     pub fn scroll_metrics(&self) -> SessionScrollMetrics {
-        self.with_engine(|engine| engine.scroll_metrics())
+        if self.shared.has_collapsed_blocks.load(Ordering::Acquire) {
+            return self.with_engine(|engine| engine.scroll_metrics());
+        }
+        let snap = self.latest_snapshot();
+        let screen_rows = snap.size.rows as usize;
+        SessionScrollMetrics {
+            display_offset: snap.display_offset,
+            history_size: snap.history_size,
+            screen_rows,
+            abs_top_line: snap.abs_top_line,
+            total_lines: snap.history_size.saturating_add(screen_rows),
+            generation: snap.generation,
+        }
     }
 
     /// Ensures monotonic `abs_line` is visible in the viewport (vertically centering it when
@@ -901,6 +1015,58 @@ impl SessionWorkerHandle {
     }
 }
 
+/// Batched cross-platform foreground-process poller across multiple [`SessionWorkerHandle`]s.
+///
+/// On Windows, batches all local PTY sessions into a single `CreateToolhelp32Snapshot` scan
+/// (decoding UTF-16 names only for actual shell descendants), falling back to per-transport
+/// `foreground_process_name()` for non-local/custom transports.
+pub fn poll_foreground_process_names(workers: &[&SessionWorkerHandle]) -> Vec<Option<String>> {
+    if workers.is_empty() {
+        return Vec::new();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let session_ids: Vec<SessionId> = workers.iter().map(|w| w.session_id()).collect();
+        let local_pids = crate::pty::lookup_local_pty_pids(&session_ids);
+
+        let mut pid_indices: Vec<usize> = Vec::new();
+        let mut pid_list: Vec<u32> = Vec::new();
+        for (idx, (worker, maybe_pid)) in workers.iter().zip(local_pids.iter()).enumerate() {
+            if !worker.is_closed()
+                && let Some(pid) = *maybe_pid
+            {
+                pid_indices.push(idx);
+                pid_list.push(pid);
+            }
+        }
+
+        let mut out: Vec<Option<String>> = vec![None; workers.len()];
+        if !pid_list.is_empty() {
+            let batched = crate::pty::foreground_process_names_for_pids(&pid_list);
+            for (slot_idx, name) in pid_indices.into_iter().zip(batched) {
+                out[slot_idx] = name;
+            }
+        }
+
+        // Fall back to direct transport query for any active worker not backed by LocalPtyTransport.
+        for (idx, (worker, maybe_pid)) in workers.iter().zip(local_pids.iter()).enumerate() {
+            if maybe_pid.is_none() && !worker.is_closed() {
+                out[idx] = worker.foreground_process_name();
+            }
+        }
+        out
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        workers
+            .iter()
+            .map(|worker| worker.foreground_process_name())
+            .collect()
+    }
+}
+
 async fn run_transport_io_pump(
     mut transport_rx: watch::Receiver<Option<Arc<dyn SessionTransport>>>,
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
@@ -939,14 +1105,25 @@ async fn run_transport_io_pump(
 
         match cmd {
             TransportCommand::Write(first) => {
-                write_buf.clear();
-                write_buf.extend_from_slice(&first);
                 let mut pending_resize: Option<TerminalSize> = None;
+                let mut coalesced = false;
 
                 // Coalesce immediately queued consecutive writes while preserving resize order.
-                while write_buf.len() < 64 * 1024 {
+                // Avoid copying single-write keystrokes into `write_buf` when no second write waits.
+                while if coalesced {
+                    write_buf.len() < 64 * 1024
+                } else {
+                    first.len() < 64 * 1024
+                } {
                     match cmd_rx.try_recv() {
-                        Ok(TransportCommand::Write(more)) => write_buf.extend_from_slice(&more),
+                        Ok(TransportCommand::Write(more)) => {
+                            if !coalesced {
+                                write_buf.clear();
+                                write_buf.extend_from_slice(&first);
+                                coalesced = true;
+                            }
+                            write_buf.extend_from_slice(&more);
+                        }
                         Ok(TransportCommand::Resize(sz)) => {
                             pending_resize = Some(sz);
                             break;
@@ -955,11 +1132,12 @@ async fn run_transport_io_pump(
                     }
                 }
 
+                let payload: &[u8] = if coalesced { &write_buf } else { &first };
                 let aborted = tokio::select! {
                     biased;
                     _ = close_rx.changed() => *close_rx.borrow(),
                     _ = transport_rx.changed() => false,
-                    _ = transport.write(&write_buf) => false,
+                    _ = transport.write(payload) => false,
                 };
                 if aborted {
                     break;
@@ -1188,16 +1366,19 @@ async fn run_engine_worker_loop(
                     .fetch_max(queued_bytes_est, Ordering::Relaxed);
 
                 // Parse the coalesced burst in `<= yield_slice` (32 KiB) locked slices,
-                // cooperatively yielding whenever a UI thread sets `ui_waiting > 0`.
-                parse_burst_with_cooperative_yield(&shared, &burst, yield_slice).await;
+                // cooperatively yielding whenever a UI thread sets `ui_waiting > 0`, and merge
+                // engine flush + snapshot publication into the final slice's lock acquisition.
+                pending_sync_deadline = parse_burst_and_flush(
+                    &shared,
+                    &burst,
+                    yield_slice,
+                    &control_tx,
+                    session_id,
+                )
+                .await;
                 shared
                     .total_bytes_parsed
                     .fetch_add(burst_bytes as u64, Ordering::Relaxed);
-
-                // Flush engine side-effects and publish a fresh damage-tracked snapshot via ArcSwap
-                // (holding publication while a DEC Mode 2026 synchronized output frame is open).
-                pending_sync_deadline =
-                    flush_and_publish_engine_state(&shared, &control_tx, session_id, false);
 
                 // Edge-triggered background output hint: fires at most ONCE per hidden period
                 // and incurs zero work when visible or when `ON_OUTPUT_BURST` has no subscribers.
@@ -1235,13 +1416,58 @@ async fn run_engine_worker_loop(
     WorkerLoopOutcome::StreamsEnded
 }
 
-fn flush_and_publish_engine_state(
+struct FlushedEngineState {
+    snap: Option<Arc<TerminalSnapshot>>,
+    sync_deadline: Option<Instant>,
+    pty_writes: Vec<Vec<u8>>,
+    #[allow(clippy::option_option)]
+    title_change: Option<Option<String>>,
+    bell: bool,
+    cwd_change: Option<String>,
+    block_events: Vec<(CommandBlockId, pawsh_core::Osc133Marker)>,
+    clipboard_store: Option<String>,
+    clipboard_loads: Vec<ClipboardLoadRequest>,
+    progress_change: Option<TerminalProgress>,
+    notifications: Vec<pawsh_core::TerminalNotification>,
+}
+
+fn drain_and_sync_engine_locked(
+    eng: &mut TerminalEngine,
     shared: &WorkerShared,
-    control_tx: &mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
-    session_id: SessionId,
     force_sync_flush: bool,
-) -> Option<Instant> {
-    let (
+) -> FlushedEngineState {
+    if force_sync_flush {
+        let _ = eng.force_flush_sync_update();
+    } else if eng.is_sync_update_active() {
+        let _ = eng.flush_expired_sync_update(Instant::now());
+    }
+    let sync_deadline = eng.sync_update_deadline();
+    let pty_writes = eng.take_pty_writes();
+    let title_change = eng.take_title_change();
+    let bell = eng.take_bell();
+    let cwd_change = eng.take_cwd_change();
+    let block_events = eng.take_block_events();
+    let clipboard_store = eng.take_clipboard_store();
+    let clipboard_loads = eng.take_clipboard_loads();
+    let progress_change = eng.take_progress_change();
+    let notifications = eng.take_notifications();
+
+    // Hidden background tabs defer snapshot/image/prompt materialization until re-shown or queried,
+    // while still draining all control events, PTY replies, and lock-free mode mirrors immediately.
+    let snap = if sync_deadline.is_some() {
+        None
+    } else if shared.is_visible.load(Ordering::Acquire) {
+        shared.snapshot_stale.store(false, Ordering::Release);
+        shared.sync_prompt_if_subscribed(eng);
+        shared.sync_visible_images(eng);
+        Some(eng.sync_snapshot())
+    } else {
+        shared.snapshot_stale.store(true, Ordering::Release);
+        None
+    };
+    shared.sync_mode_atomics(eng);
+
+    FlushedEngineState {
         snap,
         sync_deadline,
         pty_writes,
@@ -1253,92 +1479,76 @@ fn flush_and_publish_engine_state(
         clipboard_loads,
         progress_change,
         notifications,
-    ) = {
-        let mut eng = shared.engine.lock();
-        if force_sync_flush {
-            let _ = eng.force_flush_sync_update();
-        } else {
-            let _ = eng.flush_expired_sync_update(Instant::now());
-        }
-        let sync_deadline = eng.sync_update_deadline();
-        let pty_writes = eng.take_pty_writes();
-        let title_change = eng.take_title_change();
-        let bell = eng.take_bell();
-        let cwd_change = eng.take_cwd_change();
-        let block_events = eng.take_block_events();
-        let clipboard_store = eng.take_clipboard_store();
-        let clipboard_loads = eng.take_clipboard_loads();
-        let progress_change = eng.take_progress_change();
-        let notifications = eng.take_notifications();
-        let snap = if sync_deadline.is_some() {
-            None
-        } else {
-            shared.sync_prompt_if_subscribed(&eng);
-            shared.sync_visible_images(&eng);
-            Some(eng.sync_snapshot())
-        };
-        shared.sync_mode_atomics(&eng);
-        (
-            snap,
-            sync_deadline,
-            pty_writes,
-            title_change,
-            bell,
-            cwd_change,
-            block_events,
-            clipboard_store,
-            clipboard_loads,
-            progress_change,
-            notifications,
-        )
-    };
+    }
+}
 
-    if let Some(snap) = snap {
+fn dispatch_flushed_engine_state(
+    flushed: FlushedEngineState,
+    shared: &WorkerShared,
+    control_tx: &mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    session_id: SessionId,
+) -> Option<Instant> {
+    if let Some(snap) = flushed.snap {
         shared.publish_and_maybe_notify(snap);
     }
 
-    for reply in pty_writes {
+    for reply in flushed.pty_writes {
         let _ = shared.cmd_tx.send(TransportCommand::Write(reply));
     }
-    if let Some(Some(new_title)) = title_change {
+    if let Some(Some(new_title)) = flushed.title_change {
         let _ = control_tx.send((session_id, SessionControlEvent::TitleChanged(new_title)));
     }
-    if bell {
+    if flushed.bell {
         let _ = control_tx.send((session_id, SessionControlEvent::Bell));
     }
-    if let Some(clip) = clipboard_store {
+    if let Some(clip) = flushed.clipboard_store {
         let _ = control_tx.send((session_id, SessionControlEvent::ClipboardStore(clip)));
     }
-    for req in clipboard_loads {
+    for req in flushed.clipboard_loads {
         let ev = TerminalProtocolEvent::ClipboardLoad(req).into_plugin_event(session_id);
         let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
     }
-    if let Some(progress) = progress_change {
+    if let Some(progress) = flushed.progress_change {
         let ev = TerminalProtocolEvent::ProgressChanged(progress).into_plugin_event(session_id);
         let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
     }
-    for notif in notifications {
+    for notif in flushed.notifications {
         let ev = TerminalProtocolEvent::Notification(notif).into_plugin_event(session_id);
         let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
     }
-    if let Some(new_cwd) = cwd_change {
+    if let Some(new_cwd) = flushed.cwd_change {
         let _ = control_tx.send((session_id, SessionControlEvent::CwdChanged(new_cwd)));
     }
-    for (block_id, marker) in block_events {
+    for (block_id, marker) in flushed.block_events {
         let _ = control_tx.send((
             session_id,
             SessionControlEvent::CommandBlockChanged { block_id, marker },
         ));
     }
 
-    sync_deadline
+    flushed.sync_deadline
 }
 
-async fn parse_burst_with_cooperative_yield(
+fn flush_and_publish_engine_state(
+    shared: &WorkerShared,
+    control_tx: &mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    session_id: SessionId,
+    force_sync_flush: bool,
+) -> Option<Instant> {
+    let flushed = {
+        let mut eng = shared.engine.lock();
+        drain_and_sync_engine_locked(&mut eng, shared, force_sync_flush)
+    };
+    dispatch_flushed_engine_state(flushed, shared, control_tx, session_id)
+}
+
+async fn parse_burst_and_flush(
     shared: &WorkerShared,
     burst: &[Bytes],
     yield_slice: usize,
-) {
+    control_tx: &mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    session_id: SessionId,
+) -> Option<Instant> {
     let mut chunk_idx = 0usize;
     let mut offset = 0usize;
 
@@ -1348,7 +1558,7 @@ async fn parse_burst_with_cooperative_yield(
         }
 
         let mut slice_budget = yield_slice;
-        {
+        let final_flushed = {
             let mut eng = shared.engine.lock();
             while chunk_idx < burst.len() && slice_budget > 0 {
                 let chunk = &burst[chunk_idx];
@@ -1364,13 +1574,26 @@ async fn parse_burst_with_cooperative_yield(
                     slice_budget = 0;
                 }
             }
-            shared.sync_mode_atomics(&eng);
+
+            if chunk_idx >= burst.len() {
+                // Final slice: drain side-effects and sync snapshot under the exact same lock!
+                Some(drain_and_sync_engine_locked(&mut eng, shared, false))
+            } else {
+                shared.sync_mode_atomics(&eng);
+                None
+            }
+        };
+
+        if let Some(flushed) = final_flushed {
+            return dispatch_flushed_engine_state(flushed, shared, control_tx, session_id);
         }
 
-        if chunk_idx < burst.len() && shared.ui_waiting.load(Ordering::Acquire) > 0 {
+        if shared.ui_waiting.load(Ordering::Acquire) > 0 {
             tokio::task::yield_now().await;
         }
     }
+
+    flush_and_publish_engine_state(shared, control_tx, session_id, false)
 }
 
 #[cfg(test)]
@@ -2006,6 +2229,104 @@ mod tests {
 
         assert_eq!(worker.running_command(), None);
         worker.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_hidden_tab_defers_snapshots_and_batched_fg_poll_works() {
+        let sid1 = SessionId::new();
+        let sid2 = SessionId::new();
+        let mock1 = MockTransportHandle::new(sid1);
+        let mock2 = MockTransportHandle::new(sid2);
+        let (ctrl_tx1, mut ctrl_rx1) = mpsc::unbounded_channel();
+        let (ctrl_tx2, _ctrl_rx2) = mpsc::unbounded_channel();
+        let dirty_count = Arc::new(AtomicUsize::new(0));
+        let dirty_cb = {
+            let c = Arc::clone(&dirty_count);
+            Arc::new(move || {
+                c.fetch_add(1, Ordering::AcqRel);
+            })
+        };
+
+        let w1 = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid1,
+            mock1.transport,
+            WorkerConfig {
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            dirty_cb,
+            ctrl_tx1,
+        );
+        let w2 = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid2,
+            mock2.transport,
+            WorkerConfig {
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            ctrl_tx2,
+        );
+
+        // Hide worker 1 and stream OSC 7 + OSC 133 + output bursts.
+        w1.set_visible(false);
+        let initial_gen = w1.shared.latest_snapshot.load().generation;
+        mock1
+            .out_tx
+            .send(Bytes::from_static(
+                b"\x1b]7;file://box/tmp/bg\x07\x1b]133;A\x07$ \x1b]133;B\x07make all\x1b]133;C\x07\r\nhidden_line\r\n",
+            ))
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((_, ev)) = ctrl_rx1.recv().await {
+                if matches!(
+                    ev,
+                    SessionControlEvent::CommandBlockChanged {
+                        marker: Osc133Marker::CommandExecuted,
+                        ..
+                    }
+                ) {
+                    return;
+                }
+            }
+            panic!("control channel closed before CommandExecuted");
+        })
+        .await
+        .expect("timed out waiting for hidden CommandExecuted");
+
+        // Snapshot build was deferred while hidden (`snapshot_stale == true`, ArcSwap unchanged, 0 UI wakeups),
+        // while lock-free `has_osc133()` & `running_command()` are already up to date!
+        assert_eq!(dirty_count.load(Ordering::Acquire), 0);
+        assert!(w1.shared.snapshot_stale.load(Ordering::Acquire));
+        assert_eq!(w1.shared.latest_snapshot.load().generation, initial_gen);
+        assert!(w1.has_osc133());
+        assert_eq!(w1.running_command().as_deref(), Some("make all"));
+
+        // Re-showing catches up immediately: syncs snapshot, fires exactly 1 dirty notification,
+        // and serves lock-free `cwd()` + `scroll_metrics()`.
+        w1.set_visible(true);
+        assert!(!w1.shared.snapshot_stale.load(Ordering::Acquire));
+        assert_eq!(dirty_count.load(Ordering::Acquire), 1);
+        assert!(w1.take_dirty());
+        assert_eq!(w1.cwd().as_deref(), Some("/tmp/bg"));
+        let metrics = w1.scroll_metrics();
+        assert!(metrics.generation > initial_gen);
+        assert_eq!(metrics.screen_rows, 24);
+
+        // Batched foreground-process poll across multiple workers (mock fallback path).
+        *mock1.fg_process.lock() = Some("make".to_string());
+        *mock2.fg_process.lock() = Some("vim".to_string());
+        let polled = poll_foreground_process_names(&[&w1, &w2]);
+        assert_eq!(polled, vec![Some("make".to_string()), Some("vim".to_string())]);
+
+        w1.close();
+        w2.close();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

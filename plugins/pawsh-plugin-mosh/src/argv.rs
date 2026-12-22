@@ -386,8 +386,8 @@ pub fn build_mosh_argv(
 
 /// Returns a helpful installation guidance string when `mosh` is missing locally.
 pub fn missing_mosh_install_guidance(wsl_fallback_enabled: bool) -> String {
-    let localized = pawsh_core::t("mosh.error.not_installed");
-    if localized.as_ref() != "mosh.error.not_installed" {
+    let localized = pawsh_core::t_static(crate::i18n::MoshKey::ErrorNotInstalled.key());
+    if localized.as_ref() != crate::i18n::MoshKey::ErrorNotInstalled.key() {
         return localized.into_owned();
     }
     if cfg!(target_os = "macos") {

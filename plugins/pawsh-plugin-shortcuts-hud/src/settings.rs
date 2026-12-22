@@ -2,6 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::config::{HOLD_DELAY_PRESETS_MS, HoldTriggerKey};
+use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, ShortcutsHudShared};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
@@ -40,7 +41,7 @@ pub fn render_settings_tab(
     // 1. Trigger key selector
     let trigger_items: Vec<SegmentedItem> = HoldTriggerKey::ALL
         .iter()
-        .map(|k| SegmentedItem::new(view.t(k.label_key()).into_owned()))
+        .map(|k| SegmentedItem::new(view.msg(k.i18n_key())))
         .collect();
     let trigger_sink = Rc::clone(sink);
     let trigger_seg = SegmentedControl::new(
@@ -95,7 +96,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "shortcuts-hud-enabled",
-                view.t("shortcuts_hud.settings.enabled.title").into_owned(),
+                view.msg(ShortcutsHudKey::SettingsEnabledTitle),
                 cfg.enabled,
                 ct,
             )
@@ -105,7 +106,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "shortcuts-hud-trigger-row",
-                view.t("shortcuts_hud.settings.trigger.title").into_owned(),
+                view.msg(ShortcutsHudKey::SettingsTriggerTitle),
                 ct,
             )
             .indent(true)
@@ -117,7 +118,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "shortcuts-hud-delay-row",
-                view.t("shortcuts_hud.settings.delay.title").into_owned(),
+                view.msg(ShortcutsHudKey::SettingsDelayTitle),
                 ct,
             )
             .indent(true)
@@ -146,7 +147,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "shortcuts-hud-preview-btn",
-                        view.t("shortcuts_hud.settings.preview_btn").into_owned(),
+                        view.msg(ShortcutsHudKey::SettingsPreviewBtn),
                         ct,
                     )
                     .variant(ButtonVariant::Primary)
@@ -158,8 +159,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "shortcuts-hud-open-keybindings-btn",
-                        view.t("shortcuts_hud.hud.edit_keybindings_btn")
-                            .into_owned(),
+                        view.msg(ShortcutsHudKey::HudEditKeybindingsBtn),
                         ct,
                     )
                     .variant(ButtonVariant::Subtle)
@@ -172,7 +172,7 @@ pub fn render_settings_tab(
         .child(
             Button::new(
                 "shortcuts-hud-reset-btn",
-                view.t("shortcuts_hud.settings.reset_defaults").into_owned(),
+                view.msg(ShortcutsHudKey::SettingsResetDefaults),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -188,27 +188,19 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(
-            SectionHeader::new(
-                view.t("shortcuts_hud.settings.section.hold").into_owned(),
-                ct,
-            )
-            .icon(IconName::Command),
+            SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionHold), ct)
+                .icon(IconName::Command),
         )
         .child(hold_group)
         .child(
-            SectionHeader::new(
-                view.t("shortcuts_hud.settings.section.display")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::Sparkles),
+            SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionDisplay), ct)
+                .icon(IconName::Sparkles),
         )
         .child(
             SettingsGroup::new(ct).motion(motion).child(
                 ToggleRow::new(
                     "shortcuts-hud-show-unbound",
-                    view.t("shortcuts_hud.settings.show_unbound.title")
-                        .into_owned(),
+                    view.msg(ShortcutsHudKey::SettingsShowUnboundTitle),
                     cfg.show_unbound_commands,
                     ct,
                 )

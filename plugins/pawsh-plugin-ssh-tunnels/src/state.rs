@@ -1,6 +1,7 @@
 //! Persistent configuration, live traffic/conflict orchestration, SSH profile discovery,
 //! `~/.ssh/config` forward importer, and inline tunnel editor draft state.
 
+use crate::i18n::SshTunnelsKey;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::SessionId;
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 /// Persisted TOML settings stored under `[plugins.settings."pawsh.ssh_tunnels"]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,14 +77,18 @@ impl TunnelFilter {
         Self::Active,
     ];
 
-    pub fn i18n_key(self) -> &'static str {
+    pub fn key(self) -> SshTunnelsKey {
         match self {
-            Self::All => "ssh_tunnels.filter.all",
-            Self::Local => "ssh_tunnels.filter.local",
-            Self::Remote => "ssh_tunnels.filter.remote",
-            Self::Dynamic => "ssh_tunnels.filter.dynamic",
-            Self::Active => "ssh_tunnels.filter.active",
+            Self::All => SshTunnelsKey::FilterAll,
+            Self::Local => SshTunnelsKey::FilterLocal,
+            Self::Remote => SshTunnelsKey::FilterRemote,
+            Self::Dynamic => SshTunnelsKey::FilterDynamic,
+            Self::Active => SshTunnelsKey::FilterActive,
         }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub fn matches(self, spec: &TunnelSpec, state: &TunnelState) -> bool {
@@ -117,12 +122,16 @@ impl TunnelModeChoice {
         }
     }
 
-    pub fn i18n_key(self) -> &'static str {
+    pub fn key(self) -> SshTunnelsKey {
         match self {
-            Self::Local => "ssh_tunnels.filter.local",
-            Self::Remote => "ssh_tunnels.filter.remote",
-            Self::Dynamic => "ssh_tunnels.filter.dynamic",
+            Self::Local => SshTunnelsKey::FilterLocal,
+            Self::Remote => SshTunnelsKey::FilterRemote,
+            Self::Dynamic => SshTunnelsKey::FilterDynamic,
         }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 }
 
@@ -580,6 +589,7 @@ pub struct TunnelsSharedState {
     manager: Arc<TunnelManager>,
     session_registry: Arc<SshSessionRegistry>,
     runtime: RwLock<Option<tokio::runtime::Handle>>,
+    shared_ssh_profiles: RwLock<Option<Arc<RwLock<Vec<SshProfile>>>>>,
     fallback_runtime: Mutex<Option<tokio::runtime::Runtime>>,
     config: RwLock<TunnelsPluginConfig>,
     config_root: RwLock<Option<PathBuf>>,
@@ -590,6 +600,9 @@ pub struct TunnelsSharedState {
     pending_ops: RwLock<HashSet<TunnelId>>,
     aggregate: RwLock<TunnelAggregateStats>,
     ui_revision: AtomicU64,
+    ui_notify: Arc<Notify>,
+    sampler_wake: Arc<Notify>,
+    page_open: AtomicBool,
     running: AtomicBool,
     sampler_stop: Mutex<Option<watch::Sender<bool>>>,
 }
@@ -616,6 +629,7 @@ impl TunnelsSharedState {
             manager,
             session_registry,
             runtime: RwLock::new(None),
+            shared_ssh_profiles: RwLock::new(None),
             fallback_runtime: Mutex::new(None),
             config: RwLock::new(TunnelsPluginConfig::default()),
             config_root: RwLock::new(None),
@@ -626,6 +640,9 @@ impl TunnelsSharedState {
             pending_ops: RwLock::new(HashSet::new()),
             aggregate: RwLock::new(TunnelAggregateStats::default()),
             ui_revision: AtomicU64::new(1),
+            ui_notify: Arc::new(Notify::new()),
+            sampler_wake: Arc::new(Notify::new()),
+            page_open: AtomicBool::new(false),
             running: AtomicBool::new(false),
             sampler_stop: Mutex::new(None),
         }
@@ -647,8 +664,30 @@ impl TunnelsSharedState {
     }
 
     #[inline]
+    pub fn ui_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.ui_notify)
+    }
+
+    #[inline]
     pub fn bump_revision(&self) {
         self.ui_revision.fetch_add(1, Ordering::Release);
+        self.ui_notify.notify_waiters();
+    }
+
+    #[inline]
+    pub fn is_page_open(&self) -> bool {
+        self.page_open.load(Ordering::Acquire)
+    }
+
+    /// Updates whether the SSH Tunnels workspace tab is currently visible.
+    ///
+    /// Proactive local TCP port conflict probing for stopped tunnels only runs while the page
+    /// is visible; opening the page wakes the background sampler immediately.
+    pub fn set_page_open(&self, open: bool) {
+        let prev = self.page_open.swap(open, Ordering::AcqRel);
+        if open && !prev {
+            self.sampler_wake.notify_one();
+        }
     }
 
     #[inline]
@@ -661,7 +700,11 @@ impl TunnelsSharedState {
     }
 
     pub fn set_config(&self, cfg: TunnelsPluginConfig) {
+        let has_tunnels = !cfg.tunnels.is_empty();
         *self.config.write() = cfg;
+        if has_tunnels {
+            self.sampler_wake.notify_one();
+        }
         self.bump_revision();
     }
 
@@ -671,6 +714,7 @@ impl TunnelsSharedState {
         guard.stats_interval_ms = guard.stats_interval_ms.clamp(500, 5_000);
         let next = guard.clone();
         drop(guard);
+        self.sampler_wake.notify_one();
         self.bump_revision();
         next
     }
@@ -693,8 +737,15 @@ impl TunnelsSharedState {
     }
 
     pub fn sync_services(&self, services: &ServiceRegistry) {
-        if let Some(rt) = services.get::<AsyncRuntimeService>() {
+        if self.runtime.read().is_none()
+            && let Some(rt) = services.get::<AsyncRuntimeService>()
+        {
             *self.runtime.write() = Some(rt.handle().clone());
+        }
+        if self.shared_ssh_profiles.read().is_none()
+            && let Some(profiles) = services.get::<RwLock<Vec<SshProfile>>>()
+        {
+            *self.shared_ssh_profiles.write() = Some(profiles);
         }
     }
 
@@ -725,13 +776,15 @@ impl TunnelsSharedState {
         handle
     }
 
-    /// Starts the background 1s stats + conflict sampler loop (idempotent).
+    /// Starts the on-demand background traffic & conflict sampler loop (idempotent).
+    ///
+    /// Performs zero synchronous disk I/O on the UI thread, parks completely idle on a `Notify`
+    /// when `config.tunnels` is empty, and only probes stopped-tunnel local port conflicts when
+    /// the SSH Tunnels page is open.
     pub fn start_sampler(self: &Arc<Self>) {
         if self.running.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.refresh_known_profiles();
-        self.sample_once();
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         *self.sampler_stop.lock() = Some(stop_tx);
@@ -739,17 +792,41 @@ impl TunnelsSharedState {
         let shared = Arc::clone(self);
         let handle = self.tokio_handle();
         handle.spawn(async move {
+            // Hydrate known profiles off the UI thread once on startup (zero disk I/O when
+            // `pawsh.ssh`'s shared profile snapshot service is available).
+            let init_shared = Arc::clone(&shared);
+            let _ = tokio::task::spawn_blocking(move || {
+                init_shared.refresh_known_profiles_from_shared_or_disk();
+            })
+            .await;
+
             loop {
-                let interval = Duration::from_millis(shared.config.read().stats_interval_ms);
-                tokio::select! {
-                    biased;
-                    () = wait_watch_true(&mut stop_rx) => break,
-                    () = tokio::time::sleep(interval) => {}
-                }
                 if !shared.is_running() {
                     break;
                 }
-                shared.sample_once();
+                let has_tunnels = !shared.config.read().tunnels.is_empty();
+                if !has_tunnels {
+                    // Park with 0 wakeups/sec until tunnels are added or plugin shuts down.
+                    let woken = shared.sampler_wake.notified();
+                    tokio::select! {
+                        biased;
+                        () = wait_watch_true(&mut stop_rx) => break,
+                        () = woken => {}
+                    }
+                    continue;
+                }
+
+                let probe_conflicts = shared.is_page_open();
+                shared.sample_with_conflict_probe(probe_conflicts);
+
+                let interval = Duration::from_millis(shared.config.read().stats_interval_ms);
+                let woken = shared.sampler_wake.notified();
+                tokio::select! {
+                    biased;
+                    () = wait_watch_true(&mut stop_rx) => break,
+                    () = woken => {}
+                    () = tokio::time::sleep(interval) => {}
+                }
             }
         });
     }
@@ -757,6 +834,7 @@ impl TunnelsSharedState {
     /// Stops the background sampler and shuts down all active tunnels cleanly.
     pub fn stop_all_and_shutdown(&self) {
         self.running.store(false, Ordering::Release);
+        self.sampler_wake.notify_waiters();
         if let Some(stop_tx) = self.sampler_stop.lock().take() {
             let _ = stop_tx.send(true);
         }
@@ -770,11 +848,62 @@ impl TunnelsSharedState {
         self.bump_revision();
     }
 
+    /// Refreshes known SSH profiles without blocking the caller's thread when possible:
+    /// reads immediately in-memory if `pawsh.ssh` registered a shared profile snapshot service,
+    /// otherwise offloads `config.toml` + `~/.ssh/config` reading onto Tokio's blocking pool.
+    pub fn refresh_known_profiles_async(self: &Arc<Self>) {
+        if self.try_refresh_from_shared_service() {
+            return;
+        }
+        let shared = Arc::clone(self);
+        self.tokio_handle().spawn_blocking(move || {
+            shared.refresh_known_profiles();
+        });
+    }
+
+    fn try_refresh_from_shared_service(&self) -> bool {
+        if self.ssh_config_path_override.read().is_some() {
+            return false;
+        }
+        let Some(shared_profiles) = self.shared_ssh_profiles.read().clone() else {
+            return false;
+        };
+        let mut merged: Vec<SshProfile> = Vec::new();
+        let mut seen_ids: HashSet<ProfileId> = HashSet::new();
+        for live in self.session_registry.list() {
+            let p = live.profile().clone();
+            if seen_ids.insert(p.id.clone()) {
+                merged.push(p);
+            }
+        }
+        for p in shared_profiles.read().iter() {
+            if seen_ids.insert(p.id.clone()) {
+                merged.push(p.clone());
+            }
+        }
+        if *self.known_profiles.read() != merged {
+            *self.known_profiles.write() = merged;
+            self.bump_revision();
+        }
+        true
+    }
+
+    fn refresh_known_profiles_from_shared_or_disk(&self) {
+        if self.try_refresh_from_shared_service() {
+            return;
+        }
+        self.refresh_known_profiles();
+    }
+
     /// Merges SSH profiles from:
     /// 1. Live sessions in `SshSessionRegistry`
-    /// 2. Saved hosts in `<config_root>/config.toml` -> `[plugins.settings."pawsh.ssh"].hosts`
-    /// 3. `~/.ssh/config` via `SshConfigLoader`
+    /// 2. Shared in-memory profiles from `pawsh.ssh` (when registered in `ServiceRegistry`),
+    ///    otherwise saved hosts in `<config_root>/config.toml` + `~/.ssh/config`.
     pub fn refresh_known_profiles(&self) {
+        if self.try_refresh_from_shared_service() {
+            return;
+        }
+
         let mut merged: Vec<SshProfile> = Vec::new();
         let mut seen_ids: HashSet<ProfileId> = HashSet::new();
 
@@ -786,7 +915,7 @@ impl TunnelsSharedState {
             }
         }
 
-        // 2. Saved Pawsh SSH hosts from `config.toml` (read-only, zero coupling to `pawsh-plugin-ssh`).
+        // 2. Saved Pawsh SSH hosts from `config.toml` (read-only fallback when `pawsh.ssh` service unavailable).
         if let Some(root) = self.config_root.read().clone() {
             for p in load_saved_ssh_profiles_from_config_root(&root) {
                 if seen_ids.insert(p.id.clone()) {
@@ -878,24 +1007,35 @@ impl TunnelsSharedState {
     }
 
     /// Snapshots traffic counters & rates from [`TunnelManager`] and proactively probes local ports
-    /// for `-L` and `-D` conflicts.
+    /// for `-L` and `-D` conflicts when `proactive_conflict_probe` is enabled.
     pub fn sample_once(&self) {
+        self.sample_with_conflict_probe(true);
+    }
+
+    /// Snapshots traffic counters & rates from [`TunnelManager`], probing stopped local ports only
+    /// when `allow_stopped_conflict_probe` AND `cfg.proactive_conflict_probe` are both true.
+    pub fn sample_with_conflict_probe(&self, allow_stopped_conflict_probe: bool) {
         let cfg = self.config.read().clone();
         let bindings = self.bindings.read().clone();
         let pending = self.pending_ops.read().clone();
 
         // Collect all currently running local binds so stopped tunnels see Pawsh-owned conflicts too.
-        let active_local_binds: Vec<(String, String, u16)> = cfg
-            .tunnels
-            .iter()
-            .filter_map(|t| {
-                let TunnelState::Active { bound_port } = self.manager.state(&t.id) else {
-                    return None;
-                };
-                let (bh, _) = t.spec.local_bind()?;
-                Some((t.name.clone(), bh.to_string(), bound_port))
-            })
-            .collect();
+        let active_local_binds: Vec<(String, String, u16)> = if allow_stopped_conflict_probe
+            && cfg.proactive_conflict_probe
+        {
+            cfg.tunnels
+                .iter()
+                .filter_map(|t| {
+                    let TunnelState::Active { bound_port } = self.manager.state(&t.id) else {
+                        return None;
+                    };
+                    let (bh, _) = t.spec.local_bind()?;
+                    Some((t.name.clone(), bh.to_string(), bound_port))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let mut next_traffic: HashMap<TunnelId, TunnelTrafficView> =
             HashMap::with_capacity(cfg.tunnels.len());
@@ -915,7 +1055,9 @@ impl TunnelsSharedState {
 
             let conflict = match &state {
                 TunnelState::Error { conflict, .. } => conflict.clone(),
-                TunnelState::Stopped if cfg.proactive_conflict_probe => {
+                TunnelState::Stopped
+                    if allow_stopped_conflict_probe && cfg.proactive_conflict_probe =>
+                {
                     if let Some((bh, lp)) = tunnel.spec.local_bind() {
                         probe_local_port_conflict(bh, lp, Some(&active_local_binds))
                     } else {
@@ -1065,7 +1207,8 @@ impl TunnelsSharedState {
                         id.clone(),
                         TunnelTrafficView {
                             state: TunnelState::Error {
-                                message: pawsh_core::t("ssh_tunnels.err.profile_missing")
+                                message: pawsh_core::global_i18n()
+                                    .msg(SshTunnelsKey::ErrProfileMissing)
                                     .into_owned(),
                                 conflict: None,
                             },
@@ -1107,7 +1250,7 @@ impl TunnelsSharedState {
 
     /// Auto-starts any `auto_start == true` tunnels matching `session_id`'s SSH profile.
     pub fn handle_session_connected(self: &Arc<Self>, session_id: SessionId) {
-        self.refresh_known_profiles();
+        self.refresh_known_profiles_async();
         if !self.config.read().auto_start_on_session_connect {
             return;
         }

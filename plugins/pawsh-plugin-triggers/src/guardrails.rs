@@ -243,6 +243,11 @@ impl GuardrailTracker {
             .unwrap_or(0)
     }
 
+    #[inline]
+    pub fn has_consecutive_auto_sends(&self) -> bool {
+        !self.consecutive_auto_sends.is_empty()
+    }
+
     pub fn status_snapshot(&self) -> GuardrailStatusSnapshot {
         let max_consec = self
             .consecutive_auto_sends

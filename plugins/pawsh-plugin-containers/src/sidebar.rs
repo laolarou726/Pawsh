@@ -2,6 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::discovery::DiscoverySnapshot;
+use crate::i18n::ContainersKey;
 use crate::model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainersPluginConfig,
     DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
@@ -11,7 +12,7 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::SplitDirection;
+use pawsh_core::{CoreKey, SplitDirection};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ControlSize, EmptyState, IconButton, SearchInput,
@@ -76,7 +77,7 @@ pub fn render_containers_sidebar(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .truncate()
-                        .child(view.t("containers.sidebar.title").into_owned()),
+                        .child(view.msg(ContainersKey::SidebarTitle)),
                 )
                 .child(Badge::new(snapshot.total_items().to_string(), ct).tone(Tone::Neutral)),
         )
@@ -92,7 +93,7 @@ pub fn render_containers_sidebar(
                         .size(ControlSize::Sm)
                         .icon_size(ICON_SM)
                         .disabled(snapshot.refreshing)
-                        .tooltip(view.t("containers.tooltip.refresh").into_owned())
+                        .tooltip(view.msg(ContainersKey::TooltipRefresh))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             refresh_sink(
@@ -107,7 +108,7 @@ pub fn render_containers_sidebar(
                         .variant(ButtonVariant::Ghost)
                         .size(ControlSize::Sm)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("containers.tooltip.close").into_owned())
+                        .tooltip(view.msg(CoreKey::CommonClose))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             close_sink(
@@ -133,9 +134,9 @@ pub fn render_containers_sidebar(
         ct,
     )
     .selection(ui_state.search.selection_anchor(), ui_state.search.cursor())
-    .placeholder(view.t("containers.sidebar.search_placeholder").into_owned())
+    .placeholder(view.msg(ContainersKey::SidebarSearchPlaceholder))
     .clear_icon(IconName::Close)
-    .clear_tooltip(view.t("containers.tooltip.clear").into_owned())
+    .clear_tooltip(view.msg(CoreKey::CommonClear))
     .focused(ui_state.search_focused)
     .size(ControlSize::Sm)
     .motion(motion)
@@ -225,10 +226,7 @@ pub fn render_containers_sidebar(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.accent)
                         .truncate()
-                        .child(view.t_args(
-                            "containers.sidebar.remote_banner",
-                            &[("host", remote.label.as_str())],
-                        )),
+                        .child(view.fmt(ContainersKey::sidebar_remote_banner(&remote.label))),
                 ),
         );
     }
@@ -249,7 +247,7 @@ pub fn render_containers_sidebar(
                 .px(px(10.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(view.t("containers.sidebar.refreshing").into_owned()),
+                .child(view.msg(ContainersKey::SidebarRefreshing)),
         );
     }
 
@@ -260,16 +258,13 @@ pub fn render_containers_sidebar(
         let retry_sink = Rc::clone(sink);
         let (empty_title, empty_desc) = if let Some(remote) = remote_ref {
             (
-                view.t("containers.sidebar.remote_empty_title").into_owned(),
-                view.t_args(
-                    "containers.sidebar.remote_empty_desc",
-                    &[("host", remote.label.as_str())],
-                ),
+                view.msg(ContainersKey::SidebarRemoteEmptyTitle),
+                view.fmt(ContainersKey::sidebar_remote_empty_desc(&remote.label)),
             )
         } else {
             (
-                view.t("containers.sidebar.empty_title").into_owned(),
-                view.t("containers.sidebar.empty_desc").into_owned(),
+                view.msg(ContainersKey::SidebarEmptyTitle),
+                view.msg(ContainersKey::SidebarEmptyDesc),
             )
         };
         scroll = scroll.child(
@@ -283,7 +278,7 @@ pub fn render_containers_sidebar(
                     })
                     .motion(motion)
                     .action(
-                        view.t("containers.settings.refresh_now").into_owned(),
+                        view.msg(ContainersKey::SettingsRefreshNow),
                         move |window, cx| {
                             retry_sink(
                                 HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::RefreshNow),
@@ -387,7 +382,7 @@ pub fn render_containers_sidebar(
         }
 
         if !query.is_empty() && !matched_any {
-            let msg = view.t_args("containers.sidebar.no_matches", &[("query", query)]);
+            let msg = view.fmt(ContainersKey::sidebar_no_matches(query));
             scroll = scroll.child(
                 div()
                     .px(px(12.0))
@@ -431,7 +426,7 @@ fn render_source_switcher(
     row = row.child(
         Chip::new(
             "containers-source-local",
-            view.t("containers.sidebar.source_local").into_owned(),
+            view.msg(ContainersKey::SidebarSourceLocal),
             ct,
         )
         .size(ControlSize::Xs)
@@ -486,7 +481,7 @@ fn render_source_switcher(
         row = row.child(
             Chip::new(
                 "containers-source-auto",
-                view.t("containers.sidebar.source_auto").into_owned(),
+                view.msg(CoreKey::CommonAuto),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -516,19 +511,19 @@ fn render_runtime_filter_chips(
     let items = [
         (
             ContainersRuntimeFilter::All,
-            "containers.sidebar.filter_all",
+            ContainersKey::SidebarFilterAll,
         ),
         (
             ContainersRuntimeFilter::Docker,
-            "containers.sidebar.filter_docker",
+            ContainersKey::SidebarFilterDocker,
         ),
         (
             ContainersRuntimeFilter::Podman,
-            "containers.sidebar.filter_podman",
+            ContainersKey::SidebarFilterPodman,
         ),
         (
             ContainersRuntimeFilter::Kubernetes,
-            "containers.sidebar.filter_k8s",
+            ContainersKey::SidebarFilterK8s,
         ),
     ];
 
@@ -542,11 +537,7 @@ fn render_runtime_filter_chips(
     for (idx, (filter, key)) in items.into_iter().enumerate() {
         let chip_sink = Rc::clone(sink);
         row = row.child(
-            Chip::new(
-                ("containers-filter-chip", idx),
-                view.t(key).into_owned(),
-                ct,
-            )
+            Chip::new(("containers-filter-chip", idx), view.msg(key), ct)
             .size(ControlSize::Xs)
             .active(active == filter)
             .tone(if active == filter {
@@ -620,28 +611,25 @@ fn render_runtime_section(
 ) -> AnyElement {
     let ct = &theme.components;
     let header_key = match runtime {
-        ContainerRuntime::Docker => "containers.sidebar.section_docker",
-        ContainerRuntime::Podman => "containers.sidebar.section_podman",
+        ContainerRuntime::Docker => ContainersKey::SidebarSectionDocker,
+        ContainerRuntime::Podman => ContainersKey::SidebarSectionPodman,
     };
 
     let mut sec = div().flex().flex_col().gap(px(4.0)).child(
         div().px(px(10.0)).child(
-            SectionHeader::new(view.t(header_key).into_owned(), ct)
-                .trailing(containers.len().to_string()),
+            SectionHeader::new(view.msg(header_key), ct).trailing(containers.len().to_string()),
         ),
     );
 
     if !available {
         let msg = if remote_ref.is_some() {
-            view.t_args(
-                "containers.sidebar.remote_not_installed",
-                &[("cli", runtime.default_binary())],
-            )
+            view.fmt(ContainersKey::sidebar_remote_not_installed(
+                runtime.default_binary(),
+            ))
         } else {
-            view.t_args(
-                "containers.sidebar.not_installed",
-                &[("cli", runtime.default_binary())],
-            )
+            view.fmt(ContainersKey::sidebar_not_installed(
+                runtime.default_binary(),
+            ))
         };
         sec = sec.child(
             div()
@@ -654,10 +642,10 @@ fn render_runtime_section(
     }
 
     if let Some(err) = error {
-        let msg = view.t_args(
-            "containers.sidebar.daemon_offline",
-            &[("cli", runtime.display_name()), ("error", err)],
-        );
+        let msg = view.fmt(ContainersKey::sidebar_daemon_offline(
+            runtime.display_name(),
+            err,
+        ));
         sec = sec.child(
             div().px(px(8.0)).child(
                 Banner::new(("containers-err", runtime as usize), msg, ct)
@@ -674,7 +662,7 @@ fn render_runtime_section(
                 .px(px(12.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(view.t("containers.sidebar.no_containers").into_owned()),
+                .child(view.msg(ContainersKey::SidebarNoContainers)),
         );
         return sec.into_any_element();
     }
@@ -693,8 +681,8 @@ fn render_runtime_section(
     for (project, items) in grouped {
         if has_compose_groups {
             let group_label = match project {
-                Some(proj) => view.t_args("containers.sidebar.compose_group", &[("project", proj)]),
-                None => view.t("containers.sidebar.ungrouped").into_owned(),
+                Some(proj) => view.fmt(ContainersKey::sidebar_compose_group(proj)),
+                None => view.msg(ContainersKey::SidebarUngrouped),
             };
             sec = sec.child(
                 div()
@@ -733,7 +721,7 @@ fn render_container_row(
 ) -> AnyElement {
     let ct = &theme.components;
     let tone = container_state_tone(container.state);
-    let state_label = view.t(container.state.i18n_key()).into_owned();
+    let state_label = view.msg(container.state.message_key());
 
     let exec_target = container
         .to_target_spec_for_source(ContainerSessionMode::Exec, config, remote_ref)
@@ -760,13 +748,13 @@ fn render_container_row(
             .child(
                 Button::new(
                     ("ctr-exec", row_idx),
-                    view.t("containers.sidebar.action_exec").into_owned(),
+                    view.msg(ContainersKey::SidebarActionExec),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
                 .size(ControlSize::Xs)
                 .icon(IconName::Terminal)
-                .tooltip(view.t("containers.tooltip.exec_shell").into_owned())
+                .tooltip(view.msg(ContainersKey::TooltipExecShell))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -778,7 +766,7 @@ fn render_container_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(20.0)
                     .icon_size(12.0)
-                    .tooltip(view.t("containers.tooltip.exec_split").into_owned())
+                    .tooltip(view.msg(ContainersKey::TooltipExecSplit))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -797,12 +785,12 @@ fn render_container_row(
     actions = actions.child(
         Button::new(
             ("ctr-logs", row_idx),
-            view.t("containers.sidebar.action_logs").into_owned(),
+            view.msg(ContainersKey::SidebarActionLogs),
             ct,
         )
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Xs)
-        .tooltip(view.t("containers.tooltip.stream_logs").into_owned())
+        .tooltip(view.msg(ContainersKey::TooltipStreamLogs))
         .motion(motion)
         .on_click(move |window, cx| {
             cx.stop_propagation();
@@ -906,19 +894,16 @@ fn render_kubernetes_section(
     let ct = &theme.components;
     let mut sec = div().flex().flex_col().gap(px(6.0)).child(
         div().px(px(10.0)).child(
-            SectionHeader::new(view.t("containers.sidebar.section_k8s").into_owned(), ct)
+            SectionHeader::new(view.msg(ContainersKey::SidebarSectionK8s), ct)
                 .trailing(pods.len().to_string()),
         ),
     );
 
     if !snapshot.kubectl_available {
         let msg = if remote_ref.is_some() {
-            view.t_args(
-                "containers.sidebar.remote_not_installed",
-                &[("cli", "kubectl")],
-            )
+            view.fmt(ContainersKey::sidebar_remote_not_installed("kubectl"))
         } else {
-            view.t_args("containers.sidebar.not_installed", &[("cli", "kubectl")])
+            view.fmt(ContainersKey::sidebar_not_installed("kubectl"))
         };
         sec = sec.child(
             div()
@@ -932,10 +917,7 @@ fn render_kubernetes_section(
 
     if snapshot.kube_contexts.is_empty() {
         if let Some(err) = snapshot.kubectl_error.as_deref() {
-            let msg = view.t_args(
-                "containers.sidebar.daemon_offline",
-                &[("cli", "kubectl"), ("error", err)],
-            );
+            let msg = view.fmt(ContainersKey::sidebar_daemon_offline("kubectl", err));
             sec = sec.child(
                 div().px(px(8.0)).child(
                     Banner::new("k8s-ctx-error", msg, ct)
@@ -949,7 +931,7 @@ fn render_kubernetes_section(
                     .px(px(12.0))
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(view.t("containers.sidebar.no_contexts").into_owned()),
+                    .child(view.msg(ContainersKey::SidebarNoContexts)),
             );
         }
         return sec.into_any_element();
@@ -1005,7 +987,7 @@ fn render_kubernetes_section(
     ns_row = ns_row.child(
         Chip::new(
             "k8s-ns-all",
-            view.t("containers.sidebar.all_namespaces").into_owned(),
+            view.msg(ContainersKey::SidebarAllNamespaces),
             ct,
         )
         .size(ControlSize::Xs)
@@ -1053,10 +1035,7 @@ fn render_kubernetes_section(
     sec = sec.child(ns_row);
 
     if let Some(err) = snapshot.kubectl_error.as_deref() {
-        let msg = view.t_args(
-            "containers.sidebar.daemon_offline",
-            &[("cli", "kubectl"), ("error", err)],
-        );
+        let msg = view.fmt(ContainersKey::sidebar_daemon_offline("kubectl", err));
         sec = sec.child(
             div().px(px(8.0)).child(
                 Banner::new("k8s-pods-error", msg, ct)
@@ -1072,7 +1051,7 @@ fn render_kubernetes_section(
                 .px(px(12.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(view.t("containers.sidebar.no_pods").into_owned()),
+                .child(view.msg(ContainersKey::SidebarNoPods)),
         );
         return sec.into_any_element();
     }
@@ -1100,7 +1079,7 @@ fn render_pod_card(
 ) -> AnyElement {
     let ct = &theme.components;
     let tone = pod_phase_tone(pod.phase);
-    let badge_text = format!("{} {}", view.t(pod.phase.i18n_key()), pod.ready);
+    let badge_text = format!("{} {}", view.msg(pod.phase.message_key()), pod.ready);
 
     let mut card = div()
         .id(("k8s-pod-card", pod_idx))
@@ -1180,7 +1159,7 @@ fn render_pod_card(
                 .child(
                     Button::new(
                         ("pod-exec", pod_idx),
-                        view.t("containers.sidebar.action_exec").into_owned(),
+                        view.msg(ContainersKey::SidebarActionExec),
                         ct,
                     )
                     .variant(ButtonVariant::Subtle)
@@ -1194,7 +1173,7 @@ fn render_pod_card(
                 .child(
                     Button::new(
                         ("pod-logs", pod_idx),
-                        view.t("containers.sidebar.action_logs").into_owned(),
+                        view.msg(ContainersKey::SidebarActionLogs),
                         ct,
                     )
                     .variant(ButtonVariant::Ghost)
@@ -1253,7 +1232,7 @@ fn render_pod_card(
                             .child(
                                 Button::new(
                                     ("pod-c-exec", elem_key),
-                                    view.t("containers.sidebar.action_exec").into_owned(),
+                                    view.msg(ContainersKey::SidebarActionExec),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Subtle)
@@ -1266,7 +1245,7 @@ fn render_pod_card(
                             .child(
                                 Button::new(
                                     ("pod-c-logs", elem_key),
-                                    view.t("containers.sidebar.action_logs").into_owned(),
+                                    view.msg(ContainersKey::SidebarActionLogs),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Ghost)

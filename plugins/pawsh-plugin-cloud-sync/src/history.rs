@@ -15,6 +15,7 @@ use crate::crypto::{
     CryptoError, KdfParams, VaultAadContext, VaultCipher, VaultEncryptedEnvelope,
     decrypt_vault_envelope_checked, encrypt_vault_envelope_with_kdf, write_private_file_atomic,
 };
+use crate::i18n::CloudSyncKey;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -42,16 +43,21 @@ pub enum SnapshotReason {
 
 impl SnapshotReason {
     #[must_use]
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn message_key(self) -> CloudSyncKey {
         match self {
-            Self::PrePush => "cloud_sync.history.reason.pre_push",
-            Self::PostPush => "cloud_sync.history.reason.post_push",
-            Self::PrePull => "cloud_sync.history.reason.pre_pull",
-            Self::PostPull => "cloud_sync.history.reason.post_pull",
-            Self::PreMerge => "cloud_sync.history.reason.pre_merge",
-            Self::PreRollbackBackup => "cloud_sync.history.reason.pre_rollback",
-            Self::ManualCheckpoint => "cloud_sync.history.reason.manual",
+            Self::PrePush => CloudSyncKey::HistoryReasonPrePush,
+            Self::PostPush => CloudSyncKey::HistoryReasonPostPush,
+            Self::PrePull => CloudSyncKey::HistoryReasonPrePull,
+            Self::PostPull => CloudSyncKey::HistoryReasonPostPull,
+            Self::PreMerge => CloudSyncKey::HistoryReasonPreMerge,
+            Self::PreRollbackBackup => CloudSyncKey::HistoryReasonPreRollback,
+            Self::ManualCheckpoint => CloudSyncKey::HistoryReasonManual,
         }
+    }
+
+    #[must_use]
+    pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
     }
 }
 

@@ -8,6 +8,7 @@
 
 use crate::PLUGIN_ID;
 use crate::conflict::ConflictPromptSnapshot;
+use crate::i18n::SftpKey;
 use crate::preview::{PreviewContentKind, RemotePreviewState};
 use crate::state::{
     ActiveRemoteEditSnapshot, RemoteDragPayload, RemoteEditSyncStatus, SftpActiveInput,
@@ -19,6 +20,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
     div, img, px,
 };
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{SftpDirEntry, SftpFileKind, TransferConflictPolicy};
 use pawsh_ui::components::{
@@ -193,7 +195,7 @@ pub fn render_bookmarks_bar(
                 IconButton::new(format!("sftp-{slug}-bm-ren-{idx}"), IconName::Edit, ct)
                     .box_size(18.0)
                     .icon_size(10.0)
-                    .tooltip(view.t("sftp.tooltip.rename_bookmark").into_owned())
+                    .tooltip(view.msg(SftpKey::TooltipRenameBookmark))
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -212,7 +214,7 @@ pub fn render_bookmarks_bar(
                     .box_size(18.0)
                     .icon_size(10.0)
                     .danger_hover(true)
-                    .tooltip(view.t("sftp.tooltip.remove_bookmark").into_owned())
+                    .tooltip(view.msg(SftpKey::TooltipRemoveBookmark))
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -244,7 +246,7 @@ pub fn render_bookmarks_bar(
                     .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_muted)
-                    .child(view.t("sftp.bookmarks.title").into_owned()),
+                    .child(view.msg(SftpKey::BookmarksTitle)),
             )
             .child(chips)
             .into_any_element(),
@@ -302,27 +304,29 @@ fn render_single_edit_row(
     let (tone, label, is_conflict) = match &edit.status {
         RemoteEditSyncStatus::Watching => (
             Tone::Accent,
-            view.t_args("sftp.edit.watching", &[("name", &edit.file_name)]),
+            view.fmt(SftpKey::edit_watching(&edit.file_name)),
             false,
         ),
         RemoteEditSyncStatus::Uploading => (
             Tone::Warning,
-            view.t_args("sftp.edit.uploading", &[("name", &edit.file_name)]),
+            view.fmt(SftpKey::edit_uploading(&edit.file_name)),
             false,
         ),
         RemoteEditSyncStatus::Synced { .. } => (
             Tone::Success,
-            view.t_args("sftp.edit.synced", &[("name", &edit.file_name)]),
+            view.fmt(SftpKey::edit_synced(&edit.file_name)),
             false,
         ),
         RemoteEditSyncStatus::Conflict { .. } => (
             Tone::Danger,
-            view.t_args("sftp.edit.conflict", &[("name", &edit.file_name)]),
+            view.fmt(SftpKey::edit_conflict(&edit.file_name)),
             true,
         ),
-        RemoteEditSyncStatus::Error(err) => {
-            (Tone::Danger, format!("{}: {err}", edit.file_name), false)
-        }
+        RemoteEditSyncStatus::Error(err) => (
+            Tone::Danger,
+            SharedString::from(format!("{}: {err}", edit.file_name)),
+            false,
+        ),
     };
 
     let mut actions = div().flex_shrink_0().flex().items_center().gap(px(4.0));
@@ -331,7 +335,7 @@ fn render_single_edit_row(
         actions = actions.child(
             Button::new(
                 format!("sftp-{slug}-edit-force-{}", edit.id.0),
-                view.t("sftp.edit.force_upload").into_owned(),
+                view.msg(SftpKey::EditForceUpload),
                 ct,
             )
             .variant(ButtonVariant::DangerOutline)
@@ -350,7 +354,7 @@ fn render_single_edit_row(
         actions = actions.child(
             Button::new(
                 format!("sftp-{slug}-edit-sync-{}", edit.id.0),
-                view.t("sftp.edit.sync_now").into_owned(),
+                view.msg(SftpKey::EditSyncNow),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -370,7 +374,7 @@ fn render_single_edit_row(
     actions = actions.child(
         Button::new(
             format!("sftp-{slug}-edit-close-{}", edit.id.0),
-            view.t("sftp.edit.close_session").into_owned(),
+            view.msg(SftpKey::EditCloseSession),
             ct,
         )
         .variant(ButtonVariant::Ghost)
@@ -432,14 +436,14 @@ pub fn render_remote_search_panel(
     let rs = &snap.remote_search;
 
     let name_label = if rs.filename_query.is_empty() {
-        view.t("sftp.rsearch.filename_btn").into_owned()
+        view.msg(SftpKey::RsearchFilenameBtn)
     } else {
-        rs.filename_query.clone()
+        SharedString::from(rs.filename_query.clone())
     };
     let content_label = if rs.content_query.is_empty() {
-        view.t("sftp.rsearch.content_btn").into_owned()
+        view.msg(SftpKey::RsearchContentBtn)
     } else {
-        rs.content_query.clone()
+        SharedString::from(rs.content_query.clone())
     };
 
     let controls = div()
@@ -454,7 +458,7 @@ pub fn render_remote_search_panel(
                 .icon(IconName::Search)
                 .active(!rs.filename_query.is_empty())
                 .max_width(if compact { 120.0 } else { 180.0 })
-                .tooltip(view.t("sftp.placeholder.remote_search_name").into_owned())
+                .tooltip(view.msg(SftpKey::PlaceholderRemoteSearchName))
                 .motion(motion)
                 .on_click(dispatch(
                     sink,
@@ -471,10 +475,7 @@ pub fn render_remote_search_panel(
                 .icon(IconName::Type)
                 .active(!rs.content_query.is_empty())
                 .max_width(if compact { 120.0 } else { 180.0 })
-                .tooltip(
-                    view.t("sftp.placeholder.remote_search_content")
-                        .into_owned(),
-                )
+                .tooltip(view.msg(SftpKey::PlaceholderRemoteSearchContent))
                 .motion(motion)
                 .on_click(dispatch(
                     sink,
@@ -488,7 +489,7 @@ pub fn render_remote_search_panel(
         .child(
             Chip::new(
                 format!("sftp-{slug}-rsearch-mode"),
-                view.t(rs.mode.i18n_key()).into_owned(),
+                view.msg(rs.mode.message_key()),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -498,7 +499,7 @@ pub fn render_remote_search_panel(
         .child(
             Chip::new(
                 format!("sftp-{slug}-rsearch-case"),
-                view.t("sftp.rsearch.case_sensitive").into_owned(),
+                view.msg(SftpKey::RsearchCaseSensitive),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -509,7 +510,7 @@ pub fn render_remote_search_panel(
         .child(
             Chip::new(
                 format!("sftp-{slug}-rsearch-hidden"),
-                view.t("sftp.rsearch.hidden").into_owned(),
+                view.msg(SftpKey::RsearchHidden),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -520,7 +521,7 @@ pub fn render_remote_search_panel(
         .child(if rs.searching {
             Button::new(
                 format!("sftp-{slug}-rsearch-stop"),
-                view.t("sftp.rsearch.stop").into_owned(),
+                view.msg(SftpKey::RsearchStop),
                 ct,
             )
             .variant(ButtonVariant::DangerOutline)
@@ -530,7 +531,7 @@ pub fn render_remote_search_panel(
         } else {
             Button::new(
                 format!("sftp-{slug}-rsearch-run"),
-                view.t("sftp.rsearch.run").into_owned(),
+                view.msg(SftpKey::RsearchRun),
                 ct,
             )
             .variant(ButtonVariant::Primary)
@@ -565,7 +566,7 @@ pub fn render_remote_search_panel(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.accent)
-                .child(view.t("sftp.rsearch.scanning").into_owned()),
+                .child(view.msg(SftpKey::RsearchScanning)),
         );
     } else if let Some(ref err) = rs.error {
         panel = panel.child(
@@ -579,25 +580,22 @@ pub fn render_remote_search_panel(
             div()
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
-                .child(view.t_args(
-                    "sftp.rsearch.stats",
-                    &[
-                        ("matches", &report.matches.len().to_string()),
-                        ("dirs", &report.dirs_visited.to_string()),
-                        ("files", &report.files_scanned.to_string()),
-                    ],
-                )),
+                .child(view.fmt(SftpKey::rsearch_stats(
+                    report.matches.len(),
+                    report.dirs_visited,
+                    report.files_scanned,
+                ))),
         );
         if report.truncated {
             stats_row = stats_row.child(
-                Badge::new(view.t("sftp.rsearch.truncated").into_owned(), ct)
+                Badge::new(view.msg(SftpKey::RsearchTruncated), ct)
                     .tone(Tone::Warning)
                     .size(ControlSize::Xs),
             );
         }
         if report.cancelled {
             stats_row = stats_row.child(
-                Badge::new(view.t("sftp.rsearch.cancelled").into_owned(), ct)
+                Badge::new(view.msg(SftpKey::RsearchCancelled), ct)
                     .tone(Tone::Neutral)
                     .size(ControlSize::Xs),
             );
@@ -609,7 +607,7 @@ pub fn render_remote_search_panel(
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(view.t("sftp.rsearch.empty").into_owned()),
+                    .child(view.msg(SftpKey::RsearchEmpty)),
             );
         } else {
             let mut results = div()
@@ -696,7 +694,7 @@ pub fn render_remote_search_panel(
                                         )
                                         .box_size(18.0)
                                         .icon_size(11.0)
-                                        .tooltip(view.t("sftp.tooltip.preview").into_owned())
+                                        .tooltip(view.msg(SftpKey::TooltipPreview))
                                         .motion(motion)
                                         .on_click(
                                             dispatch(
@@ -802,7 +800,7 @@ pub fn render_drawer_drag_drop_zone(
                         .text_size(px(10.5))
                         .text_color(theme.text_muted)
                         .truncate()
-                        .child(view.t_args("sftp.drag.hint", &[("dir", &dir_str)])),
+                        .child(view.fmt(SftpKey::drag_hint(&dir_str))),
                 ),
         )
         .into_any_element()
@@ -821,11 +819,11 @@ pub fn render_conflict_modal(
     let cid = prompt.id;
 
     let subtitle = match prompt.direction {
-        TransferDirection::Upload => view.t("sftp.conflict.subtitle_upload").into_owned(),
-        TransferDirection::Download => view.t("sftp.conflict.subtitle_download").into_owned(),
+        TransferDirection::Upload => view.msg(SftpKey::ConflictSubtitleUpload),
+        TransferDirection::Download => view.msg(SftpKey::ConflictSubtitleDownload),
     };
 
-    let info_card = |header: String, size: u64, mtime: Option<u64>, path: String| {
+    let info_card = |header: SharedString, size: u64, mtime: Option<u64>, path: String| {
         div()
             .flex_1()
             .min_w_0()
@@ -842,7 +840,7 @@ pub fn render_conflict_modal(
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.accent)
-                    .child(SharedString::from(header)),
+                    .child(header),
             )
             .child(
                 div()
@@ -878,7 +876,7 @@ pub fn render_conflict_modal(
         .child(
             Button::new(
                 format!("sftp-conflict-cancel-{}", cid.0),
-                view.t("sftp.action.cancel").into_owned(),
+                view.msg(CoreKey::CommonCancel),
                 ct,
             )
             .variant(ButtonVariant::Ghost)
@@ -889,7 +887,7 @@ pub fn render_conflict_modal(
         .child(
             Button::new(
                 format!("sftp-conflict-skip-{}", cid.0),
-                view.t("sftp.conflict.skip").into_owned(),
+                view.msg(SftpKey::ConflictSkip),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -906,7 +904,7 @@ pub fn render_conflict_modal(
         .child(
             Button::new(
                 format!("sftp-conflict-rename-{}", cid.0),
-                view.t("sftp.conflict.rename").into_owned(),
+                view.msg(SftpKey::ConflictRename),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -923,7 +921,7 @@ pub fn render_conflict_modal(
         .child(
             Button::new(
                 format!("sftp-conflict-newer-{}", cid.0),
-                view.t("sftp.conflict.overwrite_newer").into_owned(),
+                view.msg(SftpKey::ConflictOverwriteNewer),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -940,7 +938,7 @@ pub fn render_conflict_modal(
         .child(
             Button::new(
                 format!("sftp-conflict-overwrite-{}", cid.0),
-                view.t("sftp.conflict.overwrite").into_owned(),
+                view.msg(SftpKey::ConflictOverwrite),
                 ct,
             )
             .variant(ButtonVariant::Primary)
@@ -972,7 +970,7 @@ pub fn render_conflict_modal(
         .width(conflict_w)
         .max_height(conflict_max_h)
         .scrollable(true)
-        .title(view.t("sftp.conflict.title").into_owned())
+        .title(view.msg(SftpKey::ConflictTitle))
         .subtitle(subtitle)
         .icon(IconName::ShieldAlert)
         .close_icon(IconName::Close)
@@ -994,13 +992,13 @@ pub fn render_conflict_modal(
                 .items_stretch()
                 .gap(px(10.0))
                 .child(info_card(
-                    view.t("sftp.conflict.source").into_owned(),
+                    view.msg(SftpKey::ConflictSource),
                     prompt.source_info.size,
                     prompt.source_info.mtime,
                     prompt.source_path.clone(),
                 ))
                 .child(info_card(
-                    view.t("sftp.conflict.existing").into_owned(),
+                    view.msg(SftpKey::ConflictExisting),
                     prompt.existing_info.size,
                     prompt.existing_info.mtime,
                     prompt.target_path.clone(),
@@ -1013,7 +1011,7 @@ pub fn render_conflict_modal(
                 IconName::Check,
                 ct,
             )
-            .label(view.t("sftp.conflict.apply_all").into_owned())
+            .label(view.msg(SftpKey::ConflictApplyAll))
             .motion(motion)
             .on_toggle(dispatch(sink, SftpUiMsg::ToggleConflictApplyToAll(cid))),
         )
@@ -1067,13 +1065,13 @@ pub fn render_preview_modal(
             );
             if dirty {
                 left_meta = left_meta.child(
-                    Badge::new(view.t("sftp.preview.dirty").into_owned(), ct)
+                    Badge::new(view.msg(SftpKey::PreviewDirty), ct)
                         .tone(Tone::Warning)
                         .size(ControlSize::Xs),
                 );
             } else {
                 left_meta = left_meta.child(
-                    Badge::new(view.t("sftp.preview.clean").into_owned(), ct)
+                    Badge::new(view.msg(SftpKey::PreviewClean), ct)
                         .tone(Tone::Success)
                         .size(ControlSize::Xs),
                 );
@@ -1107,9 +1105,9 @@ pub fn render_preview_modal(
             Chip::new(
                 format!("sftp-{slug}-prev-mode"),
                 if *editing {
-                    view.t("sftp.preview.edit_mode").into_owned()
+                    view.msg(SftpKey::PreviewEditMode)
                 } else {
-                    view.t("sftp.preview.read_mode").into_owned()
+                    view.msg(SftpKey::PreviewReadMode)
                 },
                 ct,
             )
@@ -1123,7 +1121,7 @@ pub fn render_preview_modal(
     right_meta = right_meta.child(
         Button::new(
             format!("sftp-{slug}-prev-ext"),
-            view.t("sftp.action.edit_external").into_owned(),
+            view.msg(SftpKey::ActionEditExternal),
             ct,
         )
         .variant(ButtonVariant::Secondary)
@@ -1141,7 +1139,7 @@ pub fn render_preview_modal(
     meta_bar = meta_bar.child(left_meta).child(right_meta);
 
     let content_el: AnyElement = match &preview.kind {
-        PreviewContentKind::Loading => EmptyState::new(view.t("sftp.loading").into_owned(), ct)
+        PreviewContentKind::Loading => EmptyState::new(view.msg(SftpKey::Loading), ct)
             .icon(IconName::RefreshCw)
             .motion(motion)
             .into_any_element(),
@@ -1159,7 +1157,7 @@ pub fn render_preview_modal(
             .flex_col()
             .gap(px(10.0))
             .child(
-                EmptyState::new(view.t("sftp.preview.binary_notice").into_owned(), ct)
+                EmptyState::new(view.msg(SftpKey::PreviewBinaryNotice), ct)
                     .icon(IconName::Download)
                     .motion(motion),
             )
@@ -1167,7 +1165,7 @@ pub fn render_preview_modal(
                 div().flex().justify_center().gap(px(8.0)).child(
                     Button::new(
                         format!("sftp-{slug}-prev-bin-dl"),
-                        view.t("sftp.action.download").into_owned(),
+                        view.msg(SftpKey::ActionDownload),
                         ct,
                     )
                     .variant(ButtonVariant::Primary)
@@ -1213,7 +1211,7 @@ pub fn render_preview_modal(
                     div()
                         .text_size(px(10.5))
                         .text_color(theme.accent)
-                        .child(view.t("sftp.preview.edit_hint").into_owned()),
+                        .child(view.msg(SftpKey::PreviewEditHint)),
                 );
             }
 
@@ -1300,7 +1298,7 @@ pub fn render_preview_modal(
         footer = footer.child(
             Button::new(
                 format!("sftp-{slug}-prev-revert"),
-                view.t("sftp.preview.revert").into_owned(),
+                view.msg(SftpKey::PreviewRevert),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -1313,7 +1311,7 @@ pub fn render_preview_modal(
     footer = footer.child(
         Button::new(
             format!("sftp-{slug}-prev-close"),
-            view.t("sftp.preview.close").into_owned(),
+            view.msg(CoreKey::CommonClose),
             ct,
         )
         .variant(ButtonVariant::Ghost)
@@ -1326,9 +1324,9 @@ pub fn render_preview_modal(
             Button::new(
                 format!("sftp-{slug}-prev-save"),
                 if preview.saving {
-                    view.t("sftp.preview.saving").into_owned()
+                    view.msg(SftpKey::PreviewSaving)
                 } else {
-                    view.t("sftp.preview.save").into_owned()
+                    view.msg(SftpKey::PreviewSave)
                 },
                 ct,
             )
@@ -1357,7 +1355,7 @@ pub fn render_preview_modal(
         .width(preview_w)
         .max_height(preview_max_h)
         .scrollable(true)
-        .title(view.t_args("sftp.preview.title", &[("name", &preview.file_name)]))
+        .title(view.fmt(SftpKey::preview_title(&preview.file_name)))
         .subtitle(preview.remote_path.clone())
         .icon(IconName::Edit)
         .close_icon(IconName::Close)

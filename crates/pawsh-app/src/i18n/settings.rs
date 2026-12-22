@@ -1,0 +1,1034 @@
+//! Compile-time checked Core Preferences & Settings translation catalog (`core.*` namespace).
+//!
+//! Covers all built-in Preferences tabs (`Terminal`, `Keybindings`, `Workspace & Window`,
+//! `Plugins`, `About & Updates`) plus settings tooltips and absorbed bilingual controls
+//! (OpenType ligatures/features, OSC 52 clipboard read policy, multi-line paste safety,
+//! and audio bell settings).
+
+pawsh_core::define_catalog! {
+    /// Typed Core Preferences & Settings translation keys under namespace `"core"`.
+    pub catalog AppSettingsKey (namespace = "core") {
+        // Preferences modal header subtitles
+        SubtitleCoreMode => "subtitle.core_mode" (fn subtitle_core_mode(theme)) {
+            en: "{theme} · Core Mode",
+            zh_cn: "{theme} · 纯核心模式",
+        },
+        SubtitleOnePlugin => "subtitle.one_plugin" (fn subtitle_one_plugin(theme)) {
+            en: "{theme} · 1 plugin active",
+            zh_cn: "{theme} · 已启用 1 个插件",
+        },
+        SubtitleManyPlugins => "subtitle.many_plugins" (fn subtitle_many_plugins(theme, count)) {
+            en: "{theme} · {count} plugins active",
+            zh_cn: "{theme} · 已启用 {count} 个插件",
+        },
+        SubtitlePlugins => "subtitle.plugins" (fn subtitle_plugins(theme, count)) {
+            en: "{theme} · {count, plural, =0 {Core Mode} one {# plugin active} other {# plugins active}}",
+            zh_cn: "{theme} · {count, plural, =0 {纯核心模式} other {已启用 # 个插件}}",
+        },
+
+        // Preferences navigation rail groups & built-in tabs
+        PrefsGroupGeneral => "prefs.group.general" {
+            en: "GENERAL",
+            zh_cn: "通用",
+        },
+        PrefsGroupAppearance => "prefs.group.appearance" {
+            en: "APPEARANCE",
+            zh_cn: "外观",
+        },
+        PrefsGroupTools => "prefs.group.tools" {
+            en: "TERMINAL & TOOLS",
+            zh_cn: "终端增强",
+        },
+        PrefsGroupRemote => "prefs.group.remote" {
+            en: "REMOTE & SECURITY",
+            zh_cn: "远程与安全",
+        },
+        PrefsGroupExtensions => "prefs.group.extensions" {
+            en: "EXTENSIONS",
+            zh_cn: "扩展插件",
+        },
+        TabAbout => "tab.about" {
+            en: "About",
+            zh_cn: "关于",
+        },
+        TabKeybindings => "tab.keybindings" {
+            en: "Keybindings",
+            zh_cn: "快捷键",
+        },
+        TabWorkspace => "tab.workspace" {
+            en: "Workspace & Window",
+            zh_cn: "工作区与窗口",
+        },
+
+        // Generic settings action
+        ActionApply => "action.apply" {
+            en: "Apply",
+            zh_cn: "应用",
+        },
+
+        // Language section
+        LanguageSection => "language.section" {
+            en: "INTERFACE LANGUAGE",
+            zh_cn: "界面语言",
+        },
+        LanguageAutoHint => "language.auto_hint" (fn language_auto_hint(locale)) {
+            en: "Auto ({locale})",
+            zh_cn: "自动 ({locale})",
+        },
+
+        // Default local terminal profile & profile switcher popover
+        ProfilesSection => "profiles.section" {
+            en: "DEFAULT TERMINAL PROFILE",
+            zh_cn: "默认终端配置文件",
+        },
+        ProfilesPopoverTitle => "profiles.popover_title" {
+            en: "TERMINAL PROFILES",
+            zh_cn: "终端配置文件",
+        },
+        ProfilesAutoDefault => "profiles.auto_default" {
+            en: "Auto (System / WT Default)",
+            zh_cn: "自动（系统 / WT 默认）",
+        },
+        ProfilesSourceWt => "profiles.source.wt" (fn profiles_source_wt(count)) {
+            en: "Windows Terminal · {count}",
+            zh_cn: "Windows Terminal · {count}",
+        },
+        ProfilesSourceSystem => "profiles.source.system" (fn profiles_source_system(count)) {
+            en: "System · {count}",
+            zh_cn: "系统检测 · {count}",
+        },
+        ProfilesRefresh => "profiles.refresh" {
+            en: "Refresh",
+            zh_cn: "刷新",
+        },
+        ProfilesManage => "profiles.manage" {
+            en: "Configure Default Profile…",
+            zh_cn: "配置默认配置文件…",
+        },
+        ProfilesEmpty => "profiles.empty" {
+            en: "No local profiles detected",
+            zh_cn: "未检测到本地配置文件",
+        },
+
+        // Font fallback chain, typography & OpenType ligatures/features
+        FontSection => "font.section" {
+            en: "FONT FALLBACK CHAIN",
+            zh_cn: "字体回退链",
+        },
+        FontInputPlaceholder => "font.input_placeholder" {
+            en: "Add custom font family…",
+            zh_cn: "添加自定义字体名称…",
+        },
+        FontAdd => "font.add" {
+            en: "Add",
+            zh_cn: "添加",
+        },
+        FontGroupIcon => "font.group.icon" {
+            en: "Icons (Nerd Font)",
+            zh_cn: "图标字体 (Nerd Font)",
+        },
+        FontGroupMono => "font.group.mono" {
+            en: "English Mono",
+            zh_cn: "英文等宽字体",
+        },
+        FontGroupCjk => "font.group.cjk" {
+            en: "Chinese / CJK",
+            zh_cn: "中文 / CJK 字体",
+        },
+        FontSpecimenTitle => "font.specimen.title" {
+            en: "LIVE SPECIMEN",
+            zh_cn: "实时字体预览",
+        },
+        FontRolePrimary => "font.role.primary" {
+            en: "Primary",
+            zh_cn: "主字体",
+        },
+        FontRoleIcon => "font.role.icon" {
+            en: "Icon",
+            zh_cn: "图标",
+        },
+        FontRoleCjk => "font.role.cjk" {
+            en: "CJK",
+            zh_cn: "中文",
+        },
+        FontRoleEmoji => "font.role.emoji" {
+            en: "Emoji",
+            zh_cn: "表情",
+        },
+        FontRoleFallback => "font.role.fallback" {
+            en: "Fallback",
+            zh_cn: "回退",
+        },
+        FontSizeSection => "font.size_section" {
+            en: "FONT SIZE",
+            zh_cn: "字体大小",
+        },
+        FontLineHeightSection => "font.line_height_section" {
+            en: "LINE HEIGHT",
+            zh_cn: "行高倍数",
+        },
+        FontLigatures => "font.ligatures" {
+            en: "Programming Font Ligatures",
+            zh_cn: "编程字体连字",
+        },
+        FontOpenTypeFeatures => "font.opentype_features" {
+            en: "OpenType Features",
+            zh_cn: "OpenType 特性",
+        },
+        FontFeatureCalt => "font.feature.calt" {
+            en: "Contextual Alternates",
+            zh_cn: "上下文替代",
+        },
+        FontFeatureLiga => "font.feature.liga" {
+            en: "Standard Ligatures",
+            zh_cn: "标准连字",
+        },
+        FontFeatureSs01 => "font.feature.ss01" {
+            en: "Stylistic Set 01",
+            zh_cn: "样式集 01",
+        },
+        FontFeatureSs02 => "font.feature.ss02" {
+            en: "Stylistic Set 02",
+            zh_cn: "样式集 02",
+        },
+        FontFeatureZero => "font.feature.zero" {
+            en: "Slashed Zero",
+            zh_cn: "斜杠零 0",
+        },
+        FontFeatureCv01 => "font.feature.cv01" {
+            en: "Character Variant 01",
+            zh_cn: "字形变体 01",
+        },
+        FontFeatureDlig => "font.feature.dlig" {
+            en: "Discretionary Ligatures",
+            zh_cn: "可选连字",
+        },
+
+        // Cursor style & blink
+        CursorStyleSection => "cursor.style_section" {
+            en: "CURSOR STYLE",
+            zh_cn: "光标样式",
+        },
+        CursorShapeBlock => "cursor.shape.block" {
+            en: "Block",
+            zh_cn: "方块",
+        },
+        CursorShapeBeam => "cursor.shape.beam" {
+            en: "Beam",
+            zh_cn: "竖线",
+        },
+        CursorShapeUnderline => "cursor.shape.underline" {
+            en: "Underline",
+            zh_cn: "下划线",
+        },
+        CursorBlinkSection => "cursor.blink_section" {
+            en: "CURSOR BLINK STYLE",
+            zh_cn: "光标闪烁模式",
+        },
+        CursorBlinkRateSection => "cursor.blink_rate_section" {
+            en: "BLINK RATE",
+            zh_cn: "闪烁频率",
+        },
+
+        // Terminal behavior toggles
+        ToggleBoldAsBright => "toggle.bold_as_bright" {
+            en: "Bold as Bright",
+            zh_cn: "粗体高亮",
+        },
+        ToggleCopyOnSelect => "toggle.copy_on_select" {
+            en: "Copy on Select",
+            zh_cn: "选中即复制",
+        },
+        ToggleSmartCtrlC => "toggle.smart_ctrl_c" {
+            en: "Smart Ctrl+C",
+            zh_cn: "智能 Ctrl+C",
+        },
+        ToggleSmartCtrlCDesc => "toggle.smart_ctrl_c_desc" {
+            en: "Copy when selected, otherwise send SIGINT",
+            zh_cn: "有选区时复制，否则发送 SIGINT",
+        },
+        ToggleCtrlVPaste => "toggle.ctrl_v_paste" {
+            en: "Paste with Ctrl+V",
+            zh_cn: "Ctrl+V 粘贴",
+        },
+        ToggleMiddleClickPaste => "toggle.middle_click_paste" {
+            en: "Middle-Click Paste",
+            zh_cn: "鼠标中键粘贴",
+        },
+        ToggleOsc52Clipboard => "toggle.osc52_clipboard" {
+            en: "OSC 52 Clipboard Sync",
+            zh_cn: "OSC 52 剪贴板写入",
+        },
+        ToggleShowRunningCommandInTitle => "toggle.show_running_command_in_title" {
+            en: "Show Running Command in Title",
+            zh_cn: "在会话标题中显示当前运行命令",
+        },
+
+        // Clipboard & mouse + OSC 52 read policy
+        ClipboardSection => "clipboard.section" {
+            en: "CLIPBOARD & MOUSE",
+            zh_cn: "剪贴板与鼠标",
+        },
+        ClipboardRightClickLabel => "clipboard.right_click_label" {
+            en: "Right-Click Behavior",
+            zh_cn: "右键点击行为",
+        },
+        ClipboardRightClickContextMenu => "clipboard.right_click.context_menu" {
+            en: "Context Menu",
+            zh_cn: "右键菜单",
+        },
+        ClipboardRightClickQuickCopyPaste => "clipboard.right_click.quick_copy_paste" {
+            en: "Quick Copy / Paste",
+            zh_cn: "快捷复制 / 粘贴",
+        },
+        ClipboardRightClickPaste => "clipboard.right_click.paste" {
+            en: "Paste",
+            zh_cn: "直接粘贴",
+        },
+        ClipboardReadPolicyLabel => "clipboard.read_policy.label" {
+            en: "OSC 52 Clipboard Read Policy",
+            zh_cn: "OSC 52 剪贴板读取策略",
+        },
+        ClipboardReadPolicyDisabled => "clipboard.read_policy.disabled" {
+            en: "Disabled",
+            zh_cn: "禁用",
+        },
+        ClipboardReadPolicyPrompt => "clipboard.read_policy.prompt" {
+            en: "Prompt",
+            zh_cn: "每次询问",
+        },
+        ClipboardReadPolicyAllow => "clipboard.read_policy.allow" {
+            en: "Allow",
+            zh_cn: "允许",
+        },
+
+        // Multi-line paste safety settings
+        PasteSafetySection => "paste_safety.section" {
+            en: "Multi-Line Paste Safety",
+            zh_cn: "多行粘贴安全防护",
+        },
+        PasteSafetyConfirmMultiline => "paste_safety.confirm_multiline" {
+            en: "Confirm Multi-Line Paste",
+            zh_cn: "多行粘贴前弹窗确认",
+        },
+        PasteSafetyThresholdLabel => "paste_safety.threshold_label" {
+            en: "Minimum Line Count Threshold",
+            zh_cn: "触发确认的最小行数",
+        },
+        PasteSafetyLines => "paste_safety.lines" (fn paste_safety_lines(count)) {
+            en: "{count, plural, one {# line} other {# lines}}",
+            zh_cn: "{count} 行",
+        },
+        PasteSafetySkipBracketed => "paste_safety.skip_bracketed" {
+            en: "Skip When Bracketed Paste Is Active",
+            zh_cn: "启用括号粘贴模式时跳过确认",
+        },
+        PasteSafetyAlwaysProtected => "paste_safety.always_protected" {
+            en: "Always Confirm in Protected Environments",
+            zh_cn: "受保护环境 (PROD/STAGING) 中始终确认",
+        },
+
+        // Audio bell settings
+        AudioBellSection => "audio_bell.section" {
+            en: "Audio Bell",
+            zh_cn: "声音响铃 (BEL)",
+        },
+        AudioBellModeOff => "audio_bell.mode.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        AudioBellModeSystem => "audio_bell.mode.system" {
+            en: "System",
+            zh_cn: "系统提示音",
+        },
+        AudioBellModeCustom => "audio_bell.mode.custom" {
+            en: "Custom",
+            zh_cn: "自定义音频",
+        },
+        AudioBellCustomFile => "audio_bell.custom_file" {
+            en: "Custom Sound File",
+            zh_cn: "自定义音频文件",
+        },
+        AudioBellPathPlaceholder => "audio_bell.path_placeholder" {
+            en: "/path/to/bell.wav",
+            zh_cn: "输入自定义 WAV / 音频文件路径",
+        },
+
+        // Window settings
+        WindowSection => "window.section" {
+            en: "WINDOW & SESSION TITLE",
+            zh_cn: "窗口与会话标题",
+        },
+        WindowCloseBehaviorLabel => "window.close_behavior_label" {
+            en: "When Closing Window with Active Sessions",
+            zh_cn: "关闭含活动会话的窗口时",
+        },
+        WindowCloseBehaviorConfirm => "window.close_behavior.confirm" {
+            en: "Ask for Confirmation",
+            zh_cn: "询问确认",
+        },
+        WindowCloseBehaviorExitNow => "window.close_behavior.exit_now" {
+            en: "Exit Immediately",
+            zh_cn: "直接退出",
+        },
+
+        // Scrollback
+        ScrollbackSection => "scrollback.section" {
+            en: "SCROLLBACK HISTORY",
+            zh_cn: "回滚历史行数",
+        },
+        ScrollbackLines => "scrollback.lines" (fn scrollback_lines(count)) {
+            en: "{count, plural, one {# line} other {# lines}}",
+            zh_cn: "{count} 行",
+        },
+
+        // Application logging
+        LoggingSection => "logging.section" {
+            en: "APPLICATION LOGGING",
+            zh_cn: "应用日志",
+        },
+        LoggingEnabled => "logging.enabled" {
+            en: "File Logging",
+            zh_cn: "写入日志文件",
+        },
+        LoggingLevelError => "logging.level.error" {
+            en: "Error",
+            zh_cn: "错误",
+        },
+        LoggingLevelWarn => "logging.level.warn" {
+            en: "Warn",
+            zh_cn: "警告",
+        },
+        LoggingLevelInfo => "logging.level.info" {
+            en: "Info",
+            zh_cn: "信息",
+        },
+        LoggingLevelDebug => "logging.level.debug" {
+            en: "Debug",
+            zh_cn: "调试",
+        },
+        LoggingLevelTrace => "logging.level.trace" {
+            en: "Trace",
+            zh_cn: "追踪",
+        },
+        LoggingDirLabel => "logging.dir_label" {
+            en: "Log directory",
+            zh_cn: "日志目录",
+        },
+
+        // Setup wizard (OOBE launcher)
+        OobeSection => "oobe.section" {
+            en: "SETUP WIZARD",
+            zh_cn: "初始设置向导",
+        },
+        OobeRunBtn => "oobe.run_btn" {
+            en: "Run Setup Wizard",
+            zh_cn: "重新运行初始向导",
+        },
+
+        // About & Updates tab and notifications
+        AboutTagline => "about.tagline" {
+            en: "Terminal emulator and SSH client",
+            zh_cn: "终端模拟器与 SSH 客户端",
+        },
+        AboutInfoSection => "about.info_section" {
+            en: "BUILD & ENVIRONMENT",
+            zh_cn: "构建与环境信息",
+        },
+        AboutWhatsNewSection => "about.whats_new_section" {
+            en: "WHAT'S NEW",
+            zh_cn: "版本更新日志",
+        },
+        AboutFullChangelog => "about.full_changelog" {
+            en: "Full Changelog",
+            zh_cn: "完整更新日志",
+        },
+        AboutReleaseNotesEmpty => "about.release_notes_empty" {
+            en: "No release notes embedded for this build.",
+            zh_cn: "当前构建未内置更新日志。",
+        },
+        AboutCopyInfo => "about.copy_info" {
+            en: "Copy Info",
+            zh_cn: "复制信息",
+        },
+        AboutVersion => "about.version" {
+            en: "Version",
+            zh_cn: "版本",
+        },
+        AboutTarget => "about.target" {
+            en: "Target",
+            zh_cn: "目标平台",
+        },
+        AboutDistribution => "about.distribution" {
+            en: "Distribution",
+            zh_cn: "分发格式",
+        },
+        AboutPlugins => "about.plugins" {
+            en: "Plugins",
+            zh_cn: "插件",
+        },
+        AboutPluginsActive => "about.plugins_active" (fn about_plugins_active(active, total)) {
+            en: "{active} / {total} active",
+            zh_cn: "已启用 {active} / {total}",
+        },
+        AboutPluginsPureCore => "about.plugins_pure_core" {
+            en: "Pure Core Mode",
+            zh_cn: "纯核心模式",
+        },
+        AboutLicense => "about.license" {
+            en: "License",
+            zh_cn: "开源协议",
+        },
+        AboutLicenseValue => "about.license_value" {
+            en: "MIT License",
+            zh_cn: "MIT 许可证",
+        },
+        AboutLinkWebsite => "about.link.website" {
+            en: "Website",
+            zh_cn: "官方网站",
+        },
+        AboutLinkGithub => "about.link.github" {
+            en: "GitHub",
+            zh_cn: "GitHub",
+        },
+        AboutLinkReleases => "about.link.releases" {
+            en: "Releases",
+            zh_cn: "版本发布",
+        },
+        AboutLinkIssues => "about.link.issues" {
+            en: "Report Issue",
+            zh_cn: "问题反馈",
+        },
+        UpdatesBadgeAvailable => "updates.badge_available" (fn updates_badge_available(version)) {
+            en: "v{version} available",
+            zh_cn: "v{version} 可用",
+        },
+        UpdatesBadgeReady => "updates.badge_ready" {
+            en: "Ready to install",
+            zh_cn: "可立即安装",
+        },
+        UpdatesBadgeInstalling => "updates.badge_installing" {
+            en: "Installing…",
+            zh_cn: "正在安装…",
+        },
+        UpdatesIdleDesc => "updates.idle_desc" {
+            en: "Check GitHub Releases for updates",
+            zh_cn: "从 GitHub Releases 检查更新",
+        },
+        UpdatesChecking => "updates.checking" {
+            en: "Checking GitHub Releases…",
+            zh_cn: "正在检查 GitHub Releases…",
+        },
+        UpdatesUpToDate => "updates.up_to_date" {
+            en: "You're up to date",
+            zh_cn: "当前已是最新版本",
+        },
+        UpdatesLastChecked => "updates.last_checked" (fn updates_last_checked(time)) {
+            en: "Last checked: {time}",
+            zh_cn: "上次检查：{time}",
+        },
+        UpdatesCheckNow => "updates.check_now" {
+            en: "Check for Updates",
+            zh_cn: "立即检查",
+        },
+        UpdatesAvailableTitle => "updates.available_title" (fn updates_available_title(current, latest)) {
+            en: "Update available: v{current} → v{latest}",
+            zh_cn: "发现新版本：v{current} → v{latest}",
+        },
+        UpdatesPrereleaseBadge => "updates.prerelease_badge" {
+            en: "BETA",
+            zh_cn: "测试版",
+        },
+        UpdatesShaPresent => "updates.sha_present" {
+            en: "SHA-256 verified manifest",
+            zh_cn: "已附 SHA-256 校验",
+        },
+        UpdatesShaMissing => "updates.sha_missing" {
+            en: "Checksum missing",
+            zh_cn: "缺少校验和",
+        },
+        UpdatesDownloadBtn => "updates.download_btn" {
+            en: "Download Update",
+            zh_cn: "下载更新",
+        },
+        UpdatesReleaseNotes => "updates.release_notes" {
+            en: "Release Notes",
+            zh_cn: "更新日志",
+        },
+        UpdatesSkipVersion => "updates.skip_version" {
+            en: "Skip Version",
+            zh_cn: "跳过此版本",
+        },
+        UpdatesDownloading => "updates.downloading" (fn updates_downloading(version)) {
+            en: "Downloading v{version}…",
+            zh_cn: "正在下载 v{version}…",
+        },
+        UpdatesReadyTitle => "updates.ready_title" (fn updates_ready_title(version)) {
+            en: "SHA-256 Verified · v{version} Ready to Install",
+            zh_cn: "SHA-256 校验通过 · v{version} 已就绪",
+        },
+        UpdatesInstallRestart => "updates.install_restart" {
+            en: "Install & Restart",
+            zh_cn: "安装并重启",
+        },
+        UpdatesPrepareManual => "updates.prepare_manual" {
+            en: "Prepare Update",
+            zh_cn: "准备更新",
+        },
+        UpdatesRevealFile => "updates.reveal_file" {
+            en: "Reveal File",
+            zh_cn: "打开文件位置",
+        },
+        UpdatesCopyCommand => "updates.copy_command" {
+            en: "Copy Command",
+            zh_cn: "复制命令",
+        },
+        UpdatesInstalling => "updates.installing" (fn updates_installing(version)) {
+            en: "Installing v{version} and restarting…",
+            zh_cn: "正在安装 v{version} 并重启…",
+        },
+        UpdatesErrorPrefix => "updates.error_prefix" (fn updates_error_prefix(error)) {
+            en: "Update error: {error}",
+            zh_cn: "更新出错：{error}",
+        },
+        UpdatesRetry => "updates.retry" {
+            en: "Retry",
+            zh_cn: "重试",
+        },
+        UpdatesOpenReleases => "updates.open_releases" {
+            en: "Open GitHub Releases",
+            zh_cn: "打开 GitHub Releases",
+        },
+        UpdatesRepoLabel => "updates.repo_label" (fn updates_repo_label(repo)) {
+            en: "Source: github.com/{repo}",
+            zh_cn: "更新源：github.com/{repo}",
+        },
+        UpdatesAutoCheck => "updates.auto_check" {
+            en: "Automatic Update Checks",
+            zh_cn: "自动检查更新",
+        },
+        UpdatesChannelSection => "updates.channel.section" {
+            en: "RELEASE CHANNEL",
+            zh_cn: "发布渠道",
+        },
+        UpdatesChannelStable => "updates.channel.stable" {
+            en: "Stable",
+            zh_cn: "稳定版",
+        },
+        UpdatesChannelPrerelease => "updates.channel.prerelease" {
+            en: "Prerelease (Beta)",
+            zh_cn: "测试版 (Beta)",
+        },
+        UpdatesIntervalSection => "updates.interval.section" {
+            en: "CHECK FREQUENCY",
+            zh_cn: "检查频率",
+        },
+        UpdatesInterval6h => "updates.interval.6h" {
+            en: "Every 6h",
+            zh_cn: "每 6 小时",
+        },
+        UpdatesInterval24h => "updates.interval.24h" {
+            en: "Daily",
+            zh_cn: "每天",
+        },
+        UpdatesInterval168h => "updates.interval.168h" {
+            en: "Weekly",
+            zh_cn: "每周",
+        },
+        UpdatesSkippedHint => "updates.skipped_hint" (fn updates_skipped_hint(version)) {
+            en: "Currently skipping version v{version}",
+            zh_cn: "当前已跳过版本 v{version}",
+        },
+        UpdatesClearSkipped => "updates.clear_skipped" {
+            en: "Clear",
+            zh_cn: "恢复提醒",
+        },
+        UpdatesToastMessage => "updates.toast_message" (fn updates_toast_message(version)) {
+            en: "Pawsh v{version} is available",
+            zh_cn: "发现新版本 Pawsh v{version}",
+        },
+        UpdatesToastAction => "updates.toast_action" {
+            en: "Update",
+            zh_cn: "去更新",
+        },
+        UpdatesInstallKindWindowsInstaller => "updates.install_kind.windows_installer" {
+            en: "Windows Installer",
+            zh_cn: "Windows 安装版",
+        },
+        UpdatesInstallKindWindowsPortable => "updates.install_kind.windows_portable" {
+            en: "Windows Portable",
+            zh_cn: "Windows 便携版",
+        },
+        UpdatesInstallKindMacOsApp => "updates.install_kind.macos_app" {
+            en: "macOS App Bundle",
+            zh_cn: "macOS 应用包",
+        },
+        UpdatesInstallKindLinuxAppImage => "updates.install_kind.linux_appimage" {
+            en: "Linux AppImage",
+            zh_cn: "Linux AppImage",
+        },
+        UpdatesInstallKindLinuxTarball => "updates.install_kind.linux_tarball" {
+            en: "Linux Tarball",
+            zh_cn: "Linux 便携包",
+        },
+        UpdatesInstallKindLinuxRpm => "updates.install_kind.linux_rpm" {
+            en: "Linux RPM Package",
+            zh_cn: "Linux RPM 包",
+        },
+        UpdatesInstallKindLinuxDeb => "updates.install_kind.linux_deb" {
+            en: "Linux Debian Package",
+            zh_cn: "Linux Debian 包",
+        },
+        UpdatesInstallKindDevelopment => "updates.install_kind.development" {
+            en: "Development Build",
+            zh_cn: "开发构建",
+        },
+        UpdatesInstallKindManual => "updates.install_kind.manual" {
+            en: "Manual Install",
+            zh_cn: "手动安装",
+        },
+
+        // Plugins tab
+        PluginsSection => "plugins.section" {
+            en: "INSTALLED PLUGINS",
+            zh_cn: "已安装插件",
+        },
+        PluginsSummaryCoreOnly => "plugins.summary.core_only" (fn plugins_summary_core_only(total)) {
+            en: "Core-only mode · 0 of {total} active",
+            zh_cn: "纯核心模式 · 0 / {total} 已启用",
+        },
+        PluginsSummaryActive => "plugins.summary.active" (fn plugins_summary_active(active, total)) {
+            en: "{active} of {total} active",
+            zh_cn: "已启用 {active} / {total}",
+        },
+        PluginsPureCoreTitle => "plugins.pure_core.title" {
+            en: "Pure Core Mode",
+            zh_cn: "纯核心模式",
+        },
+        PluginsPureCoreDesc => "plugins.pure_core.desc" {
+            en: "No optional plugins in this build.",
+            zh_cn: "当前构建未包含可选插件。",
+        },
+        PluginsErrorPrefix => "plugins.error_prefix" (fn plugins_error_prefix(reason)) {
+            en: "Error: {reason}",
+            zh_cn: "错误：{reason}",
+        },
+        PluginsCapTransport => "plugins.cap.transport" {
+            en: "Transport",
+            zh_cn: "传输协议",
+        },
+        PluginsCapLayout => "plugins.cap.layout" {
+            en: "Layout",
+            zh_cn: "布局",
+        },
+        PluginsCapSidebar => "plugins.cap.sidebar" {
+            en: "Sidebar",
+            zh_cn: "侧边栏",
+        },
+        PluginsCapStatusBar => "plugins.cap.status_bar" {
+            en: "Status Bar",
+            zh_cn: "状态栏",
+        },
+        PluginsCapOverlay => "plugins.cap.overlay" {
+            en: "Overlay",
+            zh_cn: "浮层",
+        },
+        PluginsCapThemes => "plugins.cap.themes" {
+            en: "Themes",
+            zh_cn: "主题",
+        },
+        PluginsCapWindowFx => "plugins.cap.window_fx" {
+            en: "Window FX",
+            zh_cn: "窗口特效",
+        },
+        PluginsCapMotion => "plugins.cap.motion" {
+            en: "Motion",
+            zh_cn: "动效",
+        },
+        PluginsCapSettings => "plugins.cap.settings" {
+            en: "Settings",
+            zh_cn: "设置页",
+        },
+        PluginsCapTerminalBar => "plugins.cap.terminal_bar" {
+            en: "Terminal Bar",
+            zh_cn: "终端信息栏",
+        },
+        PluginsCapPaneOverlay => "plugins.cap.pane_overlay" {
+            en: "Pane Overlay",
+            zh_cn: "窗格覆盖层",
+        },
+        PluginsCapWorkspaceView => "plugins.cap.workspace_view" {
+            en: "Workspace View",
+            zh_cn: "工作区视图",
+        },
+        PluginsCapHighlighter => "plugins.cap.highlighter" {
+            en: "Highlighter",
+            zh_cn: "输出高亮",
+        },
+        PluginsCapEnvIsolation => "plugins.cap.env_isolation" {
+            en: "Env Isolation",
+            zh_cn: "环境隔离",
+        },
+        PluginsCapFileDrop => "plugins.cap.file_drop" {
+            en: "File Drop",
+            zh_cn: "文件拖放",
+        },
+        PluginsCapServices => "plugins.cap.services" {
+            en: "Services",
+            zh_cn: "服务",
+        },
+        PluginsCatTransport => "plugins.cat.transport" {
+            en: "Transport",
+            zh_cn: "传输协议",
+        },
+        PluginsCatLayout => "plugins.cat.layout" {
+            en: "Layout",
+            zh_cn: "布局",
+        },
+        PluginsCatAppearance => "plugins.cat.appearance" {
+            en: "Appearance",
+            zh_cn: "外观",
+        },
+        PluginsCatChrome => "plugins.cat.chrome" {
+            en: "Chrome",
+            zh_cn: "界面框架",
+        },
+        PluginsCatNavigation => "plugins.cat.navigation" {
+            en: "Navigation",
+            zh_cn: "导航",
+        },
+        PluginsCatUtility => "plugins.cat.utility" {
+            en: "Utility",
+            zh_cn: "实用工具",
+        },
+
+        // Settings icon-button tooltips
+        TooltipClose => "tooltip.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+        TooltipFontMoveUp => "tooltip.font_move_up" {
+            en: "Move Up",
+            zh_cn: "上移",
+        },
+        TooltipFontMoveDown => "tooltip.font_move_down" {
+            en: "Move Down",
+            zh_cn: "下移",
+        },
+        TooltipFontRemove => "tooltip.font_remove" {
+            en: "Remove Font",
+            zh_cn: "移除字体",
+        },
+        TooltipDecrease => "tooltip.decrease" {
+            en: "Decrease",
+            zh_cn: "减小",
+        },
+        TooltipIncrease => "tooltip.increase" {
+            en: "Increase",
+            zh_cn: "增大",
+        },
+        TooltipClear => "tooltip.clear" {
+            en: "Clear",
+            zh_cn: "清除",
+        },
+
+        // Keybindings editor
+        KeybindingsSection => "keybindings.section" {
+            en: "KEYBOARD SHORTCUTS",
+            zh_cn: "键盘快捷键",
+        },
+        KeybindingsResetAll => "keybindings.reset_all" {
+            en: "Reset All",
+            zh_cn: "全部重置",
+        },
+        KeybindingsConflictBanner => "keybindings.conflict_banner" (fn keybindings_conflict_banner(count)) {
+            en: "{count, plural, one {# shortcut conflict detected} other {# shortcut conflicts detected}}",
+            zh_cn: "检测到 {count} 处快捷键冲突",
+        },
+        KeybindingsSearchPlaceholder => "keybindings.search_placeholder" {
+            en: "Filter by action, ID, category, or key chord…",
+            zh_cn: "按动作名称、ID、分类或按键组合筛选…",
+        },
+        KeybindingsClearSearch => "keybindings.clear_search" {
+            en: "Clear Search",
+            zh_cn: "清空搜索",
+        },
+        KeybindingsFilterAll => "keybindings.filter.all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        KeybindingsFilterCustomized => "keybindings.filter.customized" {
+            en: "Customized",
+            zh_cn: "已自定义",
+        },
+        KeybindingsFilterConflicts => "keybindings.filter.conflicts" {
+            en: "Conflicts",
+            zh_cn: "有冲突",
+        },
+        KeybindingsRecordingTitle => "keybindings.recording_title" {
+            en: "Recording Shortcut",
+            zh_cn: "正在录制快捷键",
+        },
+        KeybindingsRecordingHint => "keybindings.recording_hint" (fn keybindings_recording_hint(action)) {
+            en: "Press your desired key combination for {action} (Esc to cancel)",
+            zh_cn: "请按下要绑定到 {action} 的按键组合（按 Esc 取消）",
+        },
+        KeybindingsPressKeys => "keybindings.press_keys" {
+            en: "Press keys…",
+            zh_cn: "请按键…",
+        },
+        KeybindingsRecord => "keybindings.record" {
+            en: "Record",
+            zh_cn: "录制",
+        },
+        KeybindingsCancelRecord => "keybindings.cancel_record" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        KeybindingsUnbind => "keybindings.unbind" {
+            en: "Unbind Shortcut",
+            zh_cn: "解绑快捷键",
+        },
+        KeybindingsUnboundLabel => "keybindings.unbound_label" {
+            en: "Unbound",
+            zh_cn: "未绑定",
+        },
+        KeybindingsReset => "keybindings.reset" {
+            en: "Reset to Default",
+            zh_cn: "恢复默认",
+        },
+        KeybindingsBadgeConflict => "keybindings.badge.conflict" {
+            en: "Conflict",
+            zh_cn: "冲突",
+        },
+        KeybindingsBadgeCustom => "keybindings.badge.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        KeybindingsBadgeUnbound => "keybindings.badge.unbound" {
+            en: "Unbound",
+            zh_cn: "已解绑",
+        },
+        KeybindingsEmpty => "keybindings.empty" {
+            en: "No shortcuts match the current search or filter",
+            zh_cn: "没有匹配当前搜索或筛选条件的快捷键",
+        },
+
+        // Workspace & Window settings tab
+        WorkspaceSectionSession => "workspace.section.session" {
+            en: "WORKSPACE RESTORATION",
+            zh_cn: "工作区会话恢复",
+        },
+        WorkspaceRestoreTitle => "workspace.restore.title" {
+            en: "Restore Workspace on Startup",
+            zh_cn: "启动时恢复工作区",
+        },
+        WorkspaceRestoreBoundsTitle => "workspace.restore_bounds.title" {
+            en: "Restore Window Bounds",
+            zh_cn: "恢复窗口位置与尺寸",
+        },
+        WorkspaceClosedHistoryTitle => "workspace.closed_history.title" {
+            en: "Closed Tab History",
+            zh_cn: "已关闭标签页历史",
+        },
+        WorkspaceSectionWindow => "workspace.section.window" {
+            en: "WINDOW MODES & AUDIO",
+            zh_cn: "窗口模式与提示音",
+        },
+        WorkspaceAlwaysOnTopTitle => "workspace.always_on_top.title" {
+            en: "Always on Top",
+            zh_cn: "窗口置顶",
+        },
+        WorkspaceMinimizeToTrayTitle => "workspace.minimize_to_tray.title" {
+            en: "Minimize to System Tray",
+            zh_cn: "最小化到系统托盘",
+        },
+        WorkspaceAudioBellTitle => "workspace.audio_bell.title" {
+            en: "Terminal Audio Bell",
+            zh_cn: "终端铃声提示音",
+        },
+        WorkspaceSectionQuake => "workspace.section.quake" {
+            en: "QUAKE DROP-DOWN VISOR",
+            zh_cn: "QUAKE 下拉终端模式",
+        },
+        WorkspaceQuakeEnabledTitle => "workspace.quake.enabled.title" {
+            en: "Enable Quake Visor Mode",
+            zh_cn: "启用 Quake 下拉窗口",
+        },
+        WorkspaceQuakeEnabledSubtitle => "workspace.quake.enabled.subtitle" {
+            en: "Toggle with Ctrl+`",
+            zh_cn: "Ctrl+` 切换",
+        },
+        WorkspaceQuakeEdgeLabel => "workspace.quake.edge.label" {
+            en: "Screen Edge",
+            zh_cn: "停靠边缘",
+        },
+        WorkspaceQuakeEdgeTop => "workspace.quake.edge.top" {
+            en: "Top",
+            zh_cn: "顶部",
+        },
+        WorkspaceQuakeEdgeBottom => "workspace.quake.edge.bottom" {
+            en: "Bottom",
+            zh_cn: "底部",
+        },
+        WorkspaceQuakeEdgeLeft => "workspace.quake.edge.left" {
+            en: "Left",
+            zh_cn: "左侧",
+        },
+        WorkspaceQuakeEdgeRight => "workspace.quake.edge.right" {
+            en: "Right",
+            zh_cn: "右侧",
+        },
+        WorkspaceQuakeHeightLabel => "workspace.quake.height.label" {
+            en: "Visor Span",
+            zh_cn: "窗口占比",
+        },
+        WorkspaceQuakeHideOnBlurTitle => "workspace.quake.hide_on_blur.title" {
+            en: "Hide on Focus Loss",
+            zh_cn: "失焦自动隐藏",
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::Locale;
+
+    #[test]
+    fn app_settings_catalog_is_valid_and_pluralizes_cleanly() {
+        pawsh_core::assert_catalog_valid!(AppSettingsKey);
+        assert_eq!(
+            AppSettingsKey::keybindings_conflict_banner(1usize).format_static(Locale::En),
+            "1 shortcut conflict detected"
+        );
+        assert_eq!(
+            AppSettingsKey::keybindings_conflict_banner(3usize).format_static(Locale::En),
+            "3 shortcut conflicts detected"
+        );
+        assert_eq!(
+            AppSettingsKey::keybindings_conflict_banner(3usize).format_static(Locale::ZhCn),
+            "检测到 3 处快捷键冲突"
+        );
+        assert_eq!(
+            AppSettingsKey::subtitle_plugins("Obsidian", 0usize).format_static(Locale::En),
+            "Obsidian · Core Mode"
+        );
+        assert_eq!(
+            AppSettingsKey::subtitle_plugins("Obsidian", 1usize).format_static(Locale::En),
+            "Obsidian · 1 plugin active"
+        );
+        assert_eq!(
+            AppSettingsKey::subtitle_plugins("Obsidian", 5usize).format_static(Locale::ZhCn),
+            "Obsidian · 已启用 5 个插件"
+        );
+        assert_eq!(
+            AppSettingsKey::paste_safety_lines(1usize).format_static(Locale::En),
+            "1 line"
+        );
+        assert_eq!(
+            AppSettingsKey::paste_safety_lines(5usize).format_static(Locale::ZhCn),
+            "5 行"
+        );
+    }
+}

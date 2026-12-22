@@ -1212,9 +1212,41 @@ pub(crate) fn pattern_list_matches(patterns: &[String], candidate: &str) -> bool
 
 /// Case-insensitive glob matcher supporting `*` (0+ chars) and `?` (1 char).
 pub(crate) fn glob_match_ci(pattern: &str, text: &str) -> bool {
+    if pattern.is_ascii() && text.is_ascii() {
+        return glob_match_ascii_ci(pattern.as_bytes(), text.as_bytes());
+    }
     let p: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
     let t: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
     glob_match_chars(&p, &t)
+}
+
+fn glob_match_ascii_ci(p: &[u8], t: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+
+    pi == p.len()
 }
 
 /// Case-sensitive glob matcher supporting `*` and `?` (used for filesystem `Include` globs).

@@ -2,6 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::config::MinimapConfig;
+use crate::i18n::MinimapKey;
 use crate::state::MinimapMessage;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::ScrollbarMode;
@@ -26,8 +27,8 @@ pub fn render_settings_tab(
     let modes = [ScrollbarMode::Standard, ScrollbarMode::Minimap];
     let active_mode_idx = usize::from(config.mode == ScrollbarMode::Minimap);
     let mode_items = vec![
-        SegmentedItem::new(view.t("minimap.settings.mode_standard").into_owned()),
-        SegmentedItem::new(view.t("minimap.settings.mode_minimap").into_owned()),
+        SegmentedItem::new(view.msg(MinimapKey::SettingsModeStandard)),
+        SegmentedItem::new(view.msg(MinimapKey::SettingsModeMinimap)),
     ];
     let s_mode = Rc::clone(sink);
     let mode_segmented =
@@ -105,7 +106,7 @@ pub fn render_settings_tab(
             div().w_full().flex().items_center().justify_end().child(
                 Button::new(
                     "minimap-settings-reset",
-                    view.t("minimap.settings.reset").into_owned(),
+                    view.msg(MinimapKey::SettingsReset),
                     comp,
                 )
                 .variant(ButtonVariant::Ghost)
@@ -129,7 +130,7 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(SectionHeader::new(
-                    view.t("minimap.settings.mode_section").into_owned(),
+                    view.msg(MinimapKey::SettingsModeSection),
                     comp,
                 ))
                 .child(mode_segmented),
@@ -141,7 +142,7 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(8.0))
                 .child(
-                    SectionHeader::new(view.t("minimap.settings.width").into_owned(), comp)
+                    SectionHeader::new(view.msg(MinimapKey::SettingsWidth), comp)
                         .trailing_element(
                             NumericStepper::new(
                                 "minimap-width-stepper",
@@ -151,8 +152,8 @@ pub fn render_settings_tab(
                                 comp,
                             )
                             .tooltips(
-                                view.t("minimap.settings.decrease").into_owned(),
-                                view.t("minimap.settings.increase").into_owned(),
+                                view.msg(MinimapKey::SettingsDecrease),
+                                view.msg(MinimapKey::SettingsIncrease),
                             )
                             .size(ControlSize::Sm)
                             .min_value_width(52.0)
@@ -189,7 +190,7 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(SectionHeader::new(
-                    view.t("minimap.settings.opacity").into_owned(),
+                    view.msg(MinimapKey::SettingsOpacity),
                     comp,
                 ))
                 .child(opacity_chips),
@@ -200,11 +201,11 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "minimap-toggle-reserve-space",
-                        view.t("minimap.settings.reserve_space").into_owned(),
+                        view.msg(MinimapKey::SettingsReserveSpace),
                         config.reserve_space,
                         comp,
                     )
-                    .subtitle(view.t("minimap.settings.reserve_space_desc").into_owned())
+                    .subtitle(view.msg(MinimapKey::SettingsReserveSpaceDesc))
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_reserve(
@@ -220,7 +221,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "minimap-toggle-search-markers",
-                        view.t("minimap.settings.search_markers").into_owned(),
+                        view.msg(MinimapKey::SettingsSearchMarkers),
                         config.show_search_markers,
                         comp,
                     )

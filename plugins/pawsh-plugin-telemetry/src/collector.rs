@@ -14,8 +14,9 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_core::SessionId;
 use pawsh_plugin_api::{AsyncRuntimeService, RemoteCommandRunner, ServiceRegistry};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, Networks, RefreshKind, System};
@@ -318,6 +319,37 @@ pub async fn collect_remote_once(
     }
 }
 
+struct SharedLocalSampler {
+    collector: LocalCollector,
+    last_snapshot: Option<TelemetrySnapshot>,
+    last_sampled_at: Option<Instant>,
+}
+
+/// Process-wide lazy `LocalCollector` shared across windows so secondary windows
+/// never duplicate OS `sysinfo` polling and disabled telemetry never constructs
+/// `sysinfo::System` / `Networks`.
+static SHARED_LOCAL_SAMPLER: OnceLock<Arc<Mutex<SharedLocalSampler>>> = OnceLock::new();
+
+fn sample_shared_local(min_freshness: Duration) -> TelemetrySnapshot {
+    let sampler = SHARED_LOCAL_SAMPLER.get_or_init(|| {
+        Arc::new(Mutex::new(SharedLocalSampler {
+            collector: LocalCollector::new(),
+            last_snapshot: None,
+            last_sampled_at: None,
+        }))
+    });
+    let mut guard = sampler.lock();
+    if let (Some(snap), Some(at)) = (&guard.last_snapshot, guard.last_sampled_at)
+        && at.elapsed() < min_freshness
+    {
+        return snap.clone();
+    }
+    let snap = guard.collector.sample();
+    guard.last_snapshot = Some(snap.clone());
+    guard.last_sampled_at = Some(Instant::now());
+    snap
+}
+
 enum WorkerHandle {
     TokioTask(tokio::task::JoinHandle<()>),
     OsThread(JoinHandle<()>),
@@ -334,8 +366,10 @@ pub struct TelemetrySharedState {
     remote_runner: RwLock<Option<Arc<dyn RemoteCommandRunner>>>,
     runtime_handle: RwLock<Option<tokio::runtime::Handle>>,
     sample_revision: AtomicU64,
+    local_samples_published: AtomicU64,
     running: Arc<AtomicBool>,
     wake_notify: Arc<Notify>,
+    ui_notify: Arc<Notify>,
     worker: Mutex<Option<WorkerHandle>>,
 }
 
@@ -356,8 +390,10 @@ impl TelemetrySharedState {
             remote_runner: RwLock::new(None),
             runtime_handle: RwLock::new(None),
             sample_revision: AtomicU64::new(0),
+            local_samples_published: AtomicU64::new(0),
             running: Arc::new(AtomicBool::new(false)),
             wake_notify: Arc::new(Notify::new()),
+            ui_notify: Arc::new(Notify::new()),
             worker: Mutex::new(None),
         }
     }
@@ -393,9 +429,23 @@ impl TelemetrySharedState {
         self.sample_revision.load(Ordering::Acquire)
     }
 
+    /// Notification handle signaled whenever [`Self::sample_revision`] advances or the
+    /// collector stops, allowing event-driven UI refreshes without periodic polling timers.
+    #[inline]
+    pub fn ui_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.ui_notify)
+    }
+
+    /// Number of local snapshots published by this collector instance since creation.
+    #[inline]
+    pub fn local_samples_published(&self) -> u64 {
+        self.local_samples_published.load(Ordering::Acquire)
+    }
+
     #[inline]
     fn bump_revision(&self) {
         self.sample_revision.fetch_add(1, Ordering::Release);
+        self.ui_notify.notify_waiters();
     }
 
     /// Attaches services discovered from [`ServiceRegistry`] (`AsyncRuntimeService` &
@@ -527,6 +577,7 @@ impl TelemetrySharedState {
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
         self.wake_notify.notify_waiters();
+        self.ui_notify.notify_waiters();
 
         if let Some(handle) = self.worker.lock().take() {
             match handle {
@@ -546,6 +597,7 @@ impl TelemetrySharedState {
 
     fn publish_local(&self, snapshot: TelemetrySnapshot) {
         *self.local_snapshot.write() = snapshot;
+        self.local_samples_published.fetch_add(1, Ordering::Release);
         self.bump_revision();
     }
 
@@ -559,86 +611,90 @@ impl Drop for TelemetrySharedState {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
         self.wake_notify.notify_waiters();
+        self.ui_notify.notify_waiters();
     }
 }
 
 async fn run_collector_loop(shared: Arc<TelemetrySharedState>) {
-    let local = Arc::new(Mutex::new(LocalCollector::new()));
-
-    // Perform an initial baseline warm-up sample off-thread so the first visible tick has real CPU/net deltas.
-    {
-        let local_init = Arc::clone(&local);
-        let init_snap = tokio::task::spawn_blocking(move || local_init.lock().sample()).await;
-        if let Ok(snap) = init_snap {
-            shared.publish_local(snap);
-        }
-    }
-
-    let mut last_local_sample = Instant::now();
+    let mut last_local_sample: Option<Instant> = None;
 
     while shared.running.load(Ordering::Acquire) {
+        // Register the wake future BEFORE reading config/state so a concurrent `set_config`
+        // or `stop()` cannot be lost between the check and parking.
+        let mut wake = pin!(shared.wake_notify.notified());
+        wake.as_mut().enable();
+
         let cfg = shared.config();
+        if !cfg.enabled {
+            if !shared.running.load(Ordering::Acquire) {
+                break;
+            }
+            // Park with zero CPU and zero sysinfo initialization until re-enabled or stopped.
+            wake.await;
+            continue;
+        }
+
         let interval = cfg.refresh_duration();
+        let active = shared.active_target.read().clone();
+        let wants_remote = active
+            .as_ref()
+            .is_some_and(|t| !t.is_local && t.connected && cfg.remote_enabled);
 
-        if cfg.enabled {
-            let active = shared.active_target.read().clone();
-            let wants_remote = active
-                .as_ref()
-                .is_some_and(|t| !t.is_local && t.connected && cfg.remote_enabled);
+        if wants_remote && let Some(target) = active {
+            let runner = shared.remote_runner.read().clone();
+            if let Some(runner) = runner {
+                let should_probe = {
+                    let mut trackers = shared.remote_trackers.lock();
+                    let entry = trackers.entry(target.session_id).or_default();
+                    !entry.unsupported && Instant::now() >= entry.next_allowed_probe
+                };
 
-            if wants_remote && let Some(target) = active {
-                let runner = shared.remote_runner.read().clone();
-                if let Some(runner) = runner {
-                    let should_probe = {
+                if should_probe {
+                    // Clone tracker to avoid holding Mutex across `.await`
+                    let mut tracker = {
                         let mut trackers = shared.remote_trackers.lock();
-                        let entry = trackers.entry(target.session_id).or_default();
-                        !entry.unsupported && Instant::now() >= entry.next_allowed_probe
+                        trackers.entry(target.session_id).or_default().clone()
                     };
 
-                    if should_probe {
-                        // Clone tracker to avoid holding Mutex across `.await`
-                        let mut tracker = {
-                            let mut trackers = shared.remote_trackers.lock();
-                            trackers.entry(target.session_id).or_default().clone()
-                        };
-
-                        let (now_ms, now_unix) = current_timestamps();
-                        let snap = collect_remote_once(
-                            target.session_id,
-                            target.host_label.clone(),
-                            runner.as_ref(),
-                            &mut tracker,
-                            interval,
-                            now_ms,
-                            now_unix,
-                        )
-                        .await;
-
-                        shared
-                            .remote_trackers
-                            .lock()
-                            .insert(target.session_id, tracker);
-                        shared.publish_remote(target.session_id, snap);
-                    }
-                } else {
-                    shared.publish_remote(
+                    let (now_ms, now_unix) = current_timestamps();
+                    let snap = collect_remote_once(
                         target.session_id,
-                        TelemetrySnapshot::unavailable(
-                            TelemetrySource::Remote {
-                                host: target.host_label,
-                            },
-                            "SSH runner inactive",
-                        ),
-                    );
+                        target.host_label.clone(),
+                        runner.as_ref(),
+                        &mut tracker,
+                        interval,
+                        now_ms,
+                        now_unix,
+                    )
+                    .await;
+
+                    shared
+                        .remote_trackers
+                        .lock()
+                        .insert(target.session_id, tracker);
+                    shared.publish_remote(target.session_id, snap);
                 }
-            } else if last_local_sample.elapsed() >= Duration::from_millis(250) {
-                let local_bg = Arc::clone(&local);
-                if let Ok(snap) =
-                    tokio::task::spawn_blocking(move || local_bg.lock().sample()).await
-                {
-                    shared.publish_local(snap);
-                    last_local_sample = Instant::now();
-                }
+            } else {
+                shared.publish_remote(
+                    target.session_id,
+                    TelemetrySnapshot::unavailable(
+                        TelemetrySource::Remote {
+                            host: target.host_label,
+                        },
+                        "SSH runner inactive",
+                    ),
+                );
+            }
+        } else if last_local_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+            let min_freshness = (interval / 2).clamp(
+                Duration::from_millis(250),
+                Duration::from_millis(900),
+            );
+            if let Ok(snap) =
+                tokio::task::spawn_blocking(move || sample_shared_local(min_freshness)).await
+            {
+                shared.publish_local(snap);
+                last_local_sample = Some(Instant::now());
             }
         }
 
@@ -646,15 +702,9 @@ async fn run_collector_loop(shared: Arc<TelemetrySharedState>) {
             break;
         }
 
-        let sleep_dur = if cfg.enabled {
-            interval
-        } else {
-            Duration::from_secs(5)
-        };
-
         tokio::select! {
-            () = tokio::time::sleep(sleep_dur) => {}
-            () = shared.wake_notify.notified() => {}
+            () = tokio::time::sleep(interval) => {}
+            () = wake => {}
         }
     }
 }
@@ -901,5 +951,39 @@ MemAvailable:    6144000 kB
         let found = resolve_remote_runner(&reg).expect("runner should resolve");
         assert!(found.supports_session(sid));
         assert!(!found.supports_session(SessionId::new()));
+    }
+
+    #[tokio::test]
+    async fn disabled_collector_parks_lazily_until_enabled_and_notifies_ui() {
+        let shared = Arc::new(TelemetrySharedState::new());
+        shared.set_config(&TelemetryConfig {
+            enabled: false,
+            ..TelemetryConfig::default()
+        });
+        *shared.runtime_handle.write() = Some(tokio::runtime::Handle::current());
+        shared.start();
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(shared.local_samples_published(), 0);
+        assert_eq!(shared.current_snapshot().status, TelemetryStatus::Collecting);
+
+        let ui_notify = shared.ui_notify();
+        let mut notified = pin!(ui_notify.notified());
+        notified.as_mut().enable();
+
+        shared.update_config(|cfg| cfg.enabled = true);
+        tokio::time::timeout(Duration::from_secs(3), notified)
+            .await
+            .expect("ui_notify should fire when collector is enabled");
+
+        // Wait briefly for the first lazy local sample to publish.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while shared.local_samples_published() == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(shared.local_samples_published() >= 1);
+        assert_eq!(shared.current_snapshot().status, TelemetryStatus::Ready);
+
+        shared.stop();
     }
 }

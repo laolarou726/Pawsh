@@ -11,12 +11,16 @@ use crate::auth_modals::{
 };
 use crate::host_editor::render_host_editor_modal;
 use crate::host_importer::{ImportHostsField, render_host_importer_modal};
+use crate::i18n::{SshKey, localize};
 use crate::key_manager::{
     CopyIdTarget, GenerateKeyRequest, KeyManagerBanner, KeyManagerBannerTone, KeyManagerField,
     KeyManagerTab, format_copy_id_outcome_banner, format_generate_success_banner,
     render_key_manager_modal, run_copy_id, run_generate_key_pair,
 };
-use crate::plugin::{SshPluginConfig, SshSharedState, ssh_capabilities};
+use crate::plugin::{
+    SshPluginConfig, SshSharedState, ensure_agents_probed_async, ensure_ssh_config_watcher_task,
+    ssh_capabilities,
+};
 use crate::quick_connect::build_quick_connect_profile;
 use crate::settings_tab::render_ssh_settings_tab;
 use crate::sidebar::render_ssh_sidebar;
@@ -37,8 +41,8 @@ use gpui::{
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
 use pawsh_plugin_api::{
-    AsyncRuntimeService, CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    AsyncRuntimeService, CommandId, HookFlags, HostAction, HostEvent, OverlayId,
+    PluginCapabilities, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::{
     AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileJumpHostResolver,
@@ -52,13 +56,13 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
-    WorkspaceRenderView,
+    WorkspaceRenderView, spawn_notify_refresh_task,
 };
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
 use zeroize::Zeroize;
 
 /// Deferred OS credential manager task executed off the GPUI foreground thread.
@@ -174,7 +178,7 @@ pub struct SshUiPlugin {
     filter_cache: SidebarFilterCache,
     pending_vault_tasks: Vec<VaultTask>,
     pending_bg_tasks: Vec<SshBgTask>,
-    ssh_watch_task: Option<gpui::Task<()>>,
+    ui_refresh_task: Option<gpui::Task<()>>,
 }
 
 impl SshUiPlugin {
@@ -188,55 +192,34 @@ impl SshUiPlugin {
             filter_cache: SidebarFilterCache::new(),
             pending_vault_tasks: Vec::new(),
             pending_bg_tasks: Vec::new(),
-            ssh_watch_task: None,
+            ui_refresh_task: None,
         }
     }
 
-    fn ensure_ssh_config_watcher(&mut self, window: &Window, cx: &mut App) {
-        let should_watch = {
+    fn ensure_ui_refresh_task(&mut self, window: &mut Window, cx: &mut App) {
+        if self.ui_refresh_task.is_some() {
+            return;
+        }
+        let (notify, revision) = {
             let st = self.shared.read();
-            st.ssh_config_sync.enabled && st.ssh_config_sync.auto_watch
+            (st.ui_notify(), st.ui_revision_handle())
         };
-        if !should_watch {
-            self.ssh_watch_task = None;
-            return;
-        }
-        if self.ssh_watch_task.is_some() {
-            return;
-        }
-
         let shared = Arc::clone(&self.shared);
-        let window_handle = window.window_handle();
-        let bg = cx.background_executor().clone();
-        self.ssh_watch_task = Some(cx.spawn(async move |cx| {
-            loop {
-                bg.timer(Duration::from_secs(2)).await;
-                let changed = bg
-                    .spawn({
-                        let shared = Arc::clone(&shared);
-                        async move {
-                            let st = shared.read();
-                            if !st.active
-                                || !st.ssh_config_sync.enabled
-                                || !st.ssh_config_sync.auto_watch
-                            {
-                                return None;
-                            }
-                            drop(st);
-                            shared.write().poll_ssh_config_changes()
-                        }
-                    })
-                    .await;
-                if changed.is_some() {
-                    let updated = window_handle.update(cx, |_, window, _| {
-                        window.refresh();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-            }
-        }));
+        self.ui_refresh_task = Some(spawn_notify_refresh_task(
+            notify,
+            move || {
+                shared
+                    .read()
+                    .active
+                    .then(|| revision.load(Ordering::Acquire))
+            },
+            window,
+            cx,
+        ));
+    }
+
+    fn sync_ssh_config_watcher(&self) {
+        ensure_ssh_config_watcher_task(&self.shared);
     }
 
     pub fn ui_state(&self) -> &SshUiState {
@@ -919,10 +902,12 @@ impl SshUiPlugin {
                 st.ssh_config_sync.enabled = enabled;
                 let _ = st.reconcile_from_ssh_config();
                 drop(st);
+                self.sync_ssh_config_watcher();
                 vec![self.persist_config_action(), HostAction::NotifyPluginUi]
             }
             SshUiMessage::SetSshConfigAutoWatch(auto_watch) => {
                 self.shared.write().ssh_config_sync.auto_watch = auto_watch;
+                self.sync_ssh_config_watcher();
                 vec![self.persist_config_action(), HostAction::NotifyPluginUi]
             }
             SshUiMessage::SetSshConfigSyncNewHosts(sync_new_hosts) => {
@@ -1075,7 +1060,7 @@ impl SshUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::RefreshDiscoveredAgents => {
-                self.shared.write().refresh_discovered_agents();
+                ensure_agents_probed_async(&self.shared, None, true);
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::DismissHardwareTouch => {
@@ -1137,14 +1122,8 @@ impl SshUiPlugin {
                 }]
             }
             SshUiMessage::OpenTunnelsView { session_id } => {
-                let title = {
-                    let lbl = pawsh_core::t("ssh.sidebar.quick_tunnels");
-                    if lbl.as_ref() == "ssh.sidebar.quick_tunnels" {
-                        "SSH Tunnels".to_string()
-                    } else {
-                        format!("SSH {lbl}")
-                    }
-                };
+                let lbl = localize(SshKey::SidebarQuickTunnels);
+                let title = format!("SSH {lbl}");
                 vec![HostAction::OpenPluginTab {
                     plugin_id: PluginId::from(PEER_TUNNELS_PLUGIN_ID),
                     view_id: "tunnels".to_string(),
@@ -1223,14 +1202,7 @@ impl SshUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::CopyKeyPublicKey(public_key) => {
-                let msg = {
-                    let localized = pawsh_core::t("ssh.keymgr.copied_public_key");
-                    if localized.as_ref() == "ssh.keymgr.copied_public_key" {
-                        "Public key copied to clipboard.".to_string()
-                    } else {
-                        localized.into_owned()
-                    }
-                };
+                let msg = localize(SshKey::KeymgrCopiedPublicKey);
                 self.shared.read().key_manager_runtime.write().banner = Some(KeyManagerBanner {
                     tone: KeyManagerBannerTone::Success,
                     message: msg,
@@ -1594,7 +1566,6 @@ impl UiPlugin for SshUiPlugin {
             {
                 st.apply_config(SshPluginConfig::from_toml_value(Some(raw)));
             }
-            st.refresh_discovered_agents();
             st.sidebar_open
         };
         sync_windows_parent_hwnd(&self.shared, window);
@@ -1602,7 +1573,8 @@ impl UiPlugin for SshUiPlugin {
         self.filter_cache.clear();
         self.queue_vault_task(VaultTask::ProbeStatus);
         self.flush_vault_tasks(window, cx);
-        self.ensure_ssh_config_watcher(window, cx);
+        self.ensure_ui_refresh_task(window, cx);
+        self.sync_ssh_config_watcher();
         Vec::new()
     }
 
@@ -1667,13 +1639,44 @@ impl UiPlugin for SshUiPlugin {
             actions.push(HostAction::CloseOverlay);
         }
 
-        self.ssh_watch_task = None;
+        self.ui_refresh_task = None;
+        self.shared.read().notify_watcher();
         self.ui_state.reset_all();
         self.pending_vault_tasks.clear();
         self.pending_bg_tasks.clear();
         self.filter_cache.clear();
         self.sidebar_presence.set_immediate(false);
         actions
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_TRANSPORT_INTERACTION
+            | HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_STATE_CHANGED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
+            | HookFlags::ON_SESSION_OPENED
+            | HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if matches!(
+            view.active_overlay.map(OverlayId::as_str),
+            Some(
+                OVERLAY_HOST_KEY
+                    | OVERLAY_AUTH
+                    | OVERLAY_HOST_EDITOR
+                    | OVERLAY_KEY_MANAGER
+                    | OVERLAY_IMPORT_HOSTS
+            )
+        ) {
+            return true;
+        }
+        view.active_overlay.is_none()
+            && !view.settings_open
+            && view.active_popover.is_none()
+            && self.sidebar_presence.is_visible()
+            && self.ui_state.focused_input == Some(SshInputFocus::SidebarFilter)
     }
 
     fn handle_message(
@@ -1687,7 +1690,7 @@ impl UiPlugin for SshUiPlugin {
         };
         sync_windows_parent_hwnd(&self.shared, window);
         let actions = self.handle_ssh_message(*ssh_msg);
-        self.ensure_ssh_config_watcher(window, cx);
+        self.ensure_ui_refresh_task(window, cx);
         self.flush_vault_tasks(window, cx);
         self.flush_bg_tasks(window, cx);
         actions
@@ -1851,7 +1854,7 @@ impl UiPlugin for SshUiPlugin {
                     .icon_size(ICON_TOOLBAR)
                     .active(sidebar_open)
                     .tooltip_with_shortcut(
-                        view.t("ssh.tooltip.toggle_sidebar").into_owned(),
+                        view.msg(SshKey::TooltipToggleSidebar),
                         if cfg!(target_os = "macos") {
                             "⌘B"
                         } else {
@@ -1970,11 +1973,7 @@ impl UiPlugin for SshUiPlugin {
                     actively_reconnecting = true;
                     let now_sink = Rc::clone(sink);
                     let cancel_sink = Rc::clone(sink);
-                    let attempt_str = attempt.to_string();
-                    let label = view.t_args(
-                        "ssh.status.reconnecting_attempt",
-                        &[("attempt", &attempt_str)],
-                    );
+                    let label = view.fmt(SshKey::status_reconnecting_attempt(*attempt));
 
                     segments.push(
                         div()
@@ -2017,7 +2016,7 @@ impl UiPlugin for SshUiPlugin {
                                     .child(
                                         Button::new(
                                             "ssh-statusbar-reconnect-now",
-                                            view.t("ssh.status.reconnect_now").into_owned(),
+                                            view.msg(SshKey::StatusReconnectNow),
                                             ct,
                                         )
                                         .variant(ButtonVariant::Subtle)
@@ -2049,7 +2048,7 @@ impl UiPlugin for SshUiPlugin {
                                     .child(
                                         Button::new(
                                             "ssh-statusbar-reconnect-cancel",
-                                            view.t("ssh.status.cancel").into_owned(),
+                                            view.msg(SshKey::StatusCancel),
                                             ct,
                                         )
                                         .variant(ButtonVariant::Ghost)
@@ -2080,7 +2079,7 @@ impl UiPlugin for SshUiPlugin {
                     segments.push(
                         Chip::new(
                             "ssh-statusbar-reconnected-pill",
-                            view.t("ssh.status.reconnected").into_owned(),
+                            view.msg(SshKey::StatusReconnected),
                             ct,
                         )
                         .tone(Tone::Success)
@@ -2106,7 +2105,7 @@ impl UiPlugin for SshUiPlugin {
                     segments.push(
                         Chip::new(
                             "ssh-statusbar-reconnect-cancelled-pill",
-                            view.t("ssh.status.reconnect_cancelled").into_owned(),
+                            view.msg(SshKey::StatusReconnectCancelled),
                             ct,
                         )
                         .tone(Tone::Neutral)
@@ -2130,7 +2129,7 @@ impl UiPlugin for SshUiPlugin {
                     segments.push(
                         Chip::new(
                             "ssh-statusbar-reconnect-failed-pill",
-                            view.t("ssh.status.reconnect_failed").into_owned(),
+                            view.msg(SshKey::StatusReconnectFailed),
                             ct,
                         )
                         .tone(Tone::Danger)
@@ -2163,7 +2162,7 @@ impl UiPlugin for SshUiPlugin {
             segments.push(
                 Button::new(
                     "ssh-statusbar-reconnect",
-                    view.t("ssh.status.reconnect").into_owned(),
+                    view.msg(SshKey::StatusReconnect),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -2181,18 +2180,10 @@ impl UiPlugin for SshUiPlugin {
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
-        let label = {
-            let localized = pawsh_core::t("ssh.settings.tab_label");
-            if localized.as_ref() == "ssh.settings.tab_label" {
-                "SSH".to_string()
-            } else {
-                localized.into_owned()
-            }
-        };
         vec![SettingsTabDescriptor {
             id: TAB_SSH.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label,
+            label: SshKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(IconName::Lock.asset_path().to_string()),
             priority: 40,
         }]
@@ -2207,6 +2198,11 @@ impl UiPlugin for SshUiPlugin {
         if tab_id != TAB_SSH {
             return None;
         }
+        let handle_override = view
+            .services
+            .get::<AsyncRuntimeService>()
+            .map(|svc| svc.handle().clone());
+        ensure_agents_probed_async(&self.shared, handle_override, false);
         let (
             settings,
             vault_status,
@@ -2309,6 +2305,8 @@ impl UiPlugin for SshUiPlugin {
 mod tests {
     use super::*;
     use pawsh_ssh::{AuthPrompt, AuthPromptKind, HostKeyPrompt, HostKeyStatus, SshProfile};
+    use pawsh_ui::I18nUiExt;
+    use std::time::Duration;
 
     #[test]
     fn transport_interaction_events_queue_modals_and_emit_transport_controls() {
@@ -2482,11 +2480,24 @@ mod tests {
         );
         let shared = Arc::clone(domain.shared_state());
 
-        // Settings tab registered cleanly as "ssh".
+        // Settings tab registered cleanly as "ssh" using its i18n key label.
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_SSH);
-        assert_eq!(tabs[0].label, "SSH");
+        assert_eq!(tabs[0].label, SshKey::SettingsTabLabel.key());
+        let reg = pawsh_core::I18nRegistry::new();
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        assert_eq!(
+            reg.snapshot().resolve_settings_tab_label(&tabs[0]).as_ref(),
+            "SSH"
+        );
+        // Subscribed events filter excludes high-frequency terminal output / bell / cwd hooks.
+        let hooks = ui.subscribed_events();
+        assert!(hooks.contains(HookFlags::ON_TRANSPORT_INTERACTION));
+        assert!(hooks.contains(HookFlags::ON_SESSION_CLOSED));
+        assert!(hooks.contains(HookFlags::ON_ACTIVE_PANE_CHANGED));
+        assert!(!hooks.contains(HookFlags::ON_LINE_OUTPUT));
+        assert!(!hooks.contains(HookFlags::ON_CWD_CHANGED));
 
         // Toggle credential settings.
         ui.handle_ssh_message(SshUiMessage::SetSaveCredentialsByDefault(false));

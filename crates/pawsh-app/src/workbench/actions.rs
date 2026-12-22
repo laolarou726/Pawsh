@@ -6,6 +6,8 @@ use crate::core_settings::{
     TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TerminalAdvancedAction,
     apply_terminal_advanced_action,
 };
+#[cfg(feature = "plugin-recorder")]
+use crate::i18n::WorkbenchKey;
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::close_confirm::CloseConfirmIntent;
@@ -22,11 +24,10 @@ use pawsh_config::{
 };
 use pawsh_core::{
     CommandBlockId, Locale, PluginId, SessionId, SpatialDirection, SplitDirection, TabId, WindowId,
-    set_global_locale,
 };
 use pawsh_plugin_api::{
-    CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId,
-    SnippetProvider, TerminalInputKind, TerminalRawChunkEvent, WorkspaceHub,
+    CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, ObserverInterest,
+    OverlayId, SnippetProvider, TerminalInputKind, TerminalRawChunkEvent, WorkspaceHub,
 };
 use pawsh_term::LocalTerminalProfile;
 use pawsh_ui::DispatchPluginCommand;
@@ -1161,13 +1162,12 @@ impl PawshWorkbench {
                         self.sync_window_title(window);
                     }
                     self.sync_workspace_hub();
-                    Self::bump_shared_ui_revision(cx);
+                    self.bump_shared_ui_revision(cx);
                     cx.notify();
                 }
             }
             HostAction::SetTabColor { tab_id, color } => {
                 if self.state.set_tab_color(tab_id, color) {
-                    Self::bump_shared_ui_revision(cx);
                     cx.notify();
                 }
             }
@@ -1404,13 +1404,16 @@ impl PawshWorkbench {
                 }
             }
             HostAction::NotifyPluginUi => {
-                Self::bump_shared_ui_revision(cx);
                 cx.notify();
             }
             HostAction::SendSessionInput { session_id, bytes } => {
                 if !bytes.is_empty() {
-                    if !self.plugin_host.output_observers().is_empty() {
-                        self.plugin_host.dispatch_raw_chunk(&TerminalRawChunkEvent {
+                    if self
+                        .plugin_host
+                        .output_observers()
+                        .has_interest(ObserverInterest::RAW_INPUT)
+                    {
+                        self.plugin_host.dispatch_raw_input(&TerminalRawChunkEvent {
                             session_id,
                             is_output: false,
                             bytes: bytes.clone(),
@@ -1555,7 +1558,6 @@ impl PawshWorkbench {
                     .ui_extensions
                     .handle_message(&plugin_id, payload, window, cx);
                 queue.extend(emitted);
-                Self::bump_shared_ui_revision(cx);
                 cx.notify();
             }
         }
@@ -1570,26 +1572,31 @@ impl PawshWorkbench {
     ) {
         self.state.config.ui.locale = configured;
         let resolved = self.state.config.ui.resolved_locale();
-        set_global_locale(resolved);
-        self.a11y.set_locale(resolved);
-        self.ui_extensions.refresh_settings_tabs();
-        self.broadcast_host_event(&HostEvent::LocaleChanged(resolved), queue, window, cx);
+        self.sync_active_locale(resolved, true, queue, window, cx);
         self.schedule_debounced_save(cx);
         if cx.has_global::<AppSharedContext>() {
+            let mut next_locale_rev = self.last_seen_locale_rev;
+            let mut next_shared_rev = self.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_locale_revision();
+                next_locale_rev = shared.locale_revision;
+                next_shared_rev = shared.revision;
             });
+            self.last_seen_locale_rev = next_locale_rev;
+            self.last_seen_shared_rev = next_shared_rev;
         }
         cx.notify();
     }
 
-    pub(crate) fn bump_shared_ui_revision(cx: &mut Context<Self>) {
+    pub(crate) fn bump_shared_ui_revision(&mut self, cx: &mut Context<Self>) {
         if cx.has_global::<AppSharedContext>() {
+            let mut next_rev = self.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_ui_revision();
+                next_rev = shared.revision;
             });
+            self.last_seen_shared_rev = next_rev;
         }
-        cx.refresh_windows();
     }
 
     pub(crate) fn bump_shared_appearance_revision(&mut self, cx: &mut Context<Self>) {
@@ -1598,13 +1605,15 @@ impl PawshWorkbench {
         let system_accent = self.system_accent;
         if cx.has_global::<AppSharedContext>() {
             let mut next_rev = self.last_seen_appearance_rev;
+            let mut next_shared_rev = self.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_appearance_revision(motion, ui_reduce, system_accent);
                 next_rev = shared.appearance_revision;
+                next_shared_rev = shared.revision;
             });
             self.last_seen_appearance_rev = next_rev;
+            self.last_seen_shared_rev = next_shared_rev;
         }
-        cx.refresh_windows();
     }
 
     pub(crate) fn set_plugin_enabled_live(
@@ -2116,6 +2125,9 @@ impl PawshWorkbench {
             }
             CoreTerminalAction::SetShowRunningCommandInTitle(enabled) => {
                 self.state.config.terminal.show_running_command_in_title = enabled;
+                if enabled {
+                    self.fg_cmd_poll_notify.notify_one();
+                }
                 self.sync_window_title(window);
                 persist = true;
             }
@@ -2277,9 +2289,9 @@ impl PawshWorkbench {
         format: pawsh_term::ExportFormat,
         cx: &mut Context<Self>,
     ) {
-        use pawsh_core::{SessionNotice, global_i18n};
+        use pawsh_core::SessionNotice;
 
-        let i18n = global_i18n().snapshot();
+        let i18n = self.i18n_snapshot();
         let Some((_, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
@@ -2293,10 +2305,7 @@ impl PawshWorkbench {
         let Some(worker) = self.sessions.get(session_id).cloned() else {
             self.show_session_notice(
                 session_id,
-                SessionNotice::warning(
-                    i18n.t("core.recorder.export.no_session").into_owned(),
-                    4000,
-                ),
+                SessionNotice::warning(i18n.msg(WorkbenchKey::RecorderExportNoSession), 4000),
                 cx,
             );
             return;
@@ -2319,15 +2328,12 @@ impl PawshWorkbench {
         match result {
             Ok(path) => {
                 let path_str = path.display().to_string();
-                let msg = i18n.t_args(
-                    "core.recorder.export.saved",
-                    &[("format", fmt_label), ("path", &path_str)],
-                );
+                let msg = i18n.fmt(WorkbenchKey::recorder_export_saved(fmt_label, &path_str));
                 self.show_session_notice(session_id, SessionNotice::success(msg, 4500), cx);
             }
             Err(err) => {
                 let err_str = err.to_string();
-                let msg = i18n.t_args("core.recorder.export.failed", &[("error", &err_str)]);
+                let msg = i18n.fmt(WorkbenchKey::recorder_export_failed(&err_str));
                 self.show_session_notice(session_id, SessionNotice::warning(msg, 5000), cx);
             }
         }

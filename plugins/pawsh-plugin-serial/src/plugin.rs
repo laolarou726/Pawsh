@@ -38,6 +38,7 @@ pub struct SerialSharedState {
     pub active: bool,
     pub config: SerialPluginConfig,
     pub discovered_ports: Vec<DiscoveredSerialPort>,
+    pub ports_discovered: bool,
     pub live_sessions: HashMap<SessionId, SerialSessionStatus>,
 }
 
@@ -48,6 +49,7 @@ impl SerialSharedState {
 
     pub fn refresh_ports(&mut self) {
         self.discovered_ports = discover_serial_ports();
+        self.ports_discovered = true;
     }
 
     pub fn upsert_profile(&mut self, profile: SerialProfile) {
@@ -67,6 +69,7 @@ impl SerialSharedState {
     pub fn clear_ephemeral(&mut self) {
         self.discovered_ports.clear();
         self.discovered_ports.shrink_to_fit();
+        self.ports_discovered = false;
         self.live_sessions.clear();
     }
 }
@@ -112,7 +115,7 @@ impl PawshPlugin for SerialPlugin {
         {
             let mut st = self.shared.write();
             st.apply_config(cfg);
-            st.refresh_ports();
+            st.ports_discovered = false;
             st.active = true;
         }
 
@@ -223,14 +226,16 @@ mod tests {
     #[test]
     fn plugin_activates_registers_transport_quick_connect_commands_and_purges_on_deactivate() {
         let mut host = PluginHost::new();
-        let (domain, _ui) = crate::create_plugin();
-        let id = host.register(domain).unwrap();
+        let (domain, _ui) = crate::create_plugin_pair();
+        let shared = Arc::clone(domain.shared_state());
+        let id = host.register(Box::new(domain)).unwrap();
 
         let cfg = PluginsConfig::default();
         host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
             .unwrap();
 
         assert!(host.is_active(&id));
+        assert!(!shared.read().ports_discovered);
         assert!(host.transport_provider("serial").is_some());
         assert_eq!(host.quick_connect_providers().len(), 1);
         assert!(

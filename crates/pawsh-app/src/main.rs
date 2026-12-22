@@ -26,7 +26,8 @@ use pawsh_app::workbench::{PawshWorkbench, WorkbenchStartupMode};
 use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
 use pawsh_config::{AppConfig, ConfigStore, ConfigWatchOptions, PersistedWindowState};
 use pawsh_core::{BackdropMode, ThemeTone};
-use pawsh_motion::{MotionPolicy, detect_os_reduce_motion};
+use pawsh_motion::MotionPolicy;
+use pawsh_motion::system::detect_os_reduce_motion_cached;
 use pawsh_plugin_api::{AsyncRuntimeService, HostAction, PluginHost, WorkspaceHub};
 use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options};
 use pawsh_ui::{PawshAssets, UiExtensionRegistry};
@@ -331,9 +332,7 @@ fn spawn_main_workbench_window(
         let mut extra_host = PluginHost::with_global_i18n();
         let mut extra_ui = UiExtensionRegistry::new();
         let (domain_plugins, ui_plugins) = create_builtin_plugins(store_clone.root_dir());
-        for plugin in domain_plugins {
-            let _ = extra_host.register(plugin);
-        }
+        let _ = extra_host.register_batch(domain_plugins);
         #[cfg(feature = "external-plugins")]
         if let Some(ext_host) = cx
             .try_global::<AppSharedContext>()
@@ -341,9 +340,7 @@ fn spawn_main_workbench_window(
         {
             let _ = pawsh_app::bootstrap::register_external_plugin_host(&mut extra_host, &ext_host);
         }
-        for ui_plugin in ui_plugins {
-            extra_ui.register(ui_plugin);
-        }
+        extra_ui.register_batch(ui_plugins);
 
         let extra_opening = cx.open_window(extra_options, move |window, cx| {
             cx.new(|cx| {
@@ -440,6 +437,27 @@ fn main() {
         std::process::exit(0);
     }
 
+    // 0b. Fast-path `--version` and single-instance forwarding BEFORE constructing Tokio runtime
+    //     or instantiating 31 domain + 31 UI plugins (`--help` still loads plugins to print their flags).
+    let pre_cli_opts = parse_cli_args(&raw_args, &[]);
+    if pre_cli_opts.show_version && !pre_cli_opts.show_help {
+        use std::io::Write as _;
+
+        #[cfg(target_os = "windows")]
+        attach_parent_console_if_needed();
+
+        let ver = format!("pawsh {}\n", env!("CARGO_PKG_VERSION"));
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(ver.as_bytes());
+        let _ = stdout.flush();
+        std::process::exit(0);
+    }
+    if pre_cli_opts.should_try_single_instance_reuse(env_single_instance_enabled())
+        && try_forward_single_instance_launch(config_store.root_dir(), &pre_cli_opts)
+    {
+        std::process::exit(0);
+    }
+
     let config = config_store.load_config_or_default();
 
     // 1. Initialize unified Core + plugin i18n registry (`en` & `zh-CN`) before plugin init.
@@ -466,14 +484,12 @@ fn main() {
     let mut ui_extensions = UiExtensionRegistry::new();
 
     let (domain_plugins, ui_plugins) = create_builtin_plugins(config_store.root_dir());
-    for plugin in domain_plugins {
-        if let Err(err) = plugin_host.register(plugin) {
+    for res in plugin_host.register_batch(domain_plugins) {
+        if let Err(err) = res {
             tracing::warn!(%err, "failed to register built-in domain plugin");
         }
     }
-    for ui_plugin in ui_plugins {
-        ui_extensions.register(ui_plugin);
-    }
+    ui_extensions.register_batch(ui_plugins);
 
     let cli_opts = parse_cli_args(&raw_args, plugin_host.cli_flags());
     if cli_opts.show_help {
@@ -503,13 +519,10 @@ fn main() {
         std::process::exit(0);
     }
 
-    // Single-instance reuse on launch (`--reuse-instance` / `PAWSH_SINGLE_INSTANCE=1` unless `--new-instance`).
-    if cli_opts.should_try_single_instance_reuse(env_single_instance_enabled())
-        && try_forward_single_instance_launch(config_store.root_dir(), &cli_opts)
-    {
-        log_runtime.flush();
-        std::process::exit(0);
-    }
+    // Pre-warm full local profile discovery (`vswhere.exe`/`wsl.exe`) off the UI thread.
+    shared_runtime.handle().spawn(async {
+        let _ = pawsh_term::discover_local_profiles_async().await;
+    });
 
     // 3b. Initialize sandboxed external WASM/Lua plugin runtime & debounced hot-reload watcher (`P3.1`).
     //     Zero overhead when `<config_dir>/plugins/external/` is absent/empty or `--no-plugins` is set.
@@ -562,28 +575,22 @@ fn main() {
         .iter()
         .any(|d| d.manifest.id.as_str() == "pawsh.window_effects");
 
-    // 4. Launch external configuration & themes hot-reload watcher (`P0.7`).
-    let (config_watcher_handle, config_watch_rx) =
-        match config_store.watch_config(&config, ConfigWatchOptions::default()) {
-            Ok((handle, std_rx)) => {
-                let (tokio_tx, tokio_rx) = tokio::sync::mpsc::unbounded_channel();
-                std::thread::Builder::new()
-                    .name("pawsh-config-watch-bridge".to_string())
-                    .spawn(move || {
-                        while let Ok(ev) = std_rx.recv() {
-                            if tokio_tx.send(ev).is_err() {
-                                break;
-                            }
-                        }
-                    })
-                    .ok();
-                (Some(Arc::new(handle)), Some(tokio_rx))
-            }
+    // 4. Launch external configuration & themes hot-reload watcher (`P0.7`), sending events
+    //    directly into the Tokio channel from the watcher callback (zero extra bridge thread).
+    let (config_watcher_handle, config_watch_rx) = {
+        let (tokio_tx, tokio_rx) = tokio::sync::mpsc::unbounded_channel();
+        match config_store.watch_config_with_callback(
+            &config,
+            ConfigWatchOptions::default(),
+            move |ev| tokio_tx.send(ev).is_ok(),
+        ) {
+            Ok(handle) => (Some(Arc::new(handle)), Some(tokio_rx)),
             Err(err) => {
                 tracing::warn!(%err, "failed to start external config.toml hot-reload watcher");
                 (None, None)
             }
-        };
+        }
+    };
 
     let shared_config_store = config_store.clone();
     let shared_cli_opts = cli_opts.clone();
@@ -598,7 +605,7 @@ fn main() {
                 handle_system_notification_response(&response.tag, cx);
             });
 
-            let startup_os_reduce = detect_os_reduce_motion();
+            let startup_os_reduce = detect_os_reduce_motion_cached();
             let startup_reduce = config.ui.reduce_motion.unwrap_or(startup_os_reduce);
             cx.set_global(MotionPolicy::instant());
             cx.set_reduce_motion(startup_reduce);
@@ -666,7 +673,6 @@ fn main() {
                                 cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                                     shared.bump_external_plugins_revision();
                                 });
-                                cx.refresh_windows();
                             });
                         }
                     }
@@ -687,7 +693,6 @@ fn main() {
                             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                                 shared.publish_config_watch_event(ev);
                             });
-                            cx.refresh_windows();
                         });
                     }
                 })

@@ -5,14 +5,15 @@
 //! active [`pawsh_plugin_api::QuickConnectEntry`] alongside all active commands in
 //! [`pawsh_plugin_api::CommandRegistry`].
 
+use crate::i18n::{PaletteCmdKey, PaletteKey};
 use crate::search::{
     PaletteItem, PaletteSection, build_palette_items_with_snippets, has_direct_target,
-    localized_command_category, localized_command_title, resolve_snippet_provider,
+    lookup_command_category, lookup_command_title, resolve_snippet_provider,
 };
 use crate::{CMD_TOGGLE_PALETTE, OVERLAY_ID, PLUGIN_ID, PaletteMsg};
 use gpui::{
     AnimationExt, AnyElement, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, div, point, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div, point, px,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, QuickConnectEntry, SnippetSummary};
@@ -22,8 +23,8 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
-    ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, ICON_SM, ICON_TOOLBAR,
+    IconName, LocalizedTextExt, ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
 };
 use std::cell::Cell;
 
@@ -37,7 +38,7 @@ pub fn render_titlebar_search_button(
         .is_some_and(|id| id.as_str() == OVERLAY_ID);
     let policy = view.effective_motion();
     let toggle_sink = sink.clone();
-    let title = view.t("cmd.palette.toggle.title").into_owned();
+    let title = view.msg(PaletteCmdKey::ToggleTitle);
     let shortcut = view
         .commands
         .get(&CommandId::from(CMD_TOGGLE_PALETTE))
@@ -63,7 +64,7 @@ pub fn render_titlebar_search_button(
     });
 
     btn = if let Some(hint) = shortcut {
-        btn.tooltip_with_shortcut(title, hint.to_string())
+        btn.tooltip_with_shortcut(title, SharedString::new(hint))
     } else {
         btn.tooltip(title)
     };
@@ -155,14 +156,14 @@ pub fn render_command_palette_modal_with_scroll(
     };
 
     let placeholder = if has_providers {
-        i18n.t("palette.placeholder.with_providers").into_owned()
+        view.msg(PaletteKey::PlaceholderWithProviders)
     } else {
-        i18n.t("palette.placeholder.commands_only").into_owned()
+        view.msg(PaletteKey::PlaceholderCommandsOnly)
     };
 
-    let empty_title = i18n.t("palette.empty.title").into_owned();
-    let empty_hint = has_providers.then(|| i18n.t("palette.empty.with_providers").into_owned());
-    let clear_label = i18n.t("palette.tooltip.clear").into_owned();
+    let empty_title = view.msg(PaletteKey::EmptyTitle);
+    let empty_hint = has_providers.then(|| view.msg(PaletteKey::EmptyWithProviders));
+    let clear_label = view.msg(PaletteKey::TooltipClear);
 
     let dismiss_sink = sink.clone();
     let dismiss_right_sink = sink.clone();
@@ -250,7 +251,7 @@ pub fn render_command_palette_modal_with_scroll(
             if last_section != Some(section) {
                 last_section = Some(section);
                 results = results.child(render_section_header(
-                    i18n.t(section.i18n_key()).into_owned(),
+                    i18n.msg_shared(section.key()),
                     idx == 0,
                     theme,
                 ));
@@ -286,9 +287,9 @@ pub fn render_command_palette_modal_with_scroll(
     }
 
     let footer_left = if has_providers {
-        i18n.t("palette.footer.with_providers").into_owned()
+        view.msg(PaletteKey::FooterWithProviders)
     } else {
-        i18n.t("palette.footer.commands_only").into_owned()
+        view.msg(PaletteKey::FooterCommandsOnly)
     };
 
     let mut footer = div()
@@ -318,13 +319,10 @@ pub fn render_command_palette_modal_with_scroll(
 
     if card_w >= 380.0 {
         footer = footer.child(
-            Badge::new(
-                i18n.t("palette.footer.commands_prefix").into_owned(),
-                components,
-            )
-            .tone(Tone::Neutral)
-            .bordered(true)
-            .size(ControlSize::Xs),
+            Badge::new(view.msg(PaletteKey::FooterCommandsPrefix), components)
+                .tone(Tone::Neutral)
+                .bordered(true)
+                .size(ControlSize::Xs),
         );
     }
 
@@ -454,9 +452,9 @@ pub fn render_command_palette_modal_with_scroll(
 }
 
 fn render_empty_state(
-    empty_title: String,
-    empty_hint: Option<String>,
-    clear_label: Option<String>,
+    empty_title: SharedString,
+    empty_hint: Option<SharedString>,
+    clear_label: Option<SharedString>,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
     sink: &HostActionSink,
@@ -480,7 +478,7 @@ fn render_empty_state(
     div().w_full().flex_shrink_0().child(empty)
 }
 
-fn render_section_header(label: String, is_first: bool, theme: &ResolvedTheme) -> Div {
+fn render_section_header(label: SharedString, is_first: bool, theme: &ResolvedTheme) -> Div {
     div()
         .w_full()
         .flex_shrink_0()
@@ -539,7 +537,10 @@ fn render_split_action_button(
             .box_size(22.0)
             .icon_size(ICON_SM)
             .radius(5.0)
-            .tooltip_with_shortcut(i18n.t("palette.tooltip.open_in_split").into_owned(), "⇧↵")
+            .tooltip_with_shortcut(
+                i18n.msg_shared(PaletteKey::TooltipOpenInSplit),
+                SharedString::new_static("⇧↵"),
+            )
             .motion(policy)
             .on_click(move |window, cx| {
                 cx.stop_propagation();
@@ -569,9 +570,12 @@ fn render_snippet_row(
     };
     let badge_text = snippet
         .folder
-        .clone()
+        .as_deref()
         .filter(|f| !f.trim().is_empty())
-        .unwrap_or_else(|| i18n.t("palette.badge.snippet").into_owned());
+        .map_or_else(
+            || i18n.msg_shared(PaletteKey::BadgeSnippet),
+            SharedString::new,
+        );
 
     let row = ListRow::new(("cp-item", idx), snippet.title.clone(), &theme.components)
         .icon(IconName::Terminal)
@@ -619,13 +623,18 @@ fn render_command_row(
         |p| IconSource::from(p.clone()),
     );
 
-    let title_text = localized_command_title(spec, Some(i18n)).into_owned();
-    let cat_text = localized_command_category(spec, Some(i18n)).into_owned();
+    let title_text = lookup_command_title(spec, i18n).map_or_else(
+        || SharedString::new(spec.title.as_str()),
+        LocalizedTextExt::into_shared,
+    );
+    let cat_text = lookup_command_category(spec, i18n).map_or_else(
+        || SharedString::new(spec.category.as_str()),
+        LocalizedTextExt::into_shared,
+    );
 
-    let shortcut_hint = spec.shortcut_hint().map(str::to_string);
-    let badge = shortcut_hint
-        .as_ref()
-        .map(|s| (s.clone(), true))
+    let badge = spec
+        .shortcut_hint()
+        .map(|s| (SharedString::new(s), true))
         .or_else(|| (!cat_text.is_empty()).then_some((cat_text, false)));
 
     let mut row = ListRow::new(("cp-item", idx), title_text, &theme.components)
@@ -676,7 +685,7 @@ fn render_local_tab_row(
 
     let row = ListRow::new(
         ("cp-item", idx),
-        i18n.t("palette.local_tab.title").into_owned(),
+        i18n.msg_shared(PaletteKey::LocalTabTitle),
         &theme.components,
     )
     .icon(IconName::Terminal)
@@ -802,9 +811,9 @@ mod tests {
 
         assert_eq!(
             render_empty_state(
-                "No results".to_string(),
-                Some("empty".to_string()),
-                Some("Clear".to_string()),
+                SharedString::new_static("No results"),
+                Some(SharedString::new_static("empty")),
+                Some(SharedString::new_static("Clear")),
                 &theme,
                 policy,
                 &sink
@@ -814,13 +823,13 @@ mod tests {
             Some(0.0)
         );
         assert_eq!(
-            render_section_header("Commands".to_string(), true, &theme)
+            render_section_header(SharedString::new_static("Commands"), true, &theme)
                 .style()
                 .flex_shrink,
             Some(0.0)
         );
         assert_eq!(
-            render_section_header("Commands".to_string(), false, &theme)
+            render_section_header(SharedString::new_static("Commands"), false, &theme)
                 .style()
                 .flex_shrink,
             Some(0.0)

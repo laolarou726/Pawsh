@@ -5,6 +5,7 @@
 //! Speed Control (`0.5x`, `1x`, `1.5x`, `2x`, `4x`), elapsed/total duration, markers,
 //! recent recordings browser, and one-click session export actions.
 
+use crate::i18n::RecorderKey;
 use crate::replay::{RecordingFileEntry, ReplayMarker, ReplaySpeed, format_duration_mmss};
 use crate::state::{RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderState};
 use crate::{ICON_RECORDER_PATH, PLUGIN_ID};
@@ -205,7 +206,7 @@ pub fn render_replay_overlay(
                             snap.path_input_text.clone(),
                             ct,
                         )
-                        .placeholder(view.t("recorder.replay.placeholder_path").into_owned())
+                        .placeholder(view.msg(RecorderKey::ReplayPlaceholderPath))
                         .focused(snap.path_input_focused)
                         .selection(snap.path_input_anchor, snap.path_input_cursor)
                         .size(ControlSize::Sm)
@@ -236,7 +237,7 @@ pub fn render_replay_overlay(
                 .child(
                     Button::new(
                         "recorder-replay-load-btn",
-                        view.t("recorder.action.load_file").into_owned(),
+                        view.msg(RecorderKey::ActionLoadFile),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -254,7 +255,7 @@ pub fn render_replay_overlay(
                 .child(
                     Button::new(
                         "recorder-quick-export-txt",
-                        view.t("recorder.action.export_text").into_owned(),
+                        view.msg(RecorderKey::ActionExportText),
                         ct,
                     )
                     .variant(ButtonVariant::Ghost)
@@ -269,7 +270,7 @@ pub fn render_replay_overlay(
                 .child(
                     Button::new(
                         "recorder-quick-export-ans",
-                        view.t("recorder.action.export_ansi").into_owned(),
+                        view.msg(RecorderKey::ActionExportAnsi),
                         ct,
                     )
                     .variant(ButtonVariant::Ghost)
@@ -284,7 +285,7 @@ pub fn render_replay_overlay(
                 .child(
                     Button::new(
                         "recorder-quick-export-html",
-                        view.t("recorder.action.export_html").into_owned(),
+                        view.msg(RecorderKey::ActionExportHtml),
                         ct,
                     )
                     .variant(ButtonVariant::Ghost)
@@ -350,10 +351,10 @@ pub fn render_replay_overlay(
         .width(modal_w)
         .max_height(modal_max_h)
         .scrollable(true)
-        .title(view.t("recorder.replay.title").into_owned())
+        .title(view.msg(RecorderKey::ReplayTitle))
         .icon(ICON_RECORDER_PATH)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("recorder.action.close").into_owned())
+        .close_tooltip(view.msg(RecorderKey::ActionClose))
         .motion(motion)
         .on_dismiss(dispatch(sink, RecorderMessage::CloseReplayOverlay))
         .child(
@@ -386,7 +387,7 @@ fn render_recent_recordings_rail(
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text_muted)
-                .child(view.t("recorder.replay.recent").into_owned()),
+                .child(view.msg(RecorderKey::ReplayRecent)),
         )
         .child(
             IconButton::new("recorder-replay-refresh", IconName::RefreshCw, ct)
@@ -409,8 +410,7 @@ fn render_recent_recordings_rail(
 
     if snap.recent.is_empty() {
         list = list.child(
-            EmptyState::new(view.t("recorder.replay.no_recordings").into_owned(), ct)
-                .motion(motion),
+            EmptyState::new(view.msg(RecorderKey::ReplayNoRecordings), ct).motion(motion),
         );
     } else {
         for (idx, item) in snap.recent.iter().enumerate() {
@@ -476,10 +476,7 @@ fn render_replay_stage(
             .items_center()
             .justify_center()
             .p(px(20.0))
-            .child(
-                EmptyState::new(view.t("recorder.replay.empty_stage").into_owned(), ct)
-                    .motion(motion),
-            )
+            .child(EmptyState::new(view.msg(RecorderKey::ReplayEmptyStage), ct).motion(motion))
             .into_any_element();
     }
 
@@ -509,29 +506,14 @@ fn render_replay_stage(
                         .child(snap.title.clone()),
                 )
                 .child(
-                    Badge::new(
-                        view.t_args(
-                            "recorder.replay.dims",
-                            &[
-                                ("cols", &snap.cols.to_string()),
-                                ("rows", &snap.rows.to_string()),
-                            ],
-                        ),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
+                    Badge::new(view.fmt(RecorderKey::replay_dims(snap.cols, snap.rows)), ct)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
                 )
                 .child(
-                    Badge::new(
-                        view.t_args(
-                            "recorder.replay.events_count",
-                            &[("n", &snap.event_count.to_string())],
-                        ),
-                        ct,
-                    )
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
+                    Badge::new(view.fmt(RecorderKey::replay_events_count(snap.event_count)), ct)
+                        .tone(Tone::Accent)
+                        .size(ControlSize::Xs),
                 ),
         )
         .child(
@@ -560,7 +542,7 @@ fn render_replay_stage(
                 div()
                     .text_size(px(11.0))
                     .text_color(ct.text_muted)
-                    .child(view.t("recorder.replay.markers").into_owned()),
+                    .child(view.msg(RecorderKey::ReplayMarkers)),
             );
         for (idx, marker) in snap.markers.iter().take(10).enumerate() {
             let label = if marker.label.trim().is_empty() {
@@ -592,9 +574,9 @@ fn render_replay_stage(
 
     // Transport bar: Play/Pause, Restart, Seek Slider, Elapsed/Total, Speed selector
     let play_label = if snap.playing {
-        view.t("recorder.action.pause").into_owned()
+        view.msg(RecorderKey::ActionPause)
     } else {
-        view.t("recorder.action.play").into_owned()
+        view.msg(RecorderKey::ActionPlay)
     };
 
     let on_seek: SliderPickHandler = {
@@ -656,7 +638,7 @@ fn render_replay_stage(
                 .child(
                     Button::new(
                         "recorder-replay-restart-btn",
-                        view.t("recorder.action.restart").into_owned(),
+                        view.msg(RecorderKey::ActionRestart),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -693,7 +675,7 @@ fn render_replay_stage(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(ct.text_muted)
-                                .child(view.t("recorder.replay.speed").into_owned()),
+                                .child(view.msg(RecorderKey::ReplaySpeed)),
                         )
                         .child(speed_row),
                 ),

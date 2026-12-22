@@ -1975,43 +1975,47 @@ impl WasmInstance {
                         "pawsh.read_event_json expects (dst_ptr: i32, max_len: i32)".to_string(),
                     ));
                 }
-                let dst = args[0].as_i32()?;
-                let max_len = args[1].as_i32()?;
-                if dst < 0 || max_len < 0 {
-                    return Err(RuntimeError::InvalidArgument(
-                        "negative pointer or length in read_event_json".to_string(),
-                    ));
-                }
-                let src_bytes = bridge.event_json().as_bytes();
-                let dst_start = dst as usize;
-                let cap = max_len as usize;
-                let dst_end =
-                    dst_start
-                        .checked_add(cap)
-                        .ok_or_else(|| RuntimeError::MemoryOutOfBounds {
-                            plugin_id: self.plugin_id.clone(),
-                            offset: dst_start,
-                            len: cap,
-                            memory_size: self.memory.len(),
-                        })?;
-                if dst_end > self.memory.len() {
-                    return Err(RuntimeError::MemoryOutOfBounds {
-                        plugin_id: self.plugin_id.clone(),
-                        offset: dst_start,
-                        len: cap,
-                        memory_size: self.memory.len(),
-                    });
-                }
-                if src_bytes.len() > cap {
-                    -(src_bytes.len() as i32)
-                } else {
-                    self.memory[dst_start..dst_start + src_bytes.len()].copy_from_slice(src_bytes);
-                    src_bytes.len() as i32
-                }
+                let src_bytes = bridge.event_json().as_bytes().to_vec();
+                self.write_mem_bytes(
+                    args[0].as_i32()?,
+                    args[1].as_i32()?,
+                    &src_bytes,
+                    "read_event_json",
+                )?
             }
             "write_result_json" => {
                 let json = self.read_ptr_len_arg(args, "pawsh.write_result_json")?;
                 bridge.write_result_json(json);
+                0
+            }
+            "i18n_locale" => {
+                if args.len() != 2 {
+                    return Err(RuntimeError::WasmTrap(
+                        "pawsh.i18n_locale expects (dst_ptr: i32, max_len: i32)".to_string(),
+                    ));
+                }
+                let tag = bridge.i18n_locale().as_bytes();
+                self.write_mem_bytes(args[0].as_i32()?, args[1].as_i32()?, tag, "i18n_locale")?
+            }
+            "i18n_t" => {
+                if args.len() != 4 {
+                    return Err(RuntimeError::WasmTrap(
+                        "pawsh.i18n_t expects (key_ptr: i32, key_len: i32, dst_ptr: i32, max_len: i32)"
+                            .to_string(),
+                    ));
+                }
+                let key = self.read_mem_str(args[0].as_i32()?, args[1].as_i32()?)?;
+                let translated = bridge.i18n_t(&key);
+                self.write_mem_bytes(
+                    args[2].as_i32()?,
+                    args[3].as_i32()?,
+                    translated.as_bytes(),
+                    "i18n_t",
+                )?
+            }
+            "i18n_register" => {
+                let json = self.read_ptr_len_arg(args, "pawsh.i18n_register")?;
+                bridge.i18n_register_json(&json)?;
                 0
             }
             unknown => {
@@ -2022,6 +2026,45 @@ impl WasmInstance {
         };
 
         Ok(vec![WasmVal::I32(res_i32)])
+    }
+
+    fn write_mem_bytes(
+        &mut self,
+        dst: i32,
+        max_len: i32,
+        src_bytes: &[u8],
+        api_name: &str,
+    ) -> Result<i32, RuntimeError> {
+        if dst < 0 || max_len < 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "negative pointer or length in {api_name}"
+            )));
+        }
+        let dst_start = dst as usize;
+        let cap = max_len as usize;
+        let dst_end =
+            dst_start
+                .checked_add(cap)
+                .ok_or_else(|| RuntimeError::MemoryOutOfBounds {
+                    plugin_id: self.plugin_id.clone(),
+                    offset: dst_start,
+                    len: cap,
+                    memory_size: self.memory.len(),
+                })?;
+        if dst_end > self.memory.len() {
+            return Err(RuntimeError::MemoryOutOfBounds {
+                plugin_id: self.plugin_id.clone(),
+                offset: dst_start,
+                len: cap,
+                memory_size: self.memory.len(),
+            });
+        }
+        if src_bytes.len() > cap {
+            Ok(-(src_bytes.len() as i32))
+        } else {
+            self.memory[dst_start..dst_start + src_bytes.len()].copy_from_slice(src_bytes);
+            Ok(src_bytes.len() as i32)
+        }
     }
 
     fn read_ptr_len_arg(&self, args: &[WasmVal], api_name: &str) -> Result<String, RuntimeError> {
@@ -2561,5 +2604,110 @@ mod tests {
                 .unwrap(),
             vec![WasmVal::I32(22)]
         );
+    }
+
+    #[test]
+    fn wasm_vm_supports_i18n_register_locale_and_t_host_imports() {
+        let mut b = WasmBinaryBuilder::new();
+        let ty_ptr_len = b.add_type(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        let ty_t = b.add_type(
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+        );
+        let ty_void_i32 = b.add_type(vec![], vec![ValType::I32]);
+
+        let imp_reg = b.add_func_import("pawsh", "i18n_register", ty_ptr_len);
+        let imp_locale = b.add_func_import("pawsh", "i18n_locale", ty_ptr_len);
+        let imp_t = b.add_func_import("pawsh", "i18n_t", ty_t);
+        b.set_memory(1, Some(2));
+        b.export_memory("memory");
+
+        let (en_p, en_l) = b.add_data(
+            64,
+            br#"{"locale":"en","namespace":"wasm_mod","entries":{"hello":"Hello WASM"}}"#,
+        );
+        let (zh_p, zh_l) = b.add_data(
+            256,
+            r#"{"locale":"zh-CN","namespace":"wasm_mod","entries":{"hello":"你好 WASM"}}"#.as_bytes(),
+        );
+        let (key_p, key_l) = b.add_data(512, b"wasm_mod.hello");
+
+        // activate(): registers EN + zh-CN bundles
+        let mut act = Vec::new();
+        for (p, l) in [(en_p, en_l), (zh_p, zh_l)] {
+            act.push(0x41);
+            encode_i32(p, &mut act);
+            act.push(0x41);
+            encode_i32(l, &mut act);
+            act.push(0x10);
+            encode_u32(imp_reg, &mut act);
+            act.push(0x1A);
+        }
+        act.push(0x41);
+        encode_i32(0, &mut act);
+        let fn_act = b.add_function(ty_void_i32, vec![], act);
+        b.export_func("activate", fn_act);
+
+        // read_locale() -> writes into mem[1024..], returns len
+        let mut loc_code = Vec::new();
+        loc_code.push(0x41);
+        encode_i32(1024, &mut loc_code);
+        loc_code.push(0x41);
+        encode_i32(32, &mut loc_code);
+        loc_code.push(0x10);
+        encode_u32(imp_locale, &mut loc_code);
+        let fn_loc = b.add_function(ty_void_i32, vec![], loc_code);
+        b.export_func("read_locale", fn_loc);
+
+        // read_hello() -> writes translated string into mem[1280..], returns len
+        let mut t_code = Vec::new();
+        t_code.push(0x41);
+        encode_i32(key_p, &mut t_code);
+        t_code.push(0x41);
+        encode_i32(key_l, &mut t_code);
+        t_code.push(0x41);
+        encode_i32(1280, &mut t_code);
+        t_code.push(0x41);
+        encode_i32(128, &mut t_code);
+        t_code.push(0x10);
+        encode_u32(imp_t, &mut t_code);
+        let fn_t = b.add_function(ty_void_i32, vec![], t_code);
+        b.export_func("read_hello", fn_t);
+
+        let module = WasmModule::decode(&b.finish()).unwrap();
+        let mut bridge = PluginHostBridge::new(
+            PluginId::from("com.test.i18n_wasm"),
+            PluginCapabilities::empty(),
+        );
+        let mut inst = WasmInstance::instantiate(
+            PluginId::from("com.test.i18n_wasm"),
+            module,
+            SandboxLimits::default(),
+            &mut bridge,
+        )
+        .unwrap();
+
+        inst.call_export("activate", &[], &mut bridge).unwrap();
+
+        let loc_len = inst.call_export("read_locale", &[], &mut bridge).unwrap()[0]
+            .as_i32()
+            .unwrap() as usize;
+        assert_eq!(&inst.memory()[1024..1024 + loc_len], b"en");
+
+        let t_len = inst.call_export("read_hello", &[], &mut bridge).unwrap()[0]
+            .as_i32()
+            .unwrap() as usize;
+        assert_eq!(&inst.memory()[1280..1280 + t_len], b"Hello WASM");
+
+        bridge.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        let loc_len = inst.call_export("read_locale", &[], &mut bridge).unwrap()[0]
+            .as_i32()
+            .unwrap() as usize;
+        assert_eq!(&inst.memory()[1024..1024 + loc_len], b"zh-CN");
+
+        let t_len = inst.call_export("read_hello", &[], &mut bridge).unwrap()[0]
+            .as_i32()
+            .unwrap() as usize;
+        assert_eq!(&inst.memory()[1280..1280 + t_len], "你好 WASM".as_bytes());
     }
 }

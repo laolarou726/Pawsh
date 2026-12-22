@@ -2,12 +2,13 @@
 //! (`880 × 620`, calm custom drag titlebar, single quiet top step indicator, live locale &
 //! side-by-side theme preview, directional zero-reflow step transitions, and low-end PC presets).
 
-use crate::oobe::i18n::ensure_oobe_i18n_registered;
+use crate::i18n::{WorkbenchKey, plugins_meta};
+use crate::oobe::i18n::{OobeKey, ensure_oobe_i18n_registered};
 use crate::oobe::state::{
     OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_MOTION_PRESETS,
     OobeAppearanceMode, OobeExitGuard, OobeLaunchConfig, OobePluginCategory, OobePluginOption,
-    OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption, dependency_label_key,
-    oobe_exit_duration, oobe_motion_preset_hint_key, oobe_motion_preset_label_key,
+    OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption, dependency_label_msg,
+    oobe_exit_duration, oobe_motion_preset_hint_msg, oobe_motion_preset_label_msg,
 };
 use crate::terminal_pane::font_plan::{font_from_plan, resolve_window_font_plan};
 use crate::workspace_hub::AppSharedContext;
@@ -49,7 +50,7 @@ use pawsh_ui::window_chrome::{
     appearance_tone, handle_titlebar_drag_mouse_down, pawsh_window_options,
     render_client_resize_handles,
 };
-use pawsh_ui::{SystemAccentWatcher, detect_system_accent};
+use pawsh_ui::{I18nUiExt, SystemAccentWatcher, detect_system_accent};
 #[cfg(test)]
 use std::cell::RefCell;
 #[cfg(test)]
@@ -91,9 +92,9 @@ pub fn oobe_window_options(cx: &App) -> WindowOptions {
         cx,
     );
     let mut options = pawsh_window_options(bounds, WindowBackgroundAppearance::Opaque);
-    let title = global_i18n().t("oobe.window.title").into_owned();
+    let title = global_i18n().snapshot().msg_shared(OobeKey::WindowTitle);
     options.titlebar = Some(TitlebarOptions {
-        title: Some(title.into()),
+        title: Some(title),
         appears_transparent: true,
         traffic_light_position: Some(point(px(14.0), px(12.0))),
     });
@@ -170,7 +171,7 @@ struct SummaryRowSpec {
     id: &'static str,
     probe_key: &'static str,
     icon: IconName,
-    label: String,
+    label: SharedString,
     value: AnyElement,
     target_step: OobeStep,
     open_appearance_customize: bool,
@@ -621,7 +622,12 @@ impl OobeWindowView {
             return;
         }
         self.state.set_locale(locale);
-        window.set_window_title(&global_i18n().t("oobe.window.title"));
+        window.set_window_title(
+            global_i18n()
+                .snapshot()
+                .msg(OobeKey::WindowTitle)
+                .as_str(),
+        );
         if cx.has_global::<AppSharedContext>() {
             cx.global_mut::<AppSharedContext>().bump_locale_revision();
         }
@@ -1024,7 +1030,7 @@ impl OobeWindowView {
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(i18n.t("oobe.header.subtitle").into_owned()),
+                        .child(i18n.msg_shared(OobeKey::HeaderSubtitle)),
                 ),
         );
 
@@ -1057,7 +1063,7 @@ impl OobeWindowView {
             } else {
                 px(30.0)
             };
-            let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+            let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
             let comp_copy = *ct;
             let text_muted = theme.text_muted;
             let close_btn =
@@ -1105,7 +1111,7 @@ impl OobeWindowView {
             .into_iter()
             .enumerate()
             .map(|(idx, step)| {
-                StepItem::new(i18n.t(step.short_label_key()).into_owned())
+                StepItem::new(i18n.msg_shared(step.short_label_msg()))
                     .completed(idx < active_idx)
                     .disabled(is_exiting)
             })
@@ -1157,7 +1163,7 @@ impl OobeWindowView {
                     .text_size(px(20.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
-                    .child(i18n.t(step.title_key()).into_owned()),
+                    .child(i18n.msg_shared(step.title_msg())),
             )
             .into_any_element()
     }
@@ -1165,7 +1171,7 @@ impl OobeWindowView {
     fn render_disclosure_header(
         &self,
         id: &'static str,
-        label: String,
+        label: SharedString,
         open: bool,
         interactive: bool,
         on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -1298,22 +1304,17 @@ impl OobeWindowView {
         let theme = self.theme.as_ref();
         let policy = self.motion;
         let detected = Locale::detect_system();
-        let follow_title = i18n.t_args(
-            "oobe.lang.follow_system.badge",
-            &[("locale", detected.native_name())],
-        );
+        let follow_title = i18n.fmt_shared(OobeKey::lang_follow_system_badge(
+            detected.native_name(),
+        ));
 
-        let options: [(Option<Locale>, &'static str, String); 3] = [
+        let options: [(Option<Locale>, &'static str, SharedString); 3] = [
             (None, "auto", follow_title),
-            (
-                Some(Locale::En),
-                "en",
-                i18n.t("oobe.lang.en.title").into_owned(),
-            ),
+            (Some(Locale::En), "en", i18n.msg_shared(OobeKey::LangEnTitle)),
             (
                 Some(Locale::ZhCn),
                 "zh",
-                i18n.t("oobe.lang.zh.title").into_owned(),
+                i18n.msg_shared(OobeKey::LangZhTitle),
             ),
         ];
 
@@ -1478,13 +1479,13 @@ impl OobeWindowView {
                             .text_size(px(22.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(i18n.t("oobe.step.1.title").into_owned()),
+                            .child(i18n.msg_shared(OobeKey::Step1Title)),
                     )
                     .child(
                         div()
                             .text_size(px(13.0))
                             .text_color(theme.text_muted)
-                            .child(i18n.t("oobe.step.1.subtitle").into_owned()),
+                            .child(i18n.msg_shared(OobeKey::Step1Subtitle)),
                     ),
             );
 
@@ -1523,7 +1524,7 @@ impl OobeWindowView {
         // 1. Compact Appearance Mode segmented control
         let mode_items: Vec<SegmentedItem> = OobeAppearanceMode::ALL
             .into_iter()
-            .map(|mode| SegmentedItem::new(i18n.t(mode.label_key()).into_owned()))
+            .map(|mode| SegmentedItem::new(i18n.msg_shared(mode.label_msg())))
             .collect();
         let active_mode_idx = OobeAppearanceMode::ALL
             .iter()
@@ -1581,7 +1582,7 @@ impl OobeWindowView {
                 .gap(px(6.0))
                 .child(self.render_pair_preview_pill(
                     "oobe-preview-dark-pair",
-                    format!("{}: {}", i18n.t("oobe.theme.pair.dark_label"), dark_name),
+                    format!("{}: {}", i18n.msg(OobeKey::ThemePairDarkLabel), dark_name),
                     previewing_dark,
                     ThemeTone::Dark,
                     strip_interactive,
@@ -1589,7 +1590,7 @@ impl OobeWindowView {
                 ))
                 .child(self.render_pair_preview_pill(
                     "oobe-preview-light-pair",
-                    format!("{}: {}", i18n.t("oobe.theme.pair.light_label"), light_name),
+                    format!("{}: {}", i18n.msg(OobeKey::ThemePairLightLabel), light_name),
                     !previewing_dark,
                     ThemeTone::Light,
                     strip_interactive,
@@ -1637,7 +1638,7 @@ impl OobeWindowView {
         // 4. Collapsible "Customize colors & motion" disclosure
         let cust_header = self.render_disclosure_header(
             "oobe-customize-appearance",
-            i18n.t("oobe.theme.customize.section").into_owned(),
+            i18n.msg_shared(OobeKey::ThemeCustomizeSection),
             self.customize_appearance_open,
             ctx.interactive,
             Self::toggle_customize_appearance,
@@ -1724,7 +1725,7 @@ impl OobeWindowView {
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
-                    .child(i18n.t("oobe.theme.terminal_preview.title").into_owned()),
+                    .child(i18n.msg_shared(OobeKey::ThemeTerminalPreviewTitle)),
             )
             .child(self.render_live_terminal_preview(preview_colors, i18n, window, cx));
 
@@ -2023,7 +2024,7 @@ impl OobeWindowView {
             let active = self.state.use_system_accent;
             let label = format!(
                 "{} · {}",
-                i18n.t("oobe.theme.accent.system"),
+                i18n.msg(OobeKey::ThemeAccentSystem),
                 sys_rgb.to_hex()
             );
             let mut pill =
@@ -2046,7 +2047,7 @@ impl OobeWindowView {
                 true,
                 ct,
             )
-            .label(i18n.t("oobe.theme.accent.system").into_owned())
+            .label(i18n.msg_shared(OobeKey::ThemeAccentSystem))
             .check_icon(IconName::Check)
             .motion(policy);
             if interactive {
@@ -2069,7 +2070,7 @@ impl OobeWindowView {
                 active,
                 ct,
             )
-            .label(i18n.t(swatch.label_key).into_owned())
+            .label(i18n.tr(swatch.label_key))
             .check_icon(IconName::Check)
             .motion(policy);
             if interactive {
@@ -2101,7 +2102,7 @@ impl OobeWindowView {
                 active,
                 ct,
             )
-            .label(i18n.t(swatch.label_key).into_owned())
+            .label(i18n.tr(swatch.label_key))
             .check_icon(IconName::Check)
             .motion(policy);
             if interactive {
@@ -2134,7 +2135,7 @@ impl OobeWindowView {
                 active,
                 ct,
             )
-            .label(i18n.t(swatch.label_key).into_owned())
+            .label(i18n.tr(swatch.label_key))
             .check_icon(IconName::Check)
             .motion(policy);
             if interactive {
@@ -2156,7 +2157,7 @@ impl OobeWindowView {
             match_accent_active,
             ct,
         )
-        .label(i18n.t("oobe.theme.cursor.accent").into_owned())
+        .label(i18n.msg_shared(OobeKey::ThemeCursorAccent))
         .check_icon(IconName::Check)
         .motion(policy);
         if interactive {
@@ -2175,12 +2176,12 @@ impl OobeWindowView {
             .into_iter()
             .map(|style| {
                 let key = match style {
-                    CursorBlinkStyle::Solid => "oobe.theme.blink.solid",
-                    CursorBlinkStyle::StepBlink => "oobe.theme.blink.step_blink",
-                    CursorBlinkStyle::SmoothFade => "oobe.theme.blink.smooth_fade",
-                    CursorBlinkStyle::Pulse => "oobe.theme.blink.pulse",
+                    CursorBlinkStyle::Solid => OobeKey::ThemeBlinkSolid,
+                    CursorBlinkStyle::StepBlink => OobeKey::ThemeBlinkStepBlink,
+                    CursorBlinkStyle::SmoothFade => OobeKey::ThemeBlinkSmoothFade,
+                    CursorBlinkStyle::Pulse => OobeKey::ThemeBlinkPulse,
                 };
-                SegmentedItem::new(i18n.t(key).into_owned())
+                SegmentedItem::new(i18n.msg_shared(key))
             })
             .collect();
         let active_blink_idx = CursorBlinkStyle::ALL
@@ -2207,7 +2208,7 @@ impl OobeWindowView {
             .child(
                 SettingRow::new(
                     "oobe-cust-accent",
-                    i18n.t("oobe.theme.accent.label").into_owned(),
+                    i18n.msg_shared(OobeKey::ThemeAccentLabel),
                     ct,
                 )
                 .stacked(true)
@@ -2215,19 +2216,15 @@ impl OobeWindowView {
                 .motion(policy),
             )
             .child(
-                SettingRow::new(
-                    "oobe-cust-bg",
-                    i18n.t("oobe.theme.bg.label").into_owned(),
-                    ct,
-                )
-                .stacked(true)
-                .control(bg_row)
-                .motion(policy),
+                SettingRow::new("oobe-cust-bg", i18n.msg_shared(OobeKey::ThemeBgLabel), ct)
+                    .stacked(true)
+                    .control(bg_row)
+                    .motion(policy),
             )
             .child(
                 SettingRow::new(
                     "oobe-cust-cursor",
-                    i18n.t("oobe.theme.cursor.label").into_owned(),
+                    i18n.msg_shared(OobeKey::ThemeCursorLabel),
                     ct,
                 )
                 .stacked(true)
@@ -2237,7 +2234,7 @@ impl OobeWindowView {
             .child(
                 SettingRow::new(
                     "oobe-cust-blink",
-                    i18n.t("oobe.theme.blink.label").into_owned(),
+                    i18n.msg_shared(OobeKey::ThemeBlinkLabel),
                     ct,
                 )
                 .stacked(true)
@@ -2257,7 +2254,7 @@ impl OobeWindowView {
             let eff_preset = self.state.effective_motion_preset();
             let motion_items: Vec<SegmentedItem> = OOBE_MOTION_PRESETS
                 .into_iter()
-                .map(|p| SegmentedItem::new(i18n.t(oobe_motion_preset_label_key(p)).into_owned()))
+                .map(|p| SegmentedItem::new(i18n.msg_shared(oobe_motion_preset_label_msg(p))))
                 .collect();
             let active_motion_idx = match eff_preset {
                 MotionPreset::Ultra => 0,
@@ -2281,18 +2278,18 @@ impl OobeWindowView {
             }
 
             let hint_key = if self.state.is_os_reduced_motion_active() {
-                "oobe.motion.os_reduced_hint"
+                OobeKey::MotionOsReducedHint
             } else {
-                oobe_motion_preset_hint_key(eff_preset)
+                oobe_motion_preset_hint_msg(eff_preset)
             };
 
             group = group.child(
                 SettingRow::new(
                     "oobe-cust-motion",
-                    i18n.t("oobe.motion.section").into_owned(),
+                    i18n.msg_shared(OobeKey::MotionSection),
                     ct,
                 )
-                .subtitle(i18n.t(hint_key).into_owned())
+                .subtitle(i18n.msg_shared(hint_key))
                 .stacked(true)
                 .control(
                     div()
@@ -2355,8 +2352,8 @@ impl OobeWindowView {
                 .child(self.render_step_heading(OobeStep::Plugins, i18n))
                 .child(
                     SettingsGroup::new(ct).motion(policy).child(
-                        EmptyState::new(i18n.t("oobe.plugins.core_only.title").into_owned(), ct)
-                            .description(i18n.t("oobe.plugins.core_only.desc").into_owned())
+                        EmptyState::new(i18n.msg_shared(OobeKey::PluginsCoreOnlyTitle), ct)
+                            .description(i18n.msg_shared(OobeKey::PluginsCoreOnlyDesc))
                             .icon(IconName::Terminal)
                             .motion(policy),
                     ),
@@ -2369,17 +2366,17 @@ impl OobeWindowView {
             (
                 OobePresetBundle::Recommended,
                 IconName::Sliders,
-                "oobe.plugins.preset.recommended.desc",
+                OobeKey::PluginsPresetRecommendedDesc,
             ),
             (
                 OobePresetBundle::Minimal,
                 IconName::Terminal,
-                "oobe.plugins.preset.minimal.desc",
+                OobeKey::PluginsPresetMinimalDesc,
             ),
             (
                 OobePresetBundle::FullSuite,
                 IconName::Layers,
-                "oobe.plugins.preset.full_suite.desc",
+                OobeKey::PluginsPresetFullSuiteDesc,
             ),
         ];
 
@@ -2419,8 +2416,8 @@ impl OobeWindowView {
             };
             let title_color = theme.text;
             let muted_color = theme.text_muted;
-            let title = i18n.t(preset.label_key()).into_owned();
-            let desc = i18n.t(desc_key).into_owned();
+            let title = i18n.msg_shared(preset.label_msg());
+            let desc = i18n.msg_shared(desc_key);
             let probe_key = match idx {
                 0 => "s3-profile-0",
                 1 => "s3-profile-1",
@@ -2535,12 +2532,7 @@ impl OobeWindowView {
         }
 
         // Collapsible "Customize individual plugins (N / M)" grouped by category
-        let en_s = enabled.to_string();
-        let tot_s = total.to_string();
-        let disclosure_label = i18n.t_args(
-            "oobe.plugins.customize.disclosure",
-            &[("enabled", &en_s), ("total", &tot_s)],
-        );
+        let disclosure_label = i18n.fmt_shared(OobeKey::plugins_customize_disclosure(enabled, total));
         let disclosure_header = self.render_disclosure_header(
             "oobe-customize-plugins",
             disclosure_label,
@@ -2575,12 +2567,7 @@ impl OobeWindowView {
                     continue;
                 }
                 let (cat_enabled, cat_total) = self.state.category_counts(category);
-                let cat_en_s = cat_enabled.to_string();
-                let cat_tot_s = cat_total.to_string();
-                let cat_count = i18n.t_args(
-                    "oobe.plugins.cat.count",
-                    &[("enabled", &cat_en_s), ("total", &cat_tot_s)],
-                );
+                let cat_count = i18n.fmt_shared(OobeKey::plugins_cat_count(cat_enabled, cat_total));
 
                 let mut group = SettingsGroup::new(ct).motion(policy);
                 for (idx, plugin) in items {
@@ -2603,7 +2590,7 @@ impl OobeWindowView {
                         .flex_col()
                         .gap(px(6.0))
                         .child(
-                            SectionHeader::new(i18n.t(category.label_key()).into_owned(), ct)
+                            SectionHeader::new(i18n.msg_shared(category.label_msg()), ct)
                                 .icon(category.icon())
                                 .trailing(cat_count),
                         )
@@ -2649,19 +2636,33 @@ impl OobeWindowView {
         let enabled = self.state.is_plugin_enabled(&plugin.id);
 
         // Warning ONLY when an enabled plugin is missing a required dependency
-        let missing_deps: Vec<String> = if enabled {
+        let missing_deps: Vec<SharedString> = if enabled {
             plugin
                 .dependencies
                 .iter()
                 .filter(|dep_id| !self.state.is_plugin_enabled(dep_id))
                 .map(|dep_id| {
-                    let dep_name = i18n.t(dependency_label_key(dep_id));
-                    i18n.t_args("oobe.plugins.badge.requires", &[("dep", dep_name.as_ref())])
+                    let dep_name = i18n.msg(dependency_label_msg(dep_id));
+                    i18n.fmt_shared(OobeKey::plugins_badge_requires(dep_name.as_str()))
                 })
                 .collect()
         } else {
             Vec::new()
         };
+
+        let meta_entry = plugins_meta::plugin_meta(&plugin.id);
+        let plugin_name = meta_entry
+            .filter(|entry| entry.oobe_name_key == plugin.name_key)
+            .map_or_else(
+                || i18n.tr_dyn(&plugin.name_key),
+                |entry| SharedString::new_static(entry.name(i18n.locale())),
+            );
+        let plugin_desc = meta_entry
+            .filter(|entry| entry.oobe_desc_key == plugin.desc_key)
+            .map_or_else(
+                || i18n.tr_dyn(&plugin.desc_key),
+                |entry| SharedString::new_static(entry.desc(i18n.locale())),
+            );
 
         let mut title_line = div()
             .w_full()
@@ -2677,7 +2678,7 @@ impl OobeWindowView {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
-                    .child(i18n.t(&plugin.name_key).into_owned()),
+                    .child(plugin_name),
             );
 
         for warn in missing_deps {
@@ -2732,7 +2733,7 @@ impl OobeWindowView {
                                     .min_w(px(0.0))
                                     .text_size(px(11.0))
                                     .text_color(theme.text_muted)
-                                    .child(i18n.t(&plugin.desc_key).into_owned()),
+                                    .child(plugin_desc),
                             ),
                     ),
             )
@@ -2760,7 +2761,7 @@ impl OobeWindowView {
         &self,
         spec: SummaryRowSpec,
         interactive: bool,
-        change_label: String,
+        change_label: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
@@ -2839,17 +2840,16 @@ impl OobeWindowView {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let policy = self.motion;
-        let change_label = i18n.t("oobe.action.edit").into_owned();
+        let change_label = i18n.msg_shared(OobeKey::ActionEdit);
 
         // Language value
         let resolved_locale = self.state.resolved_locale();
         let lang_value = if self.state.locale.is_none() {
-            i18n.t_args(
-                "oobe.summary.language.follow",
-                &[("locale", resolved_locale.native_name())],
-            )
+            i18n.fmt_shared(OobeKey::summary_language_follow(
+                resolved_locale.native_name(),
+            ))
         } else {
-            resolved_locale.native_name().to_string()
+            SharedString::new_static(resolved_locale.native_name())
         };
 
         // Appearance value + tiny 5-dot swatch
@@ -2862,24 +2862,17 @@ impl OobeWindowView {
             .find_theme(&self.state.light_theme_id)
             .map_or_else(|| self.state.light_theme_id.clone(), |t| t.name.clone());
         let theme_text = match self.state.appearance_mode {
-            OobeAppearanceMode::FollowSystem => i18n.t_args(
-                "oobe.summary.theme.follow_pair",
-                &[("dark", &dark_name), ("light", &light_name)],
-            ),
-            OobeAppearanceMode::Dark => i18n.t_args(
-                "oobe.summary.theme.fixed",
-                &[
-                    ("mode", &i18n.t("oobe.theme.mode.dark")),
-                    ("theme", &dark_name),
-                ],
-            ),
-            OobeAppearanceMode::Light => i18n.t_args(
-                "oobe.summary.theme.fixed",
-                &[
-                    ("mode", &i18n.t("oobe.theme.mode.light")),
-                    ("theme", &light_name),
-                ],
-            ),
+            OobeAppearanceMode::FollowSystem => {
+                i18n.fmt_shared(OobeKey::summary_theme_follow_pair(&dark_name, &light_name))
+            }
+            OobeAppearanceMode::Dark => {
+                let mode = i18n.msg(OobeKey::ThemeModeDark);
+                i18n.fmt_shared(OobeKey::summary_theme_fixed(mode.as_str(), &dark_name))
+            }
+            OobeAppearanceMode::Light => {
+                let mode = i18n.msg(OobeKey::ThemeModeLight);
+                i18n.fmt_shared(OobeKey::summary_theme_fixed(mode.as_str(), &light_name))
+            }
         };
         let preview = self.state.preview_palette();
         let mut swatch_dots = div()
@@ -2931,23 +2924,18 @@ impl OobeWindowView {
         let total = self.state.plugins.len();
         let enabled = self.state.enabled_plugin_count();
         let features_text = if total == 0 || enabled == 0 {
-            i18n.t("oobe.summary.plugins.none").into_owned()
+            i18n.msg_shared(OobeKey::SummaryPluginsNone)
         } else {
-            let preset_key = self
+            let preset_msg = self
                 .state
                 .active_preset()
-                .map_or("oobe.plugins.preset.custom", OobePresetBundle::label_key);
-            let preset_name = i18n.t(preset_key);
-            let en_s = enabled.to_string();
-            let tot_s = total.to_string();
-            i18n.t_args(
-                "oobe.summary.plugins.value",
-                &[
-                    ("preset", preset_name.as_ref()),
-                    ("enabled", &en_s),
-                    ("total", &tot_s),
-                ],
-            )
+                .map_or(OobeKey::PluginsPresetCustom, OobePresetBundle::label_msg);
+            let preset_name = i18n.msg(preset_msg);
+            i18n.fmt_shared(OobeKey::summary_plugins_value(
+                preset_name.as_str(),
+                enabled,
+                total,
+            ))
         };
 
         let mut summary_group = SettingsGroup::new(ct)
@@ -2958,7 +2946,7 @@ impl OobeWindowView {
                         id: "oobe-summary-edit-lang",
                         probe_key: "s4-row-lang",
                         icon: IconName::Globe,
-                        label: i18n.t("oobe.summary.language.title").into_owned(),
+                        label: i18n.msg_shared(OobeKey::SummaryLanguageTitle),
                         value: div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -2980,7 +2968,7 @@ impl OobeWindowView {
                     id: "oobe-summary-edit-theme",
                     probe_key: "s4-row-theme",
                     icon: IconName::Palette,
-                    label: i18n.t("oobe.summary.theme.title").into_owned(),
+                    label: i18n.msg_shared(OobeKey::SummaryThemeTitle),
                     value: appearance_val,
                     target_step: OobeStep::ThemeAndColors,
                     open_appearance_customize: false,
@@ -2995,7 +2983,7 @@ impl OobeWindowView {
                         id: "oobe-summary-edit-plugins",
                         probe_key: "s4-row-features",
                         icon: IconName::Layers,
-                        label: i18n.t("oobe.summary.plugins.title").into_owned(),
+                        label: i18n.msg_shared(OobeKey::SummaryPluginsTitle),
                         value: div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -3014,18 +3002,16 @@ impl OobeWindowView {
             );
 
         if self.state.motion_plugin_enabled {
-            let preset_name = i18n
-                .t(oobe_motion_preset_label_key(
-                    self.state.effective_motion_preset(),
-                ))
-                .into_owned();
+            let preset_name = i18n.msg_shared(oobe_motion_preset_label_msg(
+                self.state.effective_motion_preset(),
+            ));
             summary_group = summary_group.child(
                 self.render_summary_row(
                     SummaryRowSpec {
                         id: "oobe-summary-edit-motion",
                         probe_key: "s4-row-motion",
                         icon: IconName::Sliders,
-                        label: i18n.t("oobe.summary.motion.title").into_owned(),
+                        label: i18n.msg_shared(OobeKey::SummaryMotionTitle),
                         value: div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -3049,7 +3035,7 @@ impl OobeWindowView {
                 .text_size(px(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
-                .child(i18n.t("oobe.step.4.title").into_owned()),
+                .child(i18n.msg_shared(OobeKey::Step4Title)),
         );
 
         div()
@@ -3092,7 +3078,7 @@ impl OobeWindowView {
             let weak_back = cx.weak_entity();
             let mut back_btn = Button::new(
                 "oobe-footer-back",
-                i18n.t("oobe.action.back").into_owned(),
+                i18n.msg_shared(OobeKey::ActionBack),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -3118,9 +3104,9 @@ impl OobeWindowView {
 
         // Right: Quiet Skip (steps 1-3) + crisp Continue / Launch Pawsh (no halo shadow)
         let primary_label = if is_last {
-            i18n.t("oobe.action.launch").into_owned()
+            i18n.msg_shared(OobeKey::ActionLaunch)
         } else {
-            i18n.t("oobe.action.next").into_owned()
+            i18n.msg_shared(OobeKey::ActionNext)
         };
 
         let weak_primary = cx.weak_entity();
@@ -3147,7 +3133,7 @@ impl OobeWindowView {
             let weak_skip = cx.weak_entity();
             let skip_btn = Button::new(
                 "oobe-footer-skip",
-                i18n.t("oobe.action.skip").into_owned(),
+                i18n.msg_shared(OobeKey::ActionSkip),
                 ct,
             )
             .variant(ButtonVariant::Ghost)
@@ -3360,10 +3346,10 @@ fn render_mini_terminal_box(
     let mono = preview_mono_font(window);
 
     let blink_key = match blink_style {
-        CursorBlinkStyle::Solid => "oobe.theme.blink.solid",
-        CursorBlinkStyle::StepBlink => "oobe.theme.blink.step_blink",
-        CursorBlinkStyle::SmoothFade => "oobe.theme.blink.smooth_fade",
-        CursorBlinkStyle::Pulse => "oobe.theme.blink.pulse",
+        CursorBlinkStyle::Solid => OobeKey::ThemeBlinkSolid,
+        CursorBlinkStyle::StepBlink => OobeKey::ThemeBlinkStepBlink,
+        CursorBlinkStyle::SmoothFade => OobeKey::ThemeBlinkSmoothFade,
+        CursorBlinkStyle::Pulse => OobeKey::ThemeBlinkPulse,
     };
 
     div()
@@ -3439,7 +3425,7 @@ fn render_mini_terminal_box(
                                         .whitespace_nowrap()
                                         .truncate()
                                         .child(
-                                            i18n.t("oobe.theme.terminal_preview.tab").into_owned(),
+                                            i18n.msg_shared(OobeKey::ThemeTerminalPreviewTab),
                                         ),
                                 ),
                         )
@@ -3531,8 +3517,7 @@ fn render_mini_terminal_box(
                                         .text_color(colors.term_fg.alpha(0.9))
                                         .truncate()
                                         .child(
-                                            i18n.t("oobe.theme.terminal_preview.status")
-                                                .into_owned(),
+                                            i18n.msg_shared(OobeKey::ThemeTerminalPreviewStatus),
                                         ),
                                 ),
                         )
@@ -3631,7 +3616,7 @@ fn render_mini_terminal_box(
                 .text_size(px(11.0))
                 .text_color(colors.text_muted.alpha(0.85))
                 .child(palette.name.clone())
-                .child(i18n.t(blink_key).into_owned()),
+                .child(i18n.msg_shared(blink_key)),
         )
         .into_any_element()
 }

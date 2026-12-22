@@ -5,7 +5,7 @@
 //! `pawsh-plugin-*` crate, while seamlessly populating built-in themes and compiled plugins
 //! when optional Cargo feature flags are enabled.
 
-use crate::oobe::i18n::ensure_oobe_i18n_registered;
+use crate::oobe::i18n::{OobeKey, ensure_oobe_i18n_registered};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
     CursorBlinkStyle, Locale, RgbColor, SurfaceStyle, ThemePalette, ThemeTone, set_global_locale,
@@ -30,16 +30,36 @@ pub const OOBE_MOTION_PRESETS: [MotionPreset; 4] = [
     MotionPreset::Off,
 ];
 
+/// Returns the typed localized short label [`OobeKey`] for `preset` inside OOBE.
+#[inline]
+#[must_use]
+pub const fn oobe_motion_preset_label_msg(preset: MotionPreset) -> OobeKey {
+    match preset {
+        MotionPreset::Ultra => OobeKey::MotionPresetUltra,
+        MotionPreset::Balanced => OobeKey::MotionPresetBalanced,
+        MotionPreset::LowEnd => OobeKey::MotionPresetLowEnd,
+        MotionPreset::Minimal => OobeKey::MotionPresetMinimal,
+        MotionPreset::Off => OobeKey::MotionPresetOff,
+    }
+}
+
 /// Returns the localized short label i18n key for `preset` inside OOBE.
 #[inline]
 #[must_use]
 pub const fn oobe_motion_preset_label_key(preset: MotionPreset) -> &'static str {
+    oobe_motion_preset_label_msg(preset).key()
+}
+
+/// Returns the typed localized descriptive hint [`OobeKey`] for `preset` inside OOBE.
+#[inline]
+#[must_use]
+pub const fn oobe_motion_preset_hint_msg(preset: MotionPreset) -> OobeKey {
     match preset {
-        MotionPreset::Ultra => "oobe.motion.preset.ultra",
-        MotionPreset::Balanced => "oobe.motion.preset.balanced",
-        MotionPreset::LowEnd => "oobe.motion.preset.low_end",
-        MotionPreset::Minimal => "oobe.motion.preset.minimal",
-        MotionPreset::Off => "oobe.motion.preset.off",
+        MotionPreset::Ultra => OobeKey::MotionHintUltra,
+        MotionPreset::Balanced => OobeKey::MotionHintBalanced,
+        MotionPreset::LowEnd => OobeKey::MotionHintLowEnd,
+        MotionPreset::Minimal => OobeKey::MotionHintMinimal,
+        MotionPreset::Off => OobeKey::MotionHintOff,
     }
 }
 
@@ -47,13 +67,7 @@ pub const fn oobe_motion_preset_label_key(preset: MotionPreset) -> &'static str 
 #[inline]
 #[must_use]
 pub const fn oobe_motion_preset_hint_key(preset: MotionPreset) -> &'static str {
-    match preset {
-        MotionPreset::Ultra => "oobe.motion.hint.ultra",
-        MotionPreset::Balanced => "oobe.motion.hint.balanced",
-        MotionPreset::LowEnd => "oobe.motion.hint.low_end",
-        MotionPreset::Minimal => "oobe.motion.hint.minimal",
-        MotionPreset::Off => "oobe.motion.hint.off",
-    }
+    oobe_motion_preset_hint_msg(preset).key()
 }
 
 /// Advances the quick OOBE header motion pill across `Balanced -> LowEnd -> Off -> Ultra -> Balanced`.
@@ -227,30 +241,43 @@ impl OobeStep {
         }
     }
 
-    pub const fn short_label_key(self) -> &'static str {
+    #[inline]
+    #[must_use]
+    pub const fn short_label_msg(self) -> OobeKey {
         match self {
-            Self::Language => "oobe.step.1.short",
-            Self::ThemeAndColors => "oobe.step.2.short",
-            Self::Plugins => "oobe.step.3.short",
-            Self::Ready => "oobe.step.4.short",
+            Self::Language => OobeKey::Step1Short,
+            Self::ThemeAndColors => OobeKey::Step2Short,
+            Self::Plugins => OobeKey::Step3Short,
+            Self::Ready => OobeKey::Step4Short,
+        }
+    }
+
+    pub const fn short_label_key(self) -> &'static str {
+        self.short_label_msg().key()
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn title_msg(self) -> OobeKey {
+        match self {
+            Self::Language => OobeKey::Step1Title,
+            Self::ThemeAndColors => OobeKey::Step2Title,
+            Self::Plugins => OobeKey::Step3Title,
+            Self::Ready => OobeKey::Step4Title,
         }
     }
 
     pub const fn title_key(self) -> &'static str {
-        match self {
-            Self::Language => "oobe.step.1.title",
-            Self::ThemeAndColors => "oobe.step.2.title",
-            Self::Plugins => "oobe.step.3.title",
-            Self::Ready => "oobe.step.4.title",
-        }
+        self.title_msg().key()
     }
 
-    pub const fn subtitle_key(self) -> &'static str {
+    /// Returns the optional subtitle [`OobeKey`] for this step (`Some` only for Step 1).
+    #[inline]
+    #[must_use]
+    pub const fn subtitle_key(self) -> Option<OobeKey> {
         match self {
-            Self::Language => "oobe.step.1.subtitle",
-            Self::ThemeAndColors => "oobe.step.2.subtitle",
-            Self::Plugins => "oobe.step.3.subtitle",
-            Self::Ready => "oobe.step.4.subtitle",
+            Self::Language => Some(OobeKey::Step1Subtitle),
+            Self::ThemeAndColors | Self::Plugins | Self::Ready => None,
         }
     }
 }
@@ -267,12 +294,18 @@ pub enum OobeAppearanceMode {
 impl OobeAppearanceMode {
     pub const ALL: [Self; 3] = [Self::FollowSystem, Self::Dark, Self::Light];
 
-    pub const fn label_key(self) -> &'static str {
+    #[inline]
+    #[must_use]
+    pub const fn label_msg(self) -> OobeKey {
         match self {
-            Self::FollowSystem => "oobe.theme.mode.follow_system",
-            Self::Dark => "oobe.theme.mode.dark",
-            Self::Light => "oobe.theme.mode.light",
+            Self::FollowSystem => OobeKey::ThemeModeFollowSystem,
+            Self::Dark => OobeKey::ThemeModeDark,
+            Self::Light => OobeKey::ThemeModeLight,
         }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        self.label_msg().key()
     }
 
     pub const fn slug(self) -> &'static str {
@@ -322,13 +355,19 @@ impl OobePluginCategory {
         Self::Workspace,
     ];
 
-    pub const fn label_key(self) -> &'static str {
+    #[inline]
+    #[must_use]
+    pub const fn label_msg(self) -> OobeKey {
         match self {
-            Self::Appearance => "oobe.plugins.cat.appearance",
-            Self::Productivity => "oobe.plugins.cat.productivity",
-            Self::RemoteSsh => "oobe.plugins.cat.remote_ssh",
-            Self::Workspace => "oobe.plugins.cat.workspace",
+            Self::Appearance => OobeKey::PluginsCatAppearance,
+            Self::Productivity => OobeKey::PluginsCatProductivity,
+            Self::RemoteSsh => OobeKey::PluginsCatRemoteSsh,
+            Self::Workspace => OobeKey::PluginsCatWorkspace,
         }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        self.label_msg().key()
     }
 
     pub const fn icon(self) -> IconName {
@@ -402,21 +441,30 @@ impl OobePluginOption {
     pub fn icon(&self) -> IconName {
         match self.id.as_str() {
             "pawsh.themes" => IconName::Palette,
-            "pawsh.window_effects" | "pawsh.status_bar" | "pawsh.minimap" => IconName::Layers,
+            "pawsh.window_effects" | "pawsh.status_bar" | "pawsh.minimap" | "pawsh.containers" => {
+                IconName::Layers
+            }
             "pawsh.motion" => IconName::Sliders,
             "pawsh.highlighter" => IconName::Eye,
             "pawsh.command_palette" | "pawsh.search" => IconName::Search,
-            "pawsh.command_blocks" => IconName::Terminal,
+            "pawsh.command_blocks" | "pawsh.serial" => IconName::Terminal,
             "pawsh.intellisense" | "pawsh.shortcuts_hud" => IconName::Command,
-            "pawsh.broadcast" | "pawsh.telemetry" | "pawsh.notifications" => IconName::Zap,
+            "pawsh.broadcast" | "pawsh.telemetry" | "pawsh.notifications" | "pawsh.triggers" => {
+                IconName::Zap
+            }
             "pawsh.cloud_sync" => IconName::RefreshCw,
+            "pawsh.snippets" => IconName::Edit,
+            "pawsh.ai" => IconName::Sparkles,
             "pawsh.ssh" => IconName::Server,
             "pawsh.sftp" => IconName::Folder,
-            "pawsh.scp" => IconName::Download,
-            "pawsh.ssh_tunnels" => IconName::Wifi,
+            "pawsh.scp" | "pawsh.recorder" => IconName::Download,
+            "pawsh.ssh_tunnels" | "pawsh.mosh" => IconName::Wifi,
+            "pawsh.telnet" => IconName::Globe,
             "pawsh.split_panes" => IconName::SplitHorizontal,
+            "pawsh.mux" => IconName::SplitVertical,
             "pawsh.tabs" => IconName::Sidebar,
             "pawsh.env_isolation" => IconName::ShieldAlert,
+            "pawsh.external_runtime" => IconName::Settings,
             _ => self.category.icon(),
         }
     }
@@ -429,19 +477,25 @@ pub enum OobePresetBundle {
     Recommended,
     /// Ultra-clean minimal setup (retains only `pawsh.themes` if available so Step 2's palette applies).
     Minimal,
-    /// Enables every compiled plugin (all 22 in default builds).
+    /// Enables every compiled plugin (all 32 in default builds: 31 built-in + `pawsh.external_runtime`).
     FullSuite,
 }
 
 impl OobePresetBundle {
     pub const ALL: [Self; 3] = [Self::Recommended, Self::FullSuite, Self::Minimal];
 
-    pub const fn label_key(self) -> &'static str {
+    #[inline]
+    #[must_use]
+    pub const fn label_msg(self) -> OobeKey {
         match self {
-            Self::Recommended => "oobe.plugins.preset.recommended",
-            Self::Minimal => "oobe.plugins.preset.minimal",
-            Self::FullSuite => "oobe.plugins.preset.full_suite",
+            Self::Recommended => OobeKey::PluginsPresetRecommended,
+            Self::Minimal => OobeKey::PluginsPresetMinimal,
+            Self::FullSuite => OobeKey::PluginsPresetFullSuite,
         }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        self.label_msg().key()
     }
 
     /// Determines whether `plugin` should be enabled under this preset bundle.
@@ -776,7 +830,8 @@ pub fn default_theme_options() -> Vec<OobeThemeOption> {
     }
 }
 
-/// Returns the complete 22-plugin catalog metadata (zero compile-time coupling to plugin crates).
+/// Returns the complete 32-plugin catalog metadata (31 built-in plugins + `pawsh.external_runtime`,
+/// with zero compile-time coupling to plugin crates).
 pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
     vec![
         // Appearance (5)
@@ -825,7 +880,7 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             true,
         )
         .with_feature_tags(["oobe.tag.minimap"]),
-        // Productivity (8)
+        // Productivity (12)
         OobePluginOption::new(
             "pawsh.command_palette",
             "oobe.plugin.command_palette.name",
@@ -899,7 +954,43 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             true,
         )
         .with_feature_tags(["oobe.tag.cloud_sync"]),
-        // Remote & SSH (4)
+        OobePluginOption::new(
+            "pawsh.snippets",
+            "oobe.plugin.snippets.name",
+            "oobe.plugin.snippets.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.snippets"]),
+        OobePluginOption::new(
+            "pawsh.triggers",
+            "oobe.plugin.triggers.name",
+            "oobe.plugin.triggers.desc",
+            OobePluginCategory::Productivity,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.triggers"]),
+        OobePluginOption::new(
+            "pawsh.recorder",
+            "oobe.plugin.recorder.name",
+            "oobe.plugin.recorder.desc",
+            OobePluginCategory::Productivity,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.recorder"]),
+        OobePluginOption::new(
+            "pawsh.ai",
+            "oobe.plugin.ai.name",
+            "oobe.plugin.ai.desc",
+            OobePluginCategory::Productivity,
+            false,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.ai"]),
+        // Remote & Transports (8)
         OobePluginOption::new(
             "pawsh.ssh",
             "oobe.plugin.ssh.name",
@@ -939,7 +1030,43 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
         )
         .with_dependencies(["pawsh.ssh", "pawsh.status_bar"])
         .with_feature_tags(["oobe.tag.port_forward"]),
-        // Workspace (5)
+        OobePluginOption::new(
+            "pawsh.containers",
+            "oobe.plugin.containers.name",
+            "oobe.plugin.containers.desc",
+            OobePluginCategory::RemoteSsh,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.containers"]),
+        OobePluginOption::new(
+            "pawsh.mosh",
+            "oobe.plugin.mosh.name",
+            "oobe.plugin.mosh.desc",
+            OobePluginCategory::RemoteSsh,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.mosh"]),
+        OobePluginOption::new(
+            "pawsh.serial",
+            "oobe.plugin.serial.name",
+            "oobe.plugin.serial.desc",
+            OobePluginCategory::RemoteSsh,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.serial"]),
+        OobePluginOption::new(
+            "pawsh.telnet",
+            "oobe.plugin.telnet.name",
+            "oobe.plugin.telnet.desc",
+            OobePluginCategory::RemoteSsh,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.telnet"]),
+        // Workspace (7)
         OobePluginOption::new(
             "pawsh.tabs",
             "oobe.plugin.tabs.name",
@@ -986,6 +1113,24 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             false,
         )
         .with_feature_tags(["oobe.tag.prod_safety"]),
+        OobePluginOption::new(
+            "pawsh.mux",
+            "oobe.plugin.mux.name",
+            "oobe.plugin.mux.desc",
+            OobePluginCategory::Workspace,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.mux"]),
+        OobePluginOption::new(
+            "pawsh.external_runtime",
+            "oobe.plugin.external_runtime.name",
+            "oobe.plugin.external_runtime.desc",
+            OobePluginCategory::Workspace,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.external_runtime"]),
     ]
 }
 
@@ -1025,19 +1170,36 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
         "pawsh.notifications" => cfg!(feature = "plugin-notifications"),
         "pawsh.cloud_sync" => cfg!(feature = "plugin-cloud-sync"),
         "pawsh.shortcuts_hud" => cfg!(feature = "plugin-shortcuts-hud"),
-        _ => true,
+        "pawsh.snippets" => cfg!(feature = "plugin-snippets"),
+        "pawsh.triggers" => cfg!(feature = "plugin-triggers"),
+        "pawsh.recorder" => cfg!(feature = "plugin-recorder"),
+        "pawsh.ai" => cfg!(feature = "plugin-ai"),
+        "pawsh.containers" => cfg!(feature = "plugin-containers"),
+        "pawsh.mosh" => cfg!(feature = "plugin-mosh"),
+        "pawsh.serial" => cfg!(feature = "plugin-serial"),
+        "pawsh.telnet" => cfg!(feature = "plugin-telnet"),
+        "pawsh.mux" => cfg!(feature = "plugin-mux"),
+        "pawsh.external_runtime" => cfg!(feature = "external-plugins"),
+        _ => false,
+    }
+}
+
+/// Maps a known plugin dependency ID to its typed short localized [`OobeKey`].
+#[inline]
+#[must_use]
+pub fn dependency_label_msg(plugin_id: &str) -> OobeKey {
+    if plugin_id == "pawsh.status_bar" {
+        OobeKey::DepStatusBar
+    } else if plugin_id == "pawsh.command_blocks" {
+        OobeKey::DepCommandBlocks
+    } else {
+        OobeKey::DepSsh
     }
 }
 
 /// Maps a known plugin dependency ID to its short localized i18n key.
 pub fn dependency_label_key(plugin_id: &str) -> &'static str {
-    if plugin_id == "pawsh.status_bar" {
-        "oobe.dep.status_bar"
-    } else if plugin_id == "pawsh.command_blocks" {
-        "oobe.dep.command_blocks"
-    } else {
-        "oobe.dep.ssh"
-    }
+    dependency_label_msg(plugin_id).key()
 }
 
 /// Initialization parameters passed when launching the OOBE setup window.
@@ -1656,11 +1818,11 @@ mod tests {
     #[test]
     fn plugin_presets_recommended_minimal_and_full_suite_behave_accurately() {
         let mut state = sample_state();
-        assert_eq!(state.plugins.len(), 22);
+        assert_eq!(state.plugins.len(), 32);
 
-        // Initialized to Recommended (16 core-polish & productivity plugins, not cluttered)
+        // Initialized to Recommended (17 core-polish & productivity plugins, not cluttered)
         assert_eq!(state.active_preset(), Some(OobePresetBundle::Recommended));
-        assert_eq!(state.enabled_plugin_count(), 16);
+        assert_eq!(state.enabled_plugin_count(), 17);
         assert!(state.is_plugin_enabled("pawsh.themes"));
         assert!(state.is_plugin_enabled("pawsh.command_palette"));
         assert!(state.is_plugin_enabled("pawsh.ssh"));
@@ -1670,13 +1832,30 @@ mod tests {
         assert!(state.is_plugin_enabled("pawsh.notifications"));
         assert!(state.is_plugin_enabled("pawsh.shortcuts_hud"));
         assert!(state.is_plugin_enabled("pawsh.cloud_sync"));
+        assert!(state.is_plugin_enabled("pawsh.snippets"));
         assert!(!state.is_plugin_enabled("pawsh.broadcast"));
         assert!(!state.is_plugin_enabled("pawsh.telemetry"));
+        assert!(!state.is_plugin_enabled("pawsh.triggers"));
+        assert!(!state.is_plugin_enabled("pawsh.recorder"));
+        assert!(!state.is_plugin_enabled("pawsh.ai"));
+        assert!(!state.is_plugin_enabled("pawsh.containers"));
+        assert!(!state.is_plugin_enabled("pawsh.mosh"));
+        assert!(!state.is_plugin_enabled("pawsh.serial"));
+        assert!(!state.is_plugin_enabled("pawsh.telnet"));
+        assert!(!state.is_plugin_enabled("pawsh.mux"));
+        assert!(!state.is_plugin_enabled("pawsh.external_runtime"));
 
-        // FullSuite enables all 22
+        let ai_opt = state
+            .plugins
+            .iter()
+            .find(|p| p.id == "pawsh.ai")
+            .expect("pawsh.ai in catalog");
+        assert!(!ai_opt.default_enabled);
+
+        // FullSuite enables all 32
         state.apply_preset(OobePresetBundle::FullSuite);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
-        assert_eq!(state.enabled_plugin_count(), 22);
+        assert_eq!(state.enabled_plugin_count(), 32);
 
         // Minimal keeps terminal ultra-clean (only pawsh.themes so Step 2 palette applies)
         state.apply_preset(OobePresetBundle::Minimal);
@@ -1692,8 +1871,51 @@ mod tests {
 
         // enable_all_plugins restores FullSuite
         state.enable_all_plugins();
-        assert_eq!(state.enabled_plugin_count(), 22);
+        assert_eq!(state.enabled_plugin_count(), 32);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
+    }
+
+    #[test]
+    fn full_catalog_has_unique_ids_and_all_i18n_keys_resolve_in_en_and_zh() {
+        use pawsh_core::{I18nRegistry, PluginId};
+        use std::collections::HashSet;
+
+        let catalog = full_catalog_plugin_options();
+        let mut seen = HashSet::new();
+        for plugin in &catalog {
+            assert!(
+                seen.insert(plugin.id.as_str()),
+                "duplicate plugin ID in OOBE catalog: {}",
+                plugin.id
+            );
+        }
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(crate::oobe::i18n::OOBE_I18N_OWNER),
+            crate::oobe::i18n::OOBE_BUNDLES,
+        );
+        for locale in Locale::ALL {
+            reg.set_locale(locale);
+            for plugin in &catalog {
+                for key in [&plugin.name_key, &plugin.desc_key] {
+                    let resolved = reg.t(key);
+                    assert_ne!(
+                        resolved.as_ref(),
+                        key.as_str(),
+                        "missing OOBE translation for `{key}` in {locale:?}"
+                    );
+                }
+                for tag_key in &plugin.feature_tags {
+                    let resolved = reg.t(tag_key);
+                    assert_ne!(
+                        resolved.as_ref(),
+                        tag_key.as_str(),
+                        "missing OOBE tag translation for `{tag_key}` in {locale:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

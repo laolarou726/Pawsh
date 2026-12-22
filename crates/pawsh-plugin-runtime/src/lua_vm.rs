@@ -1580,6 +1580,9 @@ impl LuaVm {
                 ("register_quick_connect", "pawsh.register_quick_connect"),
                 ("define_setting", "pawsh.define_setting"),
                 ("emit_toast", "pawsh.emit_toast"),
+                ("i18n_locale", "pawsh.i18n_locale"),
+                ("i18n_t", "pawsh.i18n_t"),
+                ("i18n_register", "pawsh.i18n_register"),
             ] {
                 let _ = pawsh_tbl.set(LuaKey::Str(k.to_string()), LuaValue::Builtin(b), 64);
             }
@@ -2990,6 +2993,72 @@ impl LuaVm {
                 }
                 Ok(Vec::new())
             }
+            "pawsh.i18n_locale" => Ok(vec![LuaValue::Str(bridge.i18n_locale().to_string())]),
+            "pawsh.i18n_t" => {
+                let key = arg_str(&args, 0)?;
+                let translated = match args.get(1) {
+                    Some(LuaValue::Table(tbl)) => {
+                        let pairs: Vec<(String, String)> = tbl
+                            .lock()
+                            .pairs()
+                            .into_iter()
+                            .map(|(k, v)| (k.to_lua_string(), v.to_lua_string()))
+                            .collect();
+                        let borrowed: Vec<(&str, &str)> = pairs
+                            .iter()
+                            .map(|(k, v)| (k.as_str(), v.as_str()))
+                            .collect();
+                        bridge.i18n_t_args(&key, &borrowed)
+                    }
+                    _ => bridge.i18n_t(&key),
+                };
+                Ok(vec![LuaValue::Str(translated)])
+            }
+            "pawsh.i18n_register" => {
+                let (locale, ns, entries_tbl) = match args.first() {
+                    Some(LuaValue::Table(spec)) => {
+                        let g = spec.lock();
+                        let locale = tbl_req_str(&g, "locale", "pawsh.i18n_register")?;
+                        let ns = tbl_opt_str(&g, "namespace")
+                            .or_else(|| tbl_opt_str(&g, "ns"))
+                            .unwrap_or_default();
+                        let LuaValue::Table(entries) = g.get_str("entries") else {
+                            return Err(RuntimeError::InvalidArgument(
+                                "pawsh.i18n_register requires table field 'entries'".to_string(),
+                            ));
+                        };
+                        (locale, ns, entries)
+                    }
+                    Some(LuaValue::Str(locale)) => {
+                        let ns = args
+                            .get(1)
+                            .and_then(LuaValue::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let Some(LuaValue::Table(entries)) = args.get(2).cloned() else {
+                            return Err(RuntimeError::InvalidArgument(
+                                "pawsh.i18n_register expects (locale, namespace, entries_table)"
+                                    .to_string(),
+                            ));
+                        };
+                        (locale.clone(), ns, entries)
+                    }
+                    _ => {
+                        return Err(RuntimeError::InvalidArgument(
+                            "pawsh.i18n_register expects (locale, namespace, entries) or a table"
+                                .to_string(),
+                        ));
+                    }
+                };
+                let entries: Vec<(String, String)> = entries_tbl
+                    .lock()
+                    .pairs()
+                    .into_iter()
+                    .map(|(k, v)| (k.to_lua_string(), v.to_lua_string()))
+                    .collect();
+                bridge.i18n_register(&locale, &ns, entries)?;
+                Ok(Vec::new())
+            }
             unknown => Err(RuntimeError::LuaRuntime(format!(
                 "unknown builtin '{unknown}'"
             ))),
@@ -3259,5 +3328,41 @@ return total, arr_sum, kv_sum, j.n
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn lua_vm_exposes_dynamic_i18n_locale_t_and_register() {
+        let mut bridge =
+            PluginHostBridge::new(PluginId::from("com.test.i18n_lua"), PluginCapabilities::empty());
+        let mut vm = LuaVm::new(
+            PluginId::from("com.test.i18n_lua"),
+            SandboxLimits::default(),
+        );
+        let script = r#"
+pawsh.i18n_register("en", "ext_demo", {
+    greeting = "Hello {name}",
+    title = "Demo Plugin",
+})
+pawsh.i18n_register("zh-CN", "ext_demo", {
+    greeting = "你好 {name}",
+    title = "示例插件",
+})
+return pawsh.i18n_locale(), pawsh.i18n_t("ext_demo.title"), pawsh.i18n_t("ext_demo.greeting", { name = "Pawsh" })
+"#;
+        let vals = vm.eval_chunk(script, &mut bridge).unwrap();
+        assert_eq!(vals[0].as_str(), Some("en"));
+        assert_eq!(vals[1].as_str(), Some("Demo Plugin"));
+        assert_eq!(vals[2].as_str(), Some("Hello Pawsh"));
+
+        bridge.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        let zh_vals = vm
+            .eval_chunk(
+                r#"return pawsh.i18n_locale(), pawsh.i18n_t("ext_demo.title"), pawsh.i18n_t("ext_demo.greeting", { name = "Pawsh" })"#,
+                &mut bridge,
+            )
+            .unwrap();
+        assert_eq!(zh_vals[0].as_str(), Some("zh-CN"));
+        assert_eq!(zh_vals[1].as_str(), Some("示例插件"));
+        assert_eq!(zh_vals[2].as_str(), Some("你好 Pawsh"));
     }
 }

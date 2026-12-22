@@ -456,6 +456,22 @@ impl UiPlugin for BroadcastUiPlugin {
         50
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
+            | HookFlags::ON_SESSION_OPENED
+            | HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let guard = self.shared.read();
+        guard.broadcast_open && guard.input_focused
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,

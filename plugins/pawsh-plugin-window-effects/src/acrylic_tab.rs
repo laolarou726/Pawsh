@@ -3,21 +3,22 @@
 //! focus glow / unfocused pane dimming switches, custom background wallpaper configuration,
 //! and visual shader preset studio with live preview cards.
 
+use crate::i18n::WindowEffectsKey;
 use crate::state::{
     BackgroundFitMode, MAX_BACKGROUND_OPACITY, MAX_SHADER_INTENSITY, MIN_BACKGROUND_OPACITY,
     MIN_SHADER_INTENSITY, VisualShaderPreset, WindowEffectsConfig, WindowEffectsMessage,
 };
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::{BackdropMode, I18nSnapshot, RgbColor, SurfaceStyle};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
     SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
 };
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SM, IconName, MotionPolicy, ResolvedTheme, SliderPickHandler,
-    Tone, WorkspaceRenderView, platform_blur_backend_label, rgb_to_hsla,
+    ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionPolicy, ResolvedTheme,
+    SliderPickHandler, Tone, WorkspaceRenderView, platform_blur_backend_label, rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -95,19 +96,19 @@ pub fn render_acrylic_tab_with_inputs(
     let mode_segmented = SegmentedControl::new(
         "backdrop-mode-segmented",
         vec![
-            SegmentedItem::new(i18n.t("window_effects.mode.acrylic").into_owned()).on_select(
+            SegmentedItem::new(i18n.msg_shared(WindowEffectsKey::ModeAcrylic)).on_select(
                 dispatch_msg(
                     sink,
                     WindowEffectsMessage::SetBackdropMode(BackdropMode::Acrylic),
                 ),
             ),
-            SegmentedItem::new(i18n.t("window_effects.mode.transparent").into_owned()).on_select(
+            SegmentedItem::new(i18n.msg_shared(WindowEffectsKey::ModeTransparent)).on_select(
                 dispatch_msg(
                     sink,
                     WindowEffectsMessage::SetBackdropMode(BackdropMode::Transparent),
                 ),
             ),
-            SegmentedItem::new(i18n.t("window_effects.mode.opaque").into_owned()).on_select(
+            SegmentedItem::new(i18n.msg_shared(WindowEffectsKey::ModeOpaque)).on_select(
                 dispatch_msg(
                     sink,
                     WindowEffectsMessage::SetBackdropMode(BackdropMode::Opaque),
@@ -126,7 +127,7 @@ pub fn render_acrylic_tab_with_inputs(
         .is_low_legibility(theme.palette.is_light);
     let window_opacity_section = render_opacity_control(
         "win-opacity",
-        i18n.t("window_effects.section.window_opacity").into_owned(),
+        i18n.msg_shared(WindowEffectsKey::SectionWindowOpacity),
         config.window_opacity,
         SurfaceStyle::MIN_WINDOW_OPACITY,
         SurfaceStyle::MAX_OPACITY,
@@ -144,7 +145,7 @@ pub fn render_acrylic_tab_with_inputs(
     // 3. Chrome surface opacity slider (0.40..=1.00)
     let chrome_opacity_section = render_opacity_control(
         "chrome-opacity",
-        i18n.t("window_effects.section.chrome_opacity").into_owned(),
+        i18n.msg_shared(WindowEffectsKey::SectionChromeOpacity),
         config.chrome_opacity,
         SurfaceStyle::MIN_CHROME_OPACITY,
         SurfaceStyle::MAX_OPACITY,
@@ -174,7 +175,7 @@ pub fn render_acrylic_tab_with_inputs(
         .flex_col()
         .gap(px(7.0))
         .child(SectionHeader::new(
-            i18n.t("window_effects.section.pane_effects").into_owned(),
+            i18n.msg_shared(WindowEffectsKey::SectionPaneEffects),
             ct,
         ))
         .child(
@@ -183,8 +184,7 @@ pub fn render_acrylic_tab_with_inputs(
                 .child(
                     ToggleRow::new(
                         "toggle-focus-glow",
-                        i18n.t("window_effects.toggle.focus_glow.title")
-                            .into_owned(),
+                        i18n.msg_shared(WindowEffectsKey::ToggleFocusGlowTitle),
                         config.focus_glow,
                         ct,
                     )
@@ -197,8 +197,7 @@ pub fn render_acrylic_tab_with_inputs(
                 .child(
                     ToggleRow::new(
                         "toggle-dim-unfocused",
-                        i18n.t("window_effects.toggle.dim_unfocused.title")
-                            .into_owned(),
+                        i18n.msg_shared(WindowEffectsKey::ToggleDimUnfocusedTitle),
                         config.dim_unfocused_panes,
                         ct,
                     )
@@ -228,7 +227,7 @@ pub fn render_acrylic_tab_with_inputs(
                 .flex_col()
                 .gap(px(7.0))
                 .child(
-                    SectionHeader::new(i18n.t("window_effects.section.backdrop").into_owned(), ct)
+                    SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionBackdrop), ct)
                         .trailing(platform_hint),
                 )
                 .child(mode_segmented),
@@ -240,7 +239,7 @@ pub fn render_acrylic_tab_with_inputs(
         container = container.child(
             Banner::new(
                 "acrylic-low-legibility-banner",
-                i18n.t("window_effects.hint.low_legibility").into_owned(),
+                i18n.msg_shared(WindowEffectsKey::HintLowLegibility),
                 ct,
             )
             .tone(Tone::Warning)
@@ -285,37 +284,24 @@ fn render_wallpaper_section(
     let has_path = desc.path.is_some();
 
     let status_badge = if !has_path {
-        Badge::new(
-            i18n.t("window_effects.wallpaper.status.none").into_owned(),
-            ct,
-        )
-        .tone(Tone::Neutral)
-        .size(ControlSize::Xs)
+        Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperStatusNone), ct)
+            .tone(Tone::Neutral)
+            .size(ControlSize::Xs)
     } else if desc.file_exists {
-        Badge::new(
-            i18n.t("window_effects.wallpaper.status.ready").into_owned(),
-            ct,
-        )
-        .tone(Tone::Success)
-        .icon(IconName::Check)
-        .size(ControlSize::Xs)
+        Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperStatusReady), ct)
+            .tone(Tone::Success)
+            .icon(IconName::Check)
+            .size(ControlSize::Xs)
     } else {
-        Badge::new(
-            i18n.t("window_effects.wallpaper.status.missing")
-                .into_owned(),
-            ct,
-        )
-        .tone(Tone::Warning)
-        .icon(IconName::ShieldAlert)
-        .size(ControlSize::Xs)
+        Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperStatusMissing), ct)
+            .tone(Tone::Warning)
+            .icon(IconName::ShieldAlert)
+            .size(ControlSize::Xs)
     };
 
     let path_sel_sink = Rc::clone(sink);
     let path_input = TextInput::from_state("wallpaper-path-input", inputs.path, ct)
-        .placeholder(
-            i18n.t("window_effects.wallpaper.path.placeholder")
-                .into_owned(),
-        )
+        .placeholder(i18n.msg_shared(WindowEffectsKey::WallpaperPathPlaceholder))
         .focused(inputs.path_focused)
         .monospace(true)
         .size(ControlSize::Sm)
@@ -340,7 +326,7 @@ fn render_wallpaper_section(
     let fit_items: Vec<SegmentedItem> = BackgroundFitMode::ALL
         .iter()
         .map(|&mode| {
-            SegmentedItem::new(i18n.t(mode.i18n_key()).into_owned()).on_select(dispatch_msg(
+            SegmentedItem::new(i18n.msg_shared(mode.message_key())).on_select(dispatch_msg(
                 sink,
                 WindowEffectsMessage::SetBackgroundFit(mode),
             ))
@@ -357,8 +343,7 @@ fn render_wallpaper_section(
 
     let bg_opacity = render_opacity_control(
         "wallpaper-opacity",
-        i18n.t("window_effects.wallpaper.opacity.title")
-            .into_owned(),
+        i18n.msg_shared(WindowEffectsKey::WallpaperOpacityTitle),
         config.background_opacity,
         MIN_BACKGROUND_OPACITY,
         MAX_BACKGROUND_OPACITY,
@@ -379,10 +364,7 @@ fn render_wallpaper_section(
     // Color tint input + swatches
     let tint_sel_sink = Rc::clone(sink);
     let tint_input = TextInput::from_state("wallpaper-tint-input", inputs.tint, ct)
-        .placeholder(
-            i18n.t("window_effects.wallpaper.tint.placeholder")
-                .into_owned(),
-        )
+        .placeholder(i18n.msg_shared(WindowEffectsKey::WallpaperTintPlaceholder))
         .focused(inputs.tint_focused)
         .monospace(true)
         .size(ControlSize::Sm)
@@ -413,7 +395,7 @@ fn render_wallpaper_section(
         .child(
             Chip::new(
                 "wallpaper-tint-none",
-                i18n.t("window_effects.wallpaper.tint.none").into_owned(),
+                i18n.msg_shared(CoreKey::CommonNone),
                 ct,
             )
             .active(config.background_tint.is_none())
@@ -449,8 +431,7 @@ fn render_wallpaper_section(
 
     let tint_opacity = render_opacity_control(
         "wallpaper-tint-opacity",
-        i18n.t("window_effects.wallpaper.tint_opacity.title")
-            .into_owned(),
+        i18n.msg_shared(WindowEffectsKey::WallpaperTintOpacityTitle),
         config.background_tint_opacity,
         MIN_BACKGROUND_OPACITY,
         MAX_BACKGROUND_OPACITY,
@@ -466,17 +447,12 @@ fn render_wallpaper_section(
     );
 
     let preview_box = if has_path {
-        let fit_s = i18n.t(desc.fit.i18n_key());
-        let op_s = format!("{:.0}", desc.opacity * 100.0);
-        let blur_s = format!("{:.0}", desc.blur_radius);
-        let summary = i18n.t_args(
-            "window_effects.wallpaper.preview.summary",
-            &[
-                ("fit", fit_s.as_ref()),
-                ("opacity", &op_s),
-                ("blur", &blur_s),
-            ],
-        );
+        let fit_s = i18n.msg(desc.fit.message_key());
+        let op_pct = (desc.opacity * 100.0).round() as u32;
+        let blur_px = desc.blur_radius.round() as u32;
+        let summary = i18n.fmt_shared(WindowEffectsKey::wallpaper_preview_summary(
+            &fit_s, op_pct, blur_px,
+        ));
         let tint_swatch = desc.tint_rgb.map(|rgb| {
             div()
                 .w(px(14.0))
@@ -532,16 +508,13 @@ fn render_wallpaper_section(
                 .text_color(ct.text)
                 .whitespace_nowrap()
                 .truncate()
-                .child(i18n.t("window_effects.wallpaper.tint.title").into_owned()),
+                .child(i18n.msg_shared(WindowEffectsKey::WallpaperTintTitle)),
         );
     if inputs.tint_invalid {
         tint_header = tint_header.child(
-            Badge::new(
-                i18n.t("window_effects.wallpaper.tint.invalid").into_owned(),
-                ct,
-            )
-            .tone(Tone::Danger)
-            .size(ControlSize::Xs),
+            Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperTintInvalid), ct)
+                .tone(Tone::Danger)
+                .size(ControlSize::Xs),
         );
     }
 
@@ -551,7 +524,7 @@ fn render_wallpaper_section(
         .flex_col()
         .gap(px(8.0))
         .child(
-            SectionHeader::new(i18n.t("window_effects.section.wallpaper").into_owned(), ct)
+            SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionWallpaper), ct)
                 .icon(IconName::Layers)
                 .trailing_element(status_badge),
         )
@@ -571,7 +544,7 @@ fn render_wallpaper_section(
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
-                                .child(i18n.t("window_effects.wallpaper.path.title").into_owned()),
+                                .child(i18n.msg_shared(WindowEffectsKey::WallpaperPathTitle)),
                         )
                         .child(path_input),
                 )
@@ -586,7 +559,7 @@ fn render_wallpaper_section(
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
-                                .child(i18n.t("window_effects.wallpaper.fit.title").into_owned()),
+                                .child(i18n.msg_shared(WindowEffectsKey::WallpaperFitTitle)),
                         )
                         .child(fit_segmented),
                 )
@@ -672,7 +645,7 @@ fn render_wallpaper_blur_control(
         .gap(px(6.0))
         .child(
             SectionHeader::new(
-                i18n.t("window_effects.wallpaper.blur.title").into_owned(),
+                i18n.msg_shared(WindowEffectsKey::WallpaperBlurTitle),
                 ct,
             )
             .trailing_element(
@@ -705,7 +678,7 @@ fn render_shader_section(
     let preset_items: Vec<SegmentedItem> = VisualShaderPreset::ALL
         .iter()
         .map(|&preset| {
-            SegmentedItem::new(i18n.t(preset.i18n_key()).into_owned()).on_select(dispatch_msg(
+            SegmentedItem::new(i18n.msg_shared(preset.message_key())).on_select(dispatch_msg(
                 sink,
                 WindowEffectsMessage::SetShaderPreset(preset),
             ))
@@ -722,7 +695,7 @@ fn render_shader_section(
 
     let intensity_control = render_opacity_control(
         "shader-intensity",
-        i18n.t("window_effects.shader.intensity.title").into_owned(),
+        i18n.msg_shared(WindowEffectsKey::ShaderIntensityTitle),
         config.shader_intensity,
         MIN_SHADER_INTENSITY,
         MAX_SHADER_INTENSITY,
@@ -745,29 +718,25 @@ fn render_shader_section(
         .child(intensity_control);
 
     if shader.enabled {
-        let preset_name = i18n.t(shader.preset.i18n_key());
-        let pct_s = format!("{:.0}", shader.intensity * 100.0);
-        let header_text = i18n.t_args(
-            "window_effects.shader.preview.active",
-            &[("preset", preset_name.as_ref()), ("intensity", &pct_s)],
-        );
+        let preset_name = i18n.msg(shader.preset.message_key());
+        let intensity_pct = (shader.intensity * 100.0).round() as u32;
+        let header_text =
+            i18n.fmt_shared(WindowEffectsKey::shader_preview_active(&preset_name, intensity_pct));
         let metric_text = match shader.preset {
             VisualShaderPreset::SubtleCrt => {
-                let s_pct = format!("{:.0}", shader.scanline_opacity * 100.0);
-                i18n.t_args(
-                    "window_effects.shader.preview.scanlines",
-                    &[("pct", &s_pct)],
-                )
+                let s_pct = (shader.scanline_opacity * 100.0).round() as u32;
+                i18n.fmt_shared(WindowEffectsKey::shader_preview_scanlines(s_pct))
             }
             VisualShaderPreset::SoftBloom => {
                 let r_s = format!("{:.1}", shader.bloom_radius_px);
-                i18n.t_args("window_effects.shader.preview.bloom", &[("radius", &r_s)])
+                i18n.fmt_shared(WindowEffectsKey::shader_preview_bloom(&r_s))
             }
             VisualShaderPreset::CursorTrail => {
-                let ms_s = shader.cursor_trail_decay_ms.to_string();
-                i18n.t_args("window_effects.shader.preview.trail", &[("ms", &ms_s)])
+                i18n.fmt_shared(WindowEffectsKey::shader_preview_trail(
+                    shader.cursor_trail_decay_ms,
+                ))
             }
-            VisualShaderPreset::None => String::new(),
+            VisualShaderPreset::None => SharedString::new_static(""),
         };
 
         card = card.child(
@@ -809,7 +778,7 @@ fn render_shader_section(
         .flex_col()
         .gap(px(8.0))
         .child(
-            SectionHeader::new(i18n.t("window_effects.section.shaders").into_owned(), ct)
+            SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionShaders), ct)
                 .icon(IconName::Sliders),
         )
         .child(card)
@@ -856,7 +825,7 @@ fn render_terminal_padding_control(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(i18n.t("window_effects.tooltip.reset_default").into_owned())
+                .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipResetDefault))
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -913,8 +882,7 @@ fn render_terminal_padding_control(
         .gap(px(6.0))
         .child(
             SectionHeader::new(
-                i18n.t("window_effects.section.terminal_padding")
-                    .into_owned(),
+                i18n.msg_shared(WindowEffectsKey::SectionTerminalPadding),
                 ct,
             )
             .trailing_element(header_right),
@@ -931,7 +899,7 @@ fn render_terminal_padding_control(
                         .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(clamped <= min_pad + 0.1)
-                        .tooltip(i18n.t("window_effects.tooltip.decrease").into_owned())
+                        .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipDecrease))
                         .motion(motion)
                         .on_click(dispatch_msg(
                             sink,
@@ -945,7 +913,7 @@ fn render_terminal_padding_control(
                         .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(clamped >= max_pad - 0.1)
-                        .tooltip(i18n.t("window_effects.tooltip.increase").into_owned())
+                        .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipIncrease))
                         .motion(motion)
                         .on_click(dispatch_msg(
                             sink,
@@ -995,7 +963,7 @@ fn render_blur_radius_control(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(i18n.t("window_effects.tooltip.reset_default").into_owned())
+                .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipResetDefault))
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -1053,7 +1021,7 @@ fn render_blur_radius_control(
         .gap(px(6.0))
         .child(
             SectionHeader::new(
-                i18n.t("window_effects.section.blur_radius").into_owned(),
+                i18n.msg_shared(WindowEffectsKey::SectionBlurRadius),
                 ct,
             )
             .trailing_element(header_right),
@@ -1070,7 +1038,7 @@ fn render_blur_radius_control(
                         .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || rounded <= MIN_BLUR + 0.1)
-                        .tooltip(i18n.t("window_effects.tooltip.decrease").into_owned())
+                        .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipDecrease))
                         .motion(motion)
                         .on_click(dispatch_msg(
                             sink,
@@ -1084,7 +1052,7 @@ fn render_blur_radius_control(
                         .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || rounded >= MAX_BLUR - 0.1)
-                        .tooltip(i18n.t("window_effects.tooltip.increase").into_owned())
+                        .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipIncrease))
                         .motion(motion)
                         .on_click(dispatch_msg(
                             sink,
@@ -1101,7 +1069,7 @@ fn render_blur_radius_control(
 #[allow(clippy::too_many_arguments)]
 pub fn render_opacity_control(
     id_prefix: &'static str,
-    title: impl Into<gpui::SharedString>,
+    title: impl Into<SharedString>,
     value: f32,
     min_val: f32,
     max_val: f32,
@@ -1148,7 +1116,7 @@ pub fn render_opacity_control(
             .variant(ButtonVariant::Ghost)
             .box_size(22.0)
             .icon_size(ICON_SM)
-            .tooltip(i18n.t("window_effects.tooltip.reset_default").into_owned())
+            .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipResetDefault))
             .motion(motion)
             .on_click(dispatch_msg(sink, make_msg(def_val))),
         );
@@ -1222,7 +1190,7 @@ pub fn render_opacity_control(
                         .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || clamped <= min_val + 0.001)
-                        .tooltip(i18n.t("window_effects.tooltip.decrease").into_owned())
+                        .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipDecrease))
                         .motion(motion)
                         .on_click(dispatch_msg(sink, make_msg(dec_val))),
                 )
@@ -1233,7 +1201,7 @@ pub fn render_opacity_control(
                         .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || clamped >= max_val - 0.001)
-                        .tooltip(i18n.t("window_effects.tooltip.increase").into_owned())
+                        .tooltip(i18n.msg_shared(WindowEffectsKey::TooltipIncrease))
                         .motion(motion)
                         .on_click(dispatch_msg(sink, make_msg(inc_val))),
                 ),

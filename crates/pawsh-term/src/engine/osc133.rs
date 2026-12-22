@@ -6,9 +6,11 @@
 //! `vte 0.15`'s `ansi::Processor::osc_dispatch` silently discards OSC `133` and OSC `7`
 //! into `_ => unhandled(params)` without invoking `Handler`. To intercept them cleanly at
 //! exact grid line/column positions with minimal overhead on raw VTE floods:
-//! - [`OscScanner`] scans incoming bytes using SIMD `memchr::memmem::Finder::new(b"\x1b]")`.
-//! - When no `\x1b]` exists in a chunk (e.g. plain ASCII or `\x1b[` SGR floods), the entire
-//!   chunk passes straight to `vte::ansi::Processor::advance` with zero allocations.
+//! - [`OscScanner`] performs a single linear SIMD `memchr::memchr(0x1b, ...)` pass,
+//!   inspecting the byte immediately following `ESC` for `]` (OSC), `_` (APC), `P` (DCS),
+//!   or `[16t` (CSI 16t).
+//! - When no intercepted introducer exists in a chunk, the entire chunk passes straight to
+//!   `vte::ansi::Processor::advance` with zero allocations and strict O(N) scanning.
 //! - Intercepted `133;` and `7;` sequences are consumed before reaching `vte`, avoiding
 //!   `vte`'s `debug!("[unhandled osc_dispatch]")` string formatting allocations.
 
@@ -27,7 +29,6 @@ use alacritty_terminal::vte::ansi::{
     ModifyOtherKeys, NamedPrivateMode, PrivateMode, Rgb, ScpCharPath, ScpUpdateMode,
     StandardCharset, TabulationClearMode,
 };
-use memchr::memmem;
 use pawsh_core::{
     CommandBlock, CommandBlockId, CommandBlockState, KittyKeyboardFlags, ModifyOtherKeysMode,
     NotificationProtocol, Osc133Marker, TerminalNotification, TerminalNotificationUrgency,
@@ -123,15 +124,242 @@ enum ScannerState {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroundMatch {
+    Osc,
+    Csi16t,
+    Apc,
+    Dcs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroundScanResult {
+    /// No trigger or trailing partial prefix anywhere in the slice.
+    None,
+    /// Trailing partial prefix (`1..=4` bytes) of `\x1b[16t` (or lone `\x1b`) at slice end.
+    TrailingPrefix(usize),
+    /// Exact trigger match at relative byte offset within the scanned slice.
+    Match(usize, GroundMatch),
+}
+
+/// Scalar / `memchr` fallback locating the earliest `\x1b]`, `\x1b[16t`, `\x1b_`, `\x1bP`,
+/// or trailing partial prefix at or after `start` within `rem`.
+#[inline]
+fn find_next_ground_trigger_scalar(rem: &[u8], start: usize) -> GroundScanResult {
+    let len = rem.len();
+    let mut cursor = start;
+
+    while let Some(rel) = memchr::memchr(0x1b, &rem[cursor..]) {
+        let pos = cursor + rel;
+        let next_idx = pos + 1;
+        if next_idx >= len {
+            return GroundScanResult::TrailingPrefix(1);
+        }
+        match rem[next_idx] {
+            b']' => return GroundScanResult::Match(pos, GroundMatch::Osc),
+            b'_' => return GroundScanResult::Match(pos, GroundMatch::Apc),
+            b'P' => return GroundScanResult::Match(pos, GroundMatch::Dcs),
+            b'[' => {
+                let tail_len = len - pos;
+                if tail_len >= CSI_16T.len() {
+                    if rem[pos + 2] == b'1' && rem[pos + 3] == b'6' && rem[pos + 4] == b't' {
+                        return GroundScanResult::Match(pos, GroundMatch::Csi16t);
+                    }
+                    cursor = pos + 2;
+                } else if rem[pos..] == CSI_16T[..tail_len] {
+                    return GroundScanResult::TrailingPrefix(tail_len);
+                } else {
+                    cursor = pos + 2;
+                }
+            }
+            0x1b => {
+                // Consecutive ESC (`\x1b\x1b]`): do not skip the second ESC byte.
+                cursor = next_idx;
+            }
+            _ => {
+                cursor = pos + 2;
+            }
+        }
+    }
+
+    GroundScanResult::None
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // `_mm256_loadu_si256` performs unaligned 32-byte loads.
+unsafe fn find_next_ground_trigger_avx2(rem: &[u8]) -> (usize, Option<GroundScanResult>) {
+    use std::arch::x86_64::{
+        __m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8,
+        _mm256_or_si256, _mm256_set1_epi8,
+    };
+
+    let len = rem.len();
+    let ptr = rem.as_ptr();
+    let v_esc = _mm256_set1_epi8(0x1b_u8.cast_signed());
+    let v_rbracket = _mm256_set1_epi8(b']'.cast_signed());
+    let v_underscore = _mm256_set1_epi8(b'_'.cast_signed());
+    let v_cap_p = _mm256_set1_epi8(b'P'.cast_signed());
+    let v_lbracket = _mm256_set1_epi8(b'['.cast_signed());
+    let v_t = _mm256_set1_epi8(b't'.cast_signed());
+
+    let mut cursor = 0usize;
+    // Each iteration loads 32 bytes at `cursor`, `cursor + 1`, and `cursor + 4`
+    // (requiring `cursor + 36 <= len`). Ordinary CSI/SGR (`\x1b[...m`) never exits SIMD.
+    while cursor + 36 <= len {
+        // SAFETY: `cursor + 36 <= len` guarantees all three 32-byte unaligned loads stay in bounds.
+        let (b0, b1, b4) = unsafe {
+            (
+                _mm256_loadu_si256(ptr.add(cursor).cast::<__m256i>()),
+                _mm256_loadu_si256(ptr.add(cursor + 1).cast::<__m256i>()),
+                _mm256_loadu_si256(ptr.add(cursor + 4).cast::<__m256i>()),
+            )
+        };
+
+        let is_esc = _mm256_cmpeq_epi8(b0, v_esc);
+        let is_2byte = _mm256_or_si256(
+            _mm256_cmpeq_epi8(b1, v_rbracket),
+            _mm256_or_si256(
+                _mm256_cmpeq_epi8(b1, v_underscore),
+                _mm256_cmpeq_epi8(b1, v_cap_p),
+            ),
+        );
+        let is_csi16t_cand = _mm256_and_si256(
+            _mm256_cmpeq_epi8(b1, v_lbracket),
+            _mm256_cmpeq_epi8(b4, v_t),
+        );
+        let hit = _mm256_and_si256(is_esc, _mm256_or_si256(is_2byte, is_csi16t_cand));
+        let mut bits = _mm256_movemask_epi8(hit).cast_unsigned();
+        while bits != 0 {
+            let lane = bits.trailing_zeros() as usize;
+            let pos = cursor + lane;
+            match rem[pos + 1] {
+                b']' => return (cursor, Some(GroundScanResult::Match(pos, GroundMatch::Osc))),
+                b'_' => return (cursor, Some(GroundScanResult::Match(pos, GroundMatch::Apc))),
+                b'P' => return (cursor, Some(GroundScanResult::Match(pos, GroundMatch::Dcs))),
+                b'[' if rem[pos + 2] == b'1' && rem[pos + 3] == b'6' && rem[pos + 4] == b't' => {
+                    return (
+                        cursor,
+                        Some(GroundScanResult::Match(pos, GroundMatch::Csi16t)),
+                    );
+                }
+                _ => {
+                    bits &= bits - 1;
+                }
+            }
+        }
+
+        cursor += 32;
+    }
+
+    (cursor, None)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(clippy::cast_ptr_alignment)] // `_mm_loadu_si128` performs unaligned 16-byte loads.
+fn find_next_ground_trigger_sse2(rem: &[u8], start: usize) -> (usize, Option<GroundScanResult>) {
+    use std::arch::x86_64::{
+        __m128i, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128,
+        _mm_set1_epi8,
+    };
+
+    let len = rem.len();
+    let ptr = rem.as_ptr();
+    // SAFETY: SSE2 is guaranteed baseline on all `x86_64` targets.
+    unsafe {
+        let v_esc = _mm_set1_epi8(0x1b_u8.cast_signed());
+        let v_rbracket = _mm_set1_epi8(b']'.cast_signed());
+        let v_underscore = _mm_set1_epi8(b'_'.cast_signed());
+        let v_cap_p = _mm_set1_epi8(b'P'.cast_signed());
+        let v_lbracket = _mm_set1_epi8(b'['.cast_signed());
+        let v_t = _mm_set1_epi8(b't'.cast_signed());
+
+        let mut cursor = start;
+        // Each iteration loads 16 bytes at `cursor`, `cursor + 1`, and `cursor + 4`
+        // (requiring `cursor + 20 <= len`).
+        while cursor + 20 <= len {
+            let b0 = _mm_loadu_si128(ptr.add(cursor).cast::<__m128i>());
+            let b1 = _mm_loadu_si128(ptr.add(cursor + 1).cast::<__m128i>());
+            let b4 = _mm_loadu_si128(ptr.add(cursor + 4).cast::<__m128i>());
+
+            let is_esc = _mm_cmpeq_epi8(b0, v_esc);
+            let is_2byte = _mm_or_si128(
+                _mm_cmpeq_epi8(b1, v_rbracket),
+                _mm_or_si128(_mm_cmpeq_epi8(b1, v_underscore), _mm_cmpeq_epi8(b1, v_cap_p)),
+            );
+            let is_csi16t_cand =
+                _mm_and_si128(_mm_cmpeq_epi8(b1, v_lbracket), _mm_cmpeq_epi8(b4, v_t));
+            let hit = _mm_and_si128(is_esc, _mm_or_si128(is_2byte, is_csi16t_cand));
+            let mut bits = _mm_movemask_epi8(hit).cast_unsigned();
+            while bits != 0 {
+                let lane = bits.trailing_zeros() as usize;
+                let pos = cursor + lane;
+                match rem[pos + 1] {
+                    b']' => return (cursor, Some(GroundScanResult::Match(pos, GroundMatch::Osc))),
+                    b'_' => return (cursor, Some(GroundScanResult::Match(pos, GroundMatch::Apc))),
+                    b'P' => return (cursor, Some(GroundScanResult::Match(pos, GroundMatch::Dcs))),
+                    b'[' if rem[pos + 2] == b'1'
+                        && rem[pos + 3] == b'6'
+                        && rem[pos + 4] == b't' =>
+                    {
+                        return (
+                            cursor,
+                            Some(GroundScanResult::Match(pos, GroundMatch::Csi16t)),
+                        );
+                    }
+                    _ => {
+                        bits &= bits - 1;
+                    }
+                }
+            }
+
+            cursor += 16;
+        }
+
+        (cursor, None)
+    }
+}
+
+/// Single-pass O(N) SIMD scanner locating the earliest `\x1b]`, `\x1b[16t`, `\x1b_`, `\x1bP`,
+/// or trailing partial prefix at the end of `rem`.
+///
+/// On `x86_64`, uses AVX2 (32 B/iter) + SSE2 (16 B/iter) to match `(ESC, next)` pairs directly
+/// in vector registers so heavy `\x1b[...m` SGR/CSI streams never exit the SIMD loop.
+#[inline]
+fn find_next_ground_trigger(rem: &[u8]) -> GroundScanResult {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut cursor = 0usize;
+        if rem.len() >= 36 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: Guarded by runtime `avx2` feature detection.
+            let (next_cursor, res) = unsafe { find_next_ground_trigger_avx2(rem) };
+            if let Some(found) = res {
+                return found;
+            }
+            cursor = next_cursor;
+        }
+        if rem.len().saturating_sub(cursor) >= 20 {
+            let (next_cursor, res) = find_next_ground_trigger_sse2(rem, cursor);
+            if let Some(found) = res {
+                return found;
+            }
+            cursor = next_cursor;
+        }
+        find_next_ground_trigger_scalar(rem, cursor)
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        find_next_ground_trigger_scalar(rem, 0)
+    }
+}
+
 /// Zero-allocation streaming byte scanner intercepting `OSC 133`, `OSC 7`, `OSC 9`,
 /// `OSC 99`, `OSC 777`, `OSC 1337;File=...`, `APC G` (Kitty Graphics), `DCS q` (Sixel),
 /// and `CSI 16t` across arbitrary chunk boundaries while forwarding all other terminal
 /// bytes verbatim.
 pub(crate) struct OscScanner {
-    finder: memmem::Finder<'static>,
-    csi16t_finder: memmem::Finder<'static>,
-    apc_finder: memmem::Finder<'static>,
-    dcs_finder: memmem::Finder<'static>,
     state: ScannerState,
     code_buf: [u8; MAX_OSC_CODE_LEN],
     code_len: usize,
@@ -152,10 +380,6 @@ impl Default for OscScanner {
 impl OscScanner {
     pub(crate) fn new() -> Self {
         Self {
-            finder: memmem::Finder::new(b"\x1b]"),
-            csi16t_finder: memmem::Finder::new(CSI_16T),
-            apc_finder: memmem::Finder::new(b"\x1b_"),
-            dcs_finder: memmem::Finder::new(b"\x1bP"),
             state: ScannerState::Ground,
             code_buf: [0u8; MAX_OSC_CODE_LEN],
             code_len: 0,
@@ -215,6 +439,58 @@ impl OscScanner {
         self.clear_graphics_buf();
     }
 
+    #[inline]
+    fn apply_ground_match<F>(
+        &mut self,
+        rem: &[u8],
+        pos: usize,
+        kind: GroundMatch,
+        on_chunk: &mut F,
+    ) -> usize
+    where
+        F: FnMut(OscScanChunk<'_>),
+    {
+        if pos > 0 {
+            on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
+        }
+        match kind {
+            GroundMatch::Osc => {
+                self.code_len = 0;
+                self.state = ScannerState::CollectingCode;
+                pos + 2
+            }
+            GroundMatch::Csi16t => {
+                on_chunk(OscScanChunk::Csi16tCellSizeQuery);
+                pos + CSI_16T.len()
+            }
+            GroundMatch::Apc => {
+                self.state = ScannerState::SawApc;
+                pos + 2
+            }
+            GroundMatch::Dcs => {
+                self.dcs_param_len = 0;
+                self.state = ScannerState::CollectingDcsParams;
+                pos + 2
+            }
+        }
+    }
+
+    #[inline]
+    fn apply_trailing_prefix<F>(&mut self, rem: &[u8], tail_prefix: usize, on_chunk: &mut F)
+    where
+        F: FnMut(OscScanChunk<'_>),
+    {
+        let split = rem.len() - tail_prefix;
+        if split > 0 {
+            on_chunk(OscScanChunk::Passthrough(&rem[..split]));
+        }
+        self.state = if tail_prefix == 1 {
+            ScannerState::SawEsc
+        } else {
+            ScannerState::MatchingCsi16t(tail_prefix as u8)
+        };
+    }
+
     /// Feeds `bytes` through the scanner, invoking `on_chunk` in strict byte order for
     /// non-intercepted slices, intercepted OSC/APC/DCS payloads, and `CSI 16t` queries.
     #[inline]
@@ -226,108 +502,56 @@ impl OscScanner {
             return;
         }
 
-        // Ultra-fast common case: in Ground state with no `\x1b]`, `\x1b[16t`, `\x1b_`, or `\x1bP`.
-        if self.state == ScannerState::Ground
-            && self.finder.find(bytes).is_none()
-            && self.csi16t_finder.find(bytes).is_none()
-            && self.apc_finder.find(bytes).is_none()
-            && self.dcs_finder.find(bytes).is_none()
-        {
-            let tail_prefix = trailing_csi16t_prefix_len(bytes);
-            if tail_prefix == 0 {
-                on_chunk(OscScanChunk::Passthrough(bytes));
-            } else {
-                let split = bytes.len() - tail_prefix;
-                if split > 0 {
-                    on_chunk(OscScanChunk::Passthrough(&bytes[..split]));
+        // Single-pass Ground fast path: zero re-scanning when no trigger is present,
+        // and immediate continuation from the first match offset without restarting at 0.
+        if self.state == ScannerState::Ground {
+            match find_next_ground_trigger(bytes) {
+                GroundScanResult::None => {
+                    on_chunk(OscScanChunk::Passthrough(bytes));
+                    return;
                 }
-                self.state = if tail_prefix == 1 {
-                    ScannerState::SawEsc
-                } else {
-                    ScannerState::MatchingCsi16t(tail_prefix as u8)
-                };
+                GroundScanResult::TrailingPrefix(tail_prefix) => {
+                    self.apply_trailing_prefix(bytes, tail_prefix, &mut on_chunk);
+                    return;
+                }
+                GroundScanResult::Match(pos, kind) => {
+                    self.scan_slow_from(bytes, Some((pos, kind)), &mut on_chunk);
+                    return;
+                }
             }
-            return;
         }
 
-        self.scan_slow(bytes, &mut on_chunk);
+        self.scan_slow_from(bytes, None, &mut on_chunk);
     }
 
-    fn scan_slow<F>(&mut self, bytes: &[u8], on_chunk: &mut F)
-    where
+    fn scan_slow_from<F>(
+        &mut self,
+        bytes: &[u8],
+        first_match: Option<(usize, GroundMatch)>,
+        on_chunk: &mut F,
+    ) where
         F: FnMut(OscScanChunk<'_>),
     {
-        #[derive(Clone, Copy)]
-        enum GroundMatch {
-            Osc,
-            Csi16t,
-            Apc,
-            Dcs,
-        }
-
-        let mut i = 0usize;
+        let mut i = match first_match {
+            Some((pos, kind)) => self.apply_ground_match(bytes, pos, kind, on_chunk),
+            None => 0,
+        };
         let len = bytes.len();
 
         while i < len {
             match self.state {
                 ScannerState::Ground => {
                     let rem = &bytes[i..];
-                    let candidates = [
-                        self.finder.find(rem).map(|p| (p, GroundMatch::Osc)),
-                        self.csi16t_finder
-                            .find(rem)
-                            .map(|p| (p, GroundMatch::Csi16t)),
-                        self.apc_finder.find(rem).map(|p| (p, GroundMatch::Apc)),
-                        self.dcs_finder.find(rem).map(|p| (p, GroundMatch::Dcs)),
-                    ];
-                    let earliest = candidates.into_iter().flatten().min_by_key(|(pos, _)| *pos);
-
-                    match earliest {
-                        Some((pos, GroundMatch::Osc)) => {
-                            if pos > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
-                            }
-                            i += pos + 2;
-                            self.code_len = 0;
-                            self.state = ScannerState::CollectingCode;
+                    match find_next_ground_trigger(rem) {
+                        GroundScanResult::Match(pos, kind) => {
+                            i += self.apply_ground_match(rem, pos, kind, on_chunk);
                         }
-                        Some((pos, GroundMatch::Csi16t)) => {
-                            if pos > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
-                            }
-                            on_chunk(OscScanChunk::Csi16tCellSizeQuery);
-                            i += pos + CSI_16T.len();
+                        GroundScanResult::TrailingPrefix(tail_prefix) => {
+                            self.apply_trailing_prefix(rem, tail_prefix, on_chunk);
+                            i = len;
                         }
-                        Some((pos, GroundMatch::Apc)) => {
-                            if pos > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
-                            }
-                            i += pos + 2;
-                            self.state = ScannerState::SawApc;
-                        }
-                        Some((pos, GroundMatch::Dcs)) => {
-                            if pos > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
-                            }
-                            i += pos + 2;
-                            self.dcs_param_len = 0;
-                            self.state = ScannerState::CollectingDcsParams;
-                        }
-                        None => {
-                            let tail_prefix = trailing_csi16t_prefix_len(rem);
-                            if tail_prefix == 0 {
-                                on_chunk(OscScanChunk::Passthrough(rem));
-                            } else {
-                                let split = rem.len() - tail_prefix;
-                                if split > 0 {
-                                    on_chunk(OscScanChunk::Passthrough(&rem[..split]));
-                                }
-                                self.state = if tail_prefix == 1 {
-                                    ScannerState::SawEsc
-                                } else {
-                                    ScannerState::MatchingCsi16t(tail_prefix as u8)
-                                };
-                            }
+                        GroundScanResult::None => {
+                            on_chunk(OscScanChunk::Passthrough(rem));
                             i = len;
                         }
                     }
@@ -591,18 +815,16 @@ impl OscScanner {
                         let found = match kind {
                             GraphicsStringKind::ITerm2Osc1337 => {
                                 let p1 = memchr::memchr3(0x07, 0x1b, 0x18, rem);
-                                let p2 = memchr::memchr(0x1a, rem);
-                                match (p1, p2) {
-                                    (Some(a), Some(b)) => Some(a.min(b)),
-                                    (a, b) => a.or(b),
+                                match p1 {
+                                    Some(a) => memchr::memchr(0x1a, &rem[..a]).or(Some(a)),
+                                    None => memchr::memchr(0x1a, rem),
                                 }
                             }
                             GraphicsStringKind::KittyApc | GraphicsStringKind::SixelDcs => {
                                 let p1 = memchr::memchr3(0x1b, 0x9c, 0x18, rem);
-                                let p2 = memchr::memchr(0x1a, rem);
-                                match (p1, p2) {
-                                    (Some(a), Some(b)) => Some(a.min(b)),
-                                    (a, b) => a.or(b),
+                                match p1 {
+                                    Some(a) => memchr::memchr(0x1a, &rem[..a]).or(Some(a)),
+                                    None => memchr::memchr(0x1a, rem),
                                 }
                             }
                         };
@@ -665,19 +887,6 @@ impl OscScanner {
             }
         }
     }
-}
-
-/// Returns the length (`0..=4`) of the longest suffix of `bytes` that is a proper prefix
-/// of `\x1b[16t` (so split chunks like `\x1b[1` + `6t` are recognized cleanly).
-#[inline]
-fn trailing_csi16t_prefix_len(bytes: &[u8]) -> usize {
-    let max_check = bytes.len().min(CSI_16T.len() - 1);
-    for len in (1..=max_check).rev() {
-        if bytes.ends_with(&CSI_16T[..len]) {
-            return len;
-        }
-    }
-    0
 }
 
 /// Bounded assembler for multi-chunk Kitty OSC 99 notifications alongside single-shot
@@ -1237,6 +1446,14 @@ pub(crate) struct AbsLineTracker {
     pub(crate) saw_clear_all: bool,
     /// Set when `clear_screen(ClearMode::All)` was triggered on the alternate screen.
     pub(crate) saw_alt_clear_all: bool,
+    /// Minimum monotonic absolute line touched since the last synchronized snapshot
+    /// (seeded to the cursor's absolute line on snapshot sync and lowered whenever cursor
+    /// motion moves upward, enabling exact O(dirty) live scroll-up row rotation).
+    pub(crate) min_dirty_abs_line: u64,
+    /// Set whenever a non-monotonic or partial-region grid mutation (DECSTBM, `scroll_down`,
+    /// `reverse_index`, `insert_blank_lines`, `delete_lines`, `clear_screen`, `decaln`,
+    /// alt-screen swap, reset, or resize) prevents safe live scroll-up row rotation.
+    pub(crate) live_scroll_invalidated: bool,
 }
 
 impl AbsLineTracker {
@@ -1249,6 +1466,8 @@ impl AbsLineTracker {
             saw_clear_saved: false,
             saw_clear_all: false,
             saw_alt_clear_all: false,
+            min_dirty_abs_line: 0,
+            live_scroll_invalidated: true,
         }
     }
 
@@ -1263,6 +1482,7 @@ impl AbsLineTracker {
         }
         self.scroll_region_top = 0;
         self.scroll_region_bottom = new_screen_lines as i32;
+        self.live_scroll_invalidated = true;
     }
 
     #[inline]
@@ -1274,6 +1494,23 @@ impl AbsLineTracker {
         self.saw_clear_saved = false;
         self.saw_clear_all = false;
         self.saw_alt_clear_all = false;
+        self.min_dirty_abs_line = 0;
+        self.live_scroll_invalidated = true;
+    }
+
+    #[inline]
+    pub(crate) fn reset_live_scroll_tracking(&mut self, cursor_abs_line: u64, screen_lines: usize) {
+        self.min_dirty_abs_line = cursor_abs_line;
+        self.live_scroll_invalidated =
+            self.scroll_region_top != 0 || self.scroll_region_bottom != screen_lines as i32;
+    }
+
+    #[inline]
+    pub(crate) fn note_cursor_line(&mut self, line: Line) {
+        let abs = self.line_to_abs(line);
+        if abs < self.min_dirty_abs_line {
+            self.min_dirty_abs_line = abs;
+        }
     }
 
     /// Converts a grid `Line` (`-history_size .. screen_lines`) into its monotonic `abs_line`.
@@ -1415,11 +1652,13 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn goto(&mut self, line: i32, col: usize) {
         self.term.goto(line, col);
+        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
     fn goto_line(&mut self, line: i32) {
         self.term.goto_line(line);
+        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1435,6 +1674,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn move_up(&mut self, rows: usize) {
         self.term.move_up(rows);
+        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1470,6 +1710,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn move_up_and_cr(&mut self, rows: usize) {
         self.term.move_up_and_cr(rows);
+        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1537,16 +1778,19 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn scroll_down(&mut self, lines: usize) {
+        self.tracker.live_scroll_invalidated = true;
         self.term.scroll_down(lines);
     }
 
     #[inline(always)]
     fn insert_blank_lines(&mut self, lines: usize) {
+        self.tracker.live_scroll_invalidated = true;
         self.term.insert_blank_lines(lines);
     }
 
     #[inline(always)]
     fn delete_lines(&mut self, lines: usize) {
+        self.tracker.live_scroll_invalidated = true;
         let origin = self.term.grid().cursor.point.line.0;
         let positions = if lines > 0
             && origin == 0
@@ -1589,6 +1833,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn restore_cursor_position(&mut self) {
         self.term.restore_cursor_position();
+        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1598,6 +1843,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn clear_screen(&mut self, mode: ClearMode) {
+        self.tracker.live_scroll_invalidated = true;
         match mode {
             ClearMode::All if !self.term.mode().contains(TermMode::ALT_SCREEN) => {
                 // Mirror `alacritty_terminal::Grid::clear_viewport` exact scroll line count.
@@ -1650,6 +1896,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn reverse_index(&mut self) {
+        self.tracker.live_scroll_invalidated = true;
         self.term.reverse_index();
     }
 
@@ -1679,9 +1926,14 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
                 self.tracker.scroll_region_top = 0;
                 self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+                self.tracker.live_scroll_invalidated = true;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
                 self.kbd.set_alt_screen(true);
+                self.tracker.live_scroll_invalidated = true;
+            }
+            PrivateMode::Named(NamedPrivateMode::Origin) => {
+                self.tracker.live_scroll_invalidated = true;
             }
             PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
                 self.sync_update_active = true;
@@ -1697,9 +1949,14 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
                 self.tracker.scroll_region_top = 0;
                 self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+                self.tracker.live_scroll_invalidated = true;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
                 self.kbd.set_alt_screen(false);
+                self.tracker.live_scroll_invalidated = true;
+            }
+            PrivateMode::Named(NamedPrivateMode::Origin) => {
+                self.tracker.live_scroll_invalidated = true;
             }
             PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
                 self.sync_update_active = false;
@@ -1722,6 +1979,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
+        self.tracker.live_scroll_invalidated = true;
         let screen_lines = self.term.screen_lines();
         let resolved_bottom = bottom.unwrap_or(screen_lines);
         if top < resolved_bottom {
@@ -1780,6 +2038,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn decaln(&mut self) {
+        self.tracker.live_scroll_invalidated = true;
         self.term.decaln();
     }
 
@@ -2650,4 +2909,77 @@ pub(crate) fn extract_cwd_hint_from_prompt_prefix(prefix: &str) -> Option<String
     }
 
     None
+}
+
+#[cfg(test)]
+mod simd_tests {
+    use super::{GroundMatch, GroundScanResult, find_next_ground_trigger, find_next_ground_trigger_scalar};
+
+    #[test]
+    fn ground_trigger_simd_matches_scalar_across_all_alignments_and_edge_cases() {
+        let triggers: &[(&[u8], GroundMatch)] = &[
+            (b"\x1b]", GroundMatch::Osc),
+            (b"\x1b_", GroundMatch::Apc),
+            (b"\x1bP", GroundMatch::Dcs),
+            (b"\x1b[16t", GroundMatch::Csi16t),
+        ];
+
+        // Every trigger at every alignment offset 0..=80, with and without trailing padding.
+        for &(needle, expected_kind) in triggers {
+            for offset in 0..=80 {
+                for tail_pad in [0usize, 1, 3, 5, 16, 32, 40] {
+                    let mut buf = vec![b'a'; offset];
+                    buf.extend_from_slice(needle);
+                    buf.resize(buf.len() + tail_pad, b'z');
+                    let got = find_next_ground_trigger(&buf);
+                    let oracle = find_next_ground_trigger_scalar(&buf, 0);
+                    assert_eq!(got, GroundScanResult::Match(offset, expected_kind));
+                    assert_eq!(got, oracle);
+                }
+            }
+        }
+
+        // Trailing partial prefixes at every buffer length 0..=80.
+        for &(suffix, expected_len) in &[
+            (&b"\x1b"[..], 1usize),
+            (&b"\x1b["[..], 2),
+            (&b"\x1b[1"[..], 3),
+            (&b"\x1b[16"[..], 4),
+        ] {
+            for prefix_len in 0..=80 {
+                let mut buf = vec![b'x'; prefix_len];
+                buf.extend_from_slice(suffix);
+                assert_eq!(
+                    find_next_ground_trigger(&buf),
+                    GroundScanResult::TrailingPrefix(expected_len),
+                    "prefix_len={prefix_len}, suffix={suffix:?}"
+                );
+                assert_eq!(
+                    find_next_ground_trigger(&buf),
+                    find_next_ground_trigger_scalar(&buf, 0)
+                );
+            }
+        }
+
+        // Heavy SGR + false-positive `\x1b[22t` + consecutive ESCs (`\x1b\x1b]`) inside same 32-byte lane.
+        for prefix_len in 0..=40 {
+            let mut buf = vec![b' '; prefix_len];
+            buf.extend_from_slice(b"\x1b[38;2;255;128;0m\x1b[22t\x1b\x1b]133;A\x07tail_padding_bytes");
+            let got = find_next_ground_trigger(&buf);
+            let oracle = find_next_ground_trigger_scalar(&buf, 0);
+            assert_eq!(got, oracle, "mismatch at prefix_len={prefix_len}");
+            assert_eq!(
+                got,
+                GroundScanResult::Match(prefix_len + 23, GroundMatch::Osc)
+            );
+        }
+
+        // Pure heavy SGR stream (no intercepted triggers).
+        let sgr_only = b"\x1b[1;38;2;10;20;30mhello\x1b[0m\x1b[22t\x1b[15t\x1b[17t\x1b[99;1H".repeat(8);
+        assert_eq!(find_next_ground_trigger(&sgr_only), GroundScanResult::None);
+        assert_eq!(
+            find_next_ground_trigger_scalar(&sgr_only, 0),
+            GroundScanResult::None
+        );
+    }
 }

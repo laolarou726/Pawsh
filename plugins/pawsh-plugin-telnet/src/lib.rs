@@ -20,6 +20,7 @@ pub use config::{
 pub use hex::{
     HEX_DUMP_ROW_BYTES, HexDumpFormatter, HexParseError, format_hex_row, parse_hex_send,
 };
+pub use i18n::{TelnetCmdKey, TelnetKey};
 pub use iac::{
     AYT, BRK, DO, DONT, IAC, IacProcessOutput, NOP, OPT_BINARY, OPT_ECHO, OPT_NAWS, OPT_SGA,
     OPT_TTYPE, SB, SE, TTYPE_IS, TTYPE_SEND, TelnetIacMachine, TelnetNegotiationState, WILL, WONT,

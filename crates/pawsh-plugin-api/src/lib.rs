@@ -44,8 +44,8 @@ pub use pawsh_config::{
 };
 pub use services::{
     AsyncRuntimeService, BroadcastTargetInfo, CORE_SERVICE_OWNER, CommandExecutionInterceptor,
-    KeybindingsSnapshotProvider, RemoteCommandRunner, SearchOverlayStore, ServiceRegistry,
-    SettingsSnapshotProvider, SnippetProvider, SnippetSummary, SyncContributor,
+    KeybindingsSnapshotProvider, ObserverInterest, RemoteCommandRunner, SearchOverlayStore,
+    ServiceRegistry, SettingsSnapshotProvider, SnippetProvider, SnippetSummary, SyncContributor,
     SyncContributorRegistry, SyncScopeDescriptor, TabGroupSnapshot, TabOrgSnapshot,
     TabOrganizationProvider, TerminalOutputObserver, TerminalOutputObserverRegistry,
     TerminalSessionInspector, WorkspaceHub,

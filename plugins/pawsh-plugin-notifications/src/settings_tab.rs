@@ -2,6 +2,7 @@
 //! exit status filter, OSC 9/99/777 terminal protocol settings, content/BEL toggles,
 //! ignored commands input, in-app notification history list, OSC 133 link, and test button.
 
+use crate::i18n::NotificationsKey;
 use crate::state::{
     DURATION_PRESETS_SECS, NotificationHistoryEntry, NotificationHistoryKind, NotificationsMessage,
     NotificationsState, NotifyFocusScope, NotifyStatusFilter, OSC_COOLDOWN_PRESETS_MS,
@@ -72,16 +73,10 @@ fn render_history_row(
             } else {
                 Tone::Success
             };
-            (
-                view.t("notifications.settings.history.source.cmd")
-                    .into_owned(),
-                tone,
-                None,
-            )
+            (view.msg(NotificationsKey::SettingsHistorySourceCmd), tone, None)
         }
         NotificationHistoryKind::TerminalBell => (
-            view.t("notifications.settings.history.source.bell")
-                .into_owned(),
+            view.msg(NotificationsKey::SettingsHistorySourceBell),
             Tone::Warning,
             None,
         ),
@@ -89,32 +84,27 @@ fn render_history_row(
             source, urgency, ..
         } => {
             let src_key = match source {
-                TerminalNotificationSource::Osc9 => "notifications.settings.history.source.osc9",
-                TerminalNotificationSource::Osc99 => "notifications.settings.history.source.osc99",
-                TerminalNotificationSource::Osc777 => {
-                    "notifications.settings.history.source.osc777"
-                }
+                TerminalNotificationSource::Osc9 => NotificationsKey::SettingsHistorySourceOsc9,
+                TerminalNotificationSource::Osc99 => NotificationsKey::SettingsHistorySourceOsc99,
+                TerminalNotificationSource::Osc777 => NotificationsKey::SettingsHistorySourceOsc777,
             };
             let (urg_key, urg_tone) = match urgency {
-                NotificationUrgency::Low => {
-                    ("notifications.settings.osc.urgency.low", Tone::Neutral)
-                }
+                NotificationUrgency::Low => (NotificationsKey::SettingsOscUrgencyLow, Tone::Neutral),
                 NotificationUrgency::Normal => {
-                    ("notifications.settings.osc.urgency.normal", Tone::Accent)
+                    (NotificationsKey::SettingsOscUrgencyNormal, Tone::Accent)
                 }
                 NotificationUrgency::Critical => {
-                    ("notifications.settings.osc.urgency.critical", Tone::Danger)
+                    (NotificationsKey::SettingsOscUrgencyCritical, Tone::Danger)
                 }
             };
             (
-                view.t(src_key).into_owned(),
+                view.msg(src_key),
                 Tone::Accent,
-                Some((view.t(urg_key).into_owned(), urg_tone)),
+                Some((view.msg(urg_key), urg_tone)),
             )
         }
         NotificationHistoryKind::Test => (
-            view.t("notifications.settings.history.source.test")
-                .into_owned(),
+            view.msg(NotificationsKey::SettingsHistorySourceTest),
             Tone::Neutral,
             None,
         ),
@@ -185,8 +175,7 @@ fn render_history_row(
             .cursor_pointer()
             .hover(|s| s.bg(ct.control_hover))
             .tooltip(TooltipView::for_text(
-                view.t("notifications.settings.history.focus_tooltip")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsHistoryFocusTooltip),
                 ct,
                 motion,
             ))
@@ -221,18 +210,9 @@ pub fn render_settings_tab(
 
     // 1. Focus scope segmented control
     let focus_items = vec![
-        SegmentedItem::new(
-            view.t("notifications.settings.focus_scope.unfocused_or_tab")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            view.t("notifications.settings.focus_scope.unfocused_window")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            view.t("notifications.settings.focus_scope.always")
-                .into_owned(),
-        ),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsFocusScopeUnfocusedOrTab)),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsFocusScopeUnfocusedWindow)),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsFocusScopeAlways)),
     ];
     let focus_sink = Rc::clone(sink);
     let focus_control = SegmentedControl::new(
@@ -257,18 +237,9 @@ pub fn render_settings_tab(
 
     // 2. Exit status filter segmented control
     let status_items = vec![
-        SegmentedItem::new(
-            view.t("notifications.settings.status_filter.all")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            view.t("notifications.settings.status_filter.failed")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            view.t("notifications.settings.status_filter.succeeded")
-                .into_owned(),
-        ),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsStatusFilterAll)),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsStatusFilterFailed)),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsStatusFilterSucceeded)),
     ];
     let status_sink = Rc::clone(sink);
     let status_control = SegmentedControl::new(
@@ -331,18 +302,9 @@ pub fn render_settings_tab(
 
     // 4. OSC 9 / 99 / 777 urgency & cooldown controls
     let urgency_items = vec![
-        SegmentedItem::new(
-            view.t("notifications.settings.osc.urgency.low")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            view.t("notifications.settings.osc.urgency.normal")
-                .into_owned(),
-        ),
-        SegmentedItem::new(
-            view.t("notifications.settings.osc.urgency.critical")
-                .into_owned(),
-        ),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsOscUrgencyLow)),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsOscUrgencyNormal)),
+        SegmentedItem::new(view.msg(NotificationsKey::SettingsOscUrgencyCritical)),
     ];
     let urgency_sink = Rc::clone(sink);
     let urgency_control = SegmentedControl::new(
@@ -404,8 +366,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "notif-osc-enabled",
-                view.t("notifications.settings.osc.enabled.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsOscEnabledTitle),
                 cfg.notify_on_terminal_osc,
                 ct,
             )
@@ -419,8 +380,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "notif-osc-urgency-row",
-                view.t("notifications.settings.osc.min_urgency.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsOscMinUrgencyTitle),
                 ct,
             )
             .indent(true)
@@ -431,15 +391,11 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "notif-osc-critical-always",
-                view.t("notifications.settings.osc.critical_always.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsOscCriticalAlwaysTitle),
                 cfg.critical_always_notify,
                 ct,
             )
-            .subtitle(
-                view.t("notifications.settings.osc.critical_always.subtitle")
-                    .into_owned(),
-            )
+            .subtitle(view.msg(NotificationsKey::SettingsOscCriticalAlwaysSubtitle))
             .indent(true)
             .disabled(osc_disabled)
             .motion(motion)
@@ -451,8 +407,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "notif-osc-cooldown-row",
-                view.t("notifications.settings.osc.cooldown.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsOscCooldownTitle),
                 ct,
             )
             .indent(true)
@@ -465,10 +420,7 @@ pub fn render_settings_tab(
     // 5. Ignored commands CSV text input
     let sel_sink = Rc::clone(sink);
     let ignored_input = TextInput::from_state("notif-ignored-commands-input", ignored_edit, ct)
-        .placeholder(
-            view.t("notifications.settings.ignored.placeholder")
-                .into_owned(),
-        )
+        .placeholder(view.msg(NotificationsKey::SettingsIgnoredPlaceholder))
         .focused(ignored_focused && !child_disabled)
         .disabled(child_disabled)
         .monospace(true)
@@ -496,8 +448,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "notif-focus-scope-row",
-                view.t("notifications.settings.focus_scope.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsFocusScopeTitle),
                 ct,
             )
             .stacked(true)
@@ -508,8 +459,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "notif-status-filter-row",
-                view.t("notifications.settings.status_filter.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsStatusFilterTitle),
                 ct,
             )
             .stacked(true)
@@ -520,8 +470,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "notif-min-duration-row",
-                view.t("notifications.settings.min_duration.title")
-                    .into_owned(),
+                view.msg(NotificationsKey::SettingsMinDurationTitle),
                 ct,
             )
             .stacked(true)
@@ -532,31 +481,28 @@ pub fn render_settings_tab(
 
     let osc133_banner = Banner::new(
         "notif-osc133-banner",
-        view.t("notifications.settings.osc133_hint").into_owned(),
+        view.msg(NotificationsKey::SettingsOsc133Hint),
         ct,
     )
     .tone(Tone::Accent)
     .icon(IconName::Terminal)
     .motion(motion)
     .action(
-        view.t("notifications.settings.open_command_blocks")
-            .into_owned(),
+        view.msg(NotificationsKey::SettingsOpenCommandBlocks),
         dispatch_msg(sink, NotificationsMessage::OpenCommandBlocksSettings),
     );
 
     let mut general_header = SectionHeader::new(
-        view.t("notifications.settings.section.general")
-            .into_owned(),
+        view.msg(NotificationsKey::SettingsSectionGeneral),
         ct,
     )
     .icon(ICON_BELL_ASSET_PATH);
     if state.total_sent > 0 || state.test_sent_feedback {
         let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0));
         if state.total_sent > 0 {
-            let count_s = state.total_sent.to_string();
             header_badges = header_badges.child(
                 Badge::new(
-                    view.t_args("notifications.settings.sent_count", &[("count", &count_s)]),
+                    view.fmt(NotificationsKey::settings_sent_count(state.total_sent)),
                     ct,
                 )
                 .tone(Tone::Accent)
@@ -565,7 +511,7 @@ pub fn render_settings_tab(
         }
         if state.test_sent_feedback {
             header_badges = header_badges.child(
-                Badge::new(view.t("notifications.settings.test_sent").into_owned(), ct)
+                Badge::new(view.msg(NotificationsKey::SettingsTestSent), ct)
                     .tone(Tone::Success)
                     .icon(IconName::Check)
                     .size(ControlSize::Xs),
@@ -576,13 +522,11 @@ pub fn render_settings_tab(
 
     // 6. In-app Notification History section
     let mut history_header = SectionHeader::new(
-        view.t("notifications.settings.section.history")
-            .into_owned(),
+        view.msg(NotificationsKey::SettingsSectionHistory),
         ct,
     )
     .icon(ICON_BELL_ASSET_PATH);
     if !state.history.is_empty() {
-        let count_s = state.history.len().to_string();
         history_header = history_header.trailing_element(
             div()
                 .flex()
@@ -590,10 +534,7 @@ pub fn render_settings_tab(
                 .gap(px(6.0))
                 .child(
                     Badge::new(
-                        view.t_args(
-                            "notifications.settings.history.count",
-                            &[("count", &count_s)],
-                        ),
+                        view.fmt(NotificationsKey::settings_history_count(state.history.len())),
                         ct,
                     )
                     .tone(Tone::Neutral)
@@ -602,7 +543,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "notif-history-clear",
-                        view.t("notifications.settings.history.clear").into_owned(),
+                        view.msg(NotificationsKey::SettingsHistoryClear),
                         ct,
                     )
                     .variant(ButtonVariant::Ghost)
@@ -620,13 +561,9 @@ pub fn render_settings_tab(
             .elevation(Elevation::Flat)
             .motion(motion)
             .child(
-                EmptyState::new(
-                    view.t("notifications.settings.history.empty_title")
-                        .into_owned(),
-                    ct,
-                )
-                .icon(ICON_BELL_ASSET_PATH)
-                .motion(motion),
+                EmptyState::new(view.msg(NotificationsKey::SettingsHistoryEmptyTitle), ct)
+                    .icon(ICON_BELL_ASSET_PATH)
+                    .motion(motion),
             )
     } else {
         let mut list = div().w_full().flex().flex_col().gap(px(2.0));
@@ -653,7 +590,7 @@ pub fn render_settings_tab(
         .child(
             Button::new(
                 "notif-send-test",
-                view.t("notifications.settings.test_button").into_owned(),
+                view.msg(NotificationsKey::SettingsTestButton),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -668,7 +605,7 @@ pub fn render_settings_tab(
         .child(
             Button::new(
                 "notif-reset-defaults",
-                view.t("notifications.settings.reset").into_owned(),
+                view.msg(NotificationsKey::SettingsReset),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -688,7 +625,7 @@ pub fn render_settings_tab(
             SettingsGroup::new(ct).motion(motion).child(
                 ToggleRow::new(
                     "notif-enabled",
-                    view.t("notifications.settings.enabled.title").into_owned(),
+                    view.msg(NotificationsKey::SettingsEnabledTitle),
                     cfg.enabled,
                     ct,
                 )
@@ -701,29 +638,18 @@ pub fn render_settings_tab(
         )
         .child(osc133_banner)
         .child(
-            SectionHeader::new(
-                view.t("notifications.settings.section.triggers")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::Sliders),
+            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
+                .icon(IconName::Sliders),
         )
         .child(trigger_card)
         .child(
-            SectionHeader::new(
-                view.t("notifications.settings.section.osc").into_owned(),
-                ct,
-            )
-            .icon(IconName::Zap),
+            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionOsc), ct)
+                .icon(IconName::Zap),
         )
         .child(osc_card)
         .child(
-            SectionHeader::new(
-                view.t("notifications.settings.section.content")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::Terminal),
+            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionContent), ct)
+                .icon(IconName::Terminal),
         )
         .child(
             SettingsGroup::new(ct)
@@ -731,8 +657,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "notif-include-cmd",
-                        view.t("notifications.settings.include_cmd.title")
-                            .into_owned(),
+                        view.msg(NotificationsKey::SettingsIncludeCmdTitle),
                         cfg.include_command_text,
                         ct,
                     )
@@ -746,8 +671,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "notif-include-exit",
-                        view.t("notifications.settings.include_exit.title")
-                            .into_owned(),
+                        view.msg(NotificationsKey::SettingsIncludeExitTitle),
                         cfg.include_exit_code,
                         ct,
                     )
@@ -761,11 +685,11 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "notif-bell",
-                        view.t("notifications.settings.bell.title").into_owned(),
+                        view.msg(NotificationsKey::SettingsBellTitle),
                         cfg.notify_on_bell,
                         ct,
                     )
-                    .subtitle(view.t("notifications.settings.bell.subtitle").into_owned())
+                    .subtitle(view.msg(NotificationsKey::SettingsBellSubtitle))
                     .disabled(child_disabled)
                     .motion(motion)
                     .on_toggle(dispatch_msg(
@@ -775,12 +699,8 @@ pub fn render_settings_tab(
                 ),
         )
         .child(
-            SectionHeader::new(
-                view.t("notifications.settings.section.filters")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::EyeOff),
+            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionFilters), ct)
+                .icon(IconName::EyeOff),
         )
         .child(ignored_input)
         .child(Divider::horizontal(ct))

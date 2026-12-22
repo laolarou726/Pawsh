@@ -1,5 +1,6 @@
 //! Canonical Hex+ASCII dump formatter and Hex Send byte parser for Raw TCP & Telnet debugging.
 
+use crate::i18n::TelnetKey;
 use std::fmt::Write as _;
 use thiserror::Error;
 
@@ -19,13 +20,19 @@ pub enum HexParseError {
 }
 
 impl HexParseError {
-    pub const fn i18n_key(&self) -> &'static str {
+    #[inline]
+    pub const fn message_key(&self) -> TelnetKey {
         match self {
-            Self::EmptyInput => "telnet.hex_err_empty",
-            Self::OddNibbleCount(_) => "telnet.hex_err_odd",
-            Self::InvalidHexChar { .. } => "telnet.hex_err_char",
-            Self::InvalidToken(_) => "telnet.hex_err_token",
+            Self::EmptyInput => TelnetKey::HexErrEmpty,
+            Self::OddNibbleCount(_) => TelnetKey::HexErrOdd,
+            Self::InvalidHexChar { .. } => TelnetKey::HexErrChar,
+            Self::InvalidToken(_) => TelnetKey::HexErrToken,
         }
+    }
+
+    #[inline]
+    pub const fn i18n_key(&self) -> &'static str {
+        self.message_key().key()
     }
 }
 

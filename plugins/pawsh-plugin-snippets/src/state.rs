@@ -3,6 +3,7 @@
 //! `pawsh.snippets`.
 
 use crate::PLUGIN_ID;
+use crate::i18n::SnippetsKey;
 use crate::model::{
     ExecutionMode, OsHint, ShellHint, SnippetEntry, SnippetsConfig, normalize_folder_path,
     parse_tags_csv,
@@ -587,18 +588,23 @@ impl SnippetsRuntime {
         let mut actions =
             build_execution_actions(rendered, mode, active_session, broadcast_targets);
         if actions.is_empty() {
-            self.last_status = Some("No active terminal target".to_string());
+            self.last_status = Some(
+                pawsh_core::global_i18n()
+                    .msg(SnippetsKey::StatusNoTargets)
+                    .into_owned(),
+            );
             return vec![HostAction::NotifyPluginUi];
         }
 
         self.config.record_use(snippet_id);
+        let i18n = pawsh_core::global_i18n();
         self.last_status = Some(match mode {
-            ExecutionMode::Insert => format!("Inserted \"{snippet_title}\""),
-            ExecutionMode::Execute => format!("Executed \"{snippet_title}\""),
-            ExecutionMode::BroadcastExecute => format!(
-                "Broadcasted \"{snippet_title}\" -> {} terminal(s)",
-                broadcast_targets.len()
-            ),
+            ExecutionMode::Insert => i18n.fmt(SnippetsKey::status_inserted(snippet_title)),
+            ExecutionMode::Execute => i18n.fmt(SnippetsKey::status_executed(snippet_title)),
+            ExecutionMode::BroadcastExecute => i18n.fmt(SnippetsKey::status_broadcasted(
+                snippet_title,
+                broadcast_targets.len(),
+            )),
         });
         actions.push(self.save_config_action());
         actions.push(HostAction::NotifyPluginUi);

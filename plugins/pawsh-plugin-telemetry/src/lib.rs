@@ -17,7 +17,9 @@ pub mod types;
 pub use collector::{
     ActiveSessionTarget, LocalCollector, RemoteSessionTracker, TelemetrySharedState,
 };
-pub use i18n::{TELEMETRY_BUNDLE_EN, TELEMETRY_BUNDLE_ZH_CN, TELEMETRY_BUNDLES};
+pub use i18n::{
+    TELEMETRY_BUNDLE_EN, TELEMETRY_BUNDLE_ZH_CN, TELEMETRY_BUNDLES, TelemetryCmdKey, TelemetryKey,
+};
 pub use parser::{
     CpuJiffies, DeltaBaseline, NetTotals, REMOTE_LINUX_FAST_PROBE, REMOTE_PROBE_COMMAND, RateDelta,
     RawRemoteSample, compute_rate_delta, parse_bsd_snapshot, parse_linux_proc_snapshot,
@@ -30,9 +32,9 @@ pub use types::{
     format_uptime_into,
 };
 
-use gpui::{AnyElement, App, AsyncWindowContext, Task, Window};
+use gpui::{AnyElement, App, Task, Window};
 use parking_lot::Mutex;
-use pawsh_core::{ConnectionState, PluginId, SessionId};
+use pawsh_core::{ConnectionState, Locale, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
@@ -42,7 +44,7 @@ use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Canonical plugin identifier for Pawsh's System Info Telemetry plugin.
 pub const PLUGIN_ID: &str = "pawsh.telemetry";
@@ -62,6 +64,13 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::TERMINAL_BAR_UI
     .union(PluginCapabilities::SESSION_HOOKS)
     .union(PluginCapabilities::CONFIG_STORAGE)
     .union(PluginCapabilities::SERVICES);
+
+const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
+    .union(HookFlags::ON_SESSION_CLOSED)
+    .union(HookFlags::ON_STATE_CHANGED)
+    .union(HookFlags::ON_ACTIVE_PANE_CHANGED)
+    .union(HookFlags::ON_ACTIVE_TAB_CHANGED)
+    .union(HookFlags::ON_LOCALE_CHANGED);
 
 /// Plugin-private UI mutation messages dispatched through `HostAction::PluginMessage`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,9 +155,9 @@ impl PawshPlugin for TelemetryPlugin {
             CommandSpec::new(
                 CMD_TOGGLE_TELEMETRY,
                 PLUGIN_ID,
-                pawsh_core::t("telemetry.cmd.toggle").into_owned(),
+                TelemetryKey::CmdToggle.resolve(Locale::En),
             )
-            .with_description(pawsh_core::t("telemetry.cmd.toggle_desc").into_owned())
+            .with_description(TelemetryKey::CmdToggleDesc.resolve(Locale::En))
             .with_category("View")
             .with_icon(IconName::Zap.asset_path()),
         )?;
@@ -156,9 +165,9 @@ impl PawshPlugin for TelemetryPlugin {
             CommandSpec::new(
                 CMD_CYCLE_STYLE,
                 PLUGIN_ID,
-                pawsh_core::t("telemetry.cmd.cycle_style").into_owned(),
+                TelemetryKey::CmdCycleStyle.resolve(Locale::En),
             )
-            .with_description(pawsh_core::t("telemetry.cmd.cycle_style_desc").into_owned())
+            .with_description(TelemetryKey::CmdCycleStyleDesc.resolve(Locale::En))
             .with_category("View")
             .with_icon(IconName::Sliders.asset_path()),
         )?;
@@ -166,9 +175,9 @@ impl PawshPlugin for TelemetryPlugin {
             CommandSpec::new(
                 CMD_CYCLE_POSITION,
                 PLUGIN_ID,
-                pawsh_core::t("telemetry.cmd.cycle_position").into_owned(),
+                TelemetryKey::CmdCyclePosition.resolve(Locale::En),
             )
-            .with_description(pawsh_core::t("telemetry.cmd.cycle_position_desc").into_owned())
+            .with_description(TelemetryKey::CmdCyclePositionDesc.resolve(Locale::En))
             .with_category("View")
             .with_icon(IconName::Layers.asset_path()),
         )?;
@@ -176,21 +185,14 @@ impl PawshPlugin for TelemetryPlugin {
             CommandSpec::new(
                 CMD_OPEN_SETTINGS,
                 PLUGIN_ID,
-                pawsh_core::t("telemetry.cmd.open_settings").into_owned(),
+                TelemetryKey::CmdOpenSettings.resolve(Locale::En),
             )
-            .with_description(pawsh_core::t("telemetry.cmd.open_settings_desc").into_owned())
+            .with_description(TelemetryKey::CmdOpenSettingsDesc.resolve(Locale::En))
             .with_category("Settings")
             .with_icon(IconName::Settings.asset_path()),
         )?;
 
-        ctx.subscribe_hooks(
-            HookFlags::ON_SESSION_OPENED
-                | HookFlags::ON_SESSION_CLOSED
-                | HookFlags::ON_STATE_CHANGED
-                | HookFlags::ON_ACTIVE_PANE_CHANGED
-                | HookFlags::ON_ACTIVE_TAB_CHANGED
-                | HookFlags::ON_LOCALE_CHANGED,
-        )?;
+        ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
 
         self.shared.start();
         Ok(())
@@ -234,6 +236,8 @@ pub struct TelemetryUiPlugin {
     shared: Arc<TelemetrySharedState>,
     ui_refresh_task: Option<Task<()>>,
     bar_presence: Arc<Mutex<bar::TelemetryBarPresence>>,
+    services_dirty: AtomicBool,
+    target_dirty: AtomicBool,
 }
 
 impl Default for TelemetryUiPlugin {
@@ -244,11 +248,7 @@ impl Default for TelemetryUiPlugin {
 
 impl TelemetryUiPlugin {
     pub fn new() -> Self {
-        Self {
-            shared: Arc::new(TelemetrySharedState::new()),
-            ui_refresh_task: None,
-            bar_presence: Arc::new(Mutex::new(bar::TelemetryBarPresence::new())),
-        }
+        Self::with_shared(Arc::new(TelemetrySharedState::new()))
     }
 
     pub fn with_shared(shared: Arc<TelemetrySharedState>) -> Self {
@@ -256,6 +256,8 @@ impl TelemetryUiPlugin {
             shared,
             ui_refresh_task: None,
             bar_presence: Arc::new(Mutex::new(bar::TelemetryBarPresence::new())),
+            services_dirty: AtomicBool::new(true),
+            target_dirty: AtomicBool::new(true),
         }
     }
 
@@ -296,15 +298,22 @@ impl TelemetryUiPlugin {
         }
     }
 
-    fn sync_from_view(&self, view: &WorkspaceRenderView<'_>) {
-        self.shared.sync_services(view.services);
-        let active_target = view.active_session.map(|sess| ActiveSessionTarget {
-            session_id: sess.id,
-            is_local: sess.target.is_local(),
-            host_label: sess.target.display_label(),
-            connected: matches!(sess.connection_state, ConnectionState::Connected),
-        });
-        self.shared.set_active_target(active_target);
+    /// Synchronizes services and active session target only when invalidated by host events,
+    /// keeping steady-state render hooks lock-free and allocation-free.
+    #[inline]
+    fn sync_from_view_if_dirty(&self, view: &WorkspaceRenderView<'_>) {
+        if self.services_dirty.swap(false, Ordering::AcqRel) {
+            self.shared.sync_services(view.services);
+        }
+        if self.target_dirty.swap(false, Ordering::AcqRel) {
+            let active_target = view.active_session.map(|sess| ActiveSessionTarget {
+                session_id: sess.id,
+                is_local: sess.target.is_local(),
+                host_label: sess.target.display_label(),
+                connected: matches!(sess.connection_state, ConnectionState::Connected),
+            });
+            self.shared.set_active_target(active_target);
+        }
     }
 }
 
@@ -331,6 +340,14 @@ impl UiPlugin for TelemetryUiPlugin {
         40
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        SUBSCRIBED_HOOKS
+    }
+
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        false
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -338,29 +355,20 @@ impl UiPlugin for TelemetryUiPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
+        self.services_dirty.store(true, Ordering::Release);
+        self.target_dirty.store(true, Ordering::Release);
         self.shared.set_config(&TelemetryConfig::from_toml(config));
         self.shared.start();
 
-        // Lightweight UI repaint trigger: wakes GPUI only when background sample revision advances.
+        // Event-driven UI repaint trigger: sleeps with zero timers until a new telemetry sample
+        // or config change notifies `ui_notify`.
         let shared = Arc::clone(&self.shared);
-        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            let mut last_rev = shared.sample_revision();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                if !shared.is_running() {
-                    break;
-                }
-                let rev = shared.sample_revision();
-                if rev != last_rev {
-                    last_rev = rev;
-                    if cx.update(|window, _cx| window.refresh()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }));
+        self.ui_refresh_task = Some(pawsh_ui::spawn_notify_refresh_task(
+            self.shared.ui_notify(),
+            move || shared.is_running().then(|| shared.sample_revision()),
+            window,
+            cx,
+        ));
 
         vec![HostAction::NotifyPluginUi]
     }
@@ -391,14 +399,23 @@ impl UiPlugin for TelemetryUiPlugin {
         _cx: &mut App,
     ) -> Vec<HostAction> {
         match event {
+            HostEvent::PluginEnabled(_) | HostEvent::PluginDisabled(_) => {
+                self.services_dirty.store(true, Ordering::Release);
+            }
+            HostEvent::SessionOpened { .. }
+            | HostEvent::ActivePaneChanged(_)
+            | HostEvent::ActiveTabChanged(_) => {
+                self.target_dirty.store(true, Ordering::Release);
+            }
             HostEvent::SessionClosed { session_id } => {
                 self.shared.remove_session(*session_id);
+                self.target_dirty.store(true, Ordering::Release);
             }
-            HostEvent::SessionStateChanged {
-                session_id,
-                state: ConnectionState::Connected,
-            } => {
-                self.shared.notify_session_connected(*session_id);
+            HostEvent::SessionStateChanged { session_id, state } => {
+                if matches!(state, ConnectionState::Connected) {
+                    self.shared.notify_session_connected(*session_id);
+                }
+                self.target_dirty.store(true, Ordering::Release);
             }
             HostEvent::LocaleChanged(_) => {
                 return vec![HostAction::NotifyPluginUi];
@@ -424,7 +441,7 @@ impl UiPlugin for TelemetryUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
-        self.sync_from_view(view);
+        self.sync_from_view_if_dirty(view);
         let cfg = self.shared.config();
         let should_show = cfg.enabled && cfg.position.as_dock() == Some(dock);
         let snapshot = self.shared.current_snapshot();
@@ -450,7 +467,7 @@ impl UiPlugin for TelemetryUiPlugin {
         if align != StatusAlign::Right {
             return Vec::new();
         }
-        self.sync_from_view(view);
+        self.sync_from_view_if_dirty(view);
         let cfg = self.shared.config();
         if !cfg.enabled || cfg.position != TelemetryPosition::StatusBar {
             return Vec::new();
@@ -463,7 +480,7 @@ impl UiPlugin for TelemetryUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_TELEMETRY.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("telemetry.tab.title").into_owned(),
+            label: TelemetryKey::TabTitle.key().to_string(),
             icon_path: Some(IconName::Zap.asset_path().to_string()),
             priority: 45,
         }]
@@ -478,7 +495,7 @@ impl UiPlugin for TelemetryUiPlugin {
         if tab_id != TAB_TELEMETRY {
             return None;
         }
-        self.sync_from_view(view);
+        self.sync_from_view_if_dirty(view);
         let cfg = self.shared.config();
         let snapshot = self.shared.current_snapshot();
         Some(settings_tab::render_settings_tab(

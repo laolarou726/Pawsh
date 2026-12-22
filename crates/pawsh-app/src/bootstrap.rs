@@ -298,8 +298,9 @@ pub fn register_external_plugin_host(
     plugin_host.register(ext_host.as_pawsh_plugin())
 }
 
-/// Starts the pure-std debounced hot-reload watcher for `<config_root>/plugins/external/` and
-/// bridges its reload event batches onto an async Tokio channel for GPUI's main loop.
+/// Starts the pure-std debounced hot-reload watcher for `<config_root>/plugins/external/`,
+/// pushing reload event batches directly into a Tokio unbounded channel from the watcher callback
+/// (zero extra bridge OS thread).
 #[cfg(feature = "external-plugins")]
 pub fn start_external_plugin_watcher(
     ext_host: &pawsh_plugin_runtime::ExternalPluginHost,
@@ -307,17 +308,10 @@ pub fn start_external_plugin_watcher(
     pawsh_plugin_runtime::ExternalPluginWatcherHandle,
     mpsc::UnboundedReceiver<Vec<pawsh_plugin_runtime::ExternalReloadEvent>>,
 )> {
-    let (handle, std_rx) =
-        ext_host.start_hot_reload_watcher(pawsh_plugin_runtime::ExternalWatchOptions::default())?;
     let (tokio_tx, tokio_rx) = mpsc::unbounded_channel();
-    std::thread::Builder::new()
-        .name("pawsh-ext-plugin-watch-bridge".to_string())
-        .spawn(move || {
-            while let Ok(events) = std_rx.recv() {
-                if tokio_tx.send(events).is_err() {
-                    break;
-                }
-            }
-        })?;
+    let handle = ext_host.start_hot_reload_watcher_with_callback(
+        pawsh_plugin_runtime::ExternalWatchOptions::default(),
+        move |events| tokio_tx.send(events).is_ok(),
+    )?;
     Ok((handle, tokio_rx))
 }

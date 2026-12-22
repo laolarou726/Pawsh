@@ -24,7 +24,7 @@ pub use pawsh_motion::{
 use gpui::{AnyElement, App, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult, SettingsTabDescriptor,
 };
@@ -521,7 +521,7 @@ impl UiPlugin for MotionUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_MOTION.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("motion.tab.title").into_owned(),
+            label: i18n::MotionKey::TabTitle.key().to_string(),
             icon_path: Some(IconName::Sparkles.asset_path().to_string()),
             priority: 35,
         }]
@@ -575,6 +575,15 @@ impl UiPlugin for MotionUiPlugin {
             .read()
             .ok()
             .and_then(|g| g.policy_for(os_reduce_motion))
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        // `HostEvent::CliFlag` maps to `None` in `ui_event_hook_flag` and is always delivered.
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {
+        false
     }
 
     fn handle_event(
@@ -823,12 +832,14 @@ smooth_cursor_breathing = false
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_MOTION);
+        assert_eq!(tabs[0].label, i18n::MotionKey::TabTitle.key());
         assert_eq!(tabs[0].priority, 35);
         assert_eq!(tabs[0].owner, id);
         assert_eq!(
             tabs[0].icon_path.as_deref(),
             Some(IconName::Sparkles.asset_path())
         );
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
 
         host.activate_configured(
             &pawsh_plugin_api::PluginsConfig::default(),

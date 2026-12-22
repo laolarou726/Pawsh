@@ -1,7 +1,10 @@
 //! Configuration, wallpaper & shader descriptors, shared runtime state, and plugin-private UI
 //! messages for `pawsh.window_effects`.
 
+use crate::i18n::WindowEffectsKey;
+use gpui::SharedString;
 use pawsh_core::{BackdropMode, I18nSnapshot, RgbColor, SurfaceStyle};
+use pawsh_ui::I18nUiExt;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -73,12 +76,16 @@ impl BackgroundFitMode {
     }
 
     pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
+    }
+
+    pub const fn message_key(self) -> WindowEffectsKey {
         match self {
-            Self::Cover => "window_effects.wallpaper.fit.cover",
-            Self::Contain => "window_effects.wallpaper.fit.contain",
-            Self::Fill => "window_effects.wallpaper.fit.fill",
-            Self::Tile => "window_effects.wallpaper.fit.tile",
-            Self::Center => "window_effects.wallpaper.fit.center",
+            Self::Cover => WindowEffectsKey::WallpaperFitCover,
+            Self::Contain => WindowEffectsKey::WallpaperFitContain,
+            Self::Fill => WindowEffectsKey::WallpaperFitFill,
+            Self::Tile => WindowEffectsKey::WallpaperFitTile,
+            Self::Center => WindowEffectsKey::WallpaperFitCenter,
         }
     }
 
@@ -146,20 +153,28 @@ impl VisualShaderPreset {
     }
 
     pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
+    }
+
+    pub const fn message_key(self) -> WindowEffectsKey {
         match self {
-            Self::None => "window_effects.shader.preset.none",
-            Self::SubtleCrt => "window_effects.shader.preset.subtle_crt",
-            Self::SoftBloom => "window_effects.shader.preset.soft_bloom",
-            Self::CursorTrail => "window_effects.shader.preset.cursor_trail",
+            Self::None => WindowEffectsKey::ShaderPresetNone,
+            Self::SubtleCrt => WindowEffectsKey::ShaderPresetSubtleCrt,
+            Self::SoftBloom => WindowEffectsKey::ShaderPresetSoftBloom,
+            Self::CursorTrail => WindowEffectsKey::ShaderPresetCursorTrail,
         }
     }
 
     pub const fn desc_i18n_key(self) -> &'static str {
+        self.desc_message_key().key()
+    }
+
+    pub const fn desc_message_key(self) -> WindowEffectsKey {
         match self {
-            Self::None => "window_effects.shader.desc.none",
-            Self::SubtleCrt => "window_effects.shader.desc.subtle_crt",
-            Self::SoftBloom => "window_effects.shader.desc.soft_bloom",
-            Self::CursorTrail => "window_effects.shader.desc.cursor_trail",
+            Self::None => WindowEffectsKey::ShaderDescNone,
+            Self::SubtleCrt => WindowEffectsKey::ShaderDescSubtleCrt,
+            Self::SoftBloom => WindowEffectsKey::ShaderDescSoftBloom,
+            Self::CursorTrail => WindowEffectsKey::ShaderDescCursorTrail,
         }
     }
 
@@ -524,11 +539,24 @@ pub fn format_backdrop_badge_i18n(
     i18n: &I18nSnapshot,
 ) -> String {
     let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
-    let pct_s = pct.to_string();
     match mode {
         BackdropMode::Acrylic => format!("{pct}%"),
-        BackdropMode::Transparent => i18n.t_args("window_effects.badge.glass", &[("pct", &pct_s)]),
-        BackdropMode::Opaque => i18n.t("window_effects.badge.opaque").into_owned(),
+        BackdropMode::Transparent => i18n.fmt(WindowEffectsKey::badge_glass(pct)),
+        BackdropMode::Opaque => i18n.msg(WindowEffectsKey::BadgeOpaque).into_owned(),
+    }
+}
+
+/// Zero-alloc GPUI [`SharedString`] status-bar backdrop + opacity readout.
+pub fn format_backdrop_badge_shared(
+    mode: BackdropMode,
+    window_opacity: f32,
+    i18n: &I18nSnapshot,
+) -> SharedString {
+    let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
+    match mode {
+        BackdropMode::Acrylic => SharedString::from(format!("{pct}%")),
+        BackdropMode::Transparent => i18n.fmt_shared(WindowEffectsKey::badge_glass(pct)),
+        BackdropMode::Opaque => i18n.msg_shared(WindowEffectsKey::BadgeOpaque),
     }
 }
 

@@ -5,24 +5,20 @@
 //! - Modal focus-trap push/pop lifecycle (Preferences, Plugin Z5 Overlays, Close Confirm,
 //!   Dangerous Command Guard, and Multi-Line Paste Confirm) with exact focus restoration.
 
-use pawsh_core::{Locale, PaneId, PluginId, global_i18n};
+use pawsh_core::{Locale, PaneId};
 use pawsh_ui::a11y::{
-    A11Y_BUNDLES, A11yController, A11yNode, A11yNodeId, A11yRole, A11yState, FocusEntry,
-    FocusMoveOutcome, FocusScopeId, a11y_text,
+    A11yController, A11yKey, A11yNode, A11yNodeId, A11yRole, A11yState, FocusEntry,
+    FocusMoveOutcome, FocusScopeId,
 };
-use std::sync::Once;
 
-/// Synthetic owner ID under which [`A11Y_BUNDLES`] are registered in [`global_i18n`].
+/// Synthetic owner ID under which [`pawsh_ui::a11y::A11Y_BUNDLES`] are registered in
+/// [`pawsh_core::global_i18n`].
 pub const A11Y_I18N_OWNER: &str = "pawsh.ui.a11y";
 
-static REGISTER_A11Y_I18N_ONCE: Once = Once::new();
-
 /// Ensures bilingual (`en` + `zh-CN`) accessibility translation bundles (`a11y.*`) are
-/// registered once into [`pawsh_core::global_i18n`].
+/// registered once into [`pawsh_core::global_i18n`] via the batched app i18n initializer.
 pub fn ensure_a11y_i18n_registered() {
-    REGISTER_A11Y_I18N_ONCE.call_once(|| {
-        global_i18n().register_bundles(&PluginId::new(A11Y_I18N_OWNER), A11Y_BUNDLES);
-    });
+    crate::i18n::ensure_app_i18n_registered();
 }
 
 // --- Deterministic root chrome accessibility node IDs ---
@@ -117,7 +113,7 @@ pub fn sync_root_focus_scope(
             let label = active_session_label
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| a11y_text(locale, "terminal.default_label"));
+                .unwrap_or_else(|| A11yKey::TerminalDefaultLabel.resolve(locale));
             let _ = ctrl.tree_mut().upsert_node(
                 A11yNodeId::ROOT,
                 A11yNode::new(term_node_id, A11yRole::Terminal, label),
@@ -165,21 +161,28 @@ pub fn format_danger_guard_summary(env_label: &str, command: &str, reason: &str)
 
 /// Pushes a blocking Preferences modal focus trap onto `ctrl`.
 pub fn push_settings_modal_scope(ctrl: &mut A11yController, locale: Locale) -> Option<A11yNodeId> {
-    let (title, nav_label, content_label, close_label) = match locale {
-        Locale::ZhCn => ("偏好设置", "设置分类", "设置选项", "关闭"),
-        Locale::En => (
-            "Preferences",
-            "Settings navigation",
-            "Settings panel",
-            "Close",
-        ),
-    };
-    let dialog = A11yNode::new(A11Y_NODE_SETTINGS_DIALOG, A11yRole::Dialog, title)
-        .with_state(A11yState::new().with_modal(true));
+    let dialog = A11yNode::new(
+        A11Y_NODE_SETTINGS_DIALOG,
+        A11yRole::Dialog,
+        A11yKey::ModalSettingsTitle.resolve(locale),
+    )
+    .with_state(A11yState::new().with_modal(true));
     let children = vec![
-        A11yNode::new(A11Y_NODE_SETTINGS_NAV, A11yRole::ListItem, nav_label),
-        A11yNode::new(A11Y_NODE_SETTINGS_CONTENT, A11yRole::Region, content_label),
-        A11yNode::new(A11Y_NODE_SETTINGS_CLOSE, A11yRole::Button, close_label),
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_NAV,
+            A11yRole::ListItem,
+            A11yKey::ModalSettingsNav.resolve(locale),
+        ),
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_CONTENT,
+            A11yRole::Region,
+            A11yKey::ModalSettingsContent.resolve(locale),
+        ),
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_CLOSE,
+            A11yRole::Button,
+            A11yKey::ModalSettingsClose.resolve(locale),
+        ),
     ];
     let entries = vec![
         FocusEntry::new(A11Y_NODE_SETTINGS_NAV, 0, A11yRole::ListItem),
@@ -196,13 +199,9 @@ pub fn push_plugin_overlay_modal_scope(
     locale: Locale,
 ) -> Option<A11yNodeId> {
     let title = if overlay_label.trim().is_empty() {
-        a11y_text(locale, "role.dialog")
+        A11yKey::RoleDialog.resolve(locale)
     } else {
         overlay_label.trim()
-    };
-    let (input_label, list_label, close_label) = match locale {
-        Locale::ZhCn => ("搜索输入", "结果列表", "关闭"),
-        Locale::En => ("Search input", "Results list", "Close"),
     };
     let dialog = A11yNode::new(A11Y_NODE_PLUGIN_OVERLAY_DIALOG, A11yRole::Dialog, title)
         .with_state(A11yState::new().with_modal(true));
@@ -210,17 +209,17 @@ pub fn push_plugin_overlay_modal_scope(
         A11yNode::new(
             A11Y_NODE_PLUGIN_OVERLAY_INPUT,
             A11yRole::TextField,
-            input_label,
+            A11yKey::ModalOverlayInput.resolve(locale),
         ),
         A11yNode::new(
             A11Y_NODE_PLUGIN_OVERLAY_LIST,
             A11yRole::ListItem,
-            list_label,
+            A11yKey::ModalOverlayList.resolve(locale),
         ),
         A11yNode::new(
             A11Y_NODE_PLUGIN_OVERLAY_CLOSE,
             A11yRole::Button,
-            close_label,
+            A11yKey::ModalOverlayClose.resolve(locale),
         ),
     ];
     let entries = vec![
@@ -326,15 +325,6 @@ pub fn push_command_guard_modal_scope(
     can_execute: bool,
     locale: Locale,
 ) -> Option<A11yNodeId> {
-    let (input_label, clear_label, cancel_label, execute_label) = match locale {
-        Locale::ZhCn => ("确认短语输入", "清空命令行并取消", "取消", "仍要执行"),
-        Locale::En => (
-            "Confirmation phrase",
-            "Clear Line & Cancel",
-            "Cancel",
-            "Execute Anyway",
-        ),
-    };
     let dialog = A11yNode::new(A11Y_NODE_COMMAND_GUARD_DIALOG, A11yRole::Dialog, title)
         .with_state(A11yState::new().with_modal(true));
     let mut children = Vec::with_capacity(4);
@@ -342,25 +332,25 @@ pub fn push_command_guard_modal_scope(
         children.push(A11yNode::new(
             A11Y_NODE_COMMAND_GUARD_INPUT,
             A11yRole::TextField,
-            input_label,
+            A11yKey::ModalGuardInput.resolve(locale),
         ));
     }
     children.push(A11yNode::new(
         A11Y_NODE_COMMAND_GUARD_CLEAR,
         A11yRole::Button,
-        clear_label,
+        A11yKey::ModalGuardClear.resolve(locale),
     ));
     children.push(A11yNode::new(
         A11Y_NODE_COMMAND_GUARD_CANCEL,
         A11yRole::Button,
-        cancel_label,
+        A11yKey::ModalGuardCancel.resolve(locale),
     ));
     if !blocked {
         children.push(
             A11yNode::new(
                 A11Y_NODE_COMMAND_GUARD_EXECUTE,
                 A11yRole::Button,
-                execute_label,
+                A11yKey::ModalGuardExecute.resolve(locale),
             )
             .with_state(A11yState::new().with_disabled(!can_execute)),
         );
@@ -396,29 +386,28 @@ pub fn push_paste_confirm_modal_scope(
     ctrl: &mut A11yController,
     locale: Locale,
 ) -> Option<A11yNodeId> {
-    let (title, cancel_label, single_label, paste_label) = match locale {
-        Locale::ZhCn => ("确认多行粘贴", "取消", "合并单行粘贴", "直接粘贴"),
-        Locale::En => (
-            "Confirm Multi-Line Paste",
-            "Cancel",
-            "Paste Single Line",
-            "Paste",
-        ),
-    };
-    let dialog = A11yNode::new(A11Y_NODE_PASTE_CONFIRM_DIALOG, A11yRole::Dialog, title)
-        .with_state(A11yState::new().with_modal(true));
+    let dialog = A11yNode::new(
+        A11Y_NODE_PASTE_CONFIRM_DIALOG,
+        A11yRole::Dialog,
+        A11yKey::ModalPasteTitle.resolve(locale),
+    )
+    .with_state(A11yState::new().with_modal(true));
     let children = vec![
         A11yNode::new(
             A11Y_NODE_PASTE_CONFIRM_CANCEL,
             A11yRole::Button,
-            cancel_label,
+            A11yKey::ModalPasteCancel.resolve(locale),
         ),
         A11yNode::new(
             A11Y_NODE_PASTE_CONFIRM_SINGLE,
             A11yRole::Button,
-            single_label,
+            A11yKey::ModalPasteSingle.resolve(locale),
         ),
-        A11yNode::new(A11Y_NODE_PASTE_CONFIRM_PASTE, A11yRole::Button, paste_label),
+        A11yNode::new(
+            A11Y_NODE_PASTE_CONFIRM_PASTE,
+            A11yRole::Button,
+            A11yKey::ModalPasteConfirm.resolve(locale),
+        ),
     ];
     let entries = vec![
         FocusEntry::new(A11Y_NODE_PASTE_CONFIRM_CANCEL, 0, A11yRole::Button),
@@ -474,15 +463,22 @@ fn push_modal_scope_with_nodes(
 }
 
 fn ensure_root_chrome_nodes(ctrl: &mut A11yController, locale: Locale) {
-    let (new_tab, settings) = match locale {
-        Locale::ZhCn => ("新建本地标签页", "偏好设置"),
-        Locale::En => ("New Local Tab", "Preferences"),
-    };
-    let tabs_label = a11y_text(locale, "role.tab_list");
     for node in [
-        A11yNode::new(A11Y_NODE_TITLEBAR_TABS, A11yRole::TabList, tabs_label),
-        A11yNode::new(A11Y_NODE_NEW_TAB_BTN, A11yRole::Button, new_tab),
-        A11yNode::new(A11Y_NODE_SETTINGS_BTN, A11yRole::Button, settings),
+        A11yNode::new(
+            A11Y_NODE_TITLEBAR_TABS,
+            A11yRole::TabList,
+            A11yKey::RoleTabList.resolve(locale),
+        ),
+        A11yNode::new(
+            A11Y_NODE_NEW_TAB_BTN,
+            A11yRole::Button,
+            A11yKey::ChromeNewTab.resolve(locale),
+        ),
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_BTN,
+            A11yRole::Button,
+            A11yKey::ChromeSettings.resolve(locale),
+        ),
     ] {
         let _ = ctrl.tree_mut().upsert_node(A11yNodeId::ROOT, node);
     }
@@ -512,7 +508,7 @@ mod tests {
         CommandBlockId, EnvironmentVisualStyle, LocalShellConfig, NotificationProtocol,
         Osc133Marker, SessionControlEvent, SessionId, SessionTarget, SessionTransport,
         TerminalInputEvent, TerminalNotification, TerminalNotificationUrgency,
-        TerminalProtocolEvent, TerminalSize, TransportError, TransportStreams,
+        TerminalProtocolEvent, TerminalSize, TransportError, TransportStreams, global_i18n,
     };
     use pawsh_plugin_api::{CommandInterceptDecision, GuardSeverity, OverlayId};
     use pawsh_term::worker::{SessionWorkerHandle, WorkerConfig};

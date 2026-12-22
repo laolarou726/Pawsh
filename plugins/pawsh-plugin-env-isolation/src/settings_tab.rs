@@ -3,6 +3,7 @@
 //! custom rule CRUD.
 
 use crate::PLUGIN_ID;
+use crate::i18n::EnvIsolationKey;
 use crate::rules::{
     COLOR_SWATCHES, DangerousCommandRule, EditField, EnvIsolationConfig, EnvIsolationMessage,
     EnvIsolationState, EnvironmentRule, RuleEditorState,
@@ -78,11 +79,10 @@ pub fn render_settings_tab(
     });
 
     let tier_items = [
-        view.t("env_isolation.settings.opacity.subtle").into_owned(),
-        view.t("env_isolation.settings.opacity.default")
-            .into_owned(),
-        view.t("env_isolation.settings.opacity.clear").into_owned(),
-        view.t("env_isolation.settings.opacity.strong").into_owned(),
+        view.msg(EnvIsolationKey::SettingsOpacitySubtle),
+        view.msg(EnvIsolationKey::SettingsOpacityDefault),
+        view.msg(EnvIsolationKey::SettingsOpacityClear),
+        view.msg(EnvIsolationKey::SettingsOpacityStrong),
     ]
     .into_iter()
     .map(|label| SegmentedItem::new(label).disabled(watermark_disabled))
@@ -121,12 +121,8 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(
-                view.t("env_isolation.settings.watermark_opacity")
-                    .into_owned(),
-                ct,
-            )
-            .trailing(pct_label),
+            SectionHeader::new(view.msg(EnvIsolationKey::SettingsWatermarkOpacity), ct)
+                .trailing(pct_label),
         )
         .child(
             div().w_full().flex().flex_row().items_center().child(
@@ -147,11 +143,8 @@ pub fn render_settings_tab(
         .gap(px(8.0))
         .child(
             div().flex_1().min_w(px(100.0)).child(
-                SectionHeader::new(
-                    view.t("env_isolation.settings.section.rules").into_owned(),
-                    ct,
-                )
-                .icon(IconName::ShieldAlert),
+                SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionRules), ct)
+                    .icon(IconName::ShieldAlert),
             ),
         )
         .child(
@@ -164,7 +157,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "env-add-custom-rule",
-                        view.t("env_isolation.settings.add_rule").into_owned(),
+                        view.msg(EnvIsolationKey::SettingsAddRule),
                         ct,
                     )
                     .variant(ButtonVariant::Subtle)
@@ -176,7 +169,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "env-reset-presets",
-                        view.t("env_isolation.settings.reset_presets").into_owned(),
+                        view.msg(EnvIsolationKey::SettingsResetPresets),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -191,17 +184,13 @@ pub fn render_settings_tab(
     if cfg.rules.is_empty() {
         rules_list = rules_list.child(
             Card::new(ct).padding(4.0).motion(motion).child(
-                EmptyState::new(
-                    view.t("env_isolation.settings.rule.patterns_empty")
-                        .into_owned(),
-                    ct,
-                )
-                .icon(IconName::ShieldAlert)
-                .action(
-                    view.t("env_isolation.settings.add_rule").into_owned(),
-                    dispatch_msg(sink, EnvIsolationMessage::AddCustomRule),
-                )
-                .motion(motion),
+                EmptyState::new(view.msg(EnvIsolationKey::SettingsRulePatternsEmpty), ct)
+                    .icon(IconName::ShieldAlert)
+                    .action(
+                        view.msg(EnvIsolationKey::SettingsAddRule),
+                        dispatch_msg(sink, EnvIsolationMessage::AddCustomRule),
+                    )
+                    .motion(motion),
             ),
         );
     } else {
@@ -212,12 +201,8 @@ pub fn render_settings_tab(
     }
 
     let root = div().w_full().flex().flex_col().gap(px(10.0)).child(
-        SectionHeader::new(
-            view.t("env_isolation.settings.section.visuals")
-                .into_owned(),
-            ct,
-        )
-        .icon(IconName::Layers),
+        SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionVisuals), ct)
+            .icon(IconName::Layers),
     );
 
     let visuals_group = SettingsGroup::new(ct)
@@ -225,7 +210,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "env-iso-enabled",
-                view.t("env_isolation.settings.enabled.title").into_owned(),
+                view.msg(EnvIsolationKey::SettingsEnabledTitle),
                 cfg.enabled,
                 ct,
             )
@@ -238,8 +223,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "env-iso-titlebar",
-                view.t("env_isolation.settings.titlebar_tint.title")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsTitlebarTintTitle),
                 cfg.enable_titlebar_tint,
                 ct,
             )
@@ -254,7 +238,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "env-iso-border",
-                view.t("env_isolation.settings.border.title").into_owned(),
+                view.msg(EnvIsolationKey::SettingsBorderTitle),
                 cfg.enable_border_highlight,
                 ct,
             )
@@ -269,8 +253,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "env-iso-watermark",
-                view.t("env_isolation.settings.watermark.title")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsWatermarkTitle),
                 cfg.enable_watermark,
                 ct,
             )
@@ -286,8 +269,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "env-iso-tab-accent",
-                view.t("env_isolation.settings.tab_accent.title")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsTabAccentTitle),
                 cfg.enable_tab_accent,
                 ct,
             )
@@ -302,8 +284,7 @@ pub fn render_settings_tab(
         .child(
             ToggleRow::new(
                 "env-iso-pane-badge",
-                view.t("env_isolation.settings.pane_badge.title")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsPaneBadgeTitle),
                 cfg.enable_pane_badge,
                 ct,
             )
@@ -344,18 +325,14 @@ fn render_command_guard_section(
         .gap(px(8.0))
         .child(
             div().flex_1().min_w(px(120.0)).child(
-                SectionHeader::new(
-                    view.t("env_isolation.settings.section.guard").into_owned(),
-                    ct,
-                )
-                .icon(IconName::ShieldAlert),
+                SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionGuard), ct)
+                    .icon(IconName::ShieldAlert),
             ),
         )
         .child(
             Button::new(
                 "env-guard-reset-rules",
-                view.t("env_isolation.settings.guard.reset_btn")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsGuardResetBtn),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -368,8 +345,7 @@ fn render_command_guard_section(
 
     let enable_row = ToggleRow::new(
         "env-guard-enabled",
-        view.t("env_isolation.settings.guard.enabled.title")
-            .into_owned(),
+        view.msg(EnvIsolationKey::SettingsGuardEnabledTitle),
         guard_cfg.enabled,
         ct,
     )
@@ -427,10 +403,7 @@ fn render_command_guard_section(
         .child(
             div().flex_1().min_w(px(140.0)).child(
                 TextInput::from_state("env-guard-new-pattern", &state.guard_pattern_input, ct)
-                    .placeholder(
-                        view.t("env_isolation.settings.guard.add_placeholder")
-                            .into_owned(),
-                    )
+                    .placeholder(view.msg(EnvIsolationKey::SettingsGuardAddPlaceholder))
                     .focused(state.guard_pattern_focused)
                     .monospace(true)
                     .size(ControlSize::Sm)
@@ -455,8 +428,7 @@ fn render_command_guard_section(
         .child(
             Chip::new(
                 "env-guard-new-regex",
-                view.t("env_isolation.settings.guard.regex_toggle")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsGuardRegexToggle),
                 ct,
             )
             .active(state.guard_new_is_regex)
@@ -471,7 +443,7 @@ fn render_command_guard_section(
         .child(
             Button::new(
                 "env-guard-add-rule",
-                view.t("env_isolation.settings.guard.add_btn").into_owned(),
+                view.msg(EnvIsolationKey::SettingsGuardAddBtn),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -490,10 +462,7 @@ fn render_command_guard_section(
                 .py(px(8.0))
                 .text_size(px(11.5))
                 .text_color(ct.text_muted)
-                .child(
-                    view.t("env_isolation.settings.guard.rules_empty")
-                        .into_owned(),
-                ),
+                .child(view.msg(EnvIsolationKey::SettingsGuardRulesEmpty)),
         );
     } else {
         for rule in &guard_cfg.rules {
@@ -524,10 +493,7 @@ fn render_command_guard_section(
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text_muted)
-                                .child(
-                                    view.t("env_isolation.settings.guard.envs_label")
-                                        .into_owned(),
-                                ),
+                                .child(view.msg(EnvIsolationKey::SettingsGuardEnvsLabel)),
                         )
                         .child(env_chips)
                         .child(Divider::horizontal(ct).margin(0.0))
@@ -548,19 +514,19 @@ fn render_guard_rule_row(
     let motion = view.effective_motion();
     let (sev_key, sev_tone) = match rule.severity {
         GuardSeverity::Critical => (
-            "env_isolation.settings.guard.severity.critical",
+            EnvIsolationKey::SettingsGuardSeverityCritical,
             Tone::Danger,
         ),
-        GuardSeverity::High => ("env_isolation.settings.guard.severity.high", Tone::Warning),
+        GuardSeverity::High => (EnvIsolationKey::SettingsGuardSeverityHigh, Tone::Warning),
         GuardSeverity::Warning => (
-            "env_isolation.settings.guard.severity.warning",
+            EnvIsolationKey::SettingsGuardSeverityWarning,
             Tone::Neutral,
         ),
     };
     let mode_key = if rule.is_regex {
-        "env_isolation.settings.guard.mode_regex"
+        EnvIsolationKey::SettingsGuardModeRegex
     } else {
-        "env_isolation.settings.guard.mode_text"
+        EnvIsolationKey::SettingsGuardModeText
     };
 
     let mut right = div()
@@ -569,12 +535,12 @@ fn render_guard_rule_row(
         .items_center()
         .gap(px(5.0))
         .child(
-            Badge::new(view.t(mode_key).into_owned(), ct)
+            Badge::new(view.msg(mode_key), ct)
                 .tone(Tone::Neutral)
                 .size(ControlSize::Xs),
         )
         .child(
-            Badge::new(view.t(sev_key).into_owned(), ct)
+            Badge::new(view.msg(sev_key), ct)
                 .tone(sev_tone)
                 .size(ControlSize::Xs),
         )
@@ -604,7 +570,7 @@ fn render_guard_rule_row(
             .box_size(20.0)
             .icon_size(ICON_SM - 2.0)
             .disabled(parent_disabled)
-            .tooltip(view.t("env_isolation.settings.rule.delete").into_owned())
+            .tooltip(view.msg(EnvIsolationKey::SettingsRuleDelete))
             .motion(motion)
             .on_click(dispatch_msg(
                 sink,
@@ -733,24 +699,20 @@ fn render_rule_card(
 
     if rule.style.require_broadcast_confirm {
         title_cluster = title_cluster.child(
-            Badge::new(
-                view.t("env_isolation.settings.rule.guard_badge")
-                    .into_owned(),
-                ct,
-            )
-            .tone(Tone::Danger)
-            .icon(IconName::ShieldAlert)
-            .max_width(110.0)
-            .size(ControlSize::Xs),
+            Badge::new(view.msg(EnvIsolationKey::SettingsRuleGuardBadge), ct)
+                .tone(Tone::Danger)
+                .icon(IconName::ShieldAlert)
+                .max_width(110.0)
+                .size(ControlSize::Xs),
         );
     }
 
     let edit_btn = Button::new(
         SharedString::from(format!("env-rule-edit-{}", rule.id)),
         if is_editing {
-            view.t("env_isolation.settings.rule.done").into_owned()
+            view.msg(EnvIsolationKey::SettingsRuleDone)
         } else {
-            view.t("env_isolation.settings.rule.edit").into_owned()
+            view.msg(EnvIsolationKey::SettingsRuleEdit)
         },
         ct,
     )
@@ -803,7 +765,7 @@ fn render_rule_card(
             .variant(ButtonVariant::DangerOutline)
             .box_size(22.0)
             .icon_size(ICON_SM - 1.0)
-            .tooltip(view.t("env_isolation.settings.rule.delete").into_owned())
+            .tooltip(view.msg(EnvIsolationKey::SettingsRuleDelete))
             .motion(motion)
             .on_click(dispatch_msg(
                 sink,
@@ -812,11 +774,10 @@ fn render_rule_card(
         );
     }
 
-    let pattern_summary = if rule.host_patterns.is_empty() {
-        view.t("env_isolation.settings.rule.patterns_empty")
-            .into_owned()
+    let pattern_summary: SharedString = if rule.host_patterns.is_empty() {
+        view.msg(EnvIsolationKey::SettingsRulePatternsEmpty)
     } else {
-        rule.host_patterns.join(", ")
+        SharedString::from(rule.host_patterns.join(", "))
     };
 
     let mut inner = div()
@@ -919,8 +880,7 @@ fn render_inline_editor(
                 .child(
                     div().flex_1().min_w(px(0.0)).child(render_text_field(
                         format!("env-edit-name-{}", rule.id),
-                        view.t("env_isolation.settings.rule.field_name")
-                            .into_owned(),
+                        view.msg(EnvIsolationKey::SettingsRuleFieldName),
                         &editor.name_edit,
                         editor.focused_field == EditField::Name,
                         EditField::Name,
@@ -931,8 +891,7 @@ fn render_inline_editor(
                 .child(
                     div().flex_1().min_w(px(0.0)).child(render_text_field(
                         format!("env-edit-badge-{}", rule.id),
-                        view.t("env_isolation.settings.rule.field_badge")
-                            .into_owned(),
+                        view.msg(EnvIsolationKey::SettingsRuleFieldBadge),
                         &editor.badge_edit,
                         editor.focused_field == EditField::BadgeLabel,
                         EditField::BadgeLabel,
@@ -943,8 +902,7 @@ fn render_inline_editor(
         )
         .child(render_text_field(
             format!("env-edit-tags-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_tags")
-                .into_owned(),
+            view.msg(EnvIsolationKey::SettingsRuleFieldTags),
             &editor.tags_edit,
             editor.focused_field == EditField::TagAliases,
             EditField::TagAliases,
@@ -953,8 +911,7 @@ fn render_inline_editor(
         ))
         .child(render_text_field(
             format!("env-edit-patterns-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_patterns")
-                .into_owned(),
+            view.msg(EnvIsolationKey::SettingsRuleFieldPatterns),
             &editor.patterns_edit,
             editor.focused_field == EditField::HostPatterns,
             EditField::HostPatterns,
@@ -971,25 +928,18 @@ fn render_inline_editor(
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text_muted)
-                        .child(
-                            view.t("env_isolation.settings.rule.field_color")
-                                .into_owned(),
-                        ),
+                        .child(view.msg(EnvIsolationKey::SettingsRuleFieldColor)),
                 )
                 .child(swatches_row),
         )
         .child(
             ToggleRow::new(
                 SharedString::from(format!("env-edit-guard-{}", rule.id)),
-                view.t("env_isolation.settings.rule.guard_badge")
-                    .into_owned(),
+                view.msg(EnvIsolationKey::SettingsRuleGuardBadge),
                 rule.style.require_broadcast_confirm,
                 ct,
             )
-            .subtitle(
-                view.t("env_isolation.settings.rule.guard_toggle")
-                    .into_owned(),
-            )
+            .subtitle(view.msg(EnvIsolationKey::SettingsRuleGuardToggle))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -1001,13 +951,14 @@ fn render_inline_editor(
 
 fn render_text_field(
     id: String,
-    label: String,
+    label: impl Into<SharedString>,
     edit: &TextEditState,
     focused: bool,
     field: EditField,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let label = label.into();
     let ct = &view.theme.components;
     let motion = view.effective_motion();
     let monospace = matches!(field, EditField::TagAliases | EditField::HostPatterns);

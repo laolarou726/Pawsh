@@ -2,12 +2,13 @@
 //! category filters (`All`, `Dark`, `Light`, `Custom`), and duplicate/reset/TOML/JSON
 //! clipboard export & import actions.
 
+use crate::i18n::ThemesKey;
 use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::{PLUGIN_ID, effective_motion};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::{I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
+use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, EmptyState, SectionHeader,
@@ -15,8 +16,8 @@ use pawsh_ui::components::{
     SwatchPill, TextInput, ToggleRow,
 };
 use pawsh_ui::{
-    ControlSize, HostActionSink, IconName, MotionPolicy, ResolvedTheme, Tone, WorkspaceRenderView,
-    rgb_to_hsla,
+    ControlSize, HostActionSink, I18nUiExt, IconName, MotionPolicy, ResolvedTheme, Tone,
+    WorkspaceRenderView, rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -94,7 +95,7 @@ pub(crate) fn render_system_accent_card(
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
                             .truncate()
-                            .child(i18n.t("themes.system_accent.detected").into_owned()),
+                            .child(i18n.msg_shared(ThemesKey::SystemAccentDetected)),
                     ),
             )
             .child(
@@ -121,7 +122,7 @@ pub(crate) fn render_system_accent_card(
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
                     .truncate()
-                    .child(i18n.t("themes.system_accent.unavailable").into_owned()),
+                    .child(i18n.msg_shared(ThemesKey::SystemAccentUnavailable)),
             )
     };
 
@@ -130,7 +131,7 @@ pub(crate) fn render_system_accent_card(
         .child(
             ToggleRow::new(
                 format!("{id_prefix}-toggle"),
-                i18n.t("themes.system_accent.title").into_owned(),
+                i18n.msg_shared(ThemesKey::SystemAccentTitle),
                 enabled,
                 ct,
             )
@@ -167,7 +168,7 @@ pub fn render_toast_banner(
                 IconName::Close,
                 dispatch_msg(sink, ThemesMessage::ClearToast),
             )
-            .dismiss_tooltip(i18n.t("themes.tooltip.close").into_owned())
+            .dismiss_tooltip(i18n.msg_shared(CoreKey::CommonClose))
             .motion(motion)
             .into_any_element(),
     )
@@ -208,10 +209,9 @@ pub fn render_themes_tab(
             }
             let count = all_themes.iter().filter(|t| filter.matches(t)).count();
             let label = if filter == ThemeFilter::All {
-                let count_s = count.to_string();
-                i18n.t_args("themes.filter.all", &[("count", &count_s)])
+                i18n.fmt_shared(ThemesKey::filter_all(count))
             } else {
-                i18n.t(filter.i18n_key()).into_owned()
+                i18n.msg_shared(filter.key())
             };
             SegmentedItem::new(label)
                 .on_select(dispatch_msg(sink, ThemesMessage::SetThemeFilter(filter)))
@@ -234,10 +234,10 @@ pub fn render_themes_tab(
         let empty_dup_id = active_theme_id.to_string();
         grid = grid.child(
             Card::new(ct).padding(4.0).motion(motion).child(
-                EmptyState::new(i18n.t("themes.empty.custom.title").into_owned(), ct)
+                EmptyState::new(i18n.msg_shared(ThemesKey::EmptyCustomTitle), ct)
                     .icon(IconName::Palette)
                     .action(
-                        i18n.t("themes.empty.custom.action").into_owned(),
+                        i18n.msg_shared(ThemesKey::EmptyCustomAction),
                         dispatch_msg(sink, ThemesMessage::DuplicateTheme(empty_dup_id)),
                     )
                     .motion(motion),
@@ -270,9 +270,9 @@ pub fn render_themes_tab(
         .get(active_theme_id)
         .map_or_else(|| theme.palette.name.clone(), |t| t.name.clone());
     let reset_label = if is_custom_active {
-        i18n.t("themes.btn.delete").into_owned()
+        i18n.msg_shared(CoreKey::CommonDelete)
     } else {
-        i18n.t("themes.btn.reset").into_owned()
+        i18n.msg_shared(CoreKey::CommonReset)
     };
     let reset_icon = if is_custom_active {
         IconName::Trash
@@ -294,7 +294,7 @@ pub fn render_themes_tab(
         .child(
             Button::new(
                 "theme-btn-duplicate",
-                i18n.t("themes.btn.duplicate").into_owned(),
+                i18n.msg_shared(ThemesKey::BtnDuplicate),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -321,7 +321,7 @@ pub fn render_themes_tab(
         .child(
             Button::new(
                 "theme-btn-export-toml",
-                i18n.t("themes.btn.copy_toml").into_owned(),
+                i18n.msg_shared(ThemesKey::BtnCopyToml),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -333,7 +333,7 @@ pub fn render_themes_tab(
         .child(
             Button::new(
                 "theme-btn-export-json",
-                i18n.t("themes.btn.copy_json").into_owned(),
+                i18n.msg_shared(ThemesKey::BtnCopyJson),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -343,28 +343,22 @@ pub fn render_themes_tab(
             .on_click(dispatch_msg(sink, ThemesMessage::ExportActiveThemeJson)),
         )
         .child(
-            Button::new(
-                "theme-btn-import",
-                i18n.t("themes.btn.paste").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Download)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard)),
+            Button::new("theme-btn-import", i18n.msg_shared(ThemesKey::BtnPaste), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Download)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard)),
         );
 
-    let mut active_header =
-        SectionHeader::new(i18n.t("themes.section.active_theme").into_owned(), ct)
-            .trailing(active_theme_name);
+    let mut active_header = SectionHeader::new(i18n.msg_shared(ThemesKey::SectionActiveTheme), ct)
+        .trailing(active_theme_name);
     if is_custom_active {
         active_header = active_header
-            .badge(Badge::new(i18n.t("themes.badge.custom").into_owned(), ct).tone(Tone::Accent));
+            .badge(Badge::new(i18n.msg_shared(CoreKey::CommonCustom), ct).tone(Tone::Accent));
     } else if is_modified_builtin {
-        active_header = active_header.badge(
-            Badge::new(i18n.t("themes.badge.modified").into_owned(), ct).tone(Tone::Warning),
-        );
+        active_header = active_header
+            .badge(Badge::new(i18n.msg_shared(ThemesKey::BadgeModified), ct).tone(Tone::Warning));
     }
 
     let mut root = div().w_full().flex().flex_col().gap(px(12.0));
@@ -414,7 +408,7 @@ fn render_community_import_section(
         format_chips = format_chips.child(
             Chip::new(
                 format!("theme-import-fmt-{idx}"),
-                i18n.t(fmt.i18n_key()).into_owned(),
+                i18n.msg_shared(fmt.key()),
                 ct,
             )
             .active(active)
@@ -427,7 +421,7 @@ fn render_community_import_section(
 
     let sel_sink = Rc::clone(sink);
     let path_input = TextInput::from_state("theme-import-path-input", &ui.import_path_input, ct)
-        .placeholder(i18n.t("themes.import.path_placeholder").into_owned())
+        .placeholder(i18n.msg_shared(ThemesKey::ImportPathPlaceholder))
         .focused(ui.import_path_focused)
         .monospace(true)
         .size(ControlSize::Sm)
@@ -455,7 +449,7 @@ fn render_community_import_section(
         .child(
             Button::new(
                 "theme-import-file-btn",
-                i18n.t("themes.import.btn_file").into_owned(),
+                i18n.msg_shared(ThemesKey::ImportBtnFile),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
@@ -467,7 +461,7 @@ fn render_community_import_section(
         .child(
             Button::new(
                 "theme-import-clip-btn",
-                i18n.t("themes.import.btn_clipboard").into_owned(),
+                i18n.msg_shared(ThemesKey::ImportBtnClipboard),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -486,17 +480,14 @@ fn render_community_import_section(
         .child(buttons_row);
 
     if let Some(ref fb) = ui.last_import_feedback {
-        let fmt_label = i18n.t(fb.detected_format.i18n_key());
+        let fmt_label = i18n.msg(fb.detected_format.key());
         let term_s = format!("{:.1}", fb.terminal_contrast);
         let ui_s = format!("{:.1}", fb.ui_contrast);
-        let summary = i18n.t_args(
-            "themes.import.detected_summary",
-            &[
-                ("format", fmt_label.as_ref()),
-                ("term", &term_s),
-                ("ui", &ui_s),
-            ],
-        );
+        let summary = i18n.fmt_shared(ThemesKey::import_detected_summary(
+            fmt_label.as_str(),
+            term_s.as_str(),
+            ui_s.as_str(),
+        ));
 
         let has_warnings = !fb.warnings.is_empty();
         card = card.child(
@@ -515,17 +506,18 @@ fn render_community_import_section(
                     IconName::Close,
                     dispatch_msg(sink, ThemesMessage::ClearImportFeedback),
                 )
-                .dismiss_tooltip(i18n.t("themes.tooltip.close").into_owned())
+                .dismiss_tooltip(i18n.msg_shared(CoreKey::CommonClose))
                 .motion(motion),
         );
 
         if fb.adjusted_slots_count > 0 {
-            let cnt = fb.adjusted_slots_count.to_string();
             card = card.child(
                 div()
                     .text_size(px(10.5))
                     .text_color(ct.text_muted)
-                    .child(i18n.t_args("themes.import.adjusted_slots", &[("count", &cnt)])),
+                    .child(
+                        i18n.fmt_shared(ThemesKey::import_adjusted_slots(fb.adjusted_slots_count)),
+                    ),
             );
         }
 
@@ -533,11 +525,11 @@ fn render_community_import_section(
             let warn_text = match warn {
                 ContrastWarningKind::LowTerminalContrast { ratio } => {
                     let r_s = format!("{ratio:.1}");
-                    i18n.t_args("themes.import.warning.low_term", &[("ratio", &r_s)])
+                    i18n.fmt_shared(ThemesKey::import_warning_low_term(r_s.as_str()))
                 }
                 ContrastWarningKind::LowUiContrast { ratio } => {
                     let r_s = format!("{ratio:.1}");
-                    i18n.t_args("themes.import.warning.low_ui", &[("ratio", &r_s)])
+                    i18n.fmt_shared(ThemesKey::import_warning_low_ui(r_s.as_str()))
                 }
             };
             card = card.child(
@@ -555,7 +547,7 @@ fn render_community_import_section(
         .flex_col()
         .gap(px(8.0))
         .child(
-            SectionHeader::new(i18n.t("themes.section.community_import").into_owned(), ct)
+            SectionHeader::new(i18n.msg_shared(ThemesKey::SectionCommunityImport), ct)
                 .icon(IconName::Download)
                 .trailing(ui.import_format.extension_hint()),
         )
@@ -573,23 +565,22 @@ fn render_follow_system_section(
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let i18n = view.i18n.as_ref();
-    let tone_label = match view.system_tone {
-        ThemeTone::Light => i18n.t("themes.tone.light"),
-        ThemeTone::Dark => i18n.t("themes.tone.dark"),
-    };
+    let tone_label = i18n.msg(match view.system_tone {
+        ThemeTone::Light => ThemesKey::ToneLight,
+        ThemeTone::Dark => ThemesKey::ToneDark,
+    });
 
-    let mut header = SectionHeader::new(i18n.t("themes.follow_system.section").into_owned(), ct);
+    let mut header = SectionHeader::new(i18n.msg_shared(ThemesKey::FollowSystemSection), ct);
     if shared.follow_system {
-        header = header.trailing(i18n.t_args(
-            "themes.follow_system.active_hint",
-            &[("tone", tone_label.as_ref())],
-        ));
+        header = header.trailing(i18n.fmt_shared(ThemesKey::follow_system_active_hint(
+            tone_label.as_str(),
+        )));
     }
 
     let mut follow_group = SettingsGroup::new(ct).motion(motion).child(
         ToggleRow::new(
             "theme-toggle-follow-system",
-            i18n.t("themes.follow_system.title").into_owned(),
+            i18n.msg_shared(ThemesKey::FollowSystemTitle),
             shared.follow_system,
             ct,
         )
@@ -675,7 +666,7 @@ fn render_follow_system_section(
                         .flex_col()
                         .gap(px(5.0))
                         .child(SectionHeader::new(
-                            i18n.t("themes.follow_system.light_theme").into_owned(),
+                            i18n.msg_shared(ThemesKey::FollowSystemLightTheme),
                             ct,
                         ))
                         .child(light_swatches),
@@ -688,7 +679,7 @@ fn render_follow_system_section(
                         .flex_col()
                         .gap(px(5.0))
                         .child(SectionHeader::new(
-                            i18n.t("themes.follow_system.dark_theme").into_owned(),
+                            i18n.msg_shared(ThemesKey::FollowSystemDarkTheme),
                             ct,
                         ))
                         .child(dark_swatches),
@@ -752,13 +743,13 @@ fn render_theme_card(
         swatch_bar = swatch_bar.child(div().flex_1().h_full().bg(rgb_to_hsla(sw, 1.0)));
     }
 
-    let pct = format!("{:.0}", preset.default_window_opacity * 100.0);
+    let pct = (preset.default_window_opacity * 100.0).round() as u32;
     let meta_caption = if !preset.builtin {
-        i18n.t_args("themes.meta.custom", &[("pct", &pct)])
+        i18n.fmt_shared(ThemesKey::meta_custom(pct))
     } else if preset.is_light {
-        i18n.t_args("themes.meta.light", &[("pct", &pct)])
+        i18n.fmt_shared(ThemesKey::meta_light(pct))
     } else {
-        i18n.t_args("themes.meta.dark", &[("pct", &pct)])
+        i18n.fmt_shared(ThemesKey::meta_dark(pct))
     };
 
     SelectableCard::new(("theme-card", card_idx), is_active, ct)

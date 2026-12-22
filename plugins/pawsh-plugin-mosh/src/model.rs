@@ -1,6 +1,7 @@
 //! Structured Mosh profile models, URI parser, UDP port range validator, and plugin config.
 
 use crate::SCHEME_MOSH;
+use crate::i18n::MoshKey;
 use pawsh_core::{SessionTarget, TransportError};
 use pawsh_ui::IconName;
 use serde::{Deserialize, Serialize};
@@ -37,13 +38,18 @@ impl MoshPredictMode {
     }
 
     #[inline]
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn message_key(self) -> MoshKey {
         match self {
-            Self::Adaptive => "mosh.predict.adaptive",
-            Self::Always => "mosh.predict.always",
-            Self::Never => "mosh.predict.never",
-            Self::Experimental => "mosh.predict.experimental",
+            Self::Adaptive => MoshKey::PredictAdaptive,
+            Self::Always => MoshKey::PredictAlways,
+            Self::Never => MoshKey::PredictNever,
+            Self::Experimental => MoshKey::PredictExperimental,
         }
+    }
+
+    #[inline]
+    pub const fn i18n_key(self) -> &'static str {
+        self.message_key().key()
     }
 
     pub fn parse(raw: &str) -> Result<Self, String> {

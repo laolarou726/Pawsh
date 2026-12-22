@@ -35,16 +35,20 @@ impl ShellHint {
         Self::Cmd,
     ];
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> crate::i18n::SnippetsKey {
         match self {
-            Self::Any => "snippets.shell.any",
-            Self::Posix => "snippets.shell.posix",
-            Self::Bash => "snippets.shell.bash",
-            Self::Zsh => "snippets.shell.zsh",
-            Self::Fish => "snippets.shell.fish",
-            Self::PowerShell => "snippets.shell.powershell",
-            Self::Cmd => "snippets.shell.cmd",
+            Self::Any => crate::i18n::SnippetsKey::ShellAny,
+            Self::Posix => crate::i18n::SnippetsKey::ShellPosix,
+            Self::Bash => crate::i18n::SnippetsKey::ShellBash,
+            Self::Zsh => crate::i18n::SnippetsKey::ShellZsh,
+            Self::Fish => crate::i18n::SnippetsKey::ShellFish,
+            Self::PowerShell => crate::i18n::SnippetsKey::ShellPowerShell,
+            Self::Cmd => crate::i18n::SnippetsKey::ShellCmd,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub const fn short_label(self) -> &'static str {
@@ -82,13 +86,17 @@ pub enum OsHint {
 impl OsHint {
     pub const ALL: [Self; 4] = [Self::Any, Self::Linux, Self::MacOs, Self::Windows];
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> crate::i18n::SnippetsKey {
         match self {
-            Self::Any => "snippets.os.any",
-            Self::Linux => "snippets.os.linux",
-            Self::MacOs => "snippets.os.macos",
-            Self::Windows => "snippets.os.windows",
+            Self::Any => crate::i18n::SnippetsKey::OsAny,
+            Self::Linux => crate::i18n::SnippetsKey::OsLinux,
+            Self::MacOs => crate::i18n::SnippetsKey::OsMacOs,
+            Self::Windows => crate::i18n::SnippetsKey::OsWindows,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub const fn short_label(self) -> &'static str {
@@ -125,12 +133,16 @@ pub enum ExecutionMode {
 impl ExecutionMode {
     pub const ALL: [Self; 3] = [Self::Insert, Self::Execute, Self::BroadcastExecute];
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> crate::i18n::SnippetsKey {
         match self {
-            Self::Insert => "snippets.mode.insert",
-            Self::Execute => "snippets.mode.execute",
-            Self::BroadcastExecute => "snippets.mode.broadcast",
+            Self::Insert => crate::i18n::SnippetsKey::ModeInsert,
+            Self::Execute => crate::i18n::SnippetsKey::ModeExecute,
+            Self::BroadcastExecute => crate::i18n::SnippetsKey::ModeBroadcast,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 
     pub fn from_index(idx: usize) -> Self {

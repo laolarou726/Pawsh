@@ -12,7 +12,9 @@ pub mod i18n;
 pub mod state;
 pub mod view;
 
-pub use i18n::{OOBE_BUNDLES, OOBE_EN, OOBE_I18N_OWNER, OOBE_ZH_CN, ensure_oobe_i18n_registered};
+pub use i18n::{
+    OOBE_BUNDLES, OOBE_EN, OOBE_I18N_OWNER, OOBE_ZH_CN, OobeKey, ensure_oobe_i18n_registered,
+};
 pub use state::{
     OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_EXIT_BASE_MS,
     OOBE_MOTION_PRESETS, OobeAppearanceMode, OobeColorSwatch, OobeExitGuard, OobeLaunchConfig,

@@ -1,16 +1,54 @@
 use crate::app_config::{AppConfig, migrate_legacy_v0_table};
 use crate::workspace::{WorkspaceState, WorkspaceStore};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Safety window for filesystem `mtime` granularity (analogous to Git's racy-stat check).
+///
+/// While a file's modification timestamp is newer than `SystemTime::now() - RACY_MTIME_WINDOW`,
+/// rapid same-length writes can share the same coarse timestamp on some filesystems, so we
+/// still read and hash to guarantee zero missed updates. Once `mtime` is strictly older than
+/// this window, matching `(mtime, len)` skips both file reads and SHA-256 hashing.
+const RACY_MTIME_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileMetaStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileMetaStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CachedFileDigest {
+    stamp: FileMetaStamp,
+    hash: [u8; 32],
+    stat_clean: bool,
+}
+
+fn is_stamp_clean(stamp: FileMetaStamp, read_started: SystemTime) -> bool {
+    stamp
+        .modified
+        .and_then(|mtime| read_started.duration_since(mtime).ok())
+        .is_some_and(|age| age >= RACY_MTIME_WINDOW)
+}
 
 /// Errors returned while loading or persisting Pawsh configuration files.
 #[derive(Debug, Error)]
@@ -284,16 +322,35 @@ impl ConfigStore {
             .insert(path.into(), (digest, next_gen));
     }
 
-    /// Spawns a zero-external-dependency debounced background watcher monitoring `config.toml`
-    /// and (optionally) `themes/*.toml` for external edits.
+    /// Spawns a debounced background watcher monitoring `config.toml` and (optionally)
+    /// `themes/*.toml` for external edits, delivering events over an `mpsc::Receiver`.
     ///
-    /// Dropping the returned [`ConfigWatcherHandle`] cleanly stops the background thread.
+    /// Dropping the returned [`ConfigWatcherHandle`] immediately wakes and stops the background
+    /// thread cleanly.
     pub fn watch_config(
         &self,
         initial_config: &AppConfig,
         options: ConfigWatchOptions,
     ) -> Result<(ConfigWatcherHandle, mpsc::Receiver<ConfigWatchEvent>), ConfigError> {
         ConfigWatcherHandle::spawn(self.clone(), initial_config, options)
+    }
+
+    /// Spawns a debounced background watcher monitoring `config.toml` and (optionally)
+    /// `themes/*.toml` for external edits, invoking `on_event` directly on the watcher thread.
+    ///
+    /// Returning `false` from `on_event` signals that the receiver has closed and exits the
+    /// watcher thread cleanly. This avoids allocating an intermediate `std::sync::mpsc` channel
+    /// and bridge thread when forwarding into an async runtime (e.g. `tokio::sync::mpsc`).
+    pub fn watch_config_with_callback<F>(
+        &self,
+        initial_config: &AppConfig,
+        options: ConfigWatchOptions,
+        on_event: F,
+    ) -> Result<ConfigWatcherHandle, ConfigError>
+    where
+        F: FnMut(ConfigWatchEvent) -> bool + Send + 'static,
+    {
+        ConfigWatcherHandle::spawn_with_callback(self.clone(), initial_config, options, on_event)
     }
 
     /// Exposes atomic file writes for plugin stores (e.g. `themes/*.toml`).
@@ -327,11 +384,17 @@ pub struct ConfigWatchState {
     last_known_good: AppConfig,
     last_known_good_revision: u64,
     last_seen_config_hash: Option<[u8; 32]>,
+    cached_config_digest: Option<CachedFileDigest>,
     seen_config_write_gen: u64,
     pending_config: Option<(Option<[u8; 32]>, Instant)>,
     last_seen_themes: BTreeMap<PathBuf, [u8; 32]>,
+    cached_theme_digests: BTreeMap<PathBuf, CachedFileDigest>,
     seen_theme_write_gens: BTreeMap<PathBuf, u64>,
     pending_themes: Option<(BTreeMap<PathBuf, [u8; 32]>, Instant)>,
+    #[cfg(test)]
+    config_read_count: u64,
+    #[cfg(test)]
+    theme_read_count: u64,
 }
 
 impl ConfigWatchState {
@@ -342,9 +405,11 @@ impl ConfigWatchState {
         initial_config: &AppConfig,
         options: ConfigWatchOptions,
     ) -> Self {
-        let last_seen_config_hash = read_file_digest(&store.config_path());
+        let cached_config_digest = read_file_digest_cached(&store.config_path());
+        let last_seen_config_hash = cached_config_digest.map(|entry| entry.hash);
+        let mut cached_theme_digests = BTreeMap::new();
         let last_seen_themes = if options.watch_themes {
-            scan_theme_digests(&store.themes_dir())
+            scan_theme_digests(&store.themes_dir(), &mut cached_theme_digests, None)
         } else {
             BTreeMap::new()
         };
@@ -376,11 +441,17 @@ impl ConfigWatchState {
             last_known_good: initial_config.clamped(),
             last_known_good_revision: 0,
             last_seen_config_hash,
+            cached_config_digest,
             seen_config_write_gen,
             pending_config: None,
             last_seen_themes,
+            cached_theme_digests,
             seen_theme_write_gens,
             pending_themes: None,
+            #[cfg(test)]
+            config_read_count: 0,
+            #[cfg(test)]
+            theme_read_count: 0,
         }
     }
 
@@ -408,8 +479,59 @@ impl ConfigWatchState {
 
     fn poll_config(&mut self, now: Instant, events: &mut Vec<ConfigWatchEvent>) {
         let path = self.store.config_path();
-        let current_bytes = std::fs::read(&path).ok();
-        let current_hash = current_bytes.as_deref().map(sha256_bytes);
+        let self_write_pending = {
+            let tracker = lock_unpoisoned(&self.store.self_writes);
+            tracker.config_write_generation != self.seen_config_write_gen
+        };
+
+        // Pre-check `(mtime, len)` metadata before opening, reading, and hashing `config.toml`.
+        let meta_stamp = read_file_meta_stamp(&path);
+        if !self_write_pending {
+            match meta_stamp {
+                None => {
+                    if self.last_seen_config_hash.is_none() && self.pending_config.is_none() {
+                        self.cached_config_digest = None;
+                        return;
+                    }
+                }
+                Some(stamp) => {
+                    if let Some(cached) = self.cached_config_digest
+                        && cached.stat_clean
+                        && cached.stamp == stamp
+                    {
+                        if self.pending_config.is_none()
+                            && self.last_seen_config_hash == Some(cached.hash)
+                        {
+                            return;
+                        }
+                        if let Some((pending_hash, since)) = self.pending_config
+                            && pending_hash == Some(cached.hash)
+                            && now.saturating_duration_since(since) < self.options.debounce
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        let (current_bytes, current_hash) =
+            if let Some((bytes, stamp, stat_clean)) = read_file_with_stamp(&path) {
+                #[cfg(test)]
+                {
+                    self.config_read_count += 1;
+                }
+                let hash = sha256_bytes(&bytes);
+                self.cached_config_digest = Some(CachedFileDigest {
+                    stamp,
+                    hash,
+                    stat_clean,
+                });
+                (Some(bytes), Some(hash))
+            } else {
+                self.cached_config_digest = None;
+                (None, None)
+            };
 
         // Suppress Pawsh's own atomic writes cleanly using write generation + SHA-256 digest.
         if self.try_consume_self_config_write(current_hash, current_bytes.as_deref()) {
@@ -505,6 +627,44 @@ impl ConfigWatchState {
         false
     }
 
+    fn has_unconsumed_self_theme_write(&self) -> bool {
+        let tracker = lock_unpoisoned(&self.store.self_writes);
+        tracker.known_theme_hashes.iter().any(|(path, &(_, write_gen))| {
+            self.seen_theme_write_gens.get(path).copied().unwrap_or(0) != write_gen
+        })
+    }
+
+    fn themes_unchanged_via_metadata(&self, themes_dir: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(themes_dir) else {
+            return self.last_seen_themes.is_empty();
+        };
+        let mut seen_count = 0usize;
+        for entry in entries.flatten() {
+            if !is_watched_theme_filename(&entry.file_name()) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                return false;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let stamp = FileMetaStamp::from_metadata(&meta);
+            let Some(cached) = self.cached_theme_digests.get(&path) else {
+                return false;
+            };
+            if !cached.stat_clean
+                || cached.stamp != stamp
+                || self.last_seen_themes.get(&path) != Some(&cached.hash)
+            {
+                return false;
+            }
+            seen_count += 1;
+        }
+        seen_count == self.last_seen_themes.len()
+    }
+
     fn consume_self_theme_writes(&mut self, current: &BTreeMap<PathBuf, [u8; 32]>) {
         let tracker = lock_unpoisoned(&self.store.self_writes);
         for (path, &(expected_hash, write_gen)) in &tracker.known_theme_hashes {
@@ -517,7 +677,19 @@ impl ConfigWatchState {
     }
 
     fn poll_themes(&mut self, now: Instant, events: &mut Vec<ConfigWatchEvent>) {
-        let current = scan_theme_digests(&self.store.themes_dir());
+        let themes_dir = self.store.themes_dir();
+        if self.pending_themes.is_none()
+            && !self.has_unconsumed_self_theme_write()
+            && self.themes_unchanged_via_metadata(&themes_dir)
+        {
+            return;
+        }
+
+        #[cfg(test)]
+        let read_counter = Some(&mut self.theme_read_count);
+        #[cfg(not(test))]
+        let read_counter = None;
+        let current = scan_theme_digests(&themes_dir, &mut self.cached_theme_digests, read_counter);
 
         // Suppress theme files written internally by Pawsh (`save_theme_file` / `record_internal_theme_bytes`),
         // keeping in-flight entries pending until their expected digest actually appears on disk.
@@ -555,11 +727,53 @@ impl ConfigWatchState {
     }
 }
 
+#[derive(Debug, Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl StopSignal {
+    fn is_stopped(&self) -> bool {
+        *lock_unpoisoned(&self.stopped)
+    }
+
+    fn signal_stop(&self) {
+        let mut stopped = lock_unpoisoned(&self.stopped);
+        *stopped = true;
+        self.condvar.notify_all();
+    }
+
+    /// Blocks until `timeout` elapses or [`Self::signal_stop`] is called, returning `true` if
+    /// stop was requested.
+    fn wait_timeout(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut stopped = lock_unpoisoned(&self.stopped);
+        while !*stopped {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (guard, wait_result) = match self.condvar.wait_timeout(stopped, remaining) {
+                Ok(pair) => pair,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            stopped = guard;
+            if wait_result.timed_out() {
+                return *stopped;
+            }
+        }
+        true
+    }
+}
+
 /// Handle owning a background thread watching `config.toml` and `themes/*.toml` for external edits.
 ///
-/// Stopping or dropping this handle terminates the background thread cleanly.
+/// Stopping or dropping this handle wakes the background thread immediately via a condition
+/// variable and joins it cleanly.
 pub struct ConfigWatcherHandle {
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     last_known_good: Arc<RwLock<AppConfig>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -571,11 +785,29 @@ impl ConfigWatcherHandle {
         initial_config: &AppConfig,
         options: ConfigWatchOptions,
     ) -> Result<(Self, mpsc::Receiver<ConfigWatchEvent>), ConfigError> {
+        let (tx, rx) = mpsc::channel();
+        let handle = Self::spawn_with_callback(store, initial_config, options, move |event| {
+            tx.send(event).is_ok()
+        })?;
+        Ok((handle, rx))
+    }
+
+    /// Spawns a background hot-reload watcher thread delivering events directly to `on_event`.
+    ///
+    /// Returning `false` from `on_event` terminates the watcher thread cleanly.
+    pub fn spawn_with_callback<F>(
+        store: ConfigStore,
+        initial_config: &AppConfig,
+        options: ConfigWatchOptions,
+        mut on_event: F,
+    ) -> Result<Self, ConfigError>
+    where
+        F: FnMut(ConfigWatchEvent) -> bool + Send + 'static,
+    {
         let clamped_initial = initial_config.clamped();
         let config_path = store.config_path();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(StopSignal::default());
         let last_known_good = Arc::new(RwLock::new(clamped_initial.clone()));
-        let (tx, rx) = mpsc::channel();
 
         let stop_bg = Arc::clone(&stop);
         let lkg_bg = Arc::clone(&last_known_good);
@@ -585,8 +817,7 @@ impl ConfigWatcherHandle {
         let handle = std::thread::Builder::new()
             .name("pawsh-config-watch".to_string())
             .spawn(move || {
-                let slice = Duration::from_millis(25);
-                while !stop_bg.load(Ordering::Acquire) {
+                while !stop_bg.is_stopped() {
                     let prev_lkg_rev = state.last_known_good_revision();
                     let events = state.poll_once(Instant::now());
                     if state.last_known_good_revision() != prev_lkg_rev {
@@ -597,17 +828,13 @@ impl ConfigWatcherHandle {
                         *guard = state.last_known_good().clone();
                     }
                     for event in events {
-                        if tx.send(event).is_err() {
+                        if !on_event(event) {
                             return;
                         }
                     }
 
-                    // Sleep in small slices so `stop()` / `Drop` wakes quickly.
-                    let mut remaining = poll_interval;
-                    while !remaining.is_zero() && !stop_bg.load(Ordering::Acquire) {
-                        let step = remaining.min(slice);
-                        std::thread::sleep(step);
-                        remaining = remaining.saturating_sub(step);
+                    if stop_bg.wait_timeout(poll_interval) {
+                        break;
                     }
                 }
             })
@@ -616,14 +843,11 @@ impl ConfigWatcherHandle {
                 source,
             })?;
 
-        Ok((
-            Self {
-                stop,
-                last_known_good,
-                thread: Some(handle),
-            },
-            rx,
-        ))
+        Ok(Self {
+            stop,
+            last_known_good,
+            thread: Some(handle),
+        })
     }
 
     /// Returns a clone of the most recent valid [`AppConfig`] preserved by this watcher.
@@ -634,9 +858,9 @@ impl ConfigWatcherHandle {
         }
     }
 
-    /// Stops the background watcher thread and waits for it to exit cleanly.
+    /// Stops the background watcher thread immediately and waits for it to exit cleanly.
     pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.signal_stop();
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -649,38 +873,90 @@ impl Drop for ConfigWatcherHandle {
     }
 }
 
-fn read_file_digest(path: &Path) -> Option<[u8; 32]> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(sha256_bytes(&bytes))
+fn read_file_meta_stamp(path: &Path) -> Option<FileMetaStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileMetaStamp::from_metadata(&meta))
 }
 
-fn scan_theme_digests(themes_dir: &Path) -> BTreeMap<PathBuf, [u8; 32]> {
+fn read_file_with_stamp(path: &Path) -> Option<(Vec<u8>, FileMetaStamp, bool)> {
+    let read_started = SystemTime::now();
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let stamp = FileMetaStamp::from_metadata(&meta);
+    let mut bytes = Vec::with_capacity(meta.len().min(4 * 1024 * 1024) as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    let stat_clean = is_stamp_clean(stamp, read_started) && bytes.len() as u64 == stamp.len;
+    Some((bytes, stamp, stat_clean))
+}
+
+fn read_file_digest_cached(path: &Path) -> Option<CachedFileDigest> {
+    let (bytes, stamp, stat_clean) = read_file_with_stamp(path)?;
+    Some(CachedFileDigest {
+        stamp,
+        hash: sha256_bytes(&bytes),
+        stat_clean,
+    })
+}
+
+fn is_watched_theme_filename(name: &std::ffi::OsStr) -> bool {
+    let Some(name_str) = name.to_str() else {
+        return false;
+    };
+    if name_str.starts_with('.') {
+        return false;
+    }
+    Path::new(name_str)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+}
+
+fn scan_theme_digests(
+    themes_dir: &Path,
+    cache: &mut BTreeMap<PathBuf, CachedFileDigest>,
+    mut read_counter: Option<&mut u64>,
+) -> BTreeMap<PathBuf, [u8; 32]> {
     let mut map = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(themes_dir) else {
+        cache.clear();
         return map;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        if !is_watched_theme_filename(&entry.file_name()) {
             continue;
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if name.starts_with('.') {
+        if !meta.is_file() {
             continue;
         }
-        let is_toml = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
-        if !is_toml {
+        let path = entry.path();
+        let stamp = FileMetaStamp::from_metadata(&meta);
+        if let Some(cached) = cache.get(&path)
+            && cached.stat_clean
+            && cached.stamp == stamp
+        {
+            map.insert(path, cached.hash);
             continue;
         }
-        if let Ok(bytes) = std::fs::read(&path) {
-            map.insert(path, sha256_bytes(&bytes));
+        if let Some((bytes, read_stamp, stat_clean)) = read_file_with_stamp(&path) {
+            if let Some(counter) = read_counter.as_deref_mut() {
+                *counter += 1;
+            }
+            let hash = sha256_bytes(&bytes);
+            cache.insert(
+                path.clone(),
+                CachedFileDigest {
+                    stamp: read_stamp,
+                    hash,
+                    stat_clean,
+                },
+            );
+            map.insert(path, hash);
         }
     }
+    cache.retain(|path, _| map.contains_key(path));
     map
 }
 
@@ -709,147 +985,9 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     }
 }
 
-/// Computes a pure-Rust FIPS 180-4 SHA-256 digest of `data` with zero external dependencies.
+/// Computes a FIPS 180-4 SHA-256 digest of `data` via the workspace `sha2` crate.
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a_2f98,
-        0x7137_4491,
-        0xb5c0_fbcf,
-        0xe9b5_dba5,
-        0x3956_c25b,
-        0x59f1_11f1,
-        0x923f_82a4,
-        0xab1c_5ed5,
-        0xd807_aa98,
-        0x1283_5b01,
-        0x2431_85be,
-        0x550c_7dc3,
-        0x72be_5d74,
-        0x80de_b1fe,
-        0x9bdc_06a7,
-        0xc19b_f174,
-        0xe49b_69c1,
-        0xefbe_4786,
-        0x0fc1_9dc6,
-        0x240c_a1cc,
-        0x2de9_2c6f,
-        0x4a74_84aa,
-        0x5cb0_a9dc,
-        0x76f9_88da,
-        0x983e_5152,
-        0xa831_c66d,
-        0xb003_27c8,
-        0xbf59_7fc7,
-        0xc6e0_0bf3,
-        0xd5a7_9147,
-        0x06ca_6351,
-        0x1429_2967,
-        0x27b7_0a85,
-        0x2e1b_2138,
-        0x4d2c_6dfc,
-        0x5338_0d13,
-        0x650a_7354,
-        0x766a_0abb,
-        0x81c2_c92e,
-        0x9272_2c85,
-        0xa2bf_e8a1,
-        0xa81a_664b,
-        0xc24b_8b70,
-        0xc76c_51a3,
-        0xd192_e819,
-        0xd699_0624,
-        0xf40e_3585,
-        0x106a_a070,
-        0x19a4_c116,
-        0x1e37_6c08,
-        0x2748_774c,
-        0x34b0_bcb5,
-        0x391c_0cb3,
-        0x4ed8_aa4a,
-        0x5b9c_ca4f,
-        0x682e_6ff3,
-        0x748f_82ee,
-        0x78a5_636f,
-        0x84c8_7814,
-        0x8cc7_0208,
-        0x90be_fffa,
-        0xa450_6ceb,
-        0xbef9_a3f7,
-        0xc671_78f2,
-    ];
-
-    let mut state: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(h);
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in state.iter().enumerate() {
-        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+    Sha256::digest(data).into()
 }
 
 /// Atomically writes `bytes` to `target` by creating a unique sibling temp file,
@@ -1374,5 +1512,117 @@ font_size = 13.5
         assert_eq!(handle.last_known_good().terminal.font_size, 17.5);
 
         handle.stop();
+    }
+
+    #[test]
+    fn watcher_metadata_precheck_skips_disk_reads_when_unchanged_and_detects_edits() {
+        let dir = TempDir::new().unwrap();
+        let store = ConfigStore::at_dir(dir.path());
+        let initial = store.load_config().unwrap();
+        std::fs::create_dir_all(store.themes_dir()).unwrap();
+
+        let theme_a = store.themes_dir().join("alpha.toml");
+        let theme_b = store.themes_dir().join("beta.toml");
+        std::fs::write(&theme_a, b"id = \"alpha\"\n").unwrap();
+        std::fs::write(&theme_b, b"id = \"beta\"\n").unwrap();
+
+        // Backdate mtimes beyond RACY_MTIME_WINDOW so initial scan marks them stat-clean.
+        let past = SystemTime::now() - Duration::from_secs(10);
+        for path in [store.config_path(), theme_a.clone(), theme_b] {
+            let file = OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(past).unwrap();
+        }
+
+        let opts = ConfigWatchOptions {
+            poll_interval: Duration::from_millis(20),
+            debounce: Duration::from_millis(100),
+            watch_themes: true,
+        };
+        let mut watcher = ConfigWatchState::new(store.clone(), &initial, opts);
+        let t0 = Instant::now();
+
+        // Unchanged stat-clean files must perform ZERO disk reads / SHA-256 passes across polls.
+        for step in 0..5 {
+            assert_eq!(
+                watcher.poll_once(t0 + Duration::from_millis(step * 50)),
+                Vec::new()
+            );
+        }
+        assert_eq!(watcher.config_read_count, 0);
+        assert_eq!(watcher.theme_read_count, 0);
+
+        // Editing only `theme_a` must read ONLY `theme_a` (skipping unchanged `theme_b`) and emit.
+        std::fs::write(&theme_a, b"id = \"alpha\"\naccent = \"#ff00aa\"\n").unwrap();
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(watcher.poll_once(t1), Vec::new());
+        assert_eq!(watcher.theme_read_count, 1);
+        assert_eq!(watcher.config_read_count, 0);
+
+        let theme_events = watcher.poll_once(t1 + Duration::from_millis(150));
+        assert_eq!(
+            theme_events,
+            vec![ConfigWatchEvent::ThemesChanged(vec![theme_a])]
+        );
+
+        // Editing `config.toml` must immediately notice changed `(mtime, len)` and reload.
+        std::fs::write(store.config_path(), "[terminal]\nfont_size = 20.0\n").unwrap();
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(watcher.poll_once(t2), Vec::new());
+        assert!(watcher.config_read_count >= 1);
+        let cfg_events = watcher.poll_once(t2 + Duration::from_millis(150));
+        assert_eq!(cfg_events.len(), 1);
+        match &cfg_events[0] {
+            ConfigWatchEvent::ConfigReloaded(cfg) => assert_eq!(cfg.terminal.font_size, 20.0),
+            other => panic!("expected ConfigReloaded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn watch_config_with_callback_delivers_events_and_stops_immediately() {
+        let dir = TempDir::new().unwrap();
+        let store = ConfigStore::at_dir(dir.path());
+        let initial = store.load_config().unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let mut handle = store
+            .watch_config_with_callback(
+                &initial,
+                ConfigWatchOptions {
+                    poll_interval: Duration::from_millis(15),
+                    debounce: Duration::from_millis(40),
+                    watch_themes: false,
+                },
+                move |event| tx.send(event).is_ok(),
+            )
+            .unwrap();
+
+        std::fs::write(store.config_path(), "[terminal]\nfont_size = 22.0\n").unwrap();
+        let ev = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        match ev {
+            ConfigWatchEvent::ConfigReloaded(cfg) => assert_eq!(cfg.terminal.font_size, 22.0),
+            other => panic!("expected ConfigReloaded, got {other:?}"),
+        }
+        handle.stop();
+
+        // Condvar wakeup must interrupt even a very long poll interval immediately on stop().
+        let mut long_handle = store
+            .watch_config_with_callback(
+                &initial,
+                ConfigWatchOptions {
+                    poll_interval: Duration::from_secs(30),
+                    debounce: Duration::from_millis(40),
+                    watch_themes: false,
+                },
+                |_| true,
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let stop_started = Instant::now();
+        long_handle.stop();
+        assert!(
+            stop_started.elapsed() < Duration::from_secs(1),
+            "Condvar stop took unexpectedly long: {:?}",
+            stop_started.elapsed()
+        );
     }
 }

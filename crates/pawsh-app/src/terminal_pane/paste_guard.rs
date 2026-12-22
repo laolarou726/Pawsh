@@ -1,8 +1,9 @@
 //! Multi-line paste safety confirmation state, single-line normalization, protected
 //! environment detection, and bilingual (`en` + `zh-CN`) modal copy.
 
+use crate::i18n::WorkbenchKey;
 use pawsh_config::PasteSafetySettings;
-use pawsh_core::{EnvironmentVisualStyle, Locale};
+use pawsh_core::{EnvironmentVisualStyle, Locale, MessageKey};
 
 /// Active in-pane multi-line paste confirmation dialog state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,48 +130,25 @@ pub struct PasteModalCopy {
 }
 
 #[must_use]
-pub const fn paste_modal_copy(locale: Locale) -> PasteModalCopy {
-    match locale {
-        Locale::ZhCn => PasteModalCopy {
-            title: "确认多行粘贴",
-            subtitle_normal: "包含多行文本，可能立即执行多条命令。",
-            subtitle_protected: "受保护环境（PROD / STAGING），请核对后再粘贴。",
-            protected_badge: "受保护环境",
-            edit_toggle_off: "编辑内容",
-            edit_toggle_on: "完成编辑",
-            single_line_label: "单行预览：",
-            btn_cancel: "取消",
-            btn_paste_single: "合并单行粘贴",
-            btn_paste: "直接粘贴",
-        },
-        Locale::En => PasteModalCopy {
-            title: "Confirm Multi-Line Paste",
-            subtitle_normal: "Multiple lines may run immediately.",
-            subtitle_protected: "Protected environment (PROD / STAGING). Review before pasting.",
-            protected_badge: "Protected Env",
-            edit_toggle_off: "Edit",
-            edit_toggle_on: "Done",
-            single_line_label: "Single-line preview:",
-            btn_cancel: "Cancel",
-            btn_paste_single: "Paste Single Line",
-            btn_paste: "Paste",
-        },
+pub fn paste_modal_copy(locale: Locale) -> PasteModalCopy {
+    PasteModalCopy {
+        title: WorkbenchKey::PanePasteGuardTitle.resolve_static(locale),
+        subtitle_normal: WorkbenchKey::PanePasteGuardSubtitleNormal.resolve_static(locale),
+        subtitle_protected: WorkbenchKey::PanePasteGuardSubtitleProtected.resolve_static(locale),
+        protected_badge: WorkbenchKey::PanePasteGuardProtectedBadge.resolve_static(locale),
+        edit_toggle_off: WorkbenchKey::PanePasteGuardEditOff.resolve_static(locale),
+        edit_toggle_on: WorkbenchKey::PanePasteGuardEditOn.resolve_static(locale),
+        single_line_label: WorkbenchKey::PanePasteGuardSingleLineLabel.resolve_static(locale),
+        btn_cancel: WorkbenchKey::PanePasteGuardCancel.resolve_static(locale),
+        btn_paste_single: WorkbenchKey::PanePasteGuardPasteSingle.resolve_static(locale),
+        btn_paste: WorkbenchKey::PanePasteGuardPaste.resolve_static(locale),
     }
 }
 
 /// Formats the localized line-count badge label.
 #[must_use]
 pub fn format_line_count_badge(locale: Locale, line_count: usize) -> String {
-    match locale {
-        Locale::ZhCn => format!("{line_count} 行"),
-        Locale::En => {
-            if line_count == 1 {
-                "1 line".to_string()
-            } else {
-                format!("{line_count} lines")
-            }
-        }
-    }
+    WorkbenchKey::pane_paste_guard_line_count(line_count).format_static(locale)
 }
 
 #[cfg(test)]

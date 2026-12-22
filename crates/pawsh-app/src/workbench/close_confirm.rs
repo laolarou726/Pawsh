@@ -1,6 +1,7 @@
 //! Z5 confirmation modal shown before closing a window (or quitting Pawsh) when one or more
 //! live terminal sessions are active.
 
+use crate::i18n::WorkbenchKey;
 use crate::workbench::a11y::{
     A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
     A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
@@ -9,6 +10,7 @@ use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Wind
 use pawsh_components::{Badge, Button, ButtonVariant, Checkbox, ControlSize, Modal, Tone};
 use pawsh_core::{I18nSnapshot, PaneId, SessionId, TabId};
 use pawsh_motion::{MotionPolicy, PresencePhase};
+use pawsh_ui::I18nUiExt;
 use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
@@ -71,20 +73,15 @@ pub fn render_close_confirm_modal(
     let comp = &theme.components;
     let exiting = presence.0 == PresencePhase::Exiting;
     let count = sessions.len();
-    let count_str = count.to_string();
 
     let title = match intent {
-        CloseConfirmIntent::CloseWindow => i18n.t("core.close_confirm.title_window").into_owned(),
-        CloseConfirmIntent::QuitApp => i18n.t("core.close_confirm.title_quit").into_owned(),
+        CloseConfirmIntent::CloseWindow => i18n.msg_shared(WorkbenchKey::CloseConfirmTitleWindow),
+        CloseConfirmIntent::QuitApp => i18n.msg_shared(WorkbenchKey::CloseConfirmTitleQuit),
     };
-    let subtitle = if count == 1 {
-        i18n.t("core.close_confirm.subtitle_one").into_owned()
-    } else {
-        i18n.t_args("core.close_confirm.subtitle_many", &[("count", &count_str)])
-    };
+    let subtitle = i18n.fmt_shared(WorkbenchKey::close_confirm_subtitle(count));
     let confirm_label = match intent {
-        CloseConfirmIntent::CloseWindow => i18n.t("core.close_confirm.confirm_window").into_owned(),
-        CloseConfirmIntent::QuitApp => i18n.t("core.close_confirm.confirm_quit").into_owned(),
+        CloseConfirmIntent::CloseWindow => i18n.msg_shared(WorkbenchKey::CloseConfirmWindow),
+        CloseConfirmIntent::QuitApp => i18n.msg_shared(WorkbenchKey::CloseConfirmQuit),
     };
 
     let (visible, overflow) = partition_visible_sessions(sessions);
@@ -133,7 +130,7 @@ pub fn render_close_confirm_modal(
         if item.is_remote {
             row = row.child(
                 div().flex_shrink_0().child(
-                    Badge::new(i18n.t("core.close_confirm.badge_ssh").into_owned(), comp)
+                    Badge::new(i18n.msg_shared(WorkbenchKey::CloseConfirmBadgeSsh), comp)
                         .tone(Tone::Neutral)
                         .size(ControlSize::Xs),
                 ),
@@ -156,7 +153,6 @@ pub fn render_close_confirm_modal(
     }
 
     if overflow > 0 {
-        let more_str = overflow.to_string();
         session_list = session_list.child(
             div()
                 .w_full()
@@ -166,12 +162,12 @@ pub fn render_close_confirm_modal(
                 .border_color(theme.subtle_border)
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(i18n.t_args("core.close_confirm.more_sessions", &[("count", &more_str)])),
+                .child(i18n.fmt_shared(WorkbenchKey::close_confirm_more_sessions(overflow))),
         );
     }
 
     let cb_toggle = on_action.clone();
-    let remember_label = i18n.t("core.close_confirm.dont_ask_again").into_owned();
+    let remember_label = i18n.msg_shared(WorkbenchKey::CloseConfirmDontAskAgain);
     let remember_checkbox = Checkbox::new(
         "close-confirm-remember",
         remember_exit_immediately,
@@ -199,7 +195,7 @@ pub fn render_close_confirm_modal(
     let cb_confirm = on_action.clone();
     let cb_dismiss = on_action.clone();
 
-    let cancel_label = i18n.t("core.close_confirm.cancel").into_owned();
+    let cancel_label = i18n.msg_shared(WorkbenchKey::CloseConfirmCancel);
     let footer = div()
         .w_full()
         .flex()

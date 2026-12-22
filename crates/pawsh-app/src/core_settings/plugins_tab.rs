@@ -4,19 +4,20 @@
 //! registered plugin, see capability and fault status, toggle individual plugins live
 //! without restarting, or switch between Full and Core-Only modes with one click.
 
+use crate::i18n::{AppSettingsKey, localized_plugin_desc, localized_plugin_name};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, SectionHeader,
     Switch, Tone,
 };
-use pawsh_core::I18nSnapshot;
+use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{
     HostAction, PluginCapabilities, PluginCategory, PluginDescriptor, PluginState,
 };
-use pawsh_ui::HostActionSink;
 use pawsh_ui::icons::IconName;
 use pawsh_ui::theme_runtime::ResolvedTheme;
+use pawsh_ui::{HostActionSink, I18nUiExt, LocalizedTextExt};
 
 /// Renders Core's built-in `Plugins` manager tab inside the Preferences drawer.
 pub fn render_plugins_tab(
@@ -38,23 +39,18 @@ pub fn render_plugins_tab(
             .padding(14.0)
             .motion(*motion)
             .child(
-                EmptyState::new(i18n.t("core.plugins.pure_core.title").into_owned(), comp)
-                    .description(i18n.t("core.plugins.pure_core.desc").into_owned())
+                EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsPureCoreTitle), comp)
+                    .description(i18n.msg_shared(AppSettingsKey::PluginsPureCoreDesc))
                     .icon(IconName::Sliders)
                     .motion(*motion),
             )
             .into_any_element();
     }
 
-    let total_str = total.to_string();
-    let active_str = active_count.to_string();
     let summary_text = if active_count == 0 {
-        i18n.t_args("core.plugins.summary.core_only", &[("total", &total_str)])
+        i18n.fmt_shared(AppSettingsKey::plugins_summary_core_only(total))
     } else {
-        i18n.t_args(
-            "core.plugins.summary.active",
-            &[("active", &active_str), ("total", &total_str)],
-        )
+        i18n.fmt_shared(AppSettingsKey::plugins_summary_active(active_count, total))
     };
 
     let all_ids_enable: Vec<_> = descriptors.iter().map(|d| d.manifest.id.clone()).collect();
@@ -71,7 +67,7 @@ pub fn render_plugins_tab(
         .child(
             Button::new(
                 "plugins-enable-all",
-                i18n.t("core.plugins.enable_all").into_owned(),
+                i18n.msg_shared(CoreKey::PluginsEnableAll),
                 comp,
             )
             .variant(if active_count < total {
@@ -99,7 +95,7 @@ pub fn render_plugins_tab(
         .child(
             Button::new(
                 "plugins-disable-all",
-                i18n.t("core.plugins.disable_all").into_owned(),
+                i18n.msg_shared(CoreKey::PluginsDisableAll),
                 comp,
             )
             .variant(ButtonVariant::Secondary)
@@ -132,7 +128,7 @@ pub fn render_plugins_tab(
         .flex_col()
         .gap(px(12.0))
         .child(
-            SectionHeader::new(i18n.t("core.plugins.section").into_owned(), comp)
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
                 .trailing(summary_text),
         )
         .child(quick_actions)
@@ -161,11 +157,7 @@ fn render_plugin_card(
     } else {
         theme.text_muted.alpha(0.45)
     };
-    let status_label = if is_faulted {
-        Some(i18n.t("core.plugins.faulted").into_owned())
-    } else {
-        None
-    };
+    let status_label = is_faulted.then(|| i18n.msg_shared(CoreKey::PluginsFaulted));
 
     let plugin_id = manifest.id.clone();
     let target_enabled = !desc.enabled;
@@ -185,47 +177,37 @@ fn render_plugin_card(
             );
         });
 
-    let localized_name = {
-        let key = format!("core.plugins.meta.{}.name", manifest.id.as_str());
-        let val = i18n.t(&key);
-        if val.as_ref() == key {
-            manifest.name.to_string()
-        } else {
-            val.into_owned()
-        }
-    };
-    let localized_desc = {
-        let key = format!("core.plugins.meta.{}.desc", manifest.id.as_str());
-        let val = i18n.t(&key);
-        if val.as_ref() == key {
-            manifest.description.to_string()
-        } else {
-            val.into_owned()
-        }
-    };
+    let localized_name = localized_plugin_name(manifest.id.as_str(), manifest.name, i18n);
+    let localized_desc = localized_plugin_desc(manifest.id.as_str(), manifest.description, i18n);
 
-    let category_label = i18n.t(category_label_key(manifest.category)).into_owned();
-    let mut cap_labels: Vec<String> = Vec::with_capacity(6);
+    let category_text = i18n.msg(category_label_key(manifest.category));
+    let category_str = category_text.as_str();
+    let mut cap_labels: Vec<pawsh_core::LocalizedText> = Vec::with_capacity(6);
     for cap_key in capability_label_keys(manifest.capabilities) {
-        let label = i18n.t(cap_key).into_owned();
-        if !label.eq_ignore_ascii_case(&category_label)
+        let label = i18n.msg(cap_key);
+        let label_str = label.as_str();
+        if !label_str.eq_ignore_ascii_case(category_str)
             && !cap_labels
                 .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&label))
+                .any(|existing| existing.as_str().eq_ignore_ascii_case(label_str))
         {
             cap_labels.push(label);
         }
     }
     let meta_line = if cap_labels.is_empty() {
-        category_label
+        category_text.into_shared()
     } else {
-        let shown: Vec<&str> = cap_labels.iter().take(3).map(String::as_str).collect();
-        let extra = cap_labels.len().saturating_sub(shown.len());
-        if extra > 0 {
-            format!("{} · {} +{extra}", category_label, shown.join(" · "))
-        } else {
-            format!("{} · {}", category_label, shown.join(" · "))
+        let mut line = String::from(category_str);
+        for cap in cap_labels.iter().take(3) {
+            line.push_str(" · ");
+            line.push_str(cap.as_str());
         }
+        let extra = cap_labels.len().saturating_sub(3);
+        if extra > 0 {
+            use std::fmt::Write as _;
+            let _ = write!(line, " +{extra}");
+        }
+        gpui::SharedString::from(line)
     };
 
     let mut title_row = div()
@@ -319,7 +301,7 @@ fn render_plugin_card(
         card_body = card_body.child(
             Banner::new(
                 ("plugin-fault", idx),
-                i18n.t_args("core.plugins.error_prefix", &[("reason", reason)]),
+                i18n.fmt_shared(AppSettingsKey::plugins_error_prefix(reason)),
                 comp,
             )
             .tone(Tone::Danger)
@@ -339,66 +321,66 @@ fn render_plugin_card(
         .into_any_element()
 }
 
-const fn category_label_key(category: PluginCategory) -> &'static str {
+const fn category_label_key(category: PluginCategory) -> AppSettingsKey {
     match category {
-        PluginCategory::Transport => "core.plugins.cat.transport",
-        PluginCategory::Layout => "core.plugins.cat.layout",
-        PluginCategory::Appearance => "core.plugins.cat.appearance",
-        PluginCategory::Chrome => "core.plugins.cat.chrome",
-        PluginCategory::Navigation => "core.plugins.cat.navigation",
-        PluginCategory::Utility => "core.plugins.cat.utility",
+        PluginCategory::Transport => AppSettingsKey::PluginsCatTransport,
+        PluginCategory::Layout => AppSettingsKey::PluginsCatLayout,
+        PluginCategory::Appearance => AppSettingsKey::PluginsCatAppearance,
+        PluginCategory::Chrome => AppSettingsKey::PluginsCatChrome,
+        PluginCategory::Navigation => AppSettingsKey::PluginsCatNavigation,
+        PluginCategory::Utility => AppSettingsKey::PluginsCatUtility,
     }
 }
 
-fn capability_label_keys(caps: PluginCapabilities) -> Vec<&'static str> {
+fn capability_label_keys(caps: PluginCapabilities) -> Vec<AppSettingsKey> {
     let mut keys = Vec::new();
     if caps.contains(PluginCapabilities::TRANSPORT) {
-        keys.push("core.plugins.cap.transport");
+        keys.push(AppSettingsKey::PluginsCapTransport);
     }
     if caps.contains(PluginCapabilities::WORKSPACE_LAYOUT) {
-        keys.push("core.plugins.cap.layout");
+        keys.push(AppSettingsKey::PluginsCapLayout);
     }
     if caps.contains(PluginCapabilities::SIDEBAR_UI) {
-        keys.push("core.plugins.cap.sidebar");
+        keys.push(AppSettingsKey::PluginsCapSidebar);
     }
     if caps.contains(PluginCapabilities::STATUS_BAR_UI) {
-        keys.push("core.plugins.cap.status_bar");
+        keys.push(AppSettingsKey::PluginsCapStatusBar);
     }
     if caps.contains(PluginCapabilities::OVERLAY_UI) {
-        keys.push("core.plugins.cap.overlay");
+        keys.push(AppSettingsKey::PluginsCapOverlay);
     }
     if caps.contains(PluginCapabilities::THEME_PROVIDER) {
-        keys.push("core.plugins.cap.themes");
+        keys.push(AppSettingsKey::PluginsCapThemes);
     }
     if caps.contains(PluginCapabilities::SURFACE_EFFECTS) {
-        keys.push("core.plugins.cap.window_fx");
+        keys.push(AppSettingsKey::PluginsCapWindowFx);
     }
     if caps.contains(PluginCapabilities::MOTION_EFFECTS) {
-        keys.push("core.plugins.cap.motion");
+        keys.push(AppSettingsKey::PluginsCapMotion);
     }
     if caps.contains(PluginCapabilities::SETTINGS_UI) {
-        keys.push("core.plugins.cap.settings");
+        keys.push(AppSettingsKey::PluginsCapSettings);
     }
     if caps.contains(PluginCapabilities::TERMINAL_BAR_UI) {
-        keys.push("core.plugins.cap.terminal_bar");
+        keys.push(AppSettingsKey::PluginsCapTerminalBar);
     }
     if caps.contains(PluginCapabilities::PANE_OVERLAY_UI) {
-        keys.push("core.plugins.cap.pane_overlay");
+        keys.push(AppSettingsKey::PluginsCapPaneOverlay);
     }
     if caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
-        keys.push("core.plugins.cap.workspace_view");
+        keys.push(AppSettingsKey::PluginsCapWorkspaceView);
     }
     if caps.contains(PluginCapabilities::ROW_HIGHLIGHTER) {
-        keys.push("core.plugins.cap.highlighter");
+        keys.push(AppSettingsKey::PluginsCapHighlighter);
     }
     if caps.contains(PluginCapabilities::ENV_ISOLATION) {
-        keys.push("core.plugins.cap.env_isolation");
+        keys.push(AppSettingsKey::PluginsCapEnvIsolation);
     }
     if caps.contains(PluginCapabilities::FILE_DROP) {
-        keys.push("core.plugins.cap.file_drop");
+        keys.push(AppSettingsKey::PluginsCapFileDrop);
     }
     if caps.contains(PluginCapabilities::SERVICES) {
-        keys.push("core.plugins.cap.services");
+        keys.push(AppSettingsKey::PluginsCapServices);
     }
     keys
 }

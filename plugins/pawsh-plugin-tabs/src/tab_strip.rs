@@ -10,6 +10,7 @@
 use crate::PLUGIN_ID;
 use crate::animation::TabMotionState;
 use crate::config::UpdateHintStyle;
+use crate::i18n::TabsKey;
 use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, TabsState};
 use gpui::{
     AnyElement, AppContext, Context, DragMoveEvent, ElementId, FontWeight, Hsla,
@@ -307,11 +308,10 @@ fn render_group_chip(
     let ct = &theme.components;
     let group_id = group.id;
     let group_color = resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
-    let label = if group.name.trim().is_empty() {
-        let num = group_id.to_string();
-        view.t_args("tabs.group.default_name", &[("n", num.as_str())])
+    let label: SharedString = if group.name.trim().is_empty() {
+        view.fmt(TabsKey::group_default_name(group_id))
     } else {
-        group.name.clone()
+        SharedString::from(group.name.clone())
     };
 
     let is_drop_into = drag_indicator == Some(DragDropIndicator::IntoGroup(group_id));
@@ -327,7 +327,7 @@ fn render_group_chip(
     let drag_payload = TabDragPayload::Group {
         source_window_id,
         group_id,
-        name: label.clone(),
+        name: label.to_string(),
         color: group.color.clone(),
         count: member_count,
     };
@@ -361,9 +361,9 @@ fn render_group_chip(
     let chip_accent = theme.accent;
     let chip_count_text = member_count.to_string();
     let tip = if group.collapsed {
-        view.t("tabs.group.expand").into_owned()
+        view.msg(TabsKey::GroupExpand)
     } else {
-        view.t("tabs.group.collapse").into_owned()
+        view.msg(TabsKey::GroupCollapse)
     };
     let tip_ct = *ct;
     let tip_policy = *policy;
@@ -647,7 +647,7 @@ fn render_tab_item(
             pill = pill
                 .close_icon(IconName::Close)
                 .close_tooltip_with_shortcut(
-                    view.i18n.t("core.tooltip.close_tab").into_owned(),
+                    view.msg(TabsKey::MenuClose),
                     if cfg!(target_os = "macos") {
                         "⌘W"
                     } else {
@@ -888,9 +888,9 @@ fn render_compact_pinned_pill(
     };
 
     let tooltip = if has_unread {
-        format!("{} · {}", tab.title, view.t("tabs.tab.unread_tooltip"))
+        format!("{} · {}", tab.title, view.msg(TabsKey::TabUnreadTooltip))
     } else {
-        format!("{} · {}", tab.title, view.t("tabs.tab.pinned_tooltip"))
+        format!("{} · {}", tab.title, view.msg(TabsKey::TabPinnedTooltip))
     };
 
     let radius_sm = comp_theme.radius_sm;
@@ -997,7 +997,7 @@ fn render_unread_hint(
                 .text_size(px(9.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.accent)
-                .child(view.t("tabs.sidebar.unread_badge").into_owned())
+                .child(view.msg(TabsKey::SidebarUnreadBadge))
                 .into_any_element(),
         ),
     }

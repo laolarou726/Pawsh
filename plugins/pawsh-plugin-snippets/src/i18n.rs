@@ -1,324 +1,422 @@
-//! English (`en`) and Simplified Chinese (`zh-CN`) translation bundles for `pawsh.snippets`.
+//! English (`en`) and Simplified Chinese (`zh-CN`) typed translation catalogs for `pawsh.snippets`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
+
+pawsh_core::define_catalog! {
+    /// Typed translation keys for the `snippets.*` namespace.
+    pub catalog SnippetsKey (namespace = "snippets") {
+        PluginName => "plugin.name" {
+            en: "Command Snippets",
+            zh_cn: "命令片段库",
+        },
+        PluginDescription => "plugin.description" {
+            en: "Hierarchical parameterized command snippets library with fuzzy search, cloud sync, and Insert/Execute/Broadcast actions.",
+            zh_cn: "支持分层文件夹、参数模板、模糊搜索、云同步及插入/执行/广播执行的可复用命令片段库。",
+        },
+        SyncLabel => "sync.label" {
+            en: "Command Snippets",
+            zh_cn: "命令片段库",
+        },
+        DrawerTitle => "drawer.title" {
+            en: "Snippets",
+            zh_cn: "命令片段",
+        },
+        DrawerSubtitle => "drawer.subtitle" (fn drawer_subtitle(count)) {
+            en: "{count, plural, one {# snippet} other {# snippets}}",
+            zh_cn: "{count} 条片段",
+        },
+        DrawerSearchPlaceholder => "drawer.search_placeholder" {
+            en: "Search snippets, tags, folders…",
+            zh_cn: "模糊搜索标题、标签、文件夹或命令…",
+        },
+        DrawerFavorites => "drawer.favorites" {
+            en: "Favorites",
+            zh_cn: "收藏",
+        },
+        DrawerAllSnippets => "drawer.all_snippets" {
+            en: "All Snippets",
+            zh_cn: "全部片段",
+        },
+        DrawerUncategorized => "drawer.uncategorized" {
+            en: "Uncategorized",
+            zh_cn: "未分类",
+        },
+        DrawerFolders => "drawer.folders" {
+            en: "FOLDERS",
+            zh_cn: "文件夹",
+        },
+        DrawerNewFolderPlaceholder => "drawer.new_folder_placeholder" {
+            en: "Folder path (e.g. Docker/Logs)…",
+            zh_cn: "文件夹路径（如 Docker/Logs）…",
+        },
+        DrawerRenameFolderPlaceholder => "drawer.rename_folder_placeholder" {
+            en: "New folder path…",
+            zh_cn: "新的文件夹路径…",
+        },
+        DrawerEmptyTitle => "drawer.empty_title" {
+            en: "No matching snippets",
+            zh_cn: "未找到匹配的命令片段",
+        },
+        DrawerNoSession => "drawer.no_session" {
+            en: "No active terminal session",
+            zh_cn: "当前没有活跃终端会话",
+        },
+        DrawerBroadcastCount => "drawer.broadcast_count" (fn drawer_broadcast_count(count)) {
+            en: "{count, plural, one {# target} other {# targets}}",
+            zh_cn: "{count} 个目标",
+        },
+        ActionNewSnippet => "action.new_snippet" {
+            en: "New Snippet",
+            zh_cn: "新建片段",
+        },
+        ActionQuickRun => "action.quick_run" {
+            en: "Quick Run",
+            zh_cn: "快速运行",
+        },
+        ActionNewFolder => "action.new_folder" {
+            en: "New Folder",
+            zh_cn: "新建文件夹",
+        },
+        ActionRenameFolder => "action.rename_folder" {
+            en: "Rename Folder",
+            zh_cn: "重命名文件夹",
+        },
+        ActionDeleteFolder => "action.delete_folder" {
+            en: "Delete Folder",
+            zh_cn: "删除文件夹",
+        },
+        ActionInsert => "action.insert" {
+            en: "Insert",
+            zh_cn: "插入",
+        },
+        ActionExecute => "action.execute" {
+            en: "Run",
+            zh_cn: "执行",
+        },
+        ActionBroadcast => "action.broadcast" {
+            en: "Broadcast",
+            zh_cn: "广播",
+        },
+        ActionEdit => "action.edit" {
+            en: "Edit",
+            zh_cn: "编辑",
+        },
+        ActionDelete => "action.delete" {
+            en: "Delete",
+            zh_cn: "删除",
+        },
+        ActionFavorite => "action.favorite" {
+            en: "Toggle Favorite",
+            zh_cn: "切换收藏",
+        },
+        ActionSave => "action.save" {
+            en: "Save",
+            zh_cn: "保存",
+        },
+        ActionCancel => "action.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        ActionClose => "action.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+        ActionClear => "action.clear" {
+            en: "Clear",
+            zh_cn: "清空",
+        },
+        ModeInsert => "mode.insert" {
+            en: "Insert",
+            zh_cn: "插入",
+        },
+        ModeExecute => "mode.execute" {
+            en: "Execute",
+            zh_cn: "执行",
+        },
+        ModeBroadcast => "mode.broadcast" {
+            en: "Broadcast",
+            zh_cn: "广播",
+        },
+        TooltipToggleDrawer => "tooltip.toggle_drawer" {
+            en: "Toggle Snippets Drawer",
+            zh_cn: "切换命令片段抽屉",
+        },
+        TooltipInsert => "tooltip.insert" {
+            en: "Insert command into active terminal (no newline)",
+            zh_cn: "插入到当前终端提示符（不自动回车）",
+        },
+        TooltipExecute => "tooltip.execute" {
+            en: "Execute command immediately in active terminal",
+            zh_cn: "立即在当前终端执行该命令",
+        },
+        TooltipBroadcast => "tooltip.broadcast" {
+            en: "Broadcast execute across all open terminals",
+            zh_cn: "向所有打开的终端窗格广播执行",
+        },
+        TooltipQuickRun => "tooltip.quick_run" {
+            en: "Open Quick Run Snippet Picker",
+            zh_cn: "打开快速运行片段选择器",
+        },
+        TooltipNewSnippet => "tooltip.new_snippet" {
+            en: "Create New Snippet",
+            zh_cn: "创建新命令片段",
+        },
+        TooltipAddFolder => "tooltip.add_folder" {
+            en: "Create Folder",
+            zh_cn: "新建文件夹",
+        },
+        TooltipRenameFolder => "tooltip.rename_folder" {
+            en: "Rename Folder",
+            zh_cn: "重命名文件夹",
+        },
+        TooltipDeleteFolder => "tooltip.delete_folder" {
+            en: "Delete Folder (keeps snippets)",
+            zh_cn: "删除文件夹（保留其中片段）",
+        },
+        TooltipFavorite => "tooltip.favorite" {
+            en: "Pin to Favorites",
+            zh_cn: "收藏此片段",
+        },
+        TooltipEdit => "tooltip.edit" {
+            en: "Edit Snippet",
+            zh_cn: "编辑命令片段",
+        },
+        TooltipDelete => "tooltip.delete" {
+            en: "Delete Snippet",
+            zh_cn: "删除命令片段",
+        },
+        QuickRunTitle => "quick_run.title" {
+            en: "Quick Run Snippet",
+            zh_cn: "快速运行命令片段",
+        },
+        QuickRunSubtitle => "quick_run.subtitle" {
+            en: "Enter runs · Shift+Enter inserts",
+            zh_cn: "Enter 运行 · Shift+Enter 插入",
+        },
+        QuickRunPlaceholder => "quick_run.placeholder" {
+            en: "Type to search snippets…",
+            zh_cn: "输入关键字搜索命令片段…",
+        },
+        QuickRunVarsBadge => "quick_run.vars_badge" (fn quick_run_vars_badge(count)) {
+            en: "{count, plural, one {# var} other {# vars}}",
+            zh_cn: "{count} 个参数",
+        },
+        QuickRunEmpty => "quick_run.empty" {
+            en: "No snippets match your query.",
+            zh_cn: "没有匹配当前关键字的命令片段。",
+        },
+        PromptTitle => "prompt.title" {
+            en: "Fill Snippet Parameters",
+            zh_cn: "填写片段参数",
+        },
+        PromptPreview => "prompt.preview" {
+            en: "COMMAND PREVIEW",
+            zh_cn: "命令预览",
+        },
+        PromptRememberDefaults => "prompt.remember_defaults" {
+            en: "Save values as snippet defaults",
+            zh_cn: "将当前值保存为该片段的默认参数",
+        },
+        PromptPlaceholder => "prompt.placeholder" (fn prompt_placeholder(name)) {
+            en: "Enter value for {name}…",
+            zh_cn: "输入 {name} 的值…",
+        },
+        PromptHintKeys => "prompt.hint_keys" {
+            en: "Tab: next field · Enter: confirm · Esc: cancel",
+            zh_cn: "Tab 切换字段 · Enter 确认 · Esc 取消",
+        },
+        EditorTitleNew => "editor.title_new" {
+            en: "New Command Snippet",
+            zh_cn: "新建命令片段",
+        },
+        EditorTitleEdit => "editor.title_edit" {
+            en: "Edit Command Snippet",
+            zh_cn: "编辑命令片段",
+        },
+        EditorFieldTitle => "editor.field.title" {
+            en: "Title",
+            zh_cn: "标题",
+        },
+        EditorFieldFolder => "editor.field.folder" {
+            en: "Folder Path",
+            zh_cn: "文件夹路径",
+        },
+        EditorFieldTags => "editor.field.tags" {
+            en: "Tags (comma-separated)",
+            zh_cn: "标签（逗号分隔）",
+        },
+        EditorFieldDescription => "editor.field.description" {
+            en: "Description",
+            zh_cn: "说明",
+        },
+        EditorFieldCommand => "editor.field.command" {
+            en: "Command Template",
+            zh_cn: "命令模板",
+        },
+        EditorFieldShell => "editor.field.shell" {
+            en: "Shell Hint",
+            zh_cn: "Shell 提示",
+        },
+        EditorFieldOs => "editor.field.os" {
+            en: "OS Hint",
+            zh_cn: "系统提示",
+        },
+        EditorFieldFavorite => "editor.field.favorite" {
+            en: "Favorite",
+            zh_cn: "设为收藏",
+        },
+        EditorFieldAutoExecute => "editor.field.auto_execute" {
+            en: "Auto-execute on default launch",
+            zh_cn: "默认自动执行",
+        },
+        EditorPlaceholderTitle => "editor.placeholder.title" {
+            en: "e.g. Tail Docker Container Logs",
+            zh_cn: "例如：查看 Docker 容器日志",
+        },
+        EditorPlaceholderFolder => "editor.placeholder.folder" {
+            en: "e.g. Docker/Logs",
+            zh_cn: "例如：Docker/Logs",
+        },
+        EditorPlaceholderTags => "editor.placeholder.tags" {
+            en: "e.g. docker, logs, debug",
+            zh_cn: "例如：docker, logs, debug",
+        },
+        EditorPlaceholderDescription => "editor.placeholder.description" {
+            en: "Optional short explanation…",
+            zh_cn: "可选的简短说明…",
+        },
+        EditorPlaceholderCommand => "editor.placeholder.command" {
+            en: "e.g. docker logs -f --tail {{lines:100}} {{container|Container|app}}",
+            zh_cn: "例如：docker logs -f --tail {{lines:100}} {{container|容器名称|app}}",
+        },
+        EditorVarsHelp => "editor.vars_help" {
+            en: "Built-in vars: {{host}} {{user}} {{cwd}} {{session}} {{date}} {{time}} · Prompted: {{name}}, {{name:default}}, {{name|Prompt|default}}",
+            zh_cn: "内置变量：{{host}} {{user}} {{cwd}} {{session}} {{date}} {{time}} · 交互参数：{{name}}、{{name:默认值}}、{{name|提示文本|默认值}}",
+        },
+        EditorErrTitleRequired => "editor.err.title_required" {
+            en: "Snippet title cannot be empty.",
+            zh_cn: "命令片段标题不能为空。",
+        },
+        EditorErrCommandRequired => "editor.err.command_required" {
+            en: "Command template cannot be empty.",
+            zh_cn: "命令模板不能为空。",
+        },
+        ShellAny => "shell.any" {
+            en: "Any Shell",
+            zh_cn: "任意 Shell",
+        },
+        ShellPosix => "shell.posix" {
+            en: "POSIX sh",
+            zh_cn: "POSIX sh",
+        },
+        ShellBash => "shell.bash" {
+            en: "Bash",
+            zh_cn: "Bash",
+        },
+        ShellZsh => "shell.zsh" {
+            en: "Zsh",
+            zh_cn: "Zsh",
+        },
+        ShellFish => "shell.fish" {
+            en: "Fish",
+            zh_cn: "Fish",
+        },
+        ShellPowerShell => "shell.powershell" {
+            en: "PowerShell",
+            zh_cn: "PowerShell",
+        },
+        ShellCmd => "shell.cmd" {
+            en: "CMD",
+            zh_cn: "CMD",
+        },
+        OsAny => "os.any" {
+            en: "Any OS",
+            zh_cn: "任意系统",
+        },
+        OsLinux => "os.linux" {
+            en: "Linux",
+            zh_cn: "Linux",
+        },
+        OsMacOs => "os.macos" {
+            en: "macOS",
+            zh_cn: "macOS",
+        },
+        OsWindows => "os.windows" {
+            en: "Windows",
+            zh_cn: "Windows",
+        },
+        StatusInserted => "status.inserted" (fn status_inserted(title)) {
+            en: "Inserted \"{title}\"",
+            zh_cn: "已插入 “{title}”",
+        },
+        StatusExecuted => "status.executed" (fn status_executed(title)) {
+            en: "Executed \"{title}\"",
+            zh_cn: "已执行 “{title}”",
+        },
+        StatusBroadcasted => "status.broadcasted" (fn status_broadcasted(title, count)) {
+            en: "Broadcasted \"{title}\" to {count, plural, one {# terminal} other {# terminals}}",
+            zh_cn: "已向 {count} 个终端广播执行 “{title}”",
+        },
+        StatusNoTargets => "status.no_targets" {
+            en: "No active terminal target available",
+            zh_cn: "当前没有可用的终端目标",
+        },
+        StatusFolderCreated => "status.folder_created" (fn status_folder_created(path)) {
+            en: "Folder \"{path}\" created",
+            zh_cn: "已创建文件夹 “{path}”",
+        },
+        StatusFolderRenamed => "status.folder_renamed" (fn status_folder_renamed(path)) {
+            en: "Folder renamed to \"{path}\"",
+            zh_cn: "文件夹已重命名为 “{path}”",
+        },
+        StatusFolderDeleted => "status.folder_deleted" (fn status_folder_deleted(path)) {
+            en: "Folder \"{path}\" removed",
+            zh_cn: "已移除文件夹 “{path}”",
+        },
+    }
+}
+
+pawsh_core::define_catalog! {
+    /// Command palette localization keys for `pawsh.snippets` under the `cmd.*` namespace.
+    pub catalog SnippetsCmdKey (namespace = "cmd") {
+        ToggleDrawerTitle => "pawsh.snippets.toggle_drawer.title" {
+            en: "Toggle Snippets Drawer",
+            zh_cn: "切换命令片段抽屉",
+        },
+        ToggleDrawerDesc => "pawsh.snippets.toggle_drawer.desc" {
+            en: "Show or hide the Command Snippets Library sidebar drawer",
+            zh_cn: "显示或隐藏命令片段库侧边抽屉",
+        },
+        QuickRunTitle => "pawsh.snippets.quick_run.title" {
+            en: "Snippets: Quick Run…",
+            zh_cn: "命令片段：快速运行…",
+        },
+        QuickRunDesc => "pawsh.snippets.quick_run.desc" {
+            en: "Fuzzy-search and insert, execute, or broadcast a command snippet",
+            zh_cn: "模糊搜索命令片段并执行插入、运行或广播执行",
+        },
+        NewSnippetTitle => "pawsh.snippets.new_snippet.title" {
+            en: "Snippets: New Command Snippet…",
+            zh_cn: "命令片段：新建片段…",
+        },
+        NewSnippetDesc => "pawsh.snippets.new_snippet.desc" {
+            en: "Create a new parameterized command snippet in your library",
+            zh_cn: "在命令片段库中创建一条新的参数化命令片段",
+        },
+    }
+}
 
 /// English (`en`) translation bundle for `pawsh.snippets`.
-pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "snippets",
-    Locale::En,
-    &[
-        ("plugin.name", "Command Snippets"),
-        (
-            "plugin.description",
-            "Hierarchical parameterized command snippets library with fuzzy search, cloud sync, and Insert/Execute/Broadcast actions.",
-        ),
-        ("sync.label", "Command Snippets"),
-        ("drawer.title", "Snippets"),
-        ("drawer.subtitle", "{count} snippet(s)"),
-        (
-            "drawer.search_placeholder",
-            "Search snippets, tags, folders…",
-        ),
-        ("drawer.favorites", "Favorites"),
-        ("drawer.all_snippets", "All Snippets"),
-        ("drawer.uncategorized", "Uncategorized"),
-        ("drawer.folders", "FOLDERS"),
-        (
-            "drawer.new_folder_placeholder",
-            "Folder path (e.g. Docker/Logs)…",
-        ),
-        ("drawer.rename_folder_placeholder", "New folder path…"),
-        ("drawer.empty_title", "No matching snippets"),
-        ("drawer.no_session", "No active terminal session"),
-        ("drawer.broadcast_count", "{count} target(s)"),
-        ("action.new_snippet", "New Snippet"),
-        ("action.quick_run", "Quick Run"),
-        ("action.new_folder", "New Folder"),
-        ("action.rename_folder", "Rename Folder"),
-        ("action.delete_folder", "Delete Folder"),
-        ("action.insert", "Insert"),
-        ("action.execute", "Run"),
-        ("action.broadcast", "Broadcast"),
-        ("action.edit", "Edit"),
-        ("action.delete", "Delete"),
-        ("action.favorite", "Toggle Favorite"),
-        ("action.save", "Save"),
-        ("action.cancel", "Cancel"),
-        ("action.close", "Close"),
-        ("action.clear", "Clear"),
-        ("mode.insert", "Insert"),
-        ("mode.execute", "Execute"),
-        ("mode.broadcast", "Broadcast"),
-        ("tooltip.toggle_drawer", "Toggle Snippets Drawer"),
-        (
-            "tooltip.insert",
-            "Insert command into active terminal (no newline)",
-        ),
-        (
-            "tooltip.execute",
-            "Execute command immediately in active terminal",
-        ),
-        (
-            "tooltip.broadcast",
-            "Broadcast execute across all open terminals",
-        ),
-        ("tooltip.quick_run", "Open Quick Run Snippet Picker"),
-        ("tooltip.new_snippet", "Create New Snippet"),
-        ("tooltip.add_folder", "Create Folder"),
-        ("tooltip.rename_folder", "Rename Folder"),
-        ("tooltip.delete_folder", "Delete Folder (keeps snippets)"),
-        ("tooltip.favorite", "Pin to Favorites"),
-        ("tooltip.edit", "Edit Snippet"),
-        ("tooltip.delete", "Delete Snippet"),
-        ("quick_run.title", "Quick Run Snippet"),
-        ("quick_run.subtitle", "Enter runs · Shift+Enter inserts"),
-        ("quick_run.placeholder", "Type to search snippets…"),
-        ("quick_run.vars_badge", "{count} var(s)"),
-        ("quick_run.empty", "No snippets match your query."),
-        ("prompt.title", "Fill Snippet Parameters"),
-        ("prompt.preview", "COMMAND PREVIEW"),
-        (
-            "prompt.remember_defaults",
-            "Save values as snippet defaults",
-        ),
-        ("prompt.placeholder", "Enter value for {name}…"),
-        (
-            "prompt.hint_keys",
-            "Tab: next field · Enter: confirm · Esc: cancel",
-        ),
-        ("editor.title_new", "New Command Snippet"),
-        ("editor.title_edit", "Edit Command Snippet"),
-        ("editor.field.title", "Title"),
-        ("editor.field.folder", "Folder Path"),
-        ("editor.field.tags", "Tags (comma-separated)"),
-        ("editor.field.description", "Description"),
-        ("editor.field.command", "Command Template"),
-        ("editor.field.shell", "Shell Hint"),
-        ("editor.field.os", "OS Hint"),
-        ("editor.field.favorite", "Favorite"),
-        (
-            "editor.field.auto_execute",
-            "Auto-execute on default launch",
-        ),
-        (
-            "editor.placeholder.title",
-            "e.g. Tail Docker Container Logs",
-        ),
-        ("editor.placeholder.folder", "e.g. Docker/Logs"),
-        ("editor.placeholder.tags", "e.g. docker, logs, debug"),
-        (
-            "editor.placeholder.description",
-            "Optional short explanation…",
-        ),
-        (
-            "editor.placeholder.command",
-            "e.g. docker logs -f --tail {{lines:100}} {{container|Container|app}}",
-        ),
-        (
-            "editor.vars_help",
-            "Built-in vars: {{host}} {{user}} {{cwd}} {{session}} {{date}} {{time}} · Prompted: {{name}}, {{name:default}}, {{name|Prompt|default}}",
-        ),
-        (
-            "editor.err.title_required",
-            "Snippet title cannot be empty.",
-        ),
-        (
-            "editor.err.command_required",
-            "Command template cannot be empty.",
-        ),
-        ("shell.any", "Any Shell"),
-        ("shell.posix", "POSIX sh"),
-        ("shell.bash", "Bash"),
-        ("shell.zsh", "Zsh"),
-        ("shell.fish", "Fish"),
-        ("shell.powershell", "PowerShell"),
-        ("shell.cmd", "CMD"),
-        ("os.any", "Any OS"),
-        ("os.linux", "Linux"),
-        ("os.macos", "macOS"),
-        ("os.windows", "Windows"),
-        ("status.inserted", "Inserted \"{title}\""),
-        ("status.executed", "Executed \"{title}\""),
-        (
-            "status.broadcasted",
-            "Broadcasted \"{title}\" to {count} terminal(s)",
-        ),
-        ("status.no_targets", "No active terminal target available"),
-        ("status.folder_created", "Folder \"{path}\" created"),
-        ("status.folder_renamed", "Folder renamed to \"{path}\""),
-        ("status.folder_deleted", "Folder \"{path}\" removed"),
-    ],
-);
+pub const BUNDLE_EN: TranslationBundle = SnippetsKey::BUNDLE_EN;
 
 /// Simplified Chinese (`zh-CN`) translation bundle for `pawsh.snippets`.
-pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "snippets",
-    Locale::ZhCn,
-    &[
-        ("plugin.name", "命令片段库"),
-        (
-            "plugin.description",
-            "支持分层文件夹、参数模板、模糊搜索、云同步及插入/执行/广播执行的可复用命令片段库。",
-        ),
-        ("sync.label", "命令片段库"),
-        ("drawer.title", "命令片段"),
-        ("drawer.subtitle", "{count} 条片段"),
-        (
-            "drawer.search_placeholder",
-            "模糊搜索标题、标签、文件夹或命令…",
-        ),
-        ("drawer.favorites", "收藏"),
-        ("drawer.all_snippets", "全部片段"),
-        ("drawer.uncategorized", "未分类"),
-        ("drawer.folders", "文件夹"),
-        (
-            "drawer.new_folder_placeholder",
-            "文件夹路径（如 Docker/Logs）…",
-        ),
-        ("drawer.rename_folder_placeholder", "新的文件夹路径…"),
-        ("drawer.empty_title", "未找到匹配的命令片段"),
-        ("drawer.no_session", "当前没有活跃终端会话"),
-        ("drawer.broadcast_count", "{count} 个目标"),
-        ("action.new_snippet", "新建片段"),
-        ("action.quick_run", "快速运行"),
-        ("action.new_folder", "新建文件夹"),
-        ("action.rename_folder", "重命名文件夹"),
-        ("action.delete_folder", "删除文件夹"),
-        ("action.insert", "插入"),
-        ("action.execute", "执行"),
-        ("action.broadcast", "广播"),
-        ("action.edit", "编辑"),
-        ("action.delete", "删除"),
-        ("action.favorite", "切换收藏"),
-        ("action.save", "保存"),
-        ("action.cancel", "取消"),
-        ("action.close", "关闭"),
-        ("action.clear", "清空"),
-        ("mode.insert", "插入"),
-        ("mode.execute", "执行"),
-        ("mode.broadcast", "广播"),
-        ("tooltip.toggle_drawer", "切换命令片段抽屉"),
-        ("tooltip.insert", "插入到当前终端提示符（不自动回车）"),
-        ("tooltip.execute", "立即在当前终端执行该命令"),
-        ("tooltip.broadcast", "向所有打开的终端窗格广播执行"),
-        ("tooltip.quick_run", "打开快速运行片段选择器"),
-        ("tooltip.new_snippet", "创建新命令片段"),
-        ("tooltip.add_folder", "新建文件夹"),
-        ("tooltip.rename_folder", "重命名文件夹"),
-        ("tooltip.delete_folder", "删除文件夹（保留其中片段）"),
-        ("tooltip.favorite", "收藏此片段"),
-        ("tooltip.edit", "编辑命令片段"),
-        ("tooltip.delete", "删除命令片段"),
-        ("quick_run.title", "快速运行命令片段"),
-        ("quick_run.subtitle", "Enter 运行 · Shift+Enter 插入"),
-        ("quick_run.placeholder", "输入关键字搜索命令片段…"),
-        ("quick_run.vars_badge", "{count} 个参数"),
-        ("quick_run.empty", "没有匹配当前关键字的命令片段。"),
-        ("prompt.title", "填写片段参数"),
-        ("prompt.preview", "命令预览"),
-        ("prompt.remember_defaults", "将当前值保存为该片段的默认参数"),
-        ("prompt.placeholder", "输入 {name} 的值…"),
-        ("prompt.hint_keys", "Tab 切换字段 · Enter 确认 · Esc 取消"),
-        ("editor.title_new", "新建命令片段"),
-        ("editor.title_edit", "编辑命令片段"),
-        ("editor.field.title", "标题"),
-        ("editor.field.folder", "文件夹路径"),
-        ("editor.field.tags", "标签（逗号分隔）"),
-        ("editor.field.description", "说明"),
-        ("editor.field.command", "命令模板"),
-        ("editor.field.shell", "Shell 提示"),
-        ("editor.field.os", "系统提示"),
-        ("editor.field.favorite", "设为收藏"),
-        ("editor.field.auto_execute", "默认自动执行"),
-        ("editor.placeholder.title", "例如：查看 Docker 容器日志"),
-        ("editor.placeholder.folder", "例如：Docker/Logs"),
-        ("editor.placeholder.tags", "例如：docker, logs, debug"),
-        ("editor.placeholder.description", "可选的简短说明…"),
-        (
-            "editor.placeholder.command",
-            "例如：docker logs -f --tail {{lines:100}} {{container|容器名称|app}}",
-        ),
-        (
-            "editor.vars_help",
-            "内置变量：{{host}} {{user}} {{cwd}} {{session}} {{date}} {{time}} · 交互参数：{{name}}、{{name:默认值}}、{{name|提示文本|默认值}}",
-        ),
-        ("editor.err.title_required", "命令片段标题不能为空。"),
-        ("editor.err.command_required", "命令模板不能为空。"),
-        ("shell.any", "任意 Shell"),
-        ("shell.posix", "POSIX sh"),
-        ("shell.bash", "Bash"),
-        ("shell.zsh", "Zsh"),
-        ("shell.fish", "Fish"),
-        ("shell.powershell", "PowerShell"),
-        ("shell.cmd", "CMD"),
-        ("os.any", "任意系统"),
-        ("os.linux", "Linux"),
-        ("os.macos", "macOS"),
-        ("os.windows", "Windows"),
-        ("status.inserted", "已插入 “{title}”"),
-        ("status.executed", "已执行 “{title}”"),
-        (
-            "status.broadcasted",
-            "已向 {count} 个终端广播执行 “{title}”",
-        ),
-        ("status.no_targets", "当前没有可用的终端目标"),
-        ("status.folder_created", "已创建文件夹 “{path}”"),
-        ("status.folder_renamed", "文件夹已重命名为 “{path}”"),
-        ("status.folder_deleted", "已移除文件夹 “{path}”"),
-    ],
-);
+pub const BUNDLE_ZH_CN: TranslationBundle = SnippetsKey::BUNDLE_ZH_CN;
 
 /// English (`en`) command palette localization bundle for `pawsh.snippets`.
-pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::En,
-    &[
-        (
-            "pawsh.snippets.toggle_drawer.title",
-            "Toggle Snippets Drawer",
-        ),
-        (
-            "pawsh.snippets.toggle_drawer.desc",
-            "Show or hide the Command Snippets Library sidebar drawer",
-        ),
-        ("pawsh.snippets.quick_run.title", "Snippets: Quick Run…"),
-        (
-            "pawsh.snippets.quick_run.desc",
-            "Fuzzy-search and insert, execute, or broadcast a command snippet",
-        ),
-        (
-            "pawsh.snippets.new_snippet.title",
-            "Snippets: New Command Snippet…",
-        ),
-        (
-            "pawsh.snippets.new_snippet.desc",
-            "Create a new parameterized command snippet in your library",
-        ),
-    ],
-);
+pub const CMD_BUNDLE_EN: TranslationBundle = SnippetsCmdKey::BUNDLE_EN;
 
 /// Simplified Chinese (`zh-CN`) command palette localization bundle for `pawsh.snippets`.
-pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::ZhCn,
-    &[
-        ("pawsh.snippets.toggle_drawer.title", "切换命令片段抽屉"),
-        (
-            "pawsh.snippets.toggle_drawer.desc",
-            "显示或隐藏命令片段库侧边抽屉",
-        ),
-        ("pawsh.snippets.quick_run.title", "命令片段：快速运行…"),
-        (
-            "pawsh.snippets.quick_run.desc",
-            "模糊搜索命令片段并执行插入、运行或广播执行",
-        ),
-        ("pawsh.snippets.new_snippet.title", "命令片段：新建片段…"),
-        (
-            "pawsh.snippets.new_snippet.desc",
-            "在命令片段库中创建一条新的参数化命令片段",
-        ),
-    ],
-);
+pub const CMD_BUNDLE_ZH_CN: TranslationBundle = SnippetsCmdKey::BUNDLE_ZH_CN;
 
 /// Complete translation bundle slice registered during `SnippetsPlugin::init`.
 pub const BUNDLES: &[TranslationBundle] =
@@ -327,31 +425,48 @@ pub const BUNDLES: &[TranslationBundle] =
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use pawsh_core::Locale;
 
     #[test]
     fn en_and_zh_cn_bundles_have_exact_key_parity() {
-        let pairs = [
-            ("snippets", &BUNDLE_EN, &BUNDLE_ZH_CN),
-            ("cmd", &CMD_BUNDLE_EN, &CMD_BUNDLE_ZH_CN),
-        ];
-        for (name, en, zh) in pairs {
-            let en_keys: HashSet<&str> = en.entries.iter().map(|(k, _)| *k).collect();
-            let zh_keys: HashSet<&str> = zh.entries.iter().map(|(k, _)| *k).collect();
-            assert_eq!(
-                en_keys.len(),
-                en.entries.len(),
-                "duplicate keys in {name} EN"
-            );
-            assert_eq!(
-                zh_keys.len(),
-                zh.entries.len(),
-                "duplicate keys in {name} zh-CN"
-            );
-            assert_eq!(en_keys, zh_keys, "key mismatch in {name} bundle");
-            for (k, v) in en.entries.iter().chain(zh.entries.iter()) {
-                assert!(!v.trim().is_empty(), "empty translation for {name}.{k}");
-            }
-        }
+        pawsh_core::assert_catalog_valid!(SnippetsKey);
+        pawsh_core::assert_catalog_valid!(SnippetsCmdKey);
+
+        assert_eq!(
+            SnippetsKey::drawer_subtitle(1usize).format_static(Locale::En),
+            "1 snippet"
+        );
+        assert_eq!(
+            SnippetsKey::drawer_subtitle(4usize).format_static(Locale::En),
+            "4 snippets"
+        );
+        assert_eq!(
+            SnippetsKey::drawer_broadcast_count(1usize).format_static(Locale::En),
+            "1 target"
+        );
+        assert_eq!(
+            SnippetsKey::drawer_broadcast_count(3usize).format_static(Locale::En),
+            "3 targets"
+        );
+        assert_eq!(
+            SnippetsKey::quick_run_vars_badge(1usize).format_static(Locale::En),
+            "1 var"
+        );
+        assert_eq!(
+            SnippetsKey::quick_run_vars_badge(2usize).format_static(Locale::En),
+            "2 vars"
+        );
+        assert_eq!(
+            SnippetsKey::status_broadcasted("Deploy", 1usize).format_static(Locale::En),
+            "Broadcasted \"Deploy\" to 1 terminal"
+        );
+        assert_eq!(
+            SnippetsKey::status_broadcasted("Deploy", 3usize).format_static(Locale::En),
+            "Broadcasted \"Deploy\" to 3 terminals"
+        );
+        assert_eq!(
+            SnippetsKey::status_broadcasted("Deploy", 3usize).format_static(Locale::ZhCn),
+            "已向 3 个终端广播执行 “Deploy”"
+        );
     }
 }

@@ -5,6 +5,7 @@
 //! passwords, and Visual Environment Isolation tags (`Prod` / `Staging` / `Dev` / `Test` / `Sandbox` / `Custom`).
 
 use crate::PLUGIN_ID;
+use crate::i18n::SshKey;
 use crate::state::{
     HostAgentChoice, HostAuthChoice, HostDraftField, HostEnvironmentChoice, HostProxyChoice,
     SshInputFocus, SshUiMessage, SshUiState, parse_certificate_files, parse_send_env,
@@ -12,7 +13,7 @@ use crate::state::{
 };
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -76,10 +77,10 @@ pub fn render_host_editor_modal(
             .flex_col()
             .gap(px(8.0))
             .child(render_text_field(
-                &view.t("ssh.editor.field_identity_file"),
+                view.msg(SshKey::EditorFieldIdentityFile),
                 HostDraftField::IdentityFile,
                 &draft.identity_file,
-                "~/.ssh/id_ed25519",
+                SharedString::new_static("~/.ssh/id_ed25519"),
                 ui_state,
                 invalid_field,
                 theme,
@@ -87,20 +88,20 @@ pub fn render_host_editor_modal(
                 sink,
             ))
             .child(render_secret_field(
-                &view.t("ssh.editor.field_key_passphrase"),
+                view.msg(SshKey::EditorFieldKeyPassphrase),
                 HostDraftField::Secret,
                 &draft.secret_input,
                 draft.secret_visible,
-                &view.t(if has_saved_credential && !draft.clear_saved_secret {
-                    "ssh.editor.placeholder_replace_passphrase"
+                view.msg(if has_saved_credential && !draft.clear_saved_secret {
+                    SshKey::EditorPlaceholderReplacePassphrase
                 } else {
-                    "ssh.editor.placeholder_passphrase"
+                    SshKey::EditorPlaceholderPassphrase
                 }),
                 has_saved_credential,
                 draft.clear_saved_secret,
                 vault_label,
-                &view.t_args("ssh.editor.hint_passphrase", &[("vault", vault_label)]),
-                &view.t("ssh.editor.clear_passphrase_banner"),
+                view.fmt(SshKey::hint_passphrase(vault_label)),
+                view.msg(SshKey::EditorClearPassphraseBanner),
                 SshUiMessage::ToggleHostDraftSecretVisibility,
                 SshUiMessage::ToggleHostDraftClearSavedSecret,
                 ui_state,
@@ -112,20 +113,20 @@ pub fn render_host_editor_modal(
             .into_any_element(),
         HostAuthChoice::Agent => div().into_any_element(),
         HostAuthChoice::Password => render_secret_field(
-            &view.t("ssh.editor.field_password"),
+            view.msg(SshKey::EditorFieldPassword),
             HostDraftField::Secret,
             &draft.secret_input,
             draft.secret_visible,
-            &view.t(if has_saved_credential && !draft.clear_saved_secret {
-                "ssh.editor.placeholder_replace_password"
+            view.msg(if has_saved_credential && !draft.clear_saved_secret {
+                SshKey::EditorPlaceholderReplacePassword
             } else {
-                "ssh.editor.placeholder_password"
+                SshKey::EditorPlaceholderPassword
             }),
             has_saved_credential,
             draft.clear_saved_secret,
             vault_label,
-            &view.t_args("ssh.editor.hint_password", &[("vault", vault_label)]),
-            &view.t("ssh.editor.clear_password_banner"),
+            view.fmt(SshKey::hint_password(vault_label)),
+            view.msg(SshKey::EditorClearPasswordBanner),
             SshUiMessage::ToggleHostDraftSecretVisibility,
             SshUiMessage::ToggleHostDraftClearSavedSecret,
             ui_state,
@@ -141,10 +142,10 @@ pub fn render_host_editor_modal(
                 .flex_col()
                 .gap(px(8.0))
                 .child(render_text_field(
-                    &view.t("ssh.editor.field_sk_path"),
+                    view.msg(SshKey::EditorFieldSkPath),
                     HostDraftField::IdentityFile,
                     &draft.identity_file,
-                    &view.t("ssh.editor.placeholder_sk_path"),
+                    view.msg(SshKey::EditorPlaceholderSkPath),
                     ui_state,
                     invalid_field,
                     theme,
@@ -158,7 +159,7 @@ pub fn render_host_editor_modal(
                         IconName::Check,
                         ct,
                     )
-                    .label(view.t("ssh.editor.sk_resident_toggle").into_owned())
+                    .label(view.msg(SshKey::EditorSkResidentToggle))
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         res_sink(
@@ -180,10 +181,7 @@ pub fn render_host_editor_modal(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(SectionHeader::new(
-            view.t("ssh.editor.section_agent").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshKey::EditorSectionAgent), ct))
         .child(render_agent_selector(
             draft.agent_choice,
             view,
@@ -192,10 +190,10 @@ pub fn render_host_editor_modal(
         ));
     if draft.agent_choice == HostAgentChoice::CustomPath {
         agent_section = agent_section.child(render_text_field(
-            &view.t("ssh.editor.field_custom_agent"),
+            view.msg(SshKey::EditorFieldCustomAgent),
             HostDraftField::CustomAgentPath,
             &draft.custom_agent_path,
-            &view.t("ssh.editor.placeholder_custom_agent"),
+            view.msg(SshKey::EditorPlaceholderCustomAgent),
             ui_state,
             invalid_field,
             theme,
@@ -210,14 +208,14 @@ pub fn render_host_editor_modal(
         .flex_col()
         .gap(px(8.0))
         .child(SectionHeader::new(
-            view.t("ssh.editor.section_routing").into_owned(),
+            view.msg(SshKey::EditorSectionRouting),
             ct,
         ))
         .child(render_text_field(
-            &view.t("ssh.editor.field_jump_host"),
+            view.msg(SshKey::EditorFieldJumpHost),
             HostDraftField::JumpHost,
             &draft.jump_host,
-            &view.t("ssh.editor.placeholder_jump_host"),
+            view.msg(SshKey::EditorPlaceholderJumpHost),
             ui_state,
             invalid_field,
             theme,
@@ -225,10 +223,10 @@ pub fn render_host_editor_modal(
             sink,
         ))
         .child(render_text_field(
-            &view.t("ssh.editor.field_proxy_command"),
+            view.msg(SshKey::EditorFieldProxyCommand),
             HostDraftField::ProxyCommand,
             &draft.proxy_command,
-            &view.t("ssh.editor.placeholder_proxy_command"),
+            view.msg(SshKey::EditorPlaceholderProxyCommand),
             ui_state,
             invalid_field,
             theme,
@@ -244,9 +242,9 @@ pub fn render_host_editor_modal(
 
     if draft.proxy_choice != HostProxyChoice::None {
         let default_port_ph = if draft.proxy_choice == HostProxyChoice::HttpConnect {
-            "8080"
+            SharedString::new_static("8080")
         } else {
-            "1080"
+            SharedString::new_static("1080")
         };
         routing_section = routing_section
             .child(
@@ -257,10 +255,10 @@ pub fn render_host_editor_modal(
                     .items_end()
                     .gap(px(10.0))
                     .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
-                        &view.t("ssh.editor.field_proxy_host"),
+                        view.msg(SshKey::EditorFieldProxyHost),
                         HostDraftField::ProxyHost,
                         &draft.proxy_host,
-                        &view.t("ssh.editor.placeholder_proxy_host"),
+                        view.msg(SshKey::EditorPlaceholderProxyHost),
                         ui_state,
                         invalid_field,
                         theme,
@@ -268,7 +266,7 @@ pub fn render_host_editor_modal(
                         sink,
                     )))
                     .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
-                        &view.t("ssh.editor.field_proxy_port"),
+                        view.msg(SshKey::EditorFieldProxyPort),
                         HostDraftField::ProxyPort,
                         &draft.proxy_port,
                         default_port_ph,
@@ -280,10 +278,10 @@ pub fn render_host_editor_modal(
                     ))),
             )
             .child(render_text_field(
-                &view.t("ssh.editor.field_proxy_user"),
+                view.msg(SshKey::EditorFieldProxyUser),
                 HostDraftField::ProxyUsername,
                 &draft.proxy_username,
-                "proxyuser",
+                SharedString::new_static("proxyuser"),
                 ui_state,
                 invalid_field,
                 theme,
@@ -291,22 +289,22 @@ pub fn render_host_editor_modal(
                 sink,
             ))
             .child(render_secret_field(
-                &view.t("ssh.editor.field_proxy_password"),
+                view.msg(SshKey::EditorFieldProxyPassword),
                 HostDraftField::ProxyPassword,
                 &draft.proxy_password,
                 draft.proxy_password_visible,
-                &view.t(
+                view.msg(
                     if has_saved_proxy_password && !draft.clear_saved_proxy_password {
-                        "ssh.editor.placeholder_replace_proxy_pw"
+                        SshKey::EditorPlaceholderReplaceProxyPw
                     } else {
-                        "ssh.editor.placeholder_proxy_pw"
+                        SshKey::EditorPlaceholderProxyPw
                     },
                 ),
                 has_saved_proxy_password,
                 draft.clear_saved_proxy_password,
                 vault_label,
-                &view.t_args("ssh.editor.hint_password", &[("vault", vault_label)]),
-                &view.t("ssh.editor.clear_proxy_pw_banner"),
+                view.fmt(SshKey::hint_password(vault_label)),
+                view.msg(SshKey::EditorClearProxyPwBanner),
                 SshUiMessage::ToggleHostDraftProxyPasswordVisibility,
                 SshUiMessage::ToggleHostDraftClearSavedProxyPassword,
                 ui_state,
@@ -354,7 +352,7 @@ pub fn render_host_editor_modal(
         .flex_col()
         .gap(px(8.0))
         .child(SectionHeader::new(
-            view.t("ssh.editor.section_openssh").into_owned(),
+            view.msg(SshKey::EditorSectionOpenssh),
             ct,
         ));
 
@@ -373,10 +371,10 @@ pub fn render_host_editor_modal(
 
     openssh_section = openssh_section
         .child(render_text_field(
-            &view.t("ssh.editor.field_certificate_files"),
+            view.msg(SshKey::EditorFieldCertificateFiles),
             HostDraftField::CertificateFiles,
             &draft.certificate_files,
-            &view.t("ssh.editor.placeholder_certificate_files"),
+            view.msg(SshKey::EditorPlaceholderCertificateFiles),
             ui_state,
             invalid_field,
             theme,
@@ -390,7 +388,7 @@ pub fn render_host_editor_modal(
                 IconName::Check,
                 ct,
             )
-            .label(view.t("ssh.editor.forward_agent_toggle").into_owned())
+            .label(view.msg(SshKey::EditorForwardAgentToggle))
             .motion(motion)
             .on_toggle(move |window, cx| {
                 fwd_agent_sink(
@@ -410,7 +408,7 @@ pub fn render_host_editor_modal(
                 IconName::Check,
                 ct,
             )
-            .label(view.t("ssh.editor.forward_x11_toggle").into_owned())
+            .label(view.msg(SshKey::EditorForwardX11Toggle))
             .motion(motion)
             .on_toggle(move |window, cx| {
                 x11_sink(
@@ -428,7 +426,7 @@ pub fn render_host_editor_modal(
                     IconName::Check,
                     ct,
                 )
-                .label(view.t("ssh.editor.forward_x11_trusted_toggle").into_owned())
+                .label(view.msg(SshKey::EditorForwardX11TrustedToggle))
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     x11_trusted_sink(
@@ -449,7 +447,7 @@ pub fn render_host_editor_modal(
                 IconName::Check,
                 ct,
             )
-            .label(view.t("ssh.editor.gssapi_auth_toggle").into_owned())
+            .label(view.msg(SshKey::EditorGssapiAuthToggle))
             .motion(motion)
             .on_toggle(move |window, cx| {
                 gssapi_sink(
@@ -470,7 +468,7 @@ pub fn render_host_editor_modal(
                     IconName::Check,
                     ct,
                 )
-                .label(view.t("ssh.editor.gssapi_delegate_toggle").into_owned())
+                .label(view.msg(SshKey::EditorGssapiDelegateToggle))
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     gssapi_del_sink(
@@ -488,10 +486,10 @@ pub fn render_host_editor_modal(
 
     openssh_section = openssh_section
         .child(render_text_field(
-            &view.t("ssh.editor.field_set_env"),
+            view.msg(SshKey::EditorFieldSetEnv),
             HostDraftField::SetEnv,
             &draft.set_env,
-            &view.t("ssh.editor.placeholder_set_env"),
+            view.msg(SshKey::EditorPlaceholderSetEnv),
             ui_state,
             invalid_field,
             theme,
@@ -499,10 +497,10 @@ pub fn render_host_editor_modal(
             sink,
         ))
         .child(render_text_field(
-            &view.t("ssh.editor.field_send_env"),
+            view.msg(SshKey::EditorFieldSendEnv),
             HostDraftField::SendEnv,
             &draft.send_env,
-            &view.t("ssh.editor.placeholder_send_env"),
+            view.msg(SshKey::EditorPlaceholderSendEnv),
             ui_state,
             invalid_field,
             theme,
@@ -516,7 +514,7 @@ pub fn render_host_editor_modal(
         .flex_col()
         .gap(px(6.0))
         .child(SectionHeader::new(
-            view.t("ssh.editor.section_environment").into_owned(),
+            view.msg(SshKey::EditorSectionEnvironment),
             ct,
         ))
         .child(render_env_selector(draft.env_choice, view, motion, sink));
@@ -524,10 +522,10 @@ pub fn render_host_editor_modal(
     if draft.env_choice != HostEnvironmentChoice::None {
         if draft.env_choice == HostEnvironmentChoice::Custom {
             env_section = env_section.child(render_text_field(
-                &view.t("ssh.editor.field_env_label"),
+                view.msg(SshKey::EditorFieldEnvLabel),
                 HostDraftField::EnvCustomLabel,
                 &draft.env_custom_label,
-                &view.t("ssh.editor.placeholder_env_label"),
+                view.msg(SshKey::EditorPlaceholderEnvLabel),
                 ui_state,
                 invalid_field,
                 theme,
@@ -543,10 +541,10 @@ pub fn render_host_editor_modal(
                 .items_end()
                 .gap(px(10.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
-                    &view.t("ssh.editor.field_env_color"),
+                    view.msg(SshKey::EditorFieldEnvColor),
                     HostDraftField::EnvCustomColor,
                     &draft.env_custom_color,
-                    &view.t("ssh.editor.placeholder_env_color"),
+                    view.msg(SshKey::EditorPlaceholderEnvColor),
                     ui_state,
                     invalid_field,
                     theme,
@@ -554,10 +552,10 @@ pub fn render_host_editor_modal(
                     sink,
                 )))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
-                    &view.t("ssh.editor.field_env_watermark"),
+                    view.msg(SshKey::EditorFieldEnvWatermark),
                     HostDraftField::EnvWatermark,
                     &draft.env_watermark,
-                    &view.t("ssh.editor.placeholder_env_watermark"),
+                    view.msg(SshKey::EditorPlaceholderEnvWatermark),
                     ui_state,
                     invalid_field,
                     theme,
@@ -577,7 +575,7 @@ pub fn render_host_editor_modal(
         .gap(px(8.0))
         .child(render_color_tag_picker(
             draft.color_tag.as_deref(),
-            &view.t("ssh.editor.label_tag"),
+            view.msg(SshKey::EditorLabelTag),
             theme,
             motion,
             sink,
@@ -585,7 +583,7 @@ pub fn render_host_editor_modal(
         .child(
             Chip::new(
                 "ssh-host-editor-favorite",
-                view.t("ssh.editor.favorite").into_owned(),
+                view.msg(SshKey::EditorFavorite),
                 ct,
             )
             .icon(IconName::Star)
@@ -612,10 +610,10 @@ pub fn render_host_editor_modal(
         .flex_col()
         .gap(px(12.0))
         .child(render_text_field(
-            &view.t("ssh.editor.field_name"),
+            view.msg(SshKey::EditorFieldName),
             HostDraftField::Name,
             &draft.name,
-            &view.t("ssh.editor.placeholder_name"),
+            view.msg(SshKey::EditorPlaceholderName),
             ui_state,
             invalid_field,
             theme,
@@ -630,10 +628,10 @@ pub fn render_host_editor_modal(
                 .items_end()
                 .gap(px(10.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
-                    &view.t("ssh.editor.field_hostname"),
+                    view.msg(SshKey::EditorFieldHostname),
                     HostDraftField::Hostname,
                     &draft.hostname,
-                    &view.t("ssh.editor.placeholder_hostname"),
+                    view.msg(SshKey::EditorPlaceholderHostname),
                     ui_state,
                     invalid_field,
                     theme,
@@ -641,10 +639,10 @@ pub fn render_host_editor_modal(
                     sink,
                 )))
                 .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
-                    &view.t("ssh.editor.field_port"),
+                    view.msg(SshKey::EditorFieldPort),
                     HostDraftField::Port,
                     &draft.port,
-                    "22",
+                    SharedString::new_static("22"),
                     ui_state,
                     invalid_field,
                     theme,
@@ -660,10 +658,10 @@ pub fn render_host_editor_modal(
                 .items_end()
                 .gap(px(10.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
-                    &view.t("ssh.editor.field_username"),
+                    view.msg(SshKey::EditorFieldUsername),
                     HostDraftField::Username,
                     &draft.username,
-                    "ubuntu",
+                    SharedString::new_static("ubuntu"),
                     ui_state,
                     invalid_field,
                     theme,
@@ -671,10 +669,10 @@ pub fn render_host_editor_modal(
                     sink,
                 )))
                 .child(div().w(px(148.0)).flex_shrink_0().child(render_text_field(
-                    &view.t("ssh.editor.field_group"),
+                    view.msg(SshKey::EditorFieldGroup),
                     HostDraftField::Group,
                     &draft.group,
-                    &view.t("ssh.editor.placeholder_group"),
+                    view.msg(SshKey::EditorPlaceholderGroup),
                     ui_state,
                     invalid_field,
                     theme,
@@ -688,10 +686,7 @@ pub fn render_host_editor_modal(
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(SectionHeader::new(
-                    view.t("ssh.editor.section_auth").into_owned(),
-                    ct,
-                ))
+                .child(SectionHeader::new(view.msg(SshKey::EditorSectionAuth), ct))
                 .child(auth_selector)
                 .child(auth_detail),
         )
@@ -713,10 +708,10 @@ pub fn render_host_editor_modal(
             .or(default_ssh_config_path)
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
             .unwrap_or("config");
-        let sync_desc = view.t_args(
-            "ssh.editor.sync_ssh_config_desc",
-            &[("alias", &preview_alias), ("file", file_label)],
-        );
+        let sync_desc = view.fmt(SshKey::sync_ssh_config_desc(
+            preview_alias.as_str(),
+            file_label,
+        ));
         let sync_on = draft.sync_with_ssh_config;
         let sync_sink = Rc::clone(sink);
 
@@ -732,7 +727,7 @@ pub fn render_host_editor_modal(
                     .gap(px(4.0))
                     .child(
                         Checkbox::new("ssh-host-editor-sync-toggle", sync_on, IconName::Check, ct)
-                            .label(view.t("ssh.editor.sync_ssh_config_title").into_owned())
+                            .label(view.msg(SshKey::EditorSyncSshConfigTitle))
                             .motion(motion)
                             .on_toggle(move |window, cx| {
                                 sync_sink(
@@ -759,10 +754,10 @@ pub fn render_host_editor_modal(
     }
 
     body = body.child(render_text_field(
-        &view.t("ssh.editor.field_startup_cmd"),
+        view.msg(SshKey::EditorFieldStartupCmd),
         HostDraftField::StartupCommand,
         &draft.startup_command,
-        &view.t("ssh.editor.placeholder_startup_cmd"),
+        view.msg(SshKey::EditorPlaceholderStartupCmd),
         ui_state,
         invalid_field,
         theme,
@@ -775,7 +770,7 @@ pub fn render_host_editor_modal(
         let del_sink = Rc::clone(sink);
         Button::new(
             "ssh-host-editor-delete",
-            view.t("ssh.editor.delete").into_owned(),
+            view.msg(SshKey::EditorDelete),
             ct,
         )
         .variant(ButtonVariant::DangerOutline)
@@ -797,7 +792,7 @@ pub fn render_host_editor_modal(
             .text_size(px(11.0))
             .text_color(theme.text_muted)
             .truncate()
-            .child(view.t("ssh.editor.footer_hint").into_owned())
+            .child(view.msg(SshKey::EditorFooterHint))
             .into_any_element()
     };
 
@@ -820,7 +815,7 @@ pub fn render_host_editor_modal(
                 .child(
                     Button::new(
                         "ssh-host-editor-cancel",
-                        view.t("ssh.editor.cancel").into_owned(),
+                        view.msg(SshKey::EditorCancel),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -838,9 +833,9 @@ pub fn render_host_editor_modal(
                     Button::new(
                         "ssh-host-editor-save",
                         if is_editing {
-                            view.t("ssh.editor.save_changes").into_owned()
+                            view.msg(SshKey::EditorSaveChanges)
                         } else {
-                            view.t("ssh.editor.save_host").into_owned()
+                            view.msg(SshKey::EditorSaveHost)
                         },
                         ct,
                     )
@@ -858,9 +853,9 @@ pub fn render_host_editor_modal(
         );
 
     let title = if is_editing {
-        view.t("ssh.editor.title_edit").into_owned()
+        view.msg(SshKey::EditorTitleEdit)
     } else {
-        view.t("ssh.editor.title_new").into_owned()
+        view.msg(SshKey::EditorTitleNew)
     };
 
     let exiting = view
@@ -874,7 +869,7 @@ pub fn render_host_editor_modal(
         .icon(IconName::Server)
         .title(title)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("ssh.tooltip.close").into_owned())
+        .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)
         .footer(footer)
         .child(body.smooth_scroll());
@@ -911,10 +906,10 @@ pub fn render_host_editor_modal(
 
 #[allow(clippy::too_many_arguments)]
 fn render_text_field(
-    label: &str,
+    label: impl Into<SharedString>,
     field: HostDraftField,
     value: &str,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     ui_state: &SshUiState,
     invalid_field: Option<HostDraftField>,
     theme: &ResolvedTheme,
@@ -950,12 +945,12 @@ fn render_text_field(
                 } else {
                     theme.text_muted
                 })
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             TextInput::new(("ssh-host-field", field as usize), value.to_string(), ct)
                 .selection(sel_anchor, sel_cursor)
-                .placeholder(placeholder.to_string())
+                .placeholder(placeholder.into())
                 .focused(is_focused)
                 .invalid(is_invalid)
                 .size(ControlSize::Md)
@@ -990,16 +985,16 @@ fn render_text_field(
 
 #[allow(clippy::too_many_arguments)]
 fn render_secret_field(
-    label: &str,
+    label: impl Into<SharedString>,
     field: HostDraftField,
     value: &str,
     visible: bool,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     has_saved_credential: bool,
     clear_saved: bool,
     vault_label: &str,
-    hint_text: &str,
-    clear_banner_text: &str,
+    hint_text: impl Into<SharedString>,
+    clear_banner_text: impl Into<SharedString>,
     toggle_vis_msg: SshUiMessage,
     toggle_clear_msg: SshUiMessage,
     ui_state: &SshUiState,
@@ -1039,7 +1034,7 @@ fn render_secret_field(
                 } else {
                     theme.text_muted
                 })
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             SecretInput::new(
@@ -1051,13 +1046,13 @@ fn render_secret_field(
                 ct,
             )
             .selection(sel_anchor, sel_cursor)
-            .placeholder(placeholder.to_string())
+            .placeholder(placeholder.into())
             .focused(is_focused)
             .invalid(is_invalid)
             .size(ControlSize::Md)
             .reveal_tooltips(
-                view.t("ssh.tooltip.show_secret").into_owned(),
-                view.t("ssh.tooltip.hide_secret").into_owned(),
+                view.msg(SshKey::TooltipShowSecret),
+                view.msg(SshKey::TooltipHideSecret),
             )
             .motion(motion)
             .on_focus(move |window, cx| {
@@ -1096,42 +1091,36 @@ fn render_secret_field(
             container = container.child(
                 Banner::new(
                     ("ssh-host-secret-undo", field as usize),
-                    clear_banner_text.to_string(),
+                    clear_banner_text.into(),
                     ct,
                 )
                 .tone(Tone::Warning)
                 .motion(motion)
-                .action(
-                    view.t("ssh.editor.undo").into_owned(),
-                    move |window, cx| {
-                        clear_sink(
-                            HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
-                            window,
-                            cx,
-                        );
-                    },
-                ),
+                .action(view.msg(SshKey::EditorUndo), move |window, cx| {
+                    clear_sink(
+                        HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
+                        window,
+                        cx,
+                    );
+                }),
             );
         } else {
             container = container.child(
                 Banner::new(
                     ("ssh-host-secret-clr", field as usize),
-                    view.t_args("ssh.editor.saved_in_vault", &[("vault", vault_label)]),
+                    view.fmt(SshKey::saved_in_vault(vault_label)),
                     ct,
                 )
                 .tone(Tone::Accent)
                 .icon(IconName::Lock)
                 .motion(motion)
-                .action(
-                    view.t("ssh.editor.clear").into_owned(),
-                    move |window, cx| {
-                        clear_sink(
-                            HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
-                            window,
-                            cx,
-                        );
-                    },
-                ),
+                .action(view.msg(SshKey::EditorClear), move |window, cx| {
+                    clear_sink(
+                        HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
+                        window,
+                        cx,
+                    );
+                }),
             );
         }
     } else {
@@ -1139,7 +1128,7 @@ fn render_secret_field(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(hint_text.to_string()),
+                .child(hint_text.into()),
         );
     }
 
@@ -1161,11 +1150,10 @@ fn render_auth_segmented(
     ];
     let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
     let items = vec![
-        SegmentedItem::new(view.t("ssh.editor.auth_private_key").into_owned()).icon(IconName::Key),
-        SegmentedItem::new(view.t("ssh.editor.auth_agent").into_owned()).icon(IconName::Terminal),
-        SegmentedItem::new(view.t("ssh.editor.auth_password").into_owned()).icon(IconName::Lock),
-        SegmentedItem::new(view.t("ssh.editor.auth_hardware_key").into_owned())
-            .icon(IconName::ShieldAlert),
+        SegmentedItem::new(view.msg(SshKey::EditorAuthPrivateKey)).icon(IconName::Key),
+        SegmentedItem::new(view.msg(SshKey::EditorAuthAgent)).icon(IconName::Terminal),
+        SegmentedItem::new(view.msg(SshKey::EditorAuthPassword)).icon(IconName::Lock),
+        SegmentedItem::new(view.msg(SshKey::EditorAuthHardwareKey)).icon(IconName::ShieldAlert),
     ];
     let act_sink = Rc::clone(sink);
 
@@ -1200,11 +1188,11 @@ fn render_agent_selector(
     ];
     let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
     let items = vec![
-        SegmentedItem::new(view.t("ssh.editor.agent_auto").into_owned()),
-        SegmentedItem::new(view.t("ssh.editor.agent_system").into_owned()),
-        SegmentedItem::new(view.t("ssh.editor.agent_1password").into_owned()),
-        SegmentedItem::new(view.t("ssh.editor.agent_custom").into_owned()),
-        SegmentedItem::new(view.t("ssh.editor.agent_disabled").into_owned()),
+        SegmentedItem::new(view.msg(SshKey::EditorAgentAuto)),
+        SegmentedItem::new(view.msg(SshKey::EditorAgentSystem)),
+        SegmentedItem::new(view.msg(SshKey::EditorAgentOnePassword)),
+        SegmentedItem::new(view.msg(SshKey::EditorAgentCustom)),
+        SegmentedItem::new(view.msg(SshKey::EditorAgentDisabled)),
     ];
     let act_sink = Rc::clone(sink);
 
@@ -1237,9 +1225,9 @@ fn render_proxy_selector(
     ];
     let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
     let items = vec![
-        SegmentedItem::new(view.t("ssh.editor.proxy_none").into_owned()),
-        SegmentedItem::new(view.t("ssh.editor.proxy_http").into_owned()),
-        SegmentedItem::new(view.t("ssh.editor.proxy_socks5").into_owned()),
+        SegmentedItem::new(view.msg(SshKey::EditorProxyNone)),
+        SegmentedItem::new(view.msg(SshKey::EditorProxyHttp)),
+        SegmentedItem::new(view.msg(SshKey::EditorProxySocks5)),
     ];
     let act_sink = Rc::clone(sink);
 
@@ -1269,37 +1257,37 @@ fn render_env_selector(
     let options = [
         (
             HostEnvironmentChoice::None,
-            view.t("ssh.editor.env_none"),
+            view.msg(SshKey::EditorEnvNone),
             theme.text_muted,
         ),
         (
             HostEnvironmentChoice::Production,
-            view.t("ssh.editor.env_prod"),
+            view.msg(SshKey::EditorEnvProd),
             theme.danger,
         ),
         (
             HostEnvironmentChoice::Staging,
-            view.t("ssh.editor.env_staging"),
+            view.msg(SshKey::EditorEnvStaging),
             theme.warning,
         ),
         (
             HostEnvironmentChoice::Development,
-            view.t("ssh.editor.env_dev"),
+            view.msg(SshKey::EditorEnvDev),
             theme.success,
         ),
         (
             HostEnvironmentChoice::Testing,
-            view.t("ssh.editor.env_testing"),
+            view.msg(SshKey::EditorEnvTesting),
             theme.accent,
         ),
         (
             HostEnvironmentChoice::Sandbox,
-            view.t("ssh.editor.env_sandbox"),
+            view.msg(SshKey::EditorEnvSandbox),
             rgb_to_hsla(theme.palette.ansi.magenta, 1.0),
         ),
         (
             HostEnvironmentChoice::Custom,
-            view.t("ssh.editor.env_custom"),
+            view.msg(SshKey::EditorEnvCustom),
             theme.text,
         ),
     ];
@@ -1310,7 +1298,7 @@ fn render_env_selector(
         let act_sink = Rc::clone(sink);
         row = row.child(
             SwatchPill::new(("ssh-host-env", choice as usize), dot_color, active, ct)
-                .label(label.into_owned())
+                .label(label)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     act_sink(
@@ -1330,7 +1318,7 @@ fn render_env_selector(
 
 fn render_color_tag_picker(
     current: Option<&str>,
-    label: &str,
+    label: impl Into<SharedString>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -1360,7 +1348,7 @@ fn render_color_tag_picker(
                 .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(label.to_string()),
+                .child(label.into()),
         );
 
     for (idx, (tag_name, color)) in swatches.into_iter().enumerate() {

@@ -41,7 +41,7 @@ use pawsh_plugin_api::{
 };
 use pawsh_ssh::credentials::{CredentialStore, SystemCredentialStore};
 use pawsh_ui::TextEditState;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -593,7 +593,10 @@ pub struct CloudSyncSharedState {
     /// Active interactive field-level conflict merge session.
     pub active_conflict: Option<ConflictSession>,
     /// Bounded encrypted revision history stores keyed by `vault_id` (`"personal"` or team ID).
+    /// Populated lazily on first history/sync access rather than during UI startup.
     pub history_stores: BTreeMap<String, RevisionHistoryStore>,
+    /// Vault IDs currently being loaded asynchronously off the UI thread.
+    pub history_loading: BTreeSet<String>,
     pub active_history_vault_id: String,
     pub inspected_snapshot: Option<SnapshotInspectionView>,
     pub pending_rollback_id: Option<String>,
@@ -623,6 +626,7 @@ impl Default for CloudSyncSharedState {
             last_synced_base: None,
             active_conflict: None,
             history_stores: BTreeMap::new(),
+            history_loading: BTreeSet::new(),
             active_history_vault_id: PERSONAL_VAULT_ID.to_string(),
             inspected_snapshot: None,
             pending_rollback_id: None,
@@ -663,6 +667,22 @@ impl CloudSyncSharedState {
         self.sync_contributors
             .as_ref()
             .map_or_default(|reg| reg.list_descriptors())
+    }
+
+    /// Returns `true` when the active storage provider has minimum required settings/credentials
+    /// to execute a sync push. Used to short-circuit `ConfigSaved` auto-sync work cleanly when
+    /// cloud sync is unconfigured.
+    #[inline]
+    pub fn is_provider_configured(&self) -> bool {
+        match self.config.provider {
+            ProviderKind::GitHubGist => !self.secrets.github_pat.trim().is_empty(),
+            ProviderKind::WebDav => !self.config.webdav_url.trim().is_empty(),
+            ProviderKind::S3 => {
+                !self.config.s3_endpoint.trim().is_empty()
+                    && !self.config.s3_bucket.trim().is_empty()
+            }
+            ProviderKind::LocalFolder => !self.config.folder_path.trim().is_empty(),
+        }
     }
 
     pub fn ensure_history_store(
@@ -762,6 +782,59 @@ impl CloudSyncCoordinator {
             .collect()
     }
 
+    /// Lazily loads the revision history store for `vault_id` asynchronously off the UI thread
+    /// when a Tokio runtime handle is available, or synchronously in headless unit tests.
+    /// No-op if the store is already cached or currently loading.
+    pub fn ensure_history_store_async(self: &Arc<Self>, vault_id: String, namespace: String) {
+        let (path, max_entries, runtime) = {
+            let mut st = self.inner.write();
+            if st.history_stores.contains_key(&vault_id)
+                || st.history_loading.contains(&vault_id)
+            {
+                return;
+            }
+            let max_entries = st.config.max_history_snapshots;
+            let path = (!st.config_root.as_os_str().is_empty())
+                .then(|| history_file_path_for(&st.config_root, &vault_id));
+            let Some(rt) = st.runtime.clone() else {
+                // Headless fallback without an async runtime: load lazily on demand.
+                st.ensure_history_store(&vault_id, &namespace);
+                return;
+            };
+            st.history_loading.insert(vault_id.clone());
+            (path, max_entries, rt)
+        };
+
+        let coord = Arc::clone(self);
+        runtime.spawn_blocking(move || {
+            let loaded = match path {
+                Some(p) => RevisionHistoryStore::load_or_new(&p, &vault_id, &namespace, max_entries),
+                None => RevisionHistoryStore::new(&vault_id, &namespace, max_entries),
+            };
+            let should_notify = {
+                let mut st = coord.inner.write();
+                st.history_loading.remove(&vault_id);
+                let inserted = !st.history_stores.contains_key(&vault_id);
+                if inserted {
+                    let has_entries = !loaded.entries.is_empty();
+                    st.history_stores.insert(vault_id, loaded);
+                    has_entries
+                } else {
+                    false
+                }
+            };
+            if should_notify {
+                coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+            }
+        });
+    }
+
+    /// Returns the monotonically incremented auto-sync schedule counter (for testing).
+    #[inline]
+    pub fn auto_sync_schedule_count(&self) -> u64 {
+        self.auto_sync_seq.load(Ordering::Acquire)
+    }
+
     /// Unlocks the personal vault (and restores any saved encrypted provider + team passphrases).
     pub fn unlock_vault(self: &Arc<Self>) -> Vec<HostAction> {
         let (pass, vault_path, has_vault, runtime) = {
@@ -786,8 +859,12 @@ impl CloudSyncCoordinator {
                 st.secrets = sec;
                 st.passphrase = Some(pass);
                 st.inputs.passphrase.clear();
-                st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
                 st.status = SyncStatus::Ready("Vault unlocked in memory".to_string());
+                drop(st);
+                self.ensure_history_store_async(
+                    PERSONAL_VAULT_ID.to_string(),
+                    PERSONAL_NAMESPACE.to_string(),
+                );
                 return vec![HostAction::NotifyPluginUi];
             }
             (pass, vault_path, has_vault, st.runtime.clone())
@@ -2158,15 +2235,21 @@ impl CloudSyncCoordinator {
         passphrase: Zeroizing<String>,
         params: RecordSnapshotParams,
     ) {
-        let (mut store, disk_path) = {
-            let mut st = self.inner.write();
-            let store = st.ensure_history_store(&vault_id, &namespace).clone();
+        let (cached_store, disk_path, max_entries) = {
+            let st = self.inner.read();
+            let cached = st.history_stores.get(&vault_id).cloned();
             let path = (!st.config_root.as_os_str().is_empty())
                 .then(|| history_file_path_for(&st.config_root, &vault_id));
-            (store, path)
+            (cached, path, st.config.max_history_snapshots)
         };
 
+        let vid_bg = vault_id.clone();
+        let ns_bg = namespace.clone();
         let updated = tokio::task::spawn_blocking(move || {
+            let mut store = cached_store.unwrap_or_else(|| match disk_path {
+                Some(ref p) => RevisionHistoryStore::load_or_new(p, &vid_bg, &ns_bg, max_entries),
+                None => RevisionHistoryStore::new(&vid_bg, &ns_bg, max_entries),
+            });
             if store
                 .record_snapshot(&snapshot, &passphrase, params)
                 .is_ok()
@@ -2179,15 +2262,24 @@ impl CloudSyncCoordinator {
         .await;
 
         if let Ok(store_ok) = updated {
-            self.inner.write().history_stores.insert(vault_id, store_ok);
+            let mut st = self.inner.write();
+            st.history_loading.remove(&vault_id);
+            st.history_stores.insert(vault_id, store_ok);
         }
     }
 
-    /// Schedules a debounced automatic push when `auto_sync == true` and the vault is unlocked.
+    /// Schedules a debounced automatic push when `auto_sync == true`, the vault is unlocked,
+    /// scopes are enabled, and the active provider is configured.
     pub fn schedule_auto_sync(self: &Arc<Self>) {
         let (debounce_secs, runtime) = {
             let st = self.inner.read();
-            if !st.active || !st.config.auto_sync || !st.is_unlocked() || st.is_busy() {
+            if !st.active
+                || !st.config.auto_sync
+                || !st.is_unlocked()
+                || st.is_busy()
+                || !st.config.scopes.any_selected()
+                || !st.is_provider_configured()
+            {
                 return;
             }
             if matches!(st.status, SyncStatus::Conflict { .. }) {

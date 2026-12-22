@@ -12,9 +12,10 @@ pub mod search;
 use gpui::{AnyElement, App, Keystroke, ScrollHandle, Window};
 use pawsh_core::{I18nSnapshot, PluginId, SessionTarget, SplitDirection};
 use pawsh_plugin_api::{
-    CommandId, CommandRegistry, CommandSpec, HostAction, HostEvent, KeybindingSpec, OverlayId,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext,
-    PluginManifest, PluginResult, QuickConnectProvider, SnippetProvider, TitlebarSlot,
+    CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
+    OverlayId, PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginInitContext, PluginManifest, PluginResult, QuickConnectProvider, SnippetProvider,
+    TitlebarSlot,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -561,6 +562,16 @@ impl UiPlugin for CommandPaletteUiPlugin {
         10
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        // Only handles `HostEvent::CliFlag`, which `UiExtensionRegistry` always dispatches
+        // unconditionally because `ui_event_hook_flag(&HostEvent::CliFlag)` returns `None`.
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::overlay_matches(view.active_overlay)
+    }
+
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         let was_active = self.input_focused;
         self.reset_closed();
@@ -829,6 +840,7 @@ mod tests {
         let (domain, ui) = create_plugin();
         assert_eq!(ui.id(), PluginId::from(PLUGIN_ID));
         assert_eq!(ui.capabilities(), CAPABILITIES);
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
 
         let mut host = PluginHost::new();
         let id = host.register(domain).expect("register palette");
@@ -1075,6 +1087,9 @@ mod tests {
 
     #[test]
     fn i18n_bundles_have_en_zh_parity_and_support_chinese_command_search() {
+        pawsh_core::assert_catalog_valid!(i18n::PaletteKey);
+        pawsh_core::assert_catalog_valid!(i18n::PaletteCmdKey);
+
         let en_keys: std::collections::BTreeSet<&str> =
             i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let zh_keys: std::collections::BTreeSet<&str> =

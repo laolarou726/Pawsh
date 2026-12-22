@@ -1,6 +1,7 @@
 //! Structured models, URI parsing, `SessionTarget` codecs, and configuration for
 //! `pawsh.containers` (Docker, Podman, and Kubernetes).
 
+use crate::i18n::ContainersKey;
 use crate::{SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
 use pawsh_core::{SessionId, SessionTarget, TransportError};
 use pawsh_ui::IconName;
@@ -148,18 +149,24 @@ impl ContainerState {
         matches!(self, Self::Running)
     }
 
+    /// Returns the compile-time typed translation key for this state's status badge.
+    #[inline]
+    pub const fn message_key(self) -> ContainersKey {
+        match self {
+            Self::Running => ContainersKey::StateRunning,
+            Self::Paused => ContainersKey::StatePaused,
+            Self::Restarting => ContainersKey::StateRestarting,
+            Self::Created => ContainersKey::StateCreated,
+            Self::Exited => ContainersKey::StateExited,
+            Self::Dead => ContainersKey::StateDead,
+            Self::Unknown => ContainersKey::StateUnknown,
+        }
+    }
+
     /// Returns the translation key for this state's status badge.
     #[inline]
     pub const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Running => "containers.state.running",
-            Self::Paused => "containers.state.paused",
-            Self::Restarting => "containers.state.restarting",
-            Self::Created => "containers.state.created",
-            Self::Exited => "containers.state.exited",
-            Self::Dead => "containers.state.dead",
-            Self::Unknown => "containers.state.unknown",
-        }
+        self.message_key().key()
     }
 }
 
@@ -277,15 +284,21 @@ impl KubePodPhase {
         matches!(self, Self::Running)
     }
 
+    /// Returns the compile-time typed translation key for this pod phase badge.
+    #[inline]
+    pub const fn message_key(self) -> ContainersKey {
+        match self {
+            Self::Running => ContainersKey::StateRunning,
+            Self::Pending => ContainersKey::StatePending,
+            Self::Succeeded => ContainersKey::StateSucceeded,
+            Self::Failed => ContainersKey::StateFailed,
+            Self::Unknown => ContainersKey::StateUnknown,
+        }
+    }
+
     #[inline]
     pub const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Running => "containers.state.running",
-            Self::Pending => "containers.state.pending",
-            Self::Succeeded => "containers.state.succeeded",
-            Self::Failed => "containers.state.failed",
-            Self::Unknown => "containers.state.unknown",
-        }
+        self.message_key().key()
     }
 }
 

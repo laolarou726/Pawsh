@@ -4,6 +4,7 @@
 use crate::host_importer::{
     DuplicatePolicy, HostImporterUiState, ImportFormatChoice, ImportHostsField, ImportInputMode,
 };
+use crate::i18n::{SshKey, localize};
 use crate::key_manager::{CopyIdTarget, KeyManagerField, KeyManagerTab, KeyManagerUiState};
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
 use gpui::{App, Keystroke, SharedString};
@@ -793,24 +794,15 @@ impl HostEditorDraft {
     pub fn validate_and_build(&self) -> Result<SshProfile, String> {
         let hostname = self.hostname.trim();
         if hostname.is_empty() {
-            return Err(t_fallback(
-                "ssh.editor.err_hostname_required",
-                "Hostname or IP address is required.",
-            ));
+            return Err(localize(SshKey::EditorErrHostnameRequired));
         }
         if hostname.chars().any(char::is_whitespace) {
-            return Err(t_fallback(
-                "ssh.editor.err_hostname_whitespace",
-                "Hostname must not contain whitespace.",
-            ));
+            return Err(localize(SshKey::EditorErrHostnameWhitespace));
         }
 
         let username = self.username.trim();
         if username.is_empty() {
-            return Err(t_fallback(
-                "ssh.editor.err_username_required",
-                "Username is required.",
-            ));
+            return Err(localize(SshKey::EditorErrUsernameRequired));
         }
 
         let port_str = self.port.trim();
@@ -821,12 +813,7 @@ impl HostEditorDraft {
                 .parse::<u16>()
                 .ok()
                 .filter(|&p| p >= 1)
-                .ok_or_else(|| {
-                    t_fallback(
-                        "ssh.editor.err_port_range",
-                        "Port must be a number between 1 and 65535.",
-                    )
-                })?
+                .ok_or_else(|| localize(SshKey::EditorErrPortRange))?
         };
 
         let (auth, identity_file) = match self.auth {
@@ -835,10 +822,7 @@ impl HostEditorDraft {
             HostAuthChoice::PrivateKey => {
                 let raw_path = self.identity_file.trim();
                 if raw_path.is_empty() {
-                    return Err(t_fallback(
-                        "ssh.editor.err_identity_required",
-                        "Identity file path is required when using Private Key auth.",
-                    ));
+                    return Err(localize(SshKey::EditorErrIdentityRequired));
                 }
                 let path = PathBuf::from(raw_path);
                 (
@@ -870,10 +854,7 @@ impl HostEditorDraft {
             HostAgentChoice::CustomPath => {
                 let p = self.custom_agent_path.trim();
                 if p.is_empty() {
-                    return Err(t_fallback(
-                        "ssh.editor.err_custom_agent_required",
-                        "Custom SSH agent socket/pipe path is required when Custom agent is selected.",
-                    ));
+                    return Err(localize(SshKey::EditorErrCustomAgentRequired));
                 }
                 SshAgentPreference::CustomPath {
                     path: PathBuf::from(p),
@@ -886,16 +867,10 @@ impl HostEditorDraft {
             HostProxyChoice::HttpConnect | HostProxyChoice::Socks5 => {
                 let p_host = self.proxy_host.trim();
                 if p_host.is_empty() {
-                    return Err(t_fallback(
-                        "ssh.editor.err_proxy_host_required",
-                        "Proxy host is required when proxy routing is enabled.",
-                    ));
+                    return Err(localize(SshKey::EditorErrProxyHostRequired));
                 }
                 if p_host.chars().any(char::is_whitespace) {
-                    return Err(t_fallback(
-                        "ssh.editor.err_proxy_host_whitespace",
-                        "Proxy host must not contain whitespace.",
-                    ));
+                    return Err(localize(SshKey::EditorErrProxyHostWhitespace));
                 }
                 let default_port = if self.proxy_choice == HostProxyChoice::HttpConnect {
                     8080
@@ -910,12 +885,7 @@ impl HostEditorDraft {
                         .parse::<u16>()
                         .ok()
                         .filter(|&p| p >= 1)
-                        .ok_or_else(|| {
-                            t_fallback(
-                                "ssh.editor.err_proxy_port_range",
-                                "Proxy port must be a number between 1 and 65535.",
-                            )
-                        })?
+                        .ok_or_else(|| localize(SshKey::EditorErrProxyPortRange))?
                 };
                 let p_user = {
                     let u = self.proxy_username.trim();
@@ -950,10 +920,7 @@ impl HostEditorDraft {
                     HostEnvironmentChoice::Custom => {
                         let lbl = self.env_custom_label.trim();
                         if lbl.is_empty() {
-                            return Err(t_fallback(
-                                "ssh.editor.err_env_label_required",
-                                "Custom environment label is required when Custom environment is selected.",
-                            ));
+                            return Err(localize(SshKey::EditorErrEnvLabelRequired));
                         }
                         EnvironmentPreset::Custom(lbl.to_string())
                     }
@@ -975,10 +942,7 @@ impl HostEditorDraft {
 
         let proxy_command = {
             if self.proxy_command.chars().any(char::is_control) {
-                return Err(t_fallback(
-                    "ssh.editor.err_proxy_command_invalid",
-                    "ProxyCommand must be a single line without control characters.",
-                ));
+                return Err(localize(SshKey::EditorErrProxyCommandInvalid));
             }
             let trimmed = self.proxy_command.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -1116,17 +1080,11 @@ pub fn parse_set_env(raw: &str) -> Result<Vec<(String, String)>, String> {
                 continue;
             }
             let Some((raw_key, raw_val)) = item.split_once('=') else {
-                return Err(t_fallback(
-                    "ssh.editor.err_set_env_invalid",
-                    "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
-                ));
+                return Err(localize(SshKey::EditorErrSetEnvInvalid));
             };
             let key = raw_key.trim();
             if !is_valid_env_key(key) {
-                return Err(t_fallback(
-                    "ssh.editor.err_set_env_invalid",
-                    "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
-                ));
+                return Err(localize(SshKey::EditorErrSetEnvInvalid));
             }
             let val = unquote_env_value(raw_val.trim());
             entries.push((key.to_string(), val));
@@ -1482,16 +1440,6 @@ fn cmp_ascii_case_insensitive(a: &str, b: &str) -> Ordering {
         }
     }
     a.len().cmp(&b.len())
-}
-
-#[inline]
-fn t_fallback(key: &str, fallback: &str) -> String {
-    let localized = pawsh_core::t(key);
-    if localized.as_ref() == key {
-        fallback.to_string()
-    } else {
-        localized.into_owned()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

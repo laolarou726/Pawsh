@@ -49,12 +49,13 @@ pub use template::{
     render_filename_template_in_tz, sanitize_segment, unique_output_path,
 };
 
+use crate::i18n::RecorderKey;
 use gpui::{
     AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use parking_lot::RwLock;
-use pawsh_core::{PluginId, SessionTarget, TerminalSize, ThemePalette};
+use pawsh_core::{PluginId, SessionTarget, TerminalSize, ThemePalette, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
@@ -101,7 +102,6 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
 const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
     .union(HookFlags::ON_SESSION_CLOSED)
     .union(HookFlags::ON_RESIZE)
-    .union(HookFlags::ON_LINE_OUTPUT)
     .union(HookFlags::ON_LOCALE_CHANGED);
 
 /// Constructs the paired domain (`PawshPlugin`) and GPUI 0.3 UI (`UiPlugin`) instances for
@@ -289,17 +289,24 @@ impl PawshPlugin for RecorderPlugin {
         if st.inputs.focused.is_none() {
             st.inputs.sync_from_config(&parsed);
         }
+        st.sync_observer_interest();
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
         match event {
             HostEvent::SessionOpened { session_id, target } => {
-                self.shared.write().on_session_opened(*session_id, target);
-                vec![HostAction::NotifyPluginUi]
+                if self.shared.write().on_session_opened(*session_id, target) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
             }
             HostEvent::SessionClosed { session_id } => {
-                self.shared.write().on_session_closed(*session_id);
-                vec![HostAction::NotifyPluginUi]
+                if self.shared.write().on_session_closed(*session_id) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
             }
             HostEvent::SessionResized { session_id, size } => {
                 self.shared.write().on_session_resized(*session_id, *size);
@@ -396,9 +403,10 @@ impl RecorderUiPlugin {
     }
 
     fn toggle_recording_for_active(&self) -> Vec<HostAction> {
+        let i18n = global_i18n().snapshot();
         let Some((sid, target, size)) = self.last_active_session.clone() else {
             self.shared.write().feedback = Some(RecorderFeedback::Error(
-                "No active terminal session to record.".to_string(),
+                i18n.msg(RecorderKey::FeedbackNoSession).into_owned(),
             ));
             return vec![HostAction::NotifyPluginUi];
         };
@@ -406,22 +414,23 @@ impl RecorderUiPlugin {
         let mut st = self.shared.write();
         if st.cast_recorders.contains_key(&sid) {
             if let Some(done) = st.stop_cast_recording(sid) {
-                st.feedback = Some(RecorderFeedback::Success(format!(
-                    "Saved {} events to {}",
-                    done.event_count,
-                    done.path.display()
+                let path_str = done.path.display().to_string();
+                st.feedback = Some(RecorderFeedback::Success(i18n.fmt(
+                    RecorderKey::feedback_rec_stopped(done.event_count, &path_str),
                 )));
             }
         } else {
             match st.start_cast_recording(sid, &target, size, Some(&self.last_palette)) {
                 Ok(path) => {
-                    st.feedback = Some(RecorderFeedback::Success(format!(
-                        "Recording started: {}",
-                        path.display()
-                    )));
+                    let path_str = path.display().to_string();
+                    st.feedback = Some(RecorderFeedback::Success(
+                        i18n.fmt(RecorderKey::feedback_rec_started(&path_str)),
+                    ));
                 }
                 Err(err) => {
-                    st.feedback = Some(RecorderFeedback::Error(err));
+                    st.feedback = Some(RecorderFeedback::Error(
+                        i18n.fmt(RecorderKey::feedback_error(&err)),
+                    ));
                 }
             }
         }
@@ -429,9 +438,10 @@ impl RecorderUiPlugin {
     }
 
     fn export_for_active(&self, format: ExportFormat) -> Vec<HostAction> {
+        let i18n = global_i18n().snapshot();
         let Some((sid, target, size)) = self.last_active_session.clone() else {
             self.shared.write().feedback = Some(RecorderFeedback::Error(
-                "No active terminal session to export.".to_string(),
+                i18n.msg(RecorderKey::FeedbackNoSession).into_owned(),
             ));
             return vec![HostAction::NotifyPluginUi];
         };
@@ -451,22 +461,26 @@ impl RecorderUiPlugin {
         let mut st = self.shared.write();
         match res {
             Ok(path) => {
-                st.feedback = Some(RecorderFeedback::Success(format!(
-                    "Exported transcript to {}",
-                    path.display()
-                )));
+                let path_str = path.display().to_string();
+                st.feedback = Some(RecorderFeedback::Success(
+                    i18n.fmt(RecorderKey::feedback_exported(&path_str)),
+                ));
             }
             Err(err) => {
-                st.feedback = Some(RecorderFeedback::Error(err.to_string()));
+                let err_str = err.to_string();
+                st.feedback = Some(RecorderFeedback::Error(
+                    i18n.fmt(RecorderKey::feedback_error(&err_str)),
+                ));
             }
         }
         vec![HostAction::NotifyPluginUi]
     }
 
     fn set_recording_for_active(&self, start: bool) -> Vec<HostAction> {
+        let i18n = global_i18n().snapshot();
         let Some((sid, target, size)) = self.last_active_session.clone() else {
             self.shared.write().feedback = Some(RecorderFeedback::Error(
-                "No active terminal session to record.".to_string(),
+                i18n.msg(RecorderKey::FeedbackNoSession).into_owned(),
             ));
             return vec![HostAction::NotifyPluginUi];
         };
@@ -476,21 +490,22 @@ impl RecorderUiPlugin {
             if !st.cast_recorders.contains_key(&sid) {
                 match st.start_cast_recording(sid, &target, size, Some(&self.last_palette)) {
                     Ok(path) => {
-                        st.feedback = Some(RecorderFeedback::Success(format!(
-                            "Recording started: {}",
-                            path.display()
-                        )));
+                        let path_str = path.display().to_string();
+                        st.feedback = Some(RecorderFeedback::Success(
+                            i18n.fmt(RecorderKey::feedback_rec_started(&path_str)),
+                        ));
                     }
                     Err(err) => {
-                        st.feedback = Some(RecorderFeedback::Error(err));
+                        st.feedback = Some(RecorderFeedback::Error(
+                            i18n.fmt(RecorderKey::feedback_error(&err)),
+                        ));
                     }
                 }
             }
         } else if let Some(done) = st.stop_cast_recording(sid) {
-            st.feedback = Some(RecorderFeedback::Success(format!(
-                "Saved {} events to {}",
-                done.event_count,
-                done.path.display()
+            let path_str = done.path.display().to_string();
+            st.feedback = Some(RecorderFeedback::Success(i18n.fmt(
+                RecorderKey::feedback_rec_stopped(done.event_count, &path_str),
             )));
         }
         vec![HostAction::NotifyPluginUi]
@@ -544,10 +559,16 @@ impl RecorderUiPlugin {
                 if let Some((sid, _, _)) = self.last_active_session {
                     let mut st = self.shared.write();
                     if let Some(phase) = st.toggle_pause_recording(sid) {
-                        st.feedback = Some(RecorderFeedback::Success(match phase {
-                            RecordingPhase::Paused => "Recording paused".to_string(),
-                            RecordingPhase::Recording => "Recording resumed".to_string(),
-                        }));
+                        let i18n = global_i18n().snapshot();
+                        st.feedback = Some(RecorderFeedback::Success(
+                            match phase {
+                                RecordingPhase::Paused => i18n.msg(RecorderKey::FeedbackRecPaused),
+                                RecordingPhase::Recording => {
+                                    i18n.msg(RecorderKey::FeedbackRecResumed)
+                                }
+                            }
+                            .into_owned(),
+                        ));
                     }
                 }
                 vec![HostAction::NotifyPluginUi]
@@ -596,6 +617,7 @@ impl RecorderUiPlugin {
             RecorderMessage::ToggleRecordInput => {
                 let mut st = self.shared.write();
                 st.config.record_input = !st.config.record_input;
+                st.sync_observer_interest();
                 vec![
                     Self::save_config_action(&st.config),
                     HostAction::NotifyPluginUi,
@@ -654,8 +676,10 @@ impl RecorderUiPlugin {
                     }
                     Ok(false) => Vec::new(),
                     Err(err) => {
-                        st.feedback =
-                            Some(RecorderFeedback::Error(format!("Invalid regex: {err}")));
+                        let i18n = global_i18n().snapshot();
+                        st.feedback = Some(RecorderFeedback::Error(
+                            i18n.fmt(RecorderKey::redaction_invalid_regex(&err)),
+                        ));
                         vec![HostAction::NotifyPluginUi]
                     }
                 }
@@ -677,6 +701,7 @@ impl RecorderUiPlugin {
                 let cfg = st.config.clone();
                 st.inputs.sync_from_config(&cfg);
                 st.feedback = None;
+                st.sync_observer_interest();
                 vec![
                     Self::save_config_action(&st.config),
                     HostAction::NotifyPluginUi,
@@ -782,6 +807,14 @@ impl UiPlugin for RecorderUiPlugin {
 
     fn priority(&self) -> i32 {
         72
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::is_replay_open(view) || Self::is_settings_active(view)
     }
 
     fn on_activate(
@@ -967,11 +1000,11 @@ impl UiPlugin for RecorderUiPlugin {
             let time_str = format_duration_mmss(rec.elapsed_secs);
             let (label, tone) = match rec.phase {
                 RecordingPhase::Recording => (
-                    view.t_args("recorder.status.recording", &[("time", &time_str)]),
+                    view.fmt(RecorderKey::status_recording(&time_str)),
                     Tone::Danger,
                 ),
                 RecordingPhase::Paused => (
-                    view.t_args("recorder.status.paused", &[("time", &time_str)]),
+                    view.fmt(RecorderKey::status_paused(&time_str)),
                     Tone::Warning,
                 ),
             };
@@ -1038,7 +1071,7 @@ impl UiPlugin for RecorderUiPlugin {
                             .text_size(px(10.0))
                             .text_color(fg)
                             .whitespace_nowrap()
-                            .child(view.t("recorder.status.autolog").into_owned()),
+                            .child(view.msg(RecorderKey::StatusAutolog)),
                     )
                     .into_any_element(),
             );
@@ -1064,7 +1097,7 @@ impl UiPlugin for RecorderUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_RECORDER.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: "recorder.tab.label".to_string(),
+            label: RecorderKey::TabLabel.key().to_string(),
             icon_path: Some(ICON_RECORDER_PATH.to_string()),
             priority: 64,
         }]
@@ -1088,7 +1121,9 @@ impl UiPlugin for RecorderUiPlugin {
 mod tests {
     use super::*;
     use pawsh_core::{Locale, SessionId};
-    use pawsh_plugin_api::{PluginHost, PluginsConfig, TerminalLineEvent, TerminalRawChunkEvent};
+    use pawsh_plugin_api::{
+        ObserverInterest, PluginHost, PluginsConfig, TerminalLineEvent, TerminalRawChunkEvent,
+    };
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -1111,7 +1146,9 @@ mod tests {
         assert!(host.is_active(&id));
         assert!(host.services().contains::<RecorderService>());
         assert_eq!(host.output_observers().len(), 1);
-        assert!(host.hook_mask().is_active(HookFlags::ON_LINE_OUTPUT));
+        // Idle recorder must report EMPTY observer interest (0 PTY chunk/line overhead).
+        assert_eq!(host.output_observers().interest(), ObserverInterest::EMPTY);
+        assert!(!host.wants_line_output());
 
         for cmd in [
             CMD_TOGGLE_RECORDING,
@@ -1146,6 +1183,10 @@ mod tests {
             .start_recording(sid, &target, TerminalSize::new(80, 24), None)
             .expect("start rec");
         assert!(svc.is_recording(sid));
+        assert!(
+            host.output_observers()
+                .has_interest(ObserverInterest::RAW_OUTPUT)
+        );
 
         host.dispatch_raw_chunk(&TerminalRawChunkEvent {
             session_id: sid,
@@ -1165,6 +1206,7 @@ mod tests {
         let completed = svc.stop_recording(sid).expect("stop recording");
         assert_eq!(completed.path, cast_path);
         assert!(completed.event_count >= 1);
+        assert_eq!(host.output_observers().interest(), ObserverInterest::EMPTY);
 
         // Replay the recorded cast file
         let mut player = ReplayPlayer::from_file(&cast_path).expect("replay recorded file");
@@ -1252,6 +1294,8 @@ mod tests {
 
         assert!(svc.is_auto_logging(prod_sid));
         assert!(!svc.is_auto_logging(dev_sid));
+        assert!(host.output_observers().has_interest(ObserverInterest::LINE));
+        assert!(host.wants_line_output());
 
         host.dispatch_line_output(&TerminalLineEvent::new_bounded(
             prod_sid,
@@ -1264,6 +1308,8 @@ mod tests {
         host.dispatch_host_event(&HostEvent::SessionClosed {
             session_id: prod_sid,
         });
+        assert_eq!(host.output_observers().interest(), ObserverInterest::EMPTY);
+        assert!(!host.wants_line_output());
 
         let rec_dir = dir.join("recordings");
         let log_files: Vec<_> = std::fs::read_dir(&rec_dir)

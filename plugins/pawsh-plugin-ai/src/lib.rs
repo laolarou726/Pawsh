@@ -87,7 +87,6 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
 const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_COMMAND_FINISHED
     .union(HookFlags::ON_CWD_CHANGED)
     .union(HookFlags::ON_SESSION_CLOSED)
-    .union(HookFlags::ON_LINE_OUTPUT)
     .union(HookFlags::ON_LOCALE_CHANGED);
 
 /// Constructs paired domain (`PawshPlugin`) and GPUI 0.3 UI (`UiPlugin`) instances for `pawsh.ai`
@@ -233,6 +232,7 @@ impl PawshPlugin for AiPlugin {
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         *self.coordinator.active.write() = false;
+        self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
         ui.inputs.focused = None;
         ui.inputs.clear_secret_input();
@@ -251,6 +251,7 @@ impl PawshPlugin for AiPlugin {
     fn on_config_changed(&mut self, config: &toml::Value) {
         let cfg = AiConfig::from_toml(Some(config));
         *self.coordinator.config.write() = cfg.clone();
+        self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
         if ui.inputs.focused.is_none() {
             ui.inputs.sync_from_config(&cfg);
@@ -587,6 +588,7 @@ impl UiPlugin for AiUiPlugin {
             }
             self.coordinator.config.read().provider
         };
+        self.coordinator.refresh_observer_interest();
         self.ensure_wakeup_task(window, cx);
         self.coordinator.refresh_keychain_status_async(provider);
         self.coordinator.drain_pending_actions()
@@ -597,9 +599,21 @@ impl UiPlugin for AiUiPlugin {
         *self.sink_slot.borrow_mut() = None;
         self.coordinator.pending_actions.lock().clear();
         *self.coordinator.active.write() = false;
+        self.coordinator.refresh_observer_interest();
         self.coordinator.ui.write().inputs.clear_secret_input();
         self.coordinator.result_notify.notify_waiters();
         Vec::new()
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if Self::is_overlay_open(view) {
+            return true;
+        }
+        Self::is_settings_active(view) && self.coordinator.ui.read().inputs.focused.is_some()
     }
 
     fn handle_message(
@@ -808,7 +822,7 @@ impl UiPlugin for AiUiPlugin {
                         .text_size(px(10.5))
                         .text_color(fg)
                         .whitespace_nowrap()
-                        .child(view.t_args("ai.failed.badge", &[("code", &code.to_string())])),
+                        .child(view.fmt(i18n::AiKey::failed_badge(code))),
                 )
                 .into_any_element(),
         ]
@@ -838,7 +852,7 @@ impl UiPlugin for AiUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_AI.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: "ai.tab.label".to_string(),
+            label: i18n::AiKey::TabLabel.key().to_string(),
             icon_path: Some(IconName::Sparkles.asset_path().to_string()),
             priority: 70,
         }]
@@ -872,8 +886,10 @@ mod tests {
     #[test]
     fn ai_plugin_is_disabled_by_default_with_zero_overhead_and_cleanly_activates_on_opt_in() {
         let store = Arc::new(InMemoryCredentialStore::new());
-        let (domain, _ui) =
+        let (domain, ui) =
             create_plugin_with_credentials(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
+        assert_eq!(ui.settings_tabs()[0].label, i18n::AiKey::TabLabel.key());
 
         assert!(
             !domain.manifest().enabled_by_default,
@@ -900,6 +916,13 @@ mod tests {
         assert!(host.is_active(&id));
         assert!(host.services().contains::<AiAssistantService>());
         assert_eq!(host.output_observers().len(), 1);
+        assert_eq!(
+            host.output_observers().interest(),
+            pawsh_plugin_api::ObserverInterest::LINE
+        );
+        assert!(!host.output_observers().interest().wants_any_raw());
+        assert!(host.wants_line_output());
+        assert!(!host.hook_mask().is_active(HookFlags::ON_LINE_OUTPUT));
         assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_FINISHED));
 
         for cmd in [
@@ -954,6 +977,11 @@ mod tests {
         assert!(!host.is_active(&id));
         assert!(!host.services().contains::<AiAssistantService>());
         assert!(host.output_observers().is_empty());
+        assert_eq!(
+            host.output_observers().interest(),
+            pawsh_plugin_api::ObserverInterest::EMPTY
+        );
+        assert!(!host.wants_line_output());
         assert!(host.hook_mask().is_empty());
     }
 

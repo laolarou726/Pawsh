@@ -1,6 +1,7 @@
 //! Core built-in `About` preferences tab featuring app identity, version + Check for Updates
 //! button, inline GitHub Releases auto-updater controls, build info, and project links.
 
+use crate::i18n::AppSettingsKey;
 use crate::release_notes::{
     InlineSpan, ReleaseNoteBlock, current_release_date, current_release_notes,
     parse_release_notes_blocks,
@@ -10,15 +11,16 @@ use crate::updater::{
 };
 use gpui::{
     AnyElement, App, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, ProgressBar, SectionHeader,
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_config::{UpdateChannel, UpdateSettings};
-use pawsh_core::I18nSnapshot;
+use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_EMPTY, ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use std::path::PathBuf;
@@ -112,7 +114,7 @@ fn render_hero_card(
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let install_label = i18n.t(snapshot.install_kind.label_i18n_key()).into_owned();
+    let install_label = i18n.tr(snapshot.install_kind.label_i18n_key());
 
     // 1. App identity header
     let identity_row = div()
@@ -155,7 +157,7 @@ fn render_hero_card(
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.text_muted)
-                        .child(i18n.t("core.about.tagline").into_owned()),
+                        .child(i18n.msg_shared(AppSettingsKey::AboutTagline)),
                 ),
         );
 
@@ -212,7 +214,7 @@ fn render_hero_card(
             Some(
                 Button::new(
                     "about-check-updates-btn",
-                    i18n.t("core.updates.check_now").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::UpdatesCheckNow),
                     comp,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -227,7 +229,7 @@ fn render_hero_card(
         UpdateStatus::Checking => Some(
             Button::new(
                 "about-check-updates-btn",
-                i18n.t("core.updates.check_now").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesCheckNow),
                 comp,
             )
             .variant(ButtonVariant::Secondary)
@@ -239,10 +241,7 @@ fn render_hero_card(
         ),
         UpdateStatus::Available(release) => Some(
             Badge::new(
-                i18n.t_args(
-                    "core.updates.badge_available",
-                    &[("version", &release.version)],
-                ),
+                i18n.fmt_shared(AppSettingsKey::updates_badge_available(&release.version)),
                 comp,
             )
             .tone(Tone::Accent)
@@ -266,17 +265,20 @@ fn render_hero_card(
             )
         }
         UpdateStatus::ReadyToInstall(_) => Some(
-            Badge::new(i18n.t("core.updates.badge_ready").into_owned(), comp)
+            Badge::new(i18n.msg_shared(AppSettingsKey::UpdatesBadgeReady), comp)
                 .tone(Tone::Success)
                 .bordered(true)
                 .size(ControlSize::Sm)
                 .into_any_element(),
         ),
         UpdateStatus::Installing { .. } => Some(
-            Badge::new(i18n.t("core.updates.badge_installing").into_owned(), comp)
-                .tone(Tone::Accent)
-                .size(ControlSize::Sm)
-                .into_any_element(),
+            Badge::new(
+                i18n.msg_shared(AppSettingsKey::UpdatesBadgeInstalling),
+                comp,
+            )
+            .tone(Tone::Accent)
+            .size(ControlSize::Sm)
+            .into_any_element(),
         ),
     };
 
@@ -323,7 +325,7 @@ fn render_hero_card(
                 .text_size(px(11.5))
                 .text_color(theme.text_muted)
                 .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
-                .child(i18n.t("core.updates.checking").into_owned())
+                .child(i18n.msg_shared(AppSettingsKey::UpdatesChecking))
                 .into_any_element(),
         ),
         UpdateStatus::Available(release) => (
@@ -360,7 +362,7 @@ fn render_hero_card(
                 .text_size(px(12.0))
                 .text_color(theme.text)
                 .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
-                .child(i18n.t_args("core.updates.installing", &[("version", version)]))
+                .child(i18n.fmt_shared(AppSettingsKey::updates_installing(version)))
                 .into_any_element(),
         ),
         UpdateStatus::Error {
@@ -384,7 +386,7 @@ fn render_hero_card(
                             .min_w(px(0.0))
                             .text_size(px(11.5))
                             .text_color(err_fg)
-                            .child(i18n.t_args("core.updates.error_prefix", &[("error", message)])),
+                            .child(i18n.fmt_shared(AppSettingsKey::updates_error_prefix(message))),
                     )
                     .child(
                         div()
@@ -396,7 +398,7 @@ fn render_hero_card(
                             .child(
                                 Button::new(
                                     "updates-retry-btn",
-                                    i18n.t("core.updates.retry").into_owned(),
+                                    i18n.msg_shared(AppSettingsKey::UpdatesRetry),
                                     comp,
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -410,7 +412,7 @@ fn render_hero_card(
                             .child(
                                 Button::new(
                                     "updates-error-open-btn",
-                                    i18n.t("core.updates.open_releases").into_owned(),
+                                    i18n.msg_shared(AppSettingsKey::UpdatesOpenReleases),
                                     comp,
                                 )
                                 .variant(ButtonVariant::Secondary)
@@ -453,9 +455,9 @@ fn render_idle_or_up_to_date(
 ) -> AnyElement {
     let comp = &theme.components;
     let status_text = if latest_version.is_some() {
-        i18n.t("core.updates.up_to_date").into_owned()
+        i18n.msg_shared(AppSettingsKey::UpdatesUpToDate)
     } else {
-        i18n.t("core.updates.idle_desc").into_owned()
+        i18n.msg_shared(AppSettingsKey::UpdatesIdleDesc)
     };
 
     let mut row = div()
@@ -499,7 +501,7 @@ fn render_idle_or_up_to_date(
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
-                .child(i18n.t_args("core.updates.last_checked", &[("time", &formatted)])),
+                .child(i18n.fmt_shared(AppSettingsKey::updates_last_checked(&formatted))),
         );
     }
 
@@ -534,18 +536,15 @@ fn render_available_body(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
-                .child(i18n.t_args(
-                    "core.updates.available_title",
-                    &[
-                        ("current", &snapshot.current_version),
-                        ("latest", &release.version),
-                    ],
-                )),
+                .child(i18n.fmt_shared(AppSettingsKey::updates_available_title(
+                    &snapshot.current_version,
+                    &release.version,
+                ))),
         );
 
     if release.prerelease {
         title_row = title_row.child(
-            Badge::new(i18n.t("core.updates.prerelease_badge").into_owned(), comp)
+            Badge::new(i18n.msg_shared(AppSettingsKey::UpdatesPrereleaseBadge), comp)
                 .tone(Tone::Warning),
         );
     }
@@ -560,9 +559,9 @@ fn render_available_body(
     if let Some(asset) = matched_asset {
         let size_str = format_bytes(asset.size);
         let sha_badge = if asset.sha256.is_some() {
-            i18n.t("core.updates.sha_present").into_owned()
+            i18n.msg(AppSettingsKey::UpdatesShaPresent)
         } else {
-            i18n.t("core.updates.sha_missing").into_owned()
+            i18n.msg(AppSettingsKey::UpdatesShaMissing)
         };
         col = col.child(
             div()
@@ -604,7 +603,7 @@ fn render_available_body(
         buttons = buttons.child(
             Button::new(
                 "updates-download-btn",
-                i18n.t("core.updates.download_btn").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesDownloadBtn),
                 comp,
             )
             .variant(ButtonVariant::Primary)
@@ -619,7 +618,7 @@ fn render_available_body(
         .child(
             Button::new(
                 "updates-notes-btn",
-                i18n.t("core.updates.release_notes").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesReleaseNotes),
                 comp,
             )
             .variant(ButtonVariant::Secondary)
@@ -637,7 +636,7 @@ fn render_available_body(
         .child(
             Button::new(
                 "updates-skip-btn",
-                i18n.t("core.updates.skip_version").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesSkipVersion),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -698,7 +697,7 @@ fn render_downloading_body(
                         .text_color(theme.text)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(i18n.t_args("core.updates.downloading", &[("version", version)])),
+                        .child(i18n.fmt_shared(AppSettingsKey::updates_downloading(version))),
                 )
                 .child(
                     div()
@@ -719,7 +718,7 @@ fn render_downloading_body(
             div().w_full().flex().justify_end().child(
                 Button::new(
                     "updates-cancel-dl-btn",
-                    i18n.t("core.action.cancel").into_owned(),
+                    i18n.msg_shared(CoreKey::ActionCancel),
                     comp,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -771,10 +770,9 @@ fn render_ready_body(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(i18n.t_args(
-                            "core.updates.ready_title",
-                            &[("version", &prepared.release.version)],
-                        )),
+                        .child(i18n.fmt_shared(AppSettingsKey::updates_ready_title(
+                            &prepared.release.version,
+                        ))),
                 ),
         )
         .child(
@@ -836,7 +834,7 @@ fn render_ready_body(
             buttons = buttons.child(
                 Button::new(
                     "updates-copy-cmd-btn",
-                    i18n.t("core.updates.copy_command").into_owned(),
+                    i18n.msg_shared(AppSettingsKey::UpdatesCopyCommand),
                     comp,
                 )
                 .variant(ButtonVariant::Primary)
@@ -852,7 +850,7 @@ fn render_ready_body(
         buttons = buttons.child(
             Button::new(
                 "updates-install-restart-btn",
-                i18n.t("core.updates.install_restart").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesInstallRestart),
                 comp,
             )
             .variant(ButtonVariant::Primary)
@@ -867,7 +865,7 @@ fn render_ready_body(
         buttons = buttons.child(
             Button::new(
                 "updates-apply-manual-btn",
-                i18n.t("core.updates.prepare_manual").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesPrepareManual),
                 comp,
             )
             .variant(ButtonVariant::Primary)
@@ -883,7 +881,7 @@ fn render_ready_body(
     buttons = buttons.child(
         Button::new(
             "updates-reveal-file-btn",
-            i18n.t("core.updates.reveal_file").into_owned(),
+            i18n.msg_shared(AppSettingsKey::UpdatesRevealFile),
             comp,
         )
         .variant(ButtonVariant::Secondary)
@@ -918,12 +916,12 @@ fn render_current_release_notes_section(
     } else {
         format!("v{}", snapshot.current_version)
     };
-    let header = SectionHeader::new(i18n.t("core.about.whats_new_section").into_owned(), comp)
+    let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutWhatsNewSection), comp)
         .badge(Badge::new(badge_label, comp).tone(Tone::Accent))
         .trailing_element(
             Button::new(
                 "about-full-changelog-btn",
-                i18n.t("core.about.full_changelog").into_owned(),
+                i18n.msg_shared(AppSettingsKey::AboutFullChangelog),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -943,7 +941,7 @@ fn render_current_release_notes_section(
         div()
             .text_size(px(11.5))
             .text_color(theme.text_muted)
-            .child(i18n.t("core.about.release_notes_empty").into_owned())
+            .child(i18n.msg_shared(AppSettingsKey::AboutReleaseNotesEmpty))
             .into_any_element()
     } else {
         render_release_notes_markdown("about-current-release-notes", notes, 220.0, theme)
@@ -1091,8 +1089,8 @@ fn render_preferences_section(
         .position(|&c| c == settings.channel)
         .unwrap_or(0);
     let channel_items = vec![
-        SegmentedItem::new(i18n.t("core.updates.channel.stable").into_owned()),
-        SegmentedItem::new(i18n.t("core.updates.channel.prerelease").into_owned()),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::UpdatesChannelStable)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::UpdatesChannelPrerelease)),
     ];
     let cb_channel = on_action.clone();
     let channel_track = SegmentedControl::new(
@@ -1110,10 +1108,10 @@ fn render_preferences_section(
         }
     });
 
-    let presets: [(u32, &str); 3] = [
-        (6, "core.updates.interval.6h"),
-        (24, "core.updates.interval.24h"),
-        (168, "core.updates.interval.168h"),
+    let presets: [(u32, AppSettingsKey); 3] = [
+        (6, AppSettingsKey::UpdatesInterval6h),
+        (24, AppSettingsKey::UpdatesInterval24h),
+        (168, AppSettingsKey::UpdatesInterval168h),
     ];
     let mut interval_chips = div()
         .w_full()
@@ -1124,7 +1122,7 @@ fn render_preferences_section(
     for (idx, (hours, key)) in presets.into_iter().enumerate() {
         let cb = on_action.clone();
         interval_chips = interval_chips.child(
-            Chip::new(("update-interval", idx), i18n.t(key).into_owned(), comp)
+            Chip::new(("update-interval", idx), i18n.msg_shared(key), comp)
                 .size(ControlSize::Sm)
                 .active(settings.check_interval_hours == hours && settings.auto_check)
                 .disabled(!settings.auto_check)
@@ -1140,7 +1138,7 @@ fn render_preferences_section(
         .child(
             ToggleRow::new(
                 "toggle-auto-update-check",
-                i18n.t("core.updates.auto_check").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesAutoCheck),
                 settings.auto_check,
                 comp,
             )
@@ -1152,7 +1150,7 @@ fn render_preferences_section(
         .child(
             SettingRow::new(
                 "update-interval-row",
-                i18n.t("core.updates.interval.section").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesIntervalSection),
                 comp,
             )
             .indent(true)
@@ -1164,7 +1162,7 @@ fn render_preferences_section(
         .child(
             SettingRow::new(
                 "update-channel-row",
-                i18n.t("core.updates.channel.section").into_owned(),
+                i18n.msg_shared(AppSettingsKey::UpdatesChannelSection),
                 comp,
             )
             .control(channel_track)
@@ -1198,13 +1196,13 @@ fn render_skipped_version_banner(
                         .min_w(px(0.0))
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(i18n.t_args("core.updates.skipped_hint", &[("version", skipped)])),
+                        .child(i18n.fmt_shared(AppSettingsKey::updates_skipped_hint(skipped))),
                 )
                 .child(
                     div().flex_shrink_0().child(
                         Button::new(
                             "updates-clear-skipped-btn",
-                            i18n.t("core.updates.clear_skipped").into_owned(),
+                            i18n.msg_shared(AppSettingsKey::UpdatesClearSkipped),
                             comp,
                         )
                         .variant(ButtonVariant::Secondary)
@@ -1231,16 +1229,14 @@ fn render_build_info_section(
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let install_label = i18n.t(snapshot.install_kind.label_i18n_key()).into_owned();
+    let install_label = i18n.tr(snapshot.install_kind.label_i18n_key());
     let plugins_value = if total_plugins == 0 {
-        i18n.t("core.about.plugins_pure_core").into_owned()
+        i18n.msg_shared(AppSettingsKey::AboutPluginsPureCore)
     } else {
-        let active_str = active_plugins.to_string();
-        let total_str = total_plugins.to_string();
-        i18n.t_args(
-            "core.about.plugins_active",
-            &[("active", &active_str), ("total", &total_str)],
-        )
+        i18n.fmt_shared(AppSettingsKey::about_plugins_active(
+            active_plugins,
+            total_plugins,
+        ))
     };
     let diagnostic_summary = format!(
         "Pawsh v{} ({}, {}, {})",
@@ -1248,11 +1244,11 @@ fn render_build_info_section(
     );
     let cb_copy = on_action.clone();
 
-    let header = SectionHeader::new(i18n.t("core.about.info_section").into_owned(), comp)
+    let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutInfoSection), comp)
         .trailing_element(
             Button::new(
                 "about-copy-info-btn",
-                i18n.t("core.about.copy_info").into_owned(),
+                i18n.msg_shared(AppSettingsKey::AboutCopyInfo),
                 comp,
             )
             .variant(ButtonVariant::Ghost)
@@ -1268,23 +1264,23 @@ fn render_build_info_section(
             }),
         );
 
-    let rows: [(String, String); 5] = [
+    let rows: [(SharedString, SharedString); 5] = [
         (
-            i18n.t("core.about.version").into_owned(),
-            format!("v{}", snapshot.current_version),
+            i18n.msg_shared(AppSettingsKey::AboutVersion),
+            SharedString::from(format!("v{}", snapshot.current_version)),
         ),
         (
-            i18n.t("core.about.target").into_owned(),
-            snapshot.platform.target.to_string(),
+            i18n.msg_shared(AppSettingsKey::AboutTarget),
+            SharedString::new_static(snapshot.platform.target),
         ),
         (
-            i18n.t("core.about.distribution").into_owned(),
+            i18n.msg_shared(AppSettingsKey::AboutDistribution),
             install_label,
         ),
-        (i18n.t("core.about.plugins").into_owned(), plugins_value),
+        (i18n.msg_shared(AppSettingsKey::AboutPlugins), plugins_value),
         (
-            i18n.t("core.about.license").into_owned(),
-            i18n.t("core.about.license_value").into_owned(),
+            i18n.msg_shared(AppSettingsKey::AboutLicense),
+            i18n.msg_shared(AppSettingsKey::AboutLicenseValue),
         ),
     ];
 
@@ -1338,29 +1334,29 @@ fn render_links_row(
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let links: [(&str, IconName, &str, String); 4] = [
+    let links: [(&str, IconName, AppSettingsKey, String); 4] = [
         (
             "about-link-website",
             IconName::Globe,
-            "core.about.link.website",
+            AppSettingsKey::AboutLinkWebsite,
             PROJECT_WEBSITE_URL.to_string(),
         ),
         (
             "about-link-github",
             IconName::Terminal,
-            "core.about.link.github",
+            AppSettingsKey::AboutLinkGithub,
             PROJECT_GITHUB_URL.to_string(),
         ),
         (
             "about-link-releases",
             IconName::Download,
-            "core.about.link.releases",
+            AppSettingsKey::AboutLinkReleases,
             snapshot.releases_url.clone(),
         ),
         (
             "about-link-issues",
             IconName::ShieldAlert,
-            "core.about.link.issues",
+            AppSettingsKey::AboutLinkIssues,
             PROJECT_ISSUES_URL.to_string(),
         ),
     ];
@@ -1374,7 +1370,7 @@ fn render_links_row(
     for (id, icon, label_key, url) in links {
         let cb = on_action.clone();
         row = row.child(
-            Button::new(id, i18n.t(label_key).into_owned(), comp)
+            Button::new(id, i18n.msg_shared(label_key), comp)
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
                 .icon(icon)
@@ -1391,7 +1387,7 @@ fn render_links_row(
             div()
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
-                .child(i18n.t_args("core.updates.repo_label", &[("repo", &snapshot.repo)])),
+                .child(i18n.fmt_shared(AppSettingsKey::updates_repo_label(&snapshot.repo))),
         );
     }
     col.into_any_element()

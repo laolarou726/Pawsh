@@ -7,6 +7,7 @@
 //! presents a high-visibility bilingual confirmation modal showing the environment badge,
 //! severity, matched rule, and exact command before forwarding Enter to the PTY/SSH stream.
 
+use crate::i18n::WorkbenchKey;
 use crate::workbench::a11y::{
     A11Y_NODE_COMMAND_GUARD_CANCEL, A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_EXECUTE,
     A11Y_NODE_COMMAND_GUARD_INPUT,
@@ -23,7 +24,7 @@ use pawsh_motion::{MotionPolicy, PresencePhase, SmoothScrollExt};
 use pawsh_plugin_api::GuardSeverity;
 use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::IconName;
-use pawsh_ui::{ResolvedTheme, rgb_to_hsla};
+use pawsh_ui::{I18nUiExt, ResolvedTheme, rgb_to_hsla};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -178,9 +179,9 @@ pub fn render_command_guard_modal(
     let can_execute = pending.can_execute() && !exiting;
 
     let (sev_key, sev_tone) = match pending.severity {
-        GuardSeverity::Critical => ("core.cmd_guard.severity.critical", Tone::Danger),
-        GuardSeverity::High => ("core.cmd_guard.severity.high", Tone::Warning),
-        GuardSeverity::Warning => ("core.cmd_guard.severity.warning", Tone::Neutral),
+        GuardSeverity::Critical => (WorkbenchKey::CmdGuardSeverityCritical, Tone::Danger),
+        GuardSeverity::High => (WorkbenchKey::CmdGuardSeverityHigh, Tone::Warning),
+        GuardSeverity::Warning => (WorkbenchKey::CmdGuardSeverityWarning, Tone::Neutral),
     };
 
     let env_rgb = pending.env_color.unwrap_or(theme.palette.ansi.red);
@@ -189,14 +190,14 @@ pub fn render_command_guard_modal(
     let env_fg = rgb_to_hsla(env_rgb, 1.0);
 
     let title_key = if pending.blocked {
-        "core.cmd_guard.title_blocked"
+        WorkbenchKey::CmdGuardTitleBlocked
     } else {
-        "core.cmd_guard.title"
+        WorkbenchKey::CmdGuardTitle
     };
     let subtitle_key = if pending.blocked {
-        "core.cmd_guard.subtitle_blocked"
+        WorkbenchKey::CmdGuardSubtitleBlocked
     } else {
-        "core.cmd_guard.subtitle"
+        WorkbenchKey::CmdGuardSubtitle
     };
 
     let badges_row = div()
@@ -220,7 +221,7 @@ pub fn render_command_guard_modal(
                 .child(pending.env_label.clone()),
         )
         .child(
-            Badge::new(i18n.t(sev_key).into_owned(), ct)
+            Badge::new(i18n.msg_shared(sev_key), ct)
                 .tone(sev_tone)
                 .icon(IconName::ShieldAlert)
                 .size(ControlSize::Xs),
@@ -259,7 +260,7 @@ pub fn render_command_guard_modal(
                     .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ct.text_muted)
-                    .child(i18n.t("core.cmd_guard.command_label").into_owned()),
+                    .child(i18n.msg_shared(WorkbenchKey::CmdGuardCommandLabel)),
             )
             .child(
                 div()
@@ -306,6 +307,9 @@ pub fn render_command_guard_modal(
         && !pending.blocked
     {
         let sel_cb = Rc::clone(on_action);
+        let confirm_prompt = i18n.fmt_shared(WorkbenchKey::cmd_guard_type_to_confirm(
+            required.trim(),
+        ));
         body = body.child(
             div()
                 .w_full()
@@ -316,18 +320,12 @@ pub fn render_command_guard_modal(
                     div()
                         .text_size(px(11.0))
                         .text_color(ct.text_muted)
-                        .child(i18n.t_args(
-                            "core.cmd_guard.type_to_confirm",
-                            &[("phrase", required.trim())],
-                        )),
+                        .child(confirm_prompt.clone()),
                 )
                 .child(
                     TextInput::from_state("cmd-guard-confirm-input", &pending.typed_input, ct)
                         .placeholder(required.trim().to_string())
-                        .a11y_label(i18n.t_args(
-                            "core.cmd_guard.type_to_confirm",
-                            &[("phrase", required.trim())],
-                        ))
+                        .a11y_label(confirm_prompt)
                         .focused(
                             focused_a11y_node.is_none()
                                 || focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_INPUT),
@@ -351,8 +349,8 @@ pub fn render_command_guard_modal(
     let exec_cb = Rc::clone(on_action);
     let dismiss_cb = Rc::clone(on_action);
 
-    let clear_label = i18n.t("core.cmd_guard.clear_and_cancel").into_owned();
-    let cancel_label = i18n.t("core.cmd_guard.cancel").into_owned();
+    let clear_label = i18n.msg_shared(WorkbenchKey::CmdGuardClearAndCancel);
+    let cancel_label = i18n.msg_shared(WorkbenchKey::CmdGuardCancel);
     let mut footer = div()
         .w_full()
         .flex()
@@ -399,7 +397,7 @@ pub fn render_command_guard_modal(
         );
 
     if !pending.blocked {
-        let execute_label = i18n.t("core.cmd_guard.execute").into_owned();
+        let execute_label = i18n.msg_shared(WorkbenchKey::CmdGuardExecute);
         right_actions = right_actions.child(
             div().flex_shrink_0().child(
                 Button::new("cmd-guard-execute", execute_label.clone(), ct)
@@ -419,14 +417,14 @@ pub fn render_command_guard_modal(
 
     footer = footer.child(right_actions);
 
-    let modal_title = i18n.t(title_key).into_owned();
+    let modal_title = i18n.msg_shared(title_key);
     let modal = Modal::new("pawsh-command-guard-modal", ct)
         .width(480.0)
         .max_height(440.0)
         .scrollable(true)
         .title(modal_title.clone())
         .a11y_label(modal_title)
-        .subtitle(i18n.t(subtitle_key).into_owned())
+        .subtitle(i18n.msg_shared(subtitle_key))
         .icon(IconName::ShieldAlert)
         .close_icon(IconName::Close)
         .presence(phase, progress)

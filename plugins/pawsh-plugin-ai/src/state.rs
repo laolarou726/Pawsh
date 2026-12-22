@@ -2,13 +2,15 @@
 //! tail capture, and zero-polling async Tokio wakeup coordinator for `pawsh.ai`.
 
 use crate::config::{AiConfig, AiProviderKind, EnvironmentTier, ShellKind, TargetOs};
+use crate::i18n::AiKey;
 use crate::providers::{FailedCommandDiagnosis, OutputSummary};
 use crate::safety::{AiCommandProposal, UserCommandIntent, evaluate_command_action};
 use crate::service::{AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::SessionId;
 use pawsh_plugin_api::{
-    AsyncRuntimeService, HostAction, ServiceRegistry, TerminalLineEvent, TerminalOutputObserver,
+    AsyncRuntimeService, HostAction, ObserverInterest, ServiceRegistry, TerminalLineEvent,
+    TerminalOutputObserver, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::TextEditState;
 use std::collections::{HashMap, VecDeque};
@@ -277,6 +279,7 @@ pub struct AiCoordinator {
     pub ui: RwLock<AiUiState>,
     pub service: Arc<AiAssistantService>,
     pub runtime: RwLock<Option<tokio::runtime::Handle>>,
+    pub output_observers: RwLock<Option<Arc<TerminalOutputObserverRegistry>>>,
     pub result_notify: Arc<Notify>,
     pub pending_actions: Mutex<Vec<PendingAiAction>>,
 }
@@ -298,6 +301,7 @@ impl AiCoordinator {
             ui: RwLock::new(ui),
             service,
             runtime: RwLock::new(None),
+            output_observers: RwLock::new(None),
             result_notify: Arc::new(Notify::new()),
             pending_actions: Mutex::new(Vec::new()),
         }
@@ -306,6 +310,23 @@ impl AiCoordinator {
     pub fn sync_services(&self, services: &ServiceRegistry) {
         if let Some(rt) = services.get::<AsyncRuntimeService>() {
             *self.runtime.write() = Some(rt.handle().clone());
+        }
+        if let Some(obs) = services.get::<TerminalOutputObserverRegistry>() {
+            *self.output_observers.write() = Some(obs);
+        }
+    }
+
+    /// Returns `true` when AI output line capture should subscribe to terminal output lines.
+    #[inline]
+    pub fn wants_output_capture(&self) -> bool {
+        *self.active.read()
+    }
+
+    /// Notifies the host [`TerminalOutputObserverRegistry`] to recompute aggregated
+    /// [`ObserverInterest`] after plugin activation/deactivation or config changes.
+    pub fn refresh_observer_interest(&self) {
+        if let Some(obs) = self.output_observers.read().as_ref() {
+            obs.refresh_interest();
         }
     }
 
@@ -374,7 +395,9 @@ impl AiCoordinator {
                     let mut ui = this.ui.write();
                     ui.keychain_has_key.insert(provider, true);
                     ui.feedback = Some(AiFeedback::Success(
-                        "API key saved securely to OS Keychain.".to_string(),
+                        pawsh_core::global_i18n()
+                            .msg(AiKey::FeedbackKeySaved)
+                            .into_owned(),
                     ));
                 }
                 Err(err) => {
@@ -399,7 +422,9 @@ impl AiCoordinator {
                     let mut ui = this.ui.write();
                     ui.keychain_has_key.insert(provider, false);
                     ui.feedback = Some(AiFeedback::Success(
-                        "API key removed from OS Keychain.".to_string(),
+                        pawsh_core::global_i18n()
+                            .msg(AiKey::FeedbackKeyCleared)
+                            .into_owned(),
                     ));
                 }
                 Err(err) => {
@@ -601,22 +626,20 @@ impl AiCoordinator {
         match evaluate_command_action(&proposal, intent) {
             Ok(prepared) => {
                 let mut actions = Vec::new();
-                let feedback_msg = match &prepared {
-                    crate::safety::PreparedCommandAction::InsertBytes(_) => {
-                        "Command inserted into terminal prompt (not executed)."
-                    }
-                    crate::safety::PreparedCommandAction::CopyText(_) => {
-                        "Command copied to clipboard."
-                    }
+                let feedback_key = match &prepared {
+                    crate::safety::PreparedCommandAction::InsertBytes(_) => AiKey::FeedbackInserted,
+                    crate::safety::PreparedCommandAction::CopyText(_) => AiKey::FeedbackCopied,
                     crate::safety::PreparedCommandAction::ExecuteBytes(_) => {
-                        "Confirmed command sent to terminal."
+                        AiKey::FeedbackExecuted
                     }
                 };
                 if let Some(host_action) = prepared.into_host_action(sid) {
                     actions.push(host_action);
                 }
                 ui.run_confirmation_armed = false;
-                ui.feedback = Some(AiFeedback::Success(feedback_msg.to_string()));
+                ui.feedback = Some(AiFeedback::Success(
+                    pawsh_core::global_i18n().msg(feedback_key).into_owned(),
+                ));
                 actions.push(HostAction::NotifyPluginUi);
                 actions
             }
@@ -641,8 +664,16 @@ impl AiOutputObserver {
 }
 
 impl TerminalOutputObserver for AiOutputObserver {
+    fn interest(&self) -> ObserverInterest {
+        if self.coordinator.wants_output_capture() {
+            ObserverInterest::LINE
+        } else {
+            ObserverInterest::EMPTY
+        }
+    }
+
     fn on_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
-        if !*self.coordinator.active.read() {
+        if !self.coordinator.wants_output_capture() {
             return Vec::new();
         }
         self.coordinator

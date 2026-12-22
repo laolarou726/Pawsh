@@ -5,6 +5,7 @@ use pawsh_core::{EnvironmentVisualStyle, RgbColor, SessionTarget};
 use pawsh_plugin_api::{CommandExecutionContext, CommandInterceptDecision, GuardSeverity};
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 const fn default_true() -> bool {
     true
@@ -14,9 +15,40 @@ fn default_protected_envs() -> Vec<String> {
     vec!["prod".to_string(), "staging".to_string()]
 }
 
+#[derive(Clone, Debug)]
+struct CompiledCommandNfa {
+    case_insensitive: bool,
+    prog: Vec<NfaInst>,
+}
+
+impl CompiledCommandNfa {
+    fn compile(pattern: &str) -> Result<Self, ()> {
+        let (case_insensitive, pat_body) = if let Some(rest) = pattern.strip_prefix("(?i)") {
+            (true, rest)
+        } else {
+            (false, pattern)
+        };
+        let prog = compile_nfa(pat_body, case_insensitive)?;
+        Ok(Self {
+            case_insensitive,
+            prog,
+        })
+    }
+
+    fn matches_chars(&self, chars: &[char]) -> bool {
+        run_nfa(&self.prog, chars, self.case_insensitive)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CachedCompiledRegex {
+    source: String,
+    nfa: Option<Arc<CompiledCommandNfa>>,
+}
+
 /// Single high-risk command interception rule evaluated before submitting a command in
 /// protected environments (`PROD` / `STAGING` by default).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DangerousCommandRule {
     pub id: String,
@@ -33,7 +65,23 @@ pub struct DangerousCommandRule {
     pub enabled: bool,
     #[serde(default)]
     pub builtin: bool,
+    #[serde(skip)]
+    compiled_regex: Option<CachedCompiledRegex>,
 }
+
+impl PartialEq for DangerousCommandRule {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.pattern == other.pattern
+            && self.is_regex == other.is_regex
+            && self.description == other.description
+            && self.severity == other.severity
+            && self.enabled == other.enabled
+            && self.builtin == other.builtin
+    }
+}
+
+impl Eq for DangerousCommandRule {}
 
 impl Default for DangerousCommandRule {
     fn default() -> Self {
@@ -45,6 +93,7 @@ impl Default for DangerousCommandRule {
             severity: GuardSeverity::High,
             enabled: true,
             builtin: false,
+            compiled_regex: None,
         }
     }
 }
@@ -143,12 +192,75 @@ impl DangerousCommandRule {
                 severity,
                 enabled: true,
                 builtin: true,
+                compiled_regex: None,
             })
             .collect()
     }
 
+    /// Creates a custom rule and pre-compiles its regex NFA immediately when `is_regex` is set.
+    pub fn custom(
+        id: String,
+        pattern: String,
+        is_regex: bool,
+        description: String,
+        severity: GuardSeverity,
+    ) -> Self {
+        let mut rule = Self {
+            id,
+            pattern,
+            is_regex,
+            description,
+            severity,
+            enabled: true,
+            builtin: false,
+            compiled_regex: None,
+        };
+        rule.precompile_regex();
+        rule
+    }
+
+    /// Pre-compiles this rule's NFA regex once (on config load or mutation) so Enter-press
+    /// command evaluation never recompiles regexes on the hot path.
+    pub fn precompile_regex(&mut self) {
+        if !self.is_regex {
+            self.compiled_regex = None;
+            return;
+        }
+        let pat = self.pattern.trim();
+        if pat.is_empty() {
+            self.compiled_regex = None;
+            return;
+        }
+        if self
+            .compiled_regex
+            .as_ref()
+            .is_some_and(|cached| cached.source == pat)
+        {
+            return;
+        }
+        let nfa = CompiledCommandNfa::compile(pat).ok().map(Arc::new);
+        self.compiled_regex = Some(CachedCompiledRegex {
+            source: pat.to_string(),
+            nfa,
+        });
+    }
+
+    /// Returns `true` when this regex rule has an up-to-date pre-compiled NFA cached.
+    #[inline]
+    pub fn has_precompiled_regex(&self) -> bool {
+        self.is_regex
+            && self
+                .compiled_regex
+                .as_ref()
+                .is_some_and(|c| c.source == self.pattern.trim() && c.nfa.is_some())
+    }
+
     /// Evaluates whether `command` matches this dangerous command rule.
     pub fn matches_command(&self, command: &str) -> bool {
+        self.matches_command_with_chars(command, None)
+    }
+
+    fn matches_command_with_chars(&self, command: &str, cached_chars: Option<&[char]>) -> bool {
         if !self.enabled {
             return false;
         }
@@ -158,6 +270,21 @@ impl DangerousCommandRule {
             return false;
         }
         if self.is_regex {
+            if let Some(cached) = &self.compiled_regex
+                && cached.source == pat
+            {
+                return match &cached.nfa {
+                    Some(nfa) => {
+                        if let Some(chars) = cached_chars {
+                            nfa.matches_chars(chars)
+                        } else {
+                            let owned: Vec<char> = cmd.chars().collect();
+                            nfa.matches_chars(&owned)
+                        }
+                    }
+                    None => false,
+                };
+            }
             match_command_regex(pat, cmd)
         } else {
             match_command_substring(pat, cmd)
@@ -190,6 +317,13 @@ impl Default for DangerousCommandGuardConfig {
 }
 
 impl DangerousCommandGuardConfig {
+    /// Pre-compiles regex NFAs for all configured regex rules once on config load/change.
+    pub fn precompile_rules(&mut self) {
+        for rule in &mut self.rules {
+            rule.precompile_regex();
+        }
+    }
+
     /// Returns `true` when `env_tag` resolves to one of `self.protected_envs`.
     pub fn is_env_protected(&self, env_tag: Option<&str>, env_rules: &[EnvironmentRule]) -> bool {
         let Some(raw) = env_tag.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -224,9 +358,15 @@ impl DangerousCommandGuardConfig {
             return CommandInterceptDecision::Allow;
         }
 
+        let command_chars: Option<Vec<char>> = self
+            .rules
+            .iter()
+            .any(|r| r.enabled && r.is_regex)
+            .then(|| command.chars().collect());
+
         let mut best_match: Option<&DangerousCommandRule> = None;
         for rule in &self.rules {
-            if rule.matches_command(command)
+            if rule.matches_command_with_chars(command, command_chars.as_deref())
                 && best_match.is_none_or(|prev| rule.severity > prev.severity)
             {
                 best_match = Some(rule);
@@ -365,17 +505,12 @@ fn contains_with_boundary(haystack: &str, needle: &str) -> bool {
 /// Supports `^`, `$`, `.`, `*`, `+`, `?`, `|`, `(...)`, `[a-z]`, `[^...]`, `\d`, `\w`, `\s`,
 /// `\S`, `\b`, `(?i)` inline case-insensitive flag, and backslash escapes.
 pub fn match_command_regex(pattern: &str, text: &str) -> bool {
-    let (case_insensitive, pat_body) = if let Some(rest) = pattern.strip_prefix("(?i)") {
-        (true, rest)
-    } else {
-        (false, pattern)
-    };
-    let Ok(prog) = compile_nfa(pat_body, case_insensitive) else {
+    let Ok(compiled) = CompiledCommandNfa::compile(pattern) else {
         // Invalid regex falls back cleanly to non-matching (never panics or hangs).
         return false;
     };
     let chars: Vec<char> = text.chars().collect();
-    run_nfa(&prog, &chars, case_insensitive)
+    compiled.matches_chars(&chars)
 }
 
 #[derive(Clone, Debug)]
@@ -1098,6 +1233,7 @@ impl EnvIsolationConfig {
         for rule in &mut next.rules {
             rule.style = rule.style.clamped();
         }
+        next.command_guard.precompile_rules();
         next
     }
 
@@ -1375,49 +1511,20 @@ fn collect_payload_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// Case-insensitive wildcard glob matcher (`*` matches 0+ chars, `?` matches 1 char).
 ///
 /// Patterns without `*` or `?` match either the full string or a separator-delimited token
-/// (or substring inside a hostname/label) cleanly.
+/// cleanly. Delegates wildcard matching to [`pawsh_core::glob_match_ci`].
 pub fn match_pattern(pattern: &str, text: &str) -> bool {
-    let pat = pattern.trim().to_ascii_lowercase();
-    let txt = text.trim().to_ascii_lowercase();
+    let pat = pattern.trim();
+    let txt = text.trim();
     if pat.is_empty() || txt.is_empty() {
         return false;
     }
     if !pat.contains('*') && !pat.contains('?') {
-        return txt == pat
+        return txt.eq_ignore_ascii_case(pat)
             || txt
                 .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|tok| tok == pat);
+                .any(|tok| tok.eq_ignore_ascii_case(pat));
     }
-    glob_match_bytes(pat.as_bytes(), txt.as_bytes())
-}
-
-/// Iterative O(N*M) worst-case / O(N) typical zero-allocation wildcard matcher (`*`, `?`).
-fn glob_match_bytes(pat: &[u8], txt: &[u8]) -> bool {
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-
-    while ti < txt.len() {
-        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == txt[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pat.len() && pat[pi] == b'*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-
-    while pi < pat.len() && pat[pi] == b'*' {
-        pi += 1;
-    }
-    pi == pat.len()
+    pawsh_core::glob_match_ci(pat, txt)
 }
 
 /// Parses a comma-separated list of aliases or patterns into trimmed non-empty strings.

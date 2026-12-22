@@ -2,8 +2,10 @@
 //! directory, status-bar progress toggle, and recent transfer log.
 
 use crate::PLUGIN_ID;
+use crate::i18n::ScpKey;
 use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg, format_bytes};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, ProgressBar,
@@ -60,13 +62,13 @@ pub fn render_settings_tab(
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ct.text)
-                            .child(view.t("scp.settings.fallback_dir.title").into_owned()),
+                            .child(view.msg(ScpKey::SettingsFallbackDirTitle)),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
                             .text_color(ct.text_muted)
-                            .child(view.t("scp.settings.fallback_dir.subtitle").into_owned()),
+                            .child(view.msg(ScpKey::SettingsFallbackDirSubtitle)),
                     ),
             )
             .child(
@@ -105,7 +107,7 @@ pub fn render_settings_tab(
                             .child(
                                 Button::new(
                                     "scp-fallback-save",
-                                    view.t("scp.settings.fallback_dir.apply").into_owned(),
+                                    view.msg(CoreKey::CommonSave),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -116,7 +118,7 @@ pub fn render_settings_tab(
                             .child(
                                 Button::new(
                                     "scp-fallback-cancel",
-                                    view.t("scp.settings.fallback_dir.cancel").into_owned(),
+                                    view.msg(CoreKey::CommonCancel),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Secondary)
@@ -130,10 +132,10 @@ pub fn render_settings_tab(
     } else {
         SettingRow::new(
             "scp-fallback-row",
-            view.t("scp.settings.fallback_dir.title").into_owned(),
+            view.msg(ScpKey::SettingsFallbackDirTitle),
             ct,
         )
-        .subtitle(view.t("scp.settings.fallback_dir.subtitle").into_owned())
+        .subtitle(view.msg(ScpKey::SettingsFallbackDirSubtitle))
         .indent(true)
         .disabled(!enabled)
         .stacked(true)
@@ -163,7 +165,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "scp-fallback-edit",
-                        view.t("scp.settings.fallback_dir.edit").into_owned(),
+                        view.msg(ScpKey::SettingsFallbackDirEdit),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -183,7 +185,7 @@ pub fn render_settings_tab(
             .padding(4.0)
             .motion(motion)
             .child(
-                EmptyState::new(view.t("scp.settings.history.empty").into_owned(), ct)
+                EmptyState::new(view.msg(ScpKey::SettingsHistoryEmpty), ct)
                     .icon(IconName::ArrowUp)
                     .motion(motion),
             )
@@ -196,19 +198,19 @@ pub fn render_settings_tab(
             }
             let (badge_label, badge_tone) = match &rec.status {
                 ScpTransferStatus::Running => (
-                    view.t("scp.settings.badge.running").into_owned(),
+                    view.msg(ScpKey::SettingsBadgeRunning),
                     Tone::Accent,
                 ),
                 ScpTransferStatus::Completed { .. } => (
-                    view.t("scp.settings.badge.sftp").into_owned(),
+                    view.msg(ScpKey::SettingsBadgeSftp),
                     Tone::Success,
                 ),
                 ScpTransferStatus::Cancelled => (
-                    view.t("scp.settings.badge.cancelled").into_owned(),
+                    view.msg(ScpKey::SettingsBadgeCancelled),
                     Tone::Warning,
                 ),
                 ScpTransferStatus::Failed(_) => (
-                    view.t("scp.settings.badge.failed").into_owned(),
+                    view.msg(ScpKey::SettingsBadgeFailed),
                     Tone::Danger,
                 ),
             };
@@ -294,12 +296,12 @@ pub fn render_settings_tab(
     };
 
     let mut history_header =
-        SectionHeader::new(view.t("scp.settings.section.history").into_owned(), ct);
+        SectionHeader::new(view.msg(ScpKey::SettingsSectionHistory), ct);
     if !history.is_empty() {
         history_header = history_header.trailing_element(
             Button::new(
                 "scp-clear-history",
-                view.t("scp.settings.history.clear").into_owned(),
+                view.msg(ScpKey::SettingsHistoryClear),
                 ct,
             )
             .variant(ButtonVariant::Ghost)
@@ -316,7 +318,7 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            view.t("scp.settings.section.general").into_owned(),
+            view.msg(ScpKey::SettingsSectionGeneral),
             ct,
         ))
         .child(
@@ -325,7 +327,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "scp-enabled",
-                        view.t("scp.settings.enabled.title").into_owned(),
+                        view.msg(ScpKey::SettingsEnabledTitle),
                         cfg.enabled,
                         ct,
                     )
@@ -335,7 +337,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "scp-status-bar",
-                        view.t("scp.settings.status_bar.title").into_owned(),
+                        view.msg(ScpKey::SettingsStatusBarTitle),
                         cfg.show_status_segment,
                         ct,
                     )

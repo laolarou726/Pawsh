@@ -1,12 +1,13 @@
 //! Preferences slide-over drawer settings tab for `pawsh.telemetry`.
 
 use crate::bar::{effective_motion, usage_threshold_tone};
+use crate::i18n::TelemetryKey;
 use crate::types::{
     TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
     TelemetryStyle, format_mem_pair, format_rate, format_uptime,
 };
 use crate::{PLUGIN_ID, TelemetryUiMsg};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Card, ControlSize, Divider, ProgressBar, SectionHeader, SegmentedControl,
@@ -30,7 +31,7 @@ pub fn render_settings_tab(
     let enabled_next = !config.enabled;
     let enabled_toggle = ToggleRow::new(
         "telemetry-set-enabled",
-        view.t("telemetry.toggle.enabled.title").into_owned(),
+        view.msg(TelemetryKey::ToggleEnabledTitle),
         config.enabled,
         ct,
     )
@@ -52,7 +53,7 @@ pub fn render_settings_tab(
         .unwrap_or(0);
     let pos_items: Vec<SegmentedItem> = TelemetryPosition::ALL
         .iter()
-        .map(|pos| SegmentedItem::new(view.t(pos.i18n_key()).into_owned()))
+        .map(|pos| SegmentedItem::new(view.msg(pos.message_key())))
         .collect();
     let pos_sink = Rc::clone(sink);
     let pos_row = SegmentedControl::new("telemetry-pos-seg", pos_items, pos_idx, ct)
@@ -76,7 +77,7 @@ pub fn render_settings_tab(
         .unwrap_or(0);
     let style_items: Vec<SegmentedItem> = TelemetryStyle::ALL
         .iter()
-        .map(|style| SegmentedItem::new(view.t(style.i18n_key()).into_owned()))
+        .map(|style| SegmentedItem::new(view.msg(style.message_key())))
         .collect();
     let style_sink = Rc::clone(sink);
     let style_row = SegmentedControl::new("telemetry-style-seg", style_items, style_idx, ct)
@@ -123,7 +124,7 @@ pub fn render_settings_tab(
     let cpu_next = !config.show_cpu;
     let cpu_toggle = ToggleRow::new(
         "telemetry-toggle-cpu",
-        view.t("telemetry.toggle.cpu.title").into_owned(),
+        view.msg(TelemetryKey::ToggleCpuTitle),
         config.show_cpu,
         ct,
     )
@@ -142,7 +143,7 @@ pub fn render_settings_tab(
     let mem_next = !config.show_mem;
     let mem_toggle = ToggleRow::new(
         "telemetry-toggle-mem",
-        view.t("telemetry.toggle.mem.title").into_owned(),
+        view.msg(TelemetryKey::ToggleMemTitle),
         config.show_mem,
         ct,
     )
@@ -161,7 +162,7 @@ pub fn render_settings_tab(
     let net_next = !config.show_net;
     let net_toggle = ToggleRow::new(
         "telemetry-toggle-net",
-        view.t("telemetry.toggle.net.title").into_owned(),
+        view.msg(TelemetryKey::ToggleNetTitle),
         config.show_net,
         ct,
     )
@@ -180,7 +181,7 @@ pub fn render_settings_tab(
     let model_next = !config.show_cpu_model;
     let model_toggle = ToggleRow::new(
         "telemetry-toggle-cpu-model",
-        view.t("telemetry.toggle.cpu_model.title").into_owned(),
+        view.msg(TelemetryKey::ToggleCpuModelTitle),
         config.show_cpu_model,
         ct,
     )
@@ -199,7 +200,7 @@ pub fn render_settings_tab(
     let load_next = !config.show_load_uptime;
     let load_toggle = ToggleRow::new(
         "telemetry-toggle-load-uptime",
-        view.t("telemetry.toggle.load_uptime.title").into_owned(),
+        view.msg(TelemetryKey::ToggleLoadUptimeTitle),
         config.show_load_uptime,
         ct,
     )
@@ -218,11 +219,11 @@ pub fn render_settings_tab(
     let remote_next = !config.remote_enabled;
     let remote_toggle = ToggleRow::new(
         "telemetry-toggle-remote",
-        view.t("telemetry.toggle.remote.title").into_owned(),
+        view.msg(TelemetryKey::ToggleRemoteTitle),
         config.remote_enabled,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.remote.desc").into_owned())
+    .subtitle(view.msg(TelemetryKey::ToggleRemoteDesc))
     .indent(true)
     .disabled(child_disabled)
     .motion(motion)
@@ -235,25 +236,26 @@ pub fn render_settings_tab(
     });
 
     // Live Snapshot Summary Card / Status Banner
-    let (source_label, source_tone, source_icon) = match &snapshot.source {
-        TelemetrySource::Local => (
-            view.t("telemetry.badge.local").into_owned(),
-            Tone::Neutral,
-            IconName::Terminal,
-        ),
-        TelemetrySource::Remote { host } => (
-            format!("{} · {host}", view.t("telemetry.badge.ssh")),
-            Tone::Accent,
-            IconName::Server,
-        ),
-    };
+    let (source_label, source_tone, source_icon): (SharedString, Tone, IconName) =
+        match &snapshot.source {
+            TelemetrySource::Local => (
+                view.msg(TelemetryKey::BadgeLocal),
+                Tone::Neutral,
+                IconName::Terminal,
+            ),
+            TelemetrySource::Remote { host } => (
+                SharedString::from(format!("{} · {host}", view.msg(TelemetryKey::BadgeSsh))),
+                Tone::Accent,
+                IconName::Server,
+            ),
+        };
 
     let live_section: AnyElement = match &snapshot.status {
         TelemetryStatus::Ready => {
             let cpu_pct = snapshot.cpu_usage_pct;
             let mem_pct = snapshot.mem_usage_pct();
-            let cpu_label = view.t("telemetry.metric.cpu").into_owned();
-            let mem_label = view.t("telemetry.metric.mem").into_owned();
+            let cpu_label = view.msg(TelemetryKey::MetricCpu);
+            let mem_label = view.msg(TelemetryKey::MetricMem);
             let mem_pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
 
             let mut detail_parts = vec![format!(
@@ -263,14 +265,13 @@ pub fn render_settings_tab(
             )];
             let model = snapshot.short_cpu_model();
             if !model.is_empty() {
-                let cores_s = snapshot.cpu_cores.to_string();
-                let cores_tag = view.t_args("telemetry.metric.cores", &[("count", &cores_s)]);
+                let cores_tag = view.fmt(TelemetryKey::metric_cores(snapshot.cpu_cores));
                 detail_parts.push(format!("{model} ({cores_tag})"));
             }
             if let Some(up) = snapshot.uptime_secs {
                 detail_parts.push(format!(
                     "{} {}",
-                    view.t("telemetry.metric.up"),
+                    view.msg(TelemetryKey::MetricUp),
                     format_uptime(up)
                 ));
             }
@@ -426,7 +427,7 @@ pub fn render_settings_tab(
                                     .text_color(ct.text_muted)
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(view.t("telemetry.status.collecting").into_owned()),
+                                    .child(view.msg(TelemetryKey::StatusCollecting)),
                             ),
                     )
                     .child(
@@ -440,7 +441,7 @@ pub fn render_settings_tab(
             .into_any_element(),
         TelemetryStatus::Unsupported => Banner::new(
             "telemetry-settings-unsupported",
-            view.t("telemetry.status.unsupported").into_owned(),
+            view.msg(TelemetryKey::StatusUnsupported),
             ct,
         )
         .title(source_label)
@@ -450,7 +451,7 @@ pub fn render_settings_tab(
         .into_any_element(),
         TelemetryStatus::Unavailable(reason) => Banner::new(
             "telemetry-settings-unavailable",
-            format!("{} ({reason})", view.t("telemetry.status.unavailable")),
+            format!("{} ({reason})", view.msg(TelemetryKey::StatusUnavailable)),
             ct,
         )
         .title(source_label)
@@ -466,7 +467,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "telemetry-pos-row",
-                view.t("telemetry.field.position").into_owned(),
+                view.msg(TelemetryKey::FieldPosition),
                 ct,
             )
             .indent(true)
@@ -478,7 +479,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "telemetry-style-row",
-                view.t("telemetry.field.style").into_owned(),
+                view.msg(TelemetryKey::FieldStyle),
                 ct,
             )
             .indent(true)
@@ -501,7 +502,7 @@ pub fn render_settings_tab(
         .child(
             SettingRow::new(
                 "telemetry-interval-row",
-                view.t("telemetry.section.sampling").into_owned(),
+                view.msg(TelemetryKey::FieldInterval),
                 ct,
             )
             .indent(true)
@@ -517,25 +518,25 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(SectionHeader::new(
-            view.t("telemetry.section.display").into_owned(),
+            view.msg(TelemetryKey::SectionDisplay),
             ct,
         ))
         .child(display_group)
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
-            view.t("telemetry.section.metrics").into_owned(),
+            view.msg(TelemetryKey::SectionMetrics),
             ct,
         ))
         .child(metrics_group)
         .child(Divider::horizontal(ct))
         .child(
-            SectionHeader::new(view.t("telemetry.section.sampling").into_owned(), ct)
+            SectionHeader::new(view.msg(TelemetryKey::SectionSampling), ct)
                 .trailing(format!("{}s", config.refresh_interval_secs)),
         )
         .child(sampling_group)
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
-            view.t("telemetry.section.live").into_owned(),
+            view.msg(TelemetryKey::SectionLive),
             ct,
         ))
         .child(live_section)

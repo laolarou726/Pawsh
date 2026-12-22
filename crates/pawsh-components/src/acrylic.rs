@@ -116,93 +116,641 @@ fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
     ]
 }
 
-fn downsample_2x_rgb(src: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
-    let hw = (w / 2).max(1);
-    let hh = (h / 2).max(1);
-    let mut dst = vec![0.0f32; hw * hh * 3];
-    for hy in 0..hh {
-        let sy0 = (hy * 2).min(h - 1);
-        let sy1 = (sy0 + 1).min(h - 1);
-        let r0_base = sy0 * w * 3;
-        let r1_base = sy1 * w * 3;
-        let out_row = hy * hw * 3;
-        for hx in 0..hw {
-            let sx0 = (hx * 2).min(w - 1);
-            let sx1 = (sx0 + 1).min(w - 1);
-            let i00 = r0_base + sx0 * 3;
-            let i01 = r0_base + sx1 * 3;
-            let i10 = r1_base + sx0 * 3;
-            let i11 = r1_base + sx1 * 3;
-            let oi = out_row + hx * 3;
-            dst[oi] = (src[i00] + src[i01] + src[i10] + src[i11]) * 0.25;
-            dst[oi + 1] = (src[i00 + 1] + src[i01 + 1] + src[i10 + 1] + src[i11 + 1]) * 0.25;
-            dst[oi + 2] = (src[i00 + 2] + src[i01 + 2] + src[i10 + 2] + src[i11 + 2]) * 0.25;
-        }
+const LINEAR_TO_SRGB_FINE_LEN: usize = 512;
+const LINEAR_TO_SRGB_COARSE_LEN: usize = 4096;
+const LINEAR_TO_SRGB_FINE_LIMIT: f32 = 1.0 / 256.0;
+
+/// Compile-time exact gamma-2.0 sRGB `u8` -> linear `[0.0, 1.0]` LUT (zero runtime init).
+const SRGB_TO_LINEAR_LUT: [f32; 256] = {
+    let mut lut = [0.0f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let norm = i as f32 / 255.0;
+        lut[i] = norm * norm;
+        i += 1;
     }
-    (dst, hw, hh)
+    lut
+};
+
+/// Compile-time exact `u8` -> `[0.0, 1.0]` LUT for passthrough vibrancy conversion.
+const SRGB_UNIT_LUT: [f32; 256] = {
+    let mut lut = [0.0f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        lut[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    lut
+};
+
+const fn const_sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let bits = x.to_bits() as i32;
+    let shifted = (bits - 0x3f80_0000_i32) >> 1;
+    let mut g = f32::from_bits((shifted + 0x3f80_0000_i32) as u32);
+    let mut iter = 0;
+    while iter < 5 {
+        g = f32::midpoint(g, x / g);
+        iter += 1;
+    }
+    g
 }
 
-fn blend_upsampled_halo(
-    primary: &mut [f32],
-    halo: &[f32],
-    w: usize,
-    h: usize,
-    hw: usize,
-    hh: usize,
+/// High-resolution compile-time linear -> gamma-2.0 sRGB LUT for dark shadows `[0.0, 1/256]`.
+const LINEAR_TO_SRGB_FINE_LUT: [f32; LINEAR_TO_SRGB_FINE_LEN] = {
+    let mut lut = [0.0f32; LINEAR_TO_SRGB_FINE_LEN];
+    let denom = 256.0 * (LINEAR_TO_SRGB_FINE_LEN - 1) as f32;
+    let mut i = 0usize;
+    while i < LINEAR_TO_SRGB_FINE_LEN {
+        lut[i] = const_sqrt_f32(i as f32 / denom);
+        i += 1;
+    }
+    lut
+};
+
+/// Compile-time linear -> gamma-2.0 sRGB LUT across `[0.0, 1.0]` (`< 0.25` 8-bit LSB error above `1/256`).
+const LINEAR_TO_SRGB_COARSE_LUT: [f32; LINEAR_TO_SRGB_COARSE_LEN] = {
+    let mut lut = [0.0f32; LINEAR_TO_SRGB_COARSE_LEN];
+    let denom = (LINEAR_TO_SRGB_COARSE_LEN - 1) as f32;
+    let mut i = 0usize;
+    while i < LINEAR_TO_SRGB_COARSE_LEN {
+        lut[i] = const_sqrt_f32(i as f32 / denom);
+        i += 1;
+    }
+    lut
+};
+
+/// Fast two-tier LUT conversion from linear light `[0.0, 1.0]` to gamma-2.0 sRGB `[0.0, 1.0]`.
+#[inline]
+fn linear_to_srgb_unit(v: f32) -> f32 {
+    if v.is_nan() || v <= 0.0 {
+        return 0.0;
+    }
+    if v >= 1.0 {
+        return 1.0;
+    }
+    if v < LINEAR_TO_SRGB_FINE_LIMIT {
+        let idx = (v * (256.0 * (LINEAR_TO_SRGB_FINE_LEN - 1) as f32) + 0.5) as usize;
+        LINEAR_TO_SRGB_FINE_LUT[idx.min(LINEAR_TO_SRGB_FINE_LEN - 1)]
+    } else {
+        let idx = (v * (LINEAR_TO_SRGB_COARSE_LEN - 1) as f32 + 0.5) as usize;
+        LINEAR_TO_SRGB_COARSE_LUT[idx.min(LINEAR_TO_SRGB_COARSE_LEN - 1)]
+    }
+}
+
+/// Fills a packed RGB8 byte slice (`len` truncated to a multiple of 3) with a constant RGB color.
+///
+/// Uses a pure `memset` path for grayscale colors and doubling `copy_within` for wide chromatic
+/// spans to eliminate per-pixel bounds checks.
+#[inline]
+pub fn fill_rgb_span(dst: &mut [u8], color: [u8; 3]) {
+    let len = dst.len() - (dst.len() % 3);
+    if len == 0 {
+        return;
+    }
+    let dst = &mut dst[..len];
+    if color[0] == color[1] && color[1] == color[2] {
+        dst.fill(color[0]);
+        return;
+    }
+
+    // Seed up to 16 pixels (48 bytes) via chunked writes, then double via `copy_within` (`memcpy`).
+    let seed_len = len.min(48);
+    for px_rgb in dst[..seed_len].as_chunks_mut::<3>().0 {
+        *px_rgb = color;
+    }
+    let mut filled = seed_len;
+    while filled < len {
+        let copy_len = filled.min(len - filled);
+        dst.copy_within(0..copy_len, filled);
+        filled += copy_len;
+    }
+}
+
+/// Fills an axis-aligned rectangle `[x0..x1, y0..y1)` inside a packed RGB8 buffer using a single
+/// filled span on the top row copied across remaining rows via `copy_within`.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn fill_rgb_rect(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    color: [u8; 3],
 ) {
-    const HALO_WEIGHT: f32 = 0.22;
-    const PRIMARY_WEIGHT: f32 = 1.0 - HALO_WEIGHT;
-    let max_hx = (hw - 1) as f32;
-    let max_hy = (hh - 1) as f32;
-    let scale_x = hw as f32 / w as f32;
-    let scale_y = hh as f32 / h as f32;
+    let x1 = x1.min(width);
+    let y1 = y1.min(height);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let row_stride = width * 3;
+    let span_start = x0 * 3;
+    let span_end = x1 * 3;
+    let first_start = y0 * row_stride + span_start;
+    let first_end = y0 * row_stride + span_end;
+    if first_end > rgb.len() {
+        return;
+    }
 
-    for y in 0..h {
-        let fy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_hy);
-        let y0 = fy.floor() as usize;
-        let y1 = (y0 + 1).min(hh - 1);
-        let ty = fy - y0 as f32;
-        let inv_ty = 1.0 - ty;
-        let row0 = y0 * hw * 3;
-        let row1 = y1 * hw * 3;
-        let dst_row = y * w * 3;
+    fill_rgb_span(&mut rgb[first_start..first_end], color);
+    for y in (y0 + 1)..y1 {
+        let dst_start = y * row_stride + span_start;
+        if dst_start + (span_end - span_start) > rgb.len() {
+            break;
+        }
+        rgb.copy_within(first_start..first_end, dst_start);
+    }
+}
 
-        for x in 0..w {
-            let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_hx);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(hw - 1);
-            let tx = fx - x0 as f32;
-            let inv_tx = 1.0 - tx;
+/// Fills an axis-aligned vertical gradient `[x0..x1, y0..y1)` inside a packed RGB8 buffer,
+/// interpolating once per row and filling each horizontal span with [`fill_rgb_span`].
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn fill_rgb_vertical_gradient(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    top: [u8; 3],
+    bot: [u8; 3],
+) {
+    let x1 = x1.min(width);
+    let y1 = y1.min(height);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    if top == bot {
+        fill_rgb_rect(rgb, width, height, x0, y0, x1, y1, top);
+        return;
+    }
+    let row_stride = width * 3;
+    let span_start = x0 * 3;
+    let span_end = x1 * 3;
+    let span_rows = (y1 - y0).saturating_sub(1);
+    let inv_span = if span_rows == 0 {
+        0.0
+    } else {
+        1.0 / span_rows as f32
+    };
+    let top_f = [f32::from(top[0]), f32::from(top[1]), f32::from(top[2])];
+    let delta_f = [
+        f32::from(bot[0]) - top_f[0],
+        f32::from(bot[1]) - top_f[1],
+        f32::from(bot[2]) - top_f[2],
+    ];
 
-            let w00 = inv_tx * inv_ty;
-            let w01 = tx * inv_ty;
-            let w10 = inv_tx * ty;
-            let w11 = tx * ty;
+    for y in y0..y1 {
+        let dst_start = y * row_stride + span_start;
+        let dst_end = y * row_stride + span_end;
+        if dst_end > rgb.len() {
+            break;
+        }
+        let t = (y - y0) as f32 * inv_span;
+        let color = [
+            (top_f[0] + delta_f[0] * t + 0.5).clamp(0.0, 255.0) as u8,
+            (top_f[1] + delta_f[1] * t + 0.5).clamp(0.0, 255.0) as u8,
+            (top_f[2] + delta_f[2] * t + 0.5).clamp(0.0, 255.0) as u8,
+        ];
+        fill_rgb_span(&mut rgb[dst_start..dst_end], color);
+    }
+}
 
-            let i00 = row0 + x0 * 3;
-            let i01 = row0 + x1 * 3;
-            let i10 = row1 + x0 * 3;
-            let i11 = row1 + x1 * 3;
-            let di = dst_row + x * 3;
+/// Internal reusable working buffers owned by [`AcrylicBlurScratch`].
+#[derive(Clone, Debug, Default)]
+struct BlurWorkBuffers {
+    linear_a: Vec<f32>,
+    linear_b: Vec<f32>,
+    halo: Vec<f32>,
+    vertical_sums: Vec<[f32; 3]>,
+    halo_x_lut: Vec<(u32, u32, f32)>,
+}
 
-            for c in 0..3 {
-                let sample = halo[i00 + c] * w00
-                    + halo[i01 + c] * w01
-                    + halo[i10 + c] * w10
-                    + halo[i11 + c] * w11;
-                primary[di + c] = primary[di + c] * PRIMARY_WEIGHT + sample * HALO_WEIGHT;
+impl BlurWorkBuffers {
+    fn clear(&mut self) {
+        self.linear_a = Vec::new();
+        self.linear_b = Vec::new();
+        self.halo = Vec::new();
+        self.vertical_sums = Vec::new();
+        self.halo_x_lut = Vec::new();
+    }
+
+    /// Runs the linear-light dual-scale Gaussian box blur over `rgb_pixels` into `self.linear_a`,
+    /// leaving values in linear light `[0.0, 1.0]`. Returns `Some((w, h))` on success.
+    fn blur_rgb_linear_into(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgb_pixels: &[u8],
+        blur_radius_px: f32,
+        downscale_factor: f32,
+    ) -> Option<(usize, usize)> {
+        if width < 2 || height < 2 {
+            return None;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let expected_len = w.checked_mul(h)?.checked_mul(3)?;
+        if rgb_pixels.len() != expected_len {
+            return None;
+        }
+
+        // Convert sRGB u8 -> linear light via compile-time 256-entry LUT into reused buffer.
+        self.linear_a.clear();
+        self.linear_a.reserve(expected_len);
+        self.linear_a
+            .extend(rgb_pixels.iter().map(|&ch| SRGB_TO_LINEAR_LUT[usize::from(ch)]));
+
+        if self.linear_b.len() < expected_len {
+            self.linear_b.resize(expected_len, 0.0);
+        }
+        let scratch = &mut self.linear_b[..expected_len];
+
+        let scale = if downscale_factor.is_finite() && downscale_factor > 1.0 {
+            downscale_factor
+        } else {
+            1.0
+        };
+        let sigma = (blur_radius_px / scale) * 0.92;
+        for radius in box_blur_radii_for_sigma(sigma) {
+            if radius > 0 {
+                box_blur_horizontal(&self.linear_a, scratch, w, h, radius);
+                box_blur_vertical(
+                    scratch,
+                    &mut self.linear_a,
+                    w,
+                    h,
+                    radius,
+                    &mut self.vertical_sums,
+                );
             }
         }
+
+        // Dual-scale subsurface scatter halo for creamy optical falloff on real frosted glass.
+        // Reuses `self.linear_b[..halo_len]` as the halo scratch buffer (zero extra allocation).
+        if sigma >= 1.5 && w >= 8 && h >= 8 {
+            let (hw, hh) = downsample_2x_rgb_into(&self.linear_a, w, h, &mut self.halo);
+            let halo_len = hw * hh * 3;
+            let wide_scratch = &mut self.linear_b[..halo_len];
+            let wide_sigma = (sigma * 1.15).clamp(1.0, 24.0);
+            let wide_radii = box_blur_radii_for_sigma(wide_sigma);
+            for &radius in &wide_radii[..2] {
+                if radius > 0 {
+                    box_blur_horizontal(&self.halo, wide_scratch, hw, hh, radius);
+                    box_blur_vertical(
+                        wide_scratch,
+                        &mut self.halo,
+                        hw,
+                        hh,
+                        radius,
+                        &mut self.vertical_sums,
+                    );
+                }
+            }
+            blend_upsampled_halo(
+                &mut self.linear_a,
+                &self.halo,
+                w,
+                h,
+                hw,
+                hh,
+                &mut self.halo_x_lut,
+            );
+        }
+
+        Some((w, h))
     }
 }
 
-fn blur_rgb_buffer(
+/// Reusable scratch buffer pool for in-app acrylic backdrop rasterization and dual-scale
+/// Gaussian blur, avoiding ~8–9 MiB of per-rebuild heap allocations across consecutive frames.
+#[derive(Clone, Debug, Default)]
+pub struct AcrylicBlurScratch {
     width: u32,
     height: u32,
-    rgb_pixels: &[u8],
-    blur_radius_px: f32,
-    downscale_factor: f32,
-) -> Option<Vec<f32>> {
+    rgb: Vec<u8>,
+    work: BlurWorkBuffers,
+    bgra: Vec<u8>,
+}
+
+impl AcrylicBlurScratch {
+    /// Creates an empty scratch pool; buffers allocate lazily on first use and stay retained.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resizes the internal packed RGB8 rasterization buffer to `width × height × 3` (reusing
+    /// existing capacity without reallocating) and returns a mutable slice for painting.
+    ///
+    /// Returns `None` if `width < 2`, `height < 2`, or dimensions overflow.
+    pub fn prepare_rgb(&mut self, width: u32, height: u32) -> Option<&mut [u8]> {
+        if width < 2 || height < 2 {
+            return None;
+        }
+        let len = (width as usize).checked_mul(height as usize)?.checked_mul(3)?;
+        self.width = width;
+        self.height = height;
+        self.rgb.resize(len, 0);
+        Some(&mut self.rgb)
+    }
+
+    /// Returns the dimensions last configured via [`Self::prepare_rgb`].
+    #[must_use]
+    pub const fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Immutable view of the internal packed RGB8 buffer populated via [`Self::prepare_rgb`].
+    #[must_use]
+    pub fn rgb_buffer(&self) -> &[u8] {
+        &self.rgb
+    }
+
+    /// Mutable view of the internal packed RGB8 buffer populated via [`Self::prepare_rgb`].
+    pub fn rgb_buffer_mut(&mut self) -> &mut [u8] {
+        &mut self.rgb
+    }
+
+    /// Fills a horizontal RGB8 span `[x0..x1)` on row `y` of the internal RGB buffer.
+    #[inline]
+    pub fn fill_rgb_span(&mut self, y: usize, x0: usize, x1: usize, color: [u8; 3]) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let x1 = x1.min(w);
+        if y >= h || x1 <= x0 {
+            return;
+        }
+        let row_start = y * w * 3;
+        let start = row_start + x0 * 3;
+        let end = row_start + x1 * 3;
+        if end <= self.rgb.len() {
+            fill_rgb_span(&mut self.rgb[start..end], color);
+        }
+    }
+
+    /// Fills a rectangle `[x0..x1, y0..y1)` inside the internal RGB buffer.
+    #[inline]
+    pub fn fill_rgb_rect(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, color: [u8; 3]) {
+        fill_rgb_rect(
+            &mut self.rgb,
+            self.width as usize,
+            self.height as usize,
+            x0,
+            y0,
+            x1,
+            y1,
+            color,
+        );
+    }
+
+    /// Fills a vertical gradient `[x0..x1, y0..y1)` inside the internal RGB buffer.
+    #[inline]
+    pub fn fill_rgb_vertical_gradient(
+        &mut self,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+        top: [u8; 3],
+        bot: [u8; 3],
+    ) {
+        fill_rgb_vertical_gradient(
+            &mut self.rgb,
+            self.width as usize,
+            self.height as usize,
+            x0,
+            y0,
+            x1,
+            y1,
+            top,
+            bot,
+        );
+    }
+
+    /// Releases all retained heap allocations (e.g. when acrylic blur mode is turned off).
+    pub fn clear_buffers(&mut self) {
+        self.width = 0;
+        self.height = 0;
+        self.rgb = Vec::new();
+        self.work.clear();
+        self.bgra = Vec::new();
+    }
+
+    /// Rebuilds an unpadded straight-alpha BGRA8 [`RenderImage`] using this scratch pool.
+    #[must_use]
+    pub fn build_blurred_backdrop_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgb_pixels: &[u8],
+        blur_radius_px: f32,
+        downscale_factor: f32,
+    ) -> Option<Arc<RenderImage>> {
+        let (w, h) = validate_rgb_dims(width, height, rgb_pixels)?;
+        let mut bgra = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
+        if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
+            pack_rgb_passthrough_to_bgra(rgb_pixels, &mut bgra);
+        } else {
+            self.work.blur_rgb_linear_into(
+                width,
+                height,
+                rgb_pixels,
+                blur_radius_px,
+                downscale_factor,
+            )?;
+            pack_linear_to_bgra(&self.work.linear_a, &mut bgra);
+        }
+        let rgba_buf = RgbaImage::from_raw(width, height, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    }
+
+    /// Rebuilds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`]
+    /// using this scratch pool.
+    #[must_use]
+    pub fn build_blurred_backdrop_image_padded(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgb_pixels: &[u8],
+        blur_radius_px: f32,
+        downscale_factor: f32,
+    ) -> Option<Arc<RenderImage>> {
+        let (w, h) = validate_rgb_dims(width, height, rgb_pixels)?;
+        let padded_w = width.checked_add(2)?;
+        let padded_h = height.checked_add(2)?;
+        let out_len = (padded_w as usize)
+            .checked_mul(padded_h as usize)?
+            .checked_mul(4)?;
+        let mut bgra = vec![0u8; out_len];
+
+        if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
+            pack_rgb_passthrough_to_bgra_padded(rgb_pixels, w, h, &mut bgra);
+        } else {
+            self.work.blur_rgb_linear_into(
+                width,
+                height,
+                rgb_pixels,
+                blur_radius_px,
+                downscale_factor,
+            )?;
+            pack_linear_to_bgra_padded(&self.work.linear_a, w, h, &mut bgra);
+        }
+
+        let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    }
+
+    /// Rebuilds a `(width + 2) × (height + 2)` vibrancy-equalized straight-BGRA8 [`RenderImage`]
+    /// from an external RGB8 slice using this scratch pool.
+    #[must_use]
+    pub fn build_vibrant_backdrop_image_padded(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgb_pixels: &[u8],
+        blur_radius_px: f32,
+        downscale_factor: f32,
+        is_light: bool,
+    ) -> Option<Arc<RenderImage>> {
+        let (w, h) = validate_rgb_dims(width, height, rgb_pixels)?;
+        let padded_w = width.checked_add(2)?;
+        let padded_h = height.checked_add(2)?;
+        let out_len = (padded_w as usize)
+            .checked_mul(padded_h as usize)?
+            .checked_mul(4)?;
+        let mut bgra = vec![0u8; out_len];
+
+        if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
+            pack_rgb_vibrant_passthrough_to_bgra_padded(rgb_pixels, w, h, is_light, &mut bgra);
+        } else {
+            self.work.blur_rgb_linear_into(
+                width,
+                height,
+                rgb_pixels,
+                blur_radius_px,
+                downscale_factor,
+            )?;
+            pack_linear_vibrant_to_bgra_padded(&self.work.linear_a, w, h, is_light, &mut bgra);
+        }
+
+        let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    }
+
+    /// Rebuilds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`]
+    /// directly from the internal RGB8 buffer prepared via [`Self::prepare_rgb`].
+    #[must_use]
+    pub fn build_blurred_from_rgb_padded(
+        &mut self,
+        blur_radius_px: f32,
+        downscale_factor: f32,
+    ) -> Option<Arc<RenderImage>> {
+        let (w, h) = validate_rgb_dims(self.width, self.height, &self.rgb)?;
+        let padded_w = self.width.checked_add(2)?;
+        let padded_h = self.height.checked_add(2)?;
+        let out_len = (padded_w as usize)
+            .checked_mul(padded_h as usize)?
+            .checked_mul(4)?;
+        let mut bgra = vec![0u8; out_len];
+
+        if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
+            pack_rgb_passthrough_to_bgra_padded(&self.rgb, w, h, &mut bgra);
+        } else {
+            self.work.blur_rgb_linear_into(
+                self.width,
+                self.height,
+                &self.rgb,
+                blur_radius_px,
+                downscale_factor,
+            )?;
+            pack_linear_to_bgra_padded(&self.work.linear_a, w, h, &mut bgra);
+        }
+
+        let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    }
+
+    /// Rebuilds a `(width + 2) × (height + 2)` vibrancy-equalized straight-BGRA8 [`RenderImage`]
+    /// directly from the internal RGB8 buffer prepared via [`Self::prepare_rgb`].
+    #[must_use]
+    pub fn build_vibrant_from_rgb_padded(
+        &mut self,
+        blur_radius_px: f32,
+        downscale_factor: f32,
+        is_light: bool,
+    ) -> Option<Arc<RenderImage>> {
+        let (w, h) = validate_rgb_dims(self.width, self.height, &self.rgb)?;
+        let padded_w = self.width.checked_add(2)?;
+        let padded_h = self.height.checked_add(2)?;
+        let out_len = (padded_w as usize)
+            .checked_mul(padded_h as usize)?
+            .checked_mul(4)?;
+        let mut bgra = vec![0u8; out_len];
+
+        if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
+            pack_rgb_vibrant_passthrough_to_bgra_padded(&self.rgb, w, h, is_light, &mut bgra);
+        } else {
+            self.work.blur_rgb_linear_into(
+                self.width,
+                self.height,
+                &self.rgb,
+                blur_radius_px,
+                downscale_factor,
+            )?;
+            pack_linear_vibrant_to_bgra_padded(&self.work.linear_a, w, h, is_light, &mut bgra);
+        }
+
+        let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    }
+
+    /// Renders a `(width + 2) × (height + 2)` vibrancy-equalized straight-BGRA8 buffer into the
+    /// retained internal `bgra` scratch `Vec<u8>` with zero heap allocations in steady state.
+    #[must_use]
+    pub fn build_vibrant_bgra_padded(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgb_pixels: &[u8],
+        blur_radius_px: f32,
+        downscale_factor: f32,
+        is_light: bool,
+    ) -> Option<&[u8]> {
+        let (w, h) = validate_rgb_dims(width, height, rgb_pixels)?;
+        let padded_w = width.checked_add(2)?;
+        let padded_h = height.checked_add(2)?;
+        let out_len = (padded_w as usize)
+            .checked_mul(padded_h as usize)?
+            .checked_mul(4)?;
+        self.bgra.resize(out_len, 0);
+
+        if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
+            pack_rgb_vibrant_passthrough_to_bgra_padded(rgb_pixels, w, h, is_light, &mut self.bgra);
+        } else {
+            self.work.blur_rgb_linear_into(
+                width,
+                height,
+                rgb_pixels,
+                blur_radius_px,
+                downscale_factor,
+            )?;
+            pack_linear_vibrant_to_bgra_padded(&self.work.linear_a, w, h, is_light, &mut self.bgra);
+        }
+
+        Some(&self.bgra)
+    }
+}
+
+#[inline]
+fn validate_rgb_dims(width: u32, height: u32, rgb_pixels: &[u8]) -> Option<(usize, usize)> {
     if width < 2 || height < 2 {
         return None;
     }
@@ -212,59 +760,287 @@ fn blur_rgb_buffer(
     if rgb_pixels.len() != expected_len {
         return None;
     }
+    Some((w, h))
+}
 
-    if !blur_radius_px.is_finite() || blur_radius_px <= 0.5 {
-        let mut passthrough = Vec::with_capacity(expected_len);
-        for &channel in rgb_pixels {
-            passthrough.push(f32::from(channel));
+fn downsample_2x_rgb_into(
+    src: &[f32],
+    w: usize,
+    h: usize,
+    dst: &mut Vec<f32>,
+) -> (usize, usize) {
+    let hw = (w / 2).max(1);
+    let hh = (h / 2).max(1);
+    let out_len = hw * hh * 3;
+    if dst.len() != out_len {
+        dst.resize(out_len, 0.0);
+    }
+    let row_stride = w * 3;
+    for hy in 0..hh {
+        let sy0 = (hy * 2).min(h - 1);
+        let sy1 = (sy0 + 1).min(h - 1);
+        let r0 = &src[sy0 * row_stride..(sy0 + 1) * row_stride];
+        let r1 = &src[sy1 * row_stride..(sy1 + 1) * row_stride];
+        let out_row = &mut dst[hy * hw * 3..(hy + 1) * hw * 3];
+        for (hx, out_px) in out_row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let sx0 = (hx * 2).min(w - 1);
+            let sx1 = (sx0 + 1).min(w - 1);
+            let i0 = sx0 * 3;
+            let i1 = sx1 * 3;
+            out_px[0] = (r0[i0] + r0[i1] + r1[i0] + r1[i1]) * 0.25;
+            out_px[1] = (r0[i0 + 1] + r0[i1 + 1] + r1[i0 + 1] + r1[i1 + 1]) * 0.25;
+            out_px[2] = (r0[i0 + 2] + r0[i1 + 2] + r1[i0 + 2] + r1[i1 + 2]) * 0.25;
         }
-        return Some(passthrough);
+    }
+    (hw, hh)
+}
+
+fn blend_upsampled_halo(
+    primary: &mut [f32],
+    halo: &[f32],
+    w: usize,
+    h: usize,
+    hw: usize,
+    hh: usize,
+    x_lut: &mut Vec<(u32, u32, f32)>,
+) {
+    const HALO_WEIGHT: f32 = 0.22;
+    const PRIMARY_WEIGHT: f32 = 1.0 - HALO_WEIGHT;
+    let max_hx = (hw - 1) as f32;
+    let max_hy = (hh - 1) as f32;
+    let scale_x = hw as f32 / w as f32;
+    let scale_y = hh as f32 / h as f32;
+
+    // Precompute per-column bilinear tap indices and horizontal fraction once per rebuild.
+    x_lut.clear();
+    x_lut.reserve(w);
+    for x in 0..w {
+        let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_hx);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(hw - 1);
+        let tx = fx - x0 as f32;
+        x_lut.push(((x0 * 3) as u32, (x1 * 3) as u32, tx));
     }
 
-    // Fast gamma-2.0 sRGB -> linear light conversion so bright highlights bloom cleanly instead
-    // of collapsing into muddy dark sRGB averages.
-    let inv_255 = 1.0 / 255.0;
-    let mut src: Vec<f32> = Vec::with_capacity(expected_len);
-    for &channel in rgb_pixels {
-        let norm = f32::from(channel) * inv_255;
-        src.push(norm * norm);
-    }
+    let halo_stride = hw * 3;
+    let dst_stride = w * 3;
+    for y in 0..h {
+        let fy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_hy);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(hh - 1);
+        let ty = fy - y0 as f32;
+        let inv_ty = 1.0 - ty;
+        let row0 = &halo[y0 * halo_stride..(y0 + 1) * halo_stride];
+        let row1 = &halo[y1 * halo_stride..(y1 + 1) * halo_stride];
+        let dst_row = &mut primary[y * dst_stride..(y + 1) * dst_stride];
 
-    let scale = if downscale_factor.is_finite() && downscale_factor > 1.0 {
-        downscale_factor
-    } else {
-        1.0
-    };
-    let sigma = (blur_radius_px / scale) * 0.92;
-    let mut scratch = vec![0.0f32; expected_len];
-    for radius in box_blur_radii_for_sigma(sigma) {
-        if radius > 0 {
-            box_blur_horizontal(&src, &mut scratch, w, h, radius);
-            box_blur_vertical(&scratch, &mut src, w, h, radius);
-        }
-    }
+        for (dst_px, &(i0_u32, i1_u32, tx)) in
+            dst_row.as_chunks_mut::<3>().0.iter_mut().zip(x_lut.iter())
+        {
+            let i0 = i0_u32 as usize;
+            let i1 = i1_u32 as usize;
+            let inv_tx = 1.0 - tx;
+            let w00 = inv_tx * inv_ty;
+            let w01 = tx * inv_ty;
+            let w10 = inv_tx * ty;
+            let w11 = tx * ty;
 
-    // Dual-scale subsurface scatter halo for creamy optical falloff on real frosted glass.
-    if sigma >= 1.5 && w >= 8 && h >= 8 {
-        let (mut wide, hw, hh) = downsample_2x_rgb(&src, w, h);
-        let mut wide_scratch = vec![0.0f32; wide.len()];
-        let wide_sigma = (sigma * 1.15).clamp(1.0, 24.0);
-        let wide_radii = box_blur_radii_for_sigma(wide_sigma);
-        for radius in &wide_radii[..2] {
-            if *radius > 0 {
-                box_blur_horizontal(&wide, &mut wide_scratch, hw, hh, *radius);
-                box_blur_vertical(&wide_scratch, &mut wide, hw, hh, *radius);
+            for c in 0..3 {
+                let sample = row0[i0 + c] * w00
+                    + row0[i1 + c] * w01
+                    + row1[i0 + c] * w10
+                    + row1[i1 + c] * w11;
+                dst_px[c] = dst_px[c] * PRIMARY_WEIGHT + sample * HALO_WEIGHT;
             }
         }
-        blend_upsampled_halo(&mut src, &wide, w, h, hw, hh);
     }
+}
 
-    // Convert linear light back to sRGB [0.0..=255.0].
-    for v in &mut src {
-        *v = v.clamp(0.0, 1.0).sqrt() * 255.0;
+#[inline]
+fn replicate_padded_row_borders(bgra: &mut [u8], padded_w: usize, h: usize) {
+    let row_bytes = padded_w * 4;
+    // Top border row 0 <- row 1.
+    bgra.copy_within(row_bytes..(row_bytes * 2), 0);
+    // Bottom border row (h + 1) <- row h.
+    let last_interior = h * row_bytes;
+    let bottom_row = (h + 1) * row_bytes;
+    bgra.copy_within(last_interior..(last_interior + row_bytes), bottom_row);
+}
+
+fn pack_rgb_passthrough_to_bgra(rgb: &[u8], bgra: &mut [u8]) {
+    for (src_px, dst_px) in rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+    {
+        *dst_px = [src_px[2], src_px[1], src_px[0], 255];
     }
+}
 
-    Some(src)
+fn pack_linear_to_bgra(linear: &[f32], bgra: &mut [u8]) {
+    for (src_px, dst_px) in linear
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let r = (linear_to_srgb_unit(src_px[0]) * 255.0 + 0.5) as u8;
+        let g = (linear_to_srgb_unit(src_px[1]) * 255.0 + 0.5) as u8;
+        let b = (linear_to_srgb_unit(src_px[2]) * 255.0 + 0.5) as u8;
+        *dst_px = [b, g, r, 255];
+    }
+}
+
+fn pack_rgb_passthrough_to_bgra_padded(rgb: &[u8], w: usize, h: usize, bgra: &mut [u8]) {
+    let padded_w = w + 2;
+    let src_stride = w * 3;
+    let dst_stride = padded_w * 4;
+    for y in 0..h {
+        let src_row = &rgb[y * src_stride..(y + 1) * src_stride];
+        let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
+        let dst_pixels = dst_row.as_chunks_mut::<4>().0;
+        for (src_px, dst_px) in src_row
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dst_pixels[1..=w].iter_mut())
+        {
+            *dst_px = [src_px[2], src_px[1], src_px[0], 255];
+        }
+        dst_pixels[0] = dst_pixels[1];
+        dst_pixels[w + 1] = dst_pixels[w];
+    }
+    replicate_padded_row_borders(bgra, padded_w, h);
+}
+
+fn pack_linear_to_bgra_padded(linear: &[f32], w: usize, h: usize, bgra: &mut [u8]) {
+    let padded_w = w + 2;
+    let src_stride = w * 3;
+    let dst_stride = padded_w * 4;
+    for y in 0..h {
+        let src_row = &linear[y * src_stride..(y + 1) * src_stride];
+        let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
+        let dst_pixels = dst_row.as_chunks_mut::<4>().0;
+        for (src_px, dst_px) in src_row
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dst_pixels[1..=w].iter_mut())
+        {
+            let r = (linear_to_srgb_unit(src_px[0]) * 255.0 + 0.5) as u8;
+            let g = (linear_to_srgb_unit(src_px[1]) * 255.0 + 0.5) as u8;
+            let b = (linear_to_srgb_unit(src_px[2]) * 255.0 + 0.5) as u8;
+            *dst_px = [b, g, r, 255];
+        }
+        dst_pixels[0] = dst_pixels[1];
+        dst_pixels[w + 1] = dst_pixels[w];
+    }
+    replicate_padded_row_borders(bgra, padded_w, h);
+}
+
+/// Fast non-negative fractional part avoiding libm `floorf` calls on hot pixel loops.
+#[inline]
+fn fast_fract_nonneg(v: f32) -> f32 {
+    v - (v as u32 as f32)
+}
+
+/// Fused vibrancy saturation boost, additive luminance equalization, and triangular anti-banding
+/// dither directly into a straight-BGRA8 pixel.
+#[inline]
+fn vibrant_srgb_to_bgra_pixel(r: f32, g: f32, b: f32, is_light: bool, dither: f32) -> [u8; 4] {
+    let sat = if is_light { 1.24 } else { 1.42 };
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let r = (y + (r - y) * sat).clamp(0.0, 1.0);
+    let g = (y + (g - y) * sat).clamp(0.0, 1.0);
+    let b = (y + (b - y) * sat).clamp(0.0, 1.0);
+
+    let target_y = if is_light {
+        (0.14 + 0.86 * y).clamp(0.14, 1.0)
+    } else {
+        (0.032 + 0.84 * y).clamp(0.0, 0.88)
+    };
+    let delta = target_y - y;
+    let out_r = (((r + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5) as u8;
+    let out_g = (((g + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5) as u8;
+    let out_b = (((b + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5) as u8;
+    [out_b, out_g, out_r, 255]
+}
+
+fn pack_linear_vibrant_to_bgra_padded(
+    linear: &[f32],
+    w: usize,
+    h: usize,
+    is_light: bool,
+    bgra: &mut [u8],
+) {
+    let padded_w = w + 2;
+    let src_stride = w * 3;
+    let dst_stride = padded_w * 4;
+    for y in 0..h {
+        let src_row = &linear[y * src_stride..(y + 1) * src_stride];
+        let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
+        let dst_pixels = dst_row.as_chunks_mut::<4>().0;
+        let y_term1 = y as f32 * 0.569_840_3;
+        let y_term2 = (y.wrapping_add(31)) as f32 * 0.754_877_7;
+
+        for (x, (src_px, dst_px)) in src_row
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dst_pixels[1..=w].iter_mut())
+            .enumerate()
+        {
+            let h1 = fast_fract_nonneg(x as f32 * 0.754_877_7 + y_term1);
+            let h2 = fast_fract_nonneg((x.wrapping_add(17)) as f32 * 0.569_840_3 + y_term2);
+            let dither = (h1 + h2 - 1.0) * 0.5;
+            let r = linear_to_srgb_unit(src_px[0]);
+            let g = linear_to_srgb_unit(src_px[1]);
+            let b = linear_to_srgb_unit(src_px[2]);
+            *dst_px = vibrant_srgb_to_bgra_pixel(r, g, b, is_light, dither);
+        }
+        dst_pixels[0] = dst_pixels[1];
+        dst_pixels[w + 1] = dst_pixels[w];
+    }
+    replicate_padded_row_borders(bgra, padded_w, h);
+}
+
+fn pack_rgb_vibrant_passthrough_to_bgra_padded(
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    is_light: bool,
+    bgra: &mut [u8],
+) {
+    let padded_w = w + 2;
+    let src_stride = w * 3;
+    let dst_stride = padded_w * 4;
+    for y in 0..h {
+        let src_row = &rgb[y * src_stride..(y + 1) * src_stride];
+        let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
+        let dst_pixels = dst_row.as_chunks_mut::<4>().0;
+        let y_term1 = y as f32 * 0.569_840_3;
+        let y_term2 = (y.wrapping_add(31)) as f32 * 0.754_877_7;
+
+        for (x, (src_px, dst_px)) in src_row
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dst_pixels[1..=w].iter_mut())
+            .enumerate()
+        {
+            let h1 = fast_fract_nonneg(x as f32 * 0.754_877_7 + y_term1);
+            let h2 = fast_fract_nonneg((x.wrapping_add(17)) as f32 * 0.569_840_3 + y_term2);
+            let dither = (h1 + h2 - 1.0) * 0.5;
+            let r = SRGB_UNIT_LUT[usize::from(src_px[0])];
+            let g = SRGB_UNIT_LUT[usize::from(src_px[1])];
+            let b = SRGB_UNIT_LUT[usize::from(src_px[2])];
+            *dst_px = vibrant_srgb_to_bgra_pixel(r, g, b, is_light, dither);
+        }
+        dst_pixels[0] = dst_pixels[1];
+        dst_pixels[w + 1] = dst_pixels[w];
+    }
+    replicate_padded_row_borders(bgra, padded_w, h);
 }
 
 /// Builds a straight-alpha BGRA8 [`RenderImage`] by running a 3-pass mixed-width separable
@@ -283,24 +1059,8 @@ pub fn build_blurred_backdrop_image(
     blur_radius_px: f32,
     downscale_factor: f32,
 ) -> Option<Arc<RenderImage>> {
-    let src = blur_rgb_buffer(width, height, rgb_pixels, blur_radius_px, downscale_factor)?;
-    let w = width as usize;
-    let h = height as usize;
-
-    // GPUI RenderImage requires straight (non-premultiplied) BGRA8 byte order!
-    let mut bgra = Vec::with_capacity(w * h * 4);
-    for px_rgb in src.as_chunks::<3>().0 {
-        let r = px_rgb[0].round().clamp(0.0, 255.0) as u8;
-        let g = px_rgb[1].round().clamp(0.0, 255.0) as u8;
-        let b = px_rgb[2].round().clamp(0.0, 255.0) as u8;
-        bgra.push(b);
-        bgra.push(g);
-        bgra.push(r);
-        bgra.push(255);
-    }
-
-    let rgba_buf = RgbaImage::from_raw(width, height, bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    let mut scratch = AcrylicBlurScratch::new();
+    scratch.build_blurred_backdrop_image(width, height, rgb_pixels, blur_radius_px, downscale_factor)
 }
 
 /// Builds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`] from
@@ -316,46 +1076,14 @@ pub fn build_blurred_backdrop_image_padded(
     blur_radius_px: f32,
     downscale_factor: f32,
 ) -> Option<Arc<RenderImage>> {
-    let src = blur_rgb_buffer(width, height, rgb_pixels, blur_radius_px, downscale_factor)?;
-    let w = width as usize;
-    let h = height as usize;
-    let padded_w = width.checked_add(2)?;
-    let padded_h = height.checked_add(2)?;
-
-    let mut bgra = Vec::with_capacity(
-        (padded_w as usize)
-            .checked_mul(padded_h as usize)?
-            .checked_mul(4)?,
-    );
-    for py in 0..padded_h {
-        let sy = (py as usize).saturating_sub(1).min(h - 1);
-        let row_base = sy * w * 3;
-        for px_i in 0..padded_w {
-            let sx = (px_i as usize).saturating_sub(1).min(w - 1);
-            let idx = row_base + sx * 3;
-            let r = src[idx].round().clamp(0.0, 255.0) as u8;
-            let g = src[idx + 1].round().clamp(0.0, 255.0) as u8;
-            let b = src[idx + 2].round().clamp(0.0, 255.0) as u8;
-            bgra.push(b);
-            bgra.push(g);
-            bgra.push(r);
-            bgra.push(255);
-        }
-    }
-
-    let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
-}
-
-/// R2 quasirandom triangular micro-dither in `[-0.5, +0.5]` (8-bit LSB units) to prevent smooth
-/// dark-glass contour banding without visible repeating grid artifacts.
-#[inline]
-fn triangular_dither(x: usize, y: usize) -> f32 {
-    let h1 = (x as f32 * 0.754_877_7 + y as f32 * 0.569_840_3).fract();
-    let h2 = ((x.wrapping_add(17)) as f32 * 0.569_840_3
-        + (y.wrapping_add(31)) as f32 * 0.754_877_7)
-        .fract();
-    (h1 + h2 - 1.0) * 0.5
+    let mut scratch = AcrylicBlurScratch::new();
+    scratch.build_blurred_backdrop_image_padded(
+        width,
+        height,
+        rgb_pixels,
+        blur_radius_px,
+        downscale_factor,
+    )
 }
 
 /// Builds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`] using
@@ -374,118 +1102,120 @@ pub fn build_vibrant_backdrop_image_padded(
     downscale_factor: f32,
     is_light: bool,
 ) -> Option<Arc<RenderImage>> {
-    let mut src = blur_rgb_buffer(width, height, rgb_pixels, blur_radius_px, downscale_factor)?;
-    let w = width as usize;
-    let h = height as usize;
-    let padded_w = width.checked_add(2)?;
-    let padded_h = height.checked_add(2)?;
-
-    let sat = if is_light { 1.24 } else { 1.42 };
-    let inv_255 = 1.0 / 255.0;
-    for px_rgb in src.as_chunks_mut::<3>().0 {
-        let mut r = (px_rgb[0] * inv_255).clamp(0.0, 1.0);
-        let mut g = (px_rgb[1] * inv_255).clamp(0.0, 1.0);
-        let mut b = (px_rgb[2] * inv_255).clamp(0.0, 1.0);
-
-        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        r = (y + (r - y) * sat).clamp(0.0, 1.0);
-        g = (y + (g - y) * sat).clamp(0.0, 1.0);
-        b = (y + (b - y) * sat).clamp(0.0, 1.0);
-
-        let target_y = if is_light {
-            (0.14 + 0.86 * y).clamp(0.14, 1.0)
-        } else {
-            (0.032 + 0.84 * y).clamp(0.0, 0.88)
-        };
-        let delta = target_y - y;
-        px_rgb[0] = (r + delta).clamp(0.0, 1.0) * 255.0;
-        px_rgb[1] = (g + delta).clamp(0.0, 1.0) * 255.0;
-        px_rgb[2] = (b + delta).clamp(0.0, 1.0) * 255.0;
-    }
-
-    let mut bgra = Vec::with_capacity(
-        (padded_w as usize)
-            .checked_mul(padded_h as usize)?
-            .checked_mul(4)?,
-    );
-    for py in 0..padded_h {
-        let sy = (py as usize).saturating_sub(1).min(h - 1);
-        let row_base = sy * w * 3;
-        for px_i in 0..padded_w {
-            let sx = (px_i as usize).saturating_sub(1).min(w - 1);
-            let idx = row_base + sx * 3;
-            let d = triangular_dither(sx, sy);
-            let r = (src[idx] + d).round().clamp(0.0, 255.0) as u8;
-            let g = (src[idx + 1] + d).round().clamp(0.0, 255.0) as u8;
-            let b = (src[idx + 2] + d).round().clamp(0.0, 255.0) as u8;
-            bgra.push(b);
-            bgra.push(g);
-            bgra.push(r);
-            bgra.push(255);
-        }
-    }
-
-    let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+    let mut scratch = AcrylicBlurScratch::new();
+    scratch.build_vibrant_backdrop_image_padded(
+        width,
+        height,
+        rgb_pixels,
+        blur_radius_px,
+        downscale_factor,
+        is_light,
+    )
 }
 
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {
     let window_len = (radius * 2 + 1) as f32;
     let inv = 1.0 / window_len;
     let last_x = w - 1;
+    let stride = w * 3;
+    let has_interior = w > radius * 2 + 1;
+    let mid_end = w.saturating_sub(radius + 1);
 
     for y in 0..h {
-        let row_base = y * w * 3;
-        let mut sum_r = src[row_base] * (radius as f32 + 1.0);
-        let mut sum_g = src[row_base + 1] * (radius as f32 + 1.0);
-        let mut sum_b = src[row_base + 2] * (radius as f32 + 1.0);
+        let row_start = y * stride;
+        let src_row = &src[row_start..row_start + stride];
+        let dst_row = &mut dst[row_start..row_start + stride];
+        let src_px = src_row.as_chunks::<3>().0;
+        let dst_px = dst_row.as_chunks_mut::<3>().0;
+
+        let first = src_px[0];
+        let first_scale = radius as f32 + 1.0;
+        let mut sum_r = first[0] * first_scale;
+        let mut sum_g = first[1] * first_scale;
+        let mut sum_b = first[2] * first_scale;
         for dx in 1..=radius {
-            let sx = dx.min(last_x);
-            let idx = row_base + sx * 3;
-            sum_r += src[idx];
-            sum_g += src[idx + 1];
-            sum_b += src[idx + 2];
+            let p = src_px[dx.min(last_x)];
+            sum_r += p[0];
+            sum_g += p[1];
+            sum_b += p[2];
         }
 
-        for x in 0..w {
-            let out_idx = row_base + x * 3;
-            dst[out_idx] = sum_r * inv;
-            dst[out_idx + 1] = sum_g * inv;
-            dst[out_idx + 2] = sum_b * inv;
-
-            let add_x = (x + radius + 1).min(last_x);
-            let sub_x = x.saturating_sub(radius);
-            let add_idx = row_base + add_x * 3;
-            let sub_idx = row_base + sub_x * 3;
-            sum_r += src[add_idx] - src[sub_idx];
-            sum_g += src[add_idx + 1] - src[sub_idx + 1];
-            sum_b += src[add_idx + 2] - src[sub_idx + 2];
+        if has_interior {
+            let last = src_px[last_x];
+            // Left clamped edge: `sub_x == 0`, `add_x == x + radius + 1`.
+            for x in 0..radius {
+                dst_px[x] = [sum_r * inv, sum_g * inv, sum_b * inv];
+                let add = src_px[x + radius + 1];
+                sum_r += add[0] - first[0];
+                sum_g += add[1] - first[1];
+                sum_b += add[2] - first[2];
+            }
+            // Unclamped interior span (zero clamping or bounds checks per pixel).
+            for ((out, add), sub) in dst_px[radius..mid_end]
+                .iter_mut()
+                .zip(&src_px[(radius * 2 + 1)..=(mid_end + radius)])
+                .zip(&src_px[0..(mid_end - radius)])
+            {
+                *out = [sum_r * inv, sum_g * inv, sum_b * inv];
+                sum_r += add[0] - sub[0];
+                sum_g += add[1] - sub[1];
+                sum_b += add[2] - sub[2];
+            }
+            // Right clamped edge: `add_x == last_x`, `sub_x == x - radius`.
+            for x in mid_end..w {
+                dst_px[x] = [sum_r * inv, sum_g * inv, sum_b * inv];
+                let sub = src_px[x - radius];
+                sum_r += last[0] - sub[0];
+                sum_g += last[1] - sub[1];
+                sum_b += last[2] - sub[2];
+            }
+        } else {
+            for (x, out) in dst_px.iter_mut().enumerate() {
+                *out = [sum_r * inv, sum_g * inv, sum_b * inv];
+                let add = src_px[(x + radius + 1).min(last_x)];
+                let sub = src_px[x.saturating_sub(radius)];
+                sum_r += add[0] - sub[0];
+                sum_g += add[1] - sub[1];
+                sum_b += add[2] - sub[2];
+            }
         }
     }
 }
 
-fn box_blur_vertical(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {
+fn box_blur_vertical(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    radius: usize,
+    sums_buf: &mut Vec<[f32; 3]>,
+) {
     let window_len = (radius * 2 + 1) as f32;
     let inv = 1.0 / window_len;
     let stride = w * 3;
     let last_y = h - 1;
 
-    // Row-major sliding-window accumulation keeps every read/write contiguous in L1 cache.
-    let mut sums = vec![[0.0f32; 3]; w];
+    // Row-major sliding-window accumulation keeps every read/write contiguous in L1 cache and
+    // reuses `sums_buf` with zero heap allocation across passes.
+    if sums_buf.len() < w {
+        sums_buf.resize(w, [0.0; 3]);
+    }
+    let sums = &mut sums_buf[..w];
+
     let first_scale = radius as f32 + 1.0;
-    for (x, sum) in sums.iter_mut().enumerate() {
-        let idx = x * 3;
-        sum[0] = src[idx] * first_scale;
-        sum[1] = src[idx + 1] * first_scale;
-        sum[2] = src[idx + 2] * first_scale;
+    let row0 = src[..stride].as_chunks::<3>().0;
+    for (sum, p) in sums.iter_mut().zip(row0) {
+        sum[0] = p[0] * first_scale;
+        sum[1] = p[1] * first_scale;
+        sum[2] = p[2] * first_scale;
     }
     for dy in 1..=radius {
-        let row_base = dy.min(last_y) * stride;
-        for (x, sum) in sums.iter_mut().enumerate() {
-            let idx = row_base + x * 3;
-            sum[0] += src[idx];
-            sum[1] += src[idx + 1];
-            sum[2] += src[idx + 2];
+        let base = dy.min(last_y) * stride;
+        let row = src[base..base + stride].as_chunks::<3>().0;
+        for (sum, p) in sums.iter_mut().zip(row) {
+            sum[0] += p[0];
+            sum[1] += p[1];
+            sum[2] += p[2];
         }
     }
 
@@ -493,18 +1223,24 @@ fn box_blur_vertical(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: u
         let out_base = y * stride;
         let add_base = (y + radius + 1).min(last_y) * stride;
         let sub_base = y.saturating_sub(radius) * stride;
-        for (x, sum) in sums.iter_mut().enumerate() {
-            let col = x * 3;
-            let out_idx = out_base + col;
-            dst[out_idx] = sum[0] * inv;
-            dst[out_idx + 1] = sum[1] * inv;
-            dst[out_idx + 2] = sum[2] * inv;
 
-            let add_idx = add_base + col;
-            let sub_idx = sub_base + col;
-            sum[0] += src[add_idx] - src[sub_idx];
-            sum[1] += src[add_idx + 1] - src[sub_idx + 1];
-            sum[2] += src[add_idx + 2] - src[sub_idx + 2];
+        let out_row = dst[out_base..out_base + stride].as_chunks_mut::<3>().0;
+        let add_row = src[add_base..add_base + stride].as_chunks::<3>().0;
+        let sub_row = src[sub_base..sub_base + stride].as_chunks::<3>().0;
+
+        for (((out, sum), add), sub) in out_row
+            .iter_mut()
+            .zip(sums.iter_mut())
+            .zip(add_row)
+            .zip(sub_row)
+        {
+            out[0] = sum[0] * inv;
+            out[1] = sum[1] * inv;
+            out[2] = sum[2] * inv;
+
+            sum[0] += add[0] - sub[0];
+            sum[1] += add[1] - sub[1];
+            sum[2] += add[2] - sub[2];
         }
     }
 }
@@ -1166,9 +1902,10 @@ mod tests {
                 src.push(((x * y) * 7) as f32);
             }
         }
+        let mut sums = Vec::new();
         for radius in [1usize, 2, 4, 12] {
             let mut dst = vec![0.0f32; src.len()];
-            box_blur_vertical(&src, &mut dst, w, h, radius);
+            box_blur_vertical(&src, &mut dst, w, h, radius, &mut sums);
 
             let win = (radius * 2 + 1) as f32;
             for y in 0..h {
@@ -1321,6 +2058,150 @@ mod tests {
                 }
             }
             assert!(pos_count > 0 && neg_count > 0);
+        }
+    }
+
+    #[test]
+    fn linear_and_srgb_luts_match_exact_math_within_half_lsb() {
+        for i in 0..=255u8 {
+            let norm = f32::from(i) / 255.0;
+            assert!(
+                (SRGB_TO_LINEAR_LUT[usize::from(i)] - norm * norm).abs() < 1e-6,
+                "SRGB_TO_LINEAR_LUT mismatch at {i}"
+            );
+            assert!(
+                (SRGB_UNIT_LUT[usize::from(i)] - norm).abs() < 1e-6,
+                "SRGB_UNIT_LUT mismatch at {i}"
+            );
+        }
+
+        assert_eq!(linear_to_srgb_unit(-0.5), 0.0);
+        assert_eq!(linear_to_srgb_unit(0.0), 0.0);
+        assert_eq!(linear_to_srgb_unit(f32::NAN), 0.0);
+        assert_eq!(linear_to_srgb_unit(1.0), 1.0);
+        assert_eq!(linear_to_srgb_unit(1.5), 1.0);
+
+        // Dense verification across both fine shadow region and full [0, 1] range.
+        for step in 0..=2000usize {
+            let v_fine = (step as f32 / 2000.0) * LINEAR_TO_SRGB_FINE_LIMIT;
+            let err_fine = (linear_to_srgb_unit(v_fine) - v_fine.sqrt()).abs() * 255.0;
+            assert!(
+                err_fine <= 0.55,
+                "fine LUT error too high at v={v_fine}: {err_fine} LSB"
+            );
+
+            let v_full = step as f32 / 2000.0;
+            let err_full = (linear_to_srgb_unit(v_full) - v_full.sqrt()).abs() * 255.0;
+            assert!(
+                err_full <= 0.55,
+                "coarse LUT error too high at v={v_full}: {err_full} LSB"
+            );
+        }
+    }
+
+    #[test]
+    fn acrylic_blur_scratch_reuses_allocations_and_matches_free_functions() {
+        let w = 24u32;
+        let h = 16u32;
+        let mut scratch = AcrylicBlurScratch::new();
+        {
+            let rgb = scratch.prepare_rgb(w, h).unwrap();
+            assert_eq!(rgb.len(), (w * h * 3) as usize);
+        }
+        scratch.fill_rgb_vertical_gradient(0, 0, w as usize, h as usize, [20, 40, 80], [90, 60, 140]);
+        scratch.fill_rgb_rect(4, 3, 20, 12, [180, 120, 60]);
+        scratch.fill_rgb_span(14, 2, 22, [100, 100, 100]);
+
+        let rgb_copy = scratch.rgb_buffer().to_vec();
+        let expected_plain = build_blurred_backdrop_image_padded(w, h, &rgb_copy, 16.0, 2.0).unwrap();
+        let expected_vibrant =
+            build_vibrant_backdrop_image_padded(w, h, &rgb_copy, 16.0, 2.0, false).unwrap();
+
+        let from_rgb_plain = scratch.build_blurred_from_rgb_padded(16.0, 2.0).unwrap();
+        let from_rgb_vibrant = scratch
+            .build_vibrant_from_rgb_padded(16.0, 2.0, false)
+            .unwrap();
+        assert_eq!(
+            from_rgb_plain.as_bytes(0).unwrap(),
+            expected_plain.as_bytes(0).unwrap()
+        );
+        assert_eq!(
+            from_rgb_vibrant.as_bytes(0).unwrap(),
+            expected_vibrant.as_bytes(0).unwrap()
+        );
+
+        let bgra_first = scratch
+            .build_vibrant_bgra_padded(w, h, &rgb_copy, 16.0, 2.0, false)
+            .unwrap()
+            .to_vec();
+        assert_eq!(bgra_first.as_slice(), expected_vibrant.as_bytes(0).unwrap());
+
+        // Capture heap pointers & capacities after warm-up; subsequent rebuilds at the same
+        // resolution must reuse every retained buffer with zero reallocations.
+        let rgb_ptr = scratch.rgb.as_ptr();
+        let lin_a_ptr = scratch.work.linear_a.as_ptr();
+        let lin_b_ptr = scratch.work.linear_b.as_ptr();
+        let halo_ptr = scratch.work.halo.as_ptr();
+        let sums_ptr = scratch.work.vertical_sums.as_ptr();
+        let bgra_ptr = scratch.bgra.as_ptr();
+
+        let _ = scratch.prepare_rgb(w, h).unwrap();
+        scratch.fill_rgb_rect(0, 0, w as usize, h as usize, [45, 75, 115]);
+        let _ = scratch
+            .build_vibrant_bgra_padded(w, h, &rgb_copy, 16.0, 2.0, true)
+            .unwrap();
+
+        assert_eq!(scratch.rgb.as_ptr(), rgb_ptr);
+        assert_eq!(scratch.work.linear_a.as_ptr(), lin_a_ptr);
+        assert_eq!(scratch.work.linear_b.as_ptr(), lin_b_ptr);
+        assert_eq!(scratch.work.halo.as_ptr(), halo_ptr);
+        assert_eq!(scratch.work.vertical_sums.as_ptr(), sums_ptr);
+        assert_eq!(scratch.bgra.as_ptr(), bgra_ptr);
+
+        scratch.clear_buffers();
+        assert_eq!(scratch.dimensions(), (0, 0));
+        assert_eq!(scratch.rgb_buffer(), &[] as &[u8]);
+    }
+
+    #[test]
+    fn fast_rgb_span_rect_and_gradient_helpers_match_naive_fill() {
+        let w = 73usize;
+        let h = 11usize;
+        let mut fast = vec![0u8; w * h * 3];
+        let mut naive = vec![0u8; w * h * 3];
+
+        // Chromatic wide span (> 16 pixels) exercises doubling copy_within.
+        fill_rgb_rect(&mut fast, w, h, 3, 2, 70, 9, [12, 134, 245]);
+        for y in 2..9 {
+            for x in 3..70 {
+                let i = (y * w + x) * 3;
+                naive[i] = 12;
+                naive[i + 1] = 134;
+                naive[i + 2] = 245;
+            }
+        }
+        assert_eq!(fast, naive);
+
+        // Grayscale memset fast path.
+        fill_rgb_rect(&mut fast, w, h, 0, 0, w, 2, [77, 77, 77]);
+        for y in 0..2 {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                naive[i] = 77;
+                naive[i + 1] = 77;
+                naive[i + 2] = 77;
+            }
+        }
+        assert_eq!(fast, naive);
+
+        // Vertical gradient endpoints must match top and bottom colors exactly.
+        let mut grad = vec![0u8; 20 * 5 * 3];
+        fill_rgb_vertical_gradient(&mut grad, 20, 5, 2, 1, 18, 5, [10, 20, 30], [90, 100, 110]);
+        for x in 2..18 {
+            let top_i = (20 + x) * 3;
+            let bot_i = (4 * 20 + x) * 3;
+            assert_eq!(&grad[top_i..top_i + 3], &[10, 20, 30]);
+            assert_eq!(&grad[bot_i..bot_i + 3], &[90, 100, 110]);
         }
     }
 }

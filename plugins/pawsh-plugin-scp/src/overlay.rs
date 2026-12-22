@@ -5,6 +5,7 @@
 //!   Card, ProgressBar, Button, Badge}` with smooth enter/exit motion and policy-aware damped bars
 
 use crate::PLUGIN_ID;
+use crate::i18n::ScpKey;
 use crate::state::{
     DropHoverState, ScpSharedState, ScpTransferId, ScpTransferRecord, ScpTransferStatus, ScpUiMsg,
     format_bytes, format_rate,
@@ -15,7 +16,7 @@ use gpui::{
     Styled, Window, div, point, px,
 };
 use parking_lot::Mutex;
-use pawsh_core::PaneId;
+use pawsh_core::{CoreKey, PaneId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, Elevation, Icon, ProgressBar, Toast, Tone,
@@ -300,8 +301,8 @@ pub fn render_scp_overlay(
 
     if let Some(h) = hover {
         let headline = format_drop_headline(&h, view);
-        let host_line = view.t_args("scp.overlay.target_host", &[("host", &h.host_label)]);
-        let dir_line = view.t_args("scp.overlay.target_dir", &[("dir", &h.target_dir)]);
+        let host_line = view.fmt(ScpKey::overlay_target_host(&h.host_label));
+        let dir_line = view.fmt(ScpKey::overlay_target_dir(&h.target_dir));
         elements.push(render_drop_zone_view(
             ctx.pane_id.as_u64(),
             headline,
@@ -423,14 +424,8 @@ pub fn render_scp_overlay_with_motion(
     if let Some((hover_state, target_open)) = drop_zone_item {
         let pane_u64 = ctx.pane_id.as_u64();
         let headline = format_drop_headline(&hover_state, view);
-        let host_line = view.t_args(
-            "scp.overlay.target_host",
-            &[("host", &hover_state.host_label)],
-        );
-        let dir_line = view.t_args(
-            "scp.overlay.target_dir",
-            &[("dir", &hover_state.target_dir)],
-        );
+        let host_line = view.fmt(ScpKey::overlay_target_host(&hover_state.host_label));
+        let dir_line = view.fmt(ScpKey::overlay_target_dir(&hover_state.target_dir));
         let theme_arc = Arc::clone(view.theme);
 
         elements.push(
@@ -499,22 +494,19 @@ pub fn render_scp_overlay_with_motion(
     elements
 }
 
-fn format_drop_headline(hover: &DropHoverState, view: &WorkspaceRenderView<'_>) -> String {
+fn format_drop_headline(hover: &DropHoverState, view: &WorkspaceRenderView<'_>) -> SharedString {
     if hover.file_count > 0 {
-        view.t_args(
-            "scp.overlay.drop_title",
-            &[("count", &hover.file_count.to_string())],
-        )
+        view.fmt(ScpKey::overlay_drop_title(hover.file_count))
     } else {
-        view.t("scp.overlay.drop_single").into_owned()
+        view.msg(ScpKey::OverlayDropSingle)
     }
 }
 
 fn render_drop_zone_view(
     pane_id_u64: u64,
-    headline: String,
-    host_line: String,
-    dir_line: String,
+    headline: SharedString,
+    host_line: SharedString,
+    dir_line: SharedString,
     presence: Option<(PresencePhase, f32)>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -555,7 +547,7 @@ fn render_drop_zone_view(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .truncate()
-                        .child(SharedString::from(headline)),
+                        .child(headline),
                 )
                 .child(
                     div()
@@ -673,24 +665,21 @@ fn render_toast_stack_container(
 struct ToastCopy {
     tone: Tone,
     icon: IconName,
-    title: String,
+    title: SharedString,
     subtitle: String,
-    cancel_label: String,
-    dismiss_label: String,
+    cancel_label: SharedString,
+    dismiss_label: SharedString,
 }
 
 fn build_toast_copy(rec: &ScpTransferRecord, view: &WorkspaceRenderView<'_>) -> ToastCopy {
-    let cancel_label = view.t("scp.toast.cancel").into_owned();
-    let dismiss_label = view.t("scp.toast.dismiss").into_owned();
+    let cancel_label = view.msg(CoreKey::CommonCancel);
+    let dismiss_label = view.msg(ScpKey::ToastDismiss);
     let (tone, icon, title, subtitle) = match &rec.status {
         ScpTransferStatus::Running => {
-            let title = view.t_args(
-                "scp.toast.uploading",
-                &[
-                    ("done", &rec.items_completed.to_string()),
-                    ("total", &rec.items_total.to_string()),
-                ],
-            );
+            let title = view.fmt(ScpKey::toast_uploading(
+                rec.items_completed,
+                rec.items_total,
+            ));
             let sub = format!(
                 "{} · {} / {} · {}",
                 rec.current_item,
@@ -704,12 +693,11 @@ fn build_toast_copy(rec: &ScpTransferRecord, view: &WorkspaceRenderView<'_>) -> 
             files_transferred,
             directories_created,
         } => {
-            let (key, count) = if *files_transferred == 0 && *directories_created > 0 {
-                ("scp.toast.completed_dirs", *directories_created)
+            let title = if *files_transferred == 0 && *directories_created > 0 {
+                view.fmt(ScpKey::toast_completed_dirs(*directories_created))
             } else {
-                ("scp.toast.completed", rec.items_completed)
+                view.fmt(ScpKey::toast_completed(rec.items_completed))
             };
-            let title = view.t_args(key, &[("count", &count.to_string())]);
             let sub = format!(
                 "{} → {} ({})",
                 rec.host_label,
@@ -721,13 +709,13 @@ fn build_toast_copy(rec: &ScpTransferRecord, view: &WorkspaceRenderView<'_>) -> 
         ScpTransferStatus::Cancelled => (
             Tone::Warning,
             IconName::Close,
-            view.t("scp.toast.cancelled").into_owned(),
+            view.msg(ScpKey::ToastCancelled),
             format!("{} → {}", rec.current_item, rec.target_dir),
         ),
         ScpTransferStatus::Failed(err) => (
             Tone::Danger,
             IconName::ShieldAlert,
-            view.t_args("scp.toast.failed", &[("error", err)]),
+            view.fmt(ScpKey::toast_failed(err)),
             format!("{} → {}", rec.host_label, rec.target_dir),
         ),
     };
@@ -826,7 +814,7 @@ fn render_single_toast(
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ct.text)
                                             .truncate()
-                                            .child(SharedString::from(copy.title)),
+                                            .child(copy.title),
                                     ),
                             )
                             .child(div().flex_shrink_0().child(cancel_btn)),

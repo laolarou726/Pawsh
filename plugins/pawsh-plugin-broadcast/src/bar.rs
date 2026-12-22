@@ -1,6 +1,7 @@
 //! Titlebar trigger, bottom multi-window Broadcast Bar, and per-pane `"BROADCAST"` overlay pill
 //! built on `pawsh_ui::components::*` and `pawsh_ui::motion::*`.
 
+use crate::i18n::BroadcastKey;
 use crate::state::{BroadcastMessage, BroadcastState, collect_targets, is_prod_env_tag};
 use crate::{CMD_TOGGLE_BROADCAST, PLUGIN_ID};
 use gpui::{
@@ -9,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use parking_lot::Mutex;
-use pawsh_core::{SessionId, WindowId};
+use pawsh_core::{CoreKey, SessionId, WindowId};
 use pawsh_plugin_api::{BroadcastTargetInfo, CommandId, HostAction};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, Divider, IconButton,
@@ -143,7 +144,7 @@ pub fn render_titlebar_toggle(
         .as_ref()
         .is_some_and(|t| state.selected_prod_count(t) > 0);
     let show_count = active && selected_count > 0;
-    let tooltip = view.t("broadcast.titlebar.label").into_owned();
+    let tooltip = view.msg(BroadcastKey::TitlebarLabel);
     let toggle_sink = Rc::clone(sink);
 
     let trigger: AnyElement = if show_count {
@@ -280,12 +281,7 @@ fn build_broadcast_bar_div(
         .map(|t| t.session_id)
         .collect();
 
-    let selected_str = selected_count.to_string();
-    let total_str = total_count.to_string();
-    let count_label = view.t_args(
-        "broadcast.bar.selected_count",
-        &[("selected", &selected_str), ("total", &total_str)],
-    );
+    let count_label = view.fmt(BroadcastKey::bar_selected_count(selected_count, total_count));
 
     // Header row: badge + counts + quick target selection chips
     let mut header_left = div()
@@ -295,7 +291,7 @@ fn build_broadcast_bar_div(
         .min_w(px(0.0))
         .gap(px(8.0))
         .child(
-            Badge::new(view.t("broadcast.bar.badge").into_owned(), ct)
+            Badge::new(view.msg(BroadcastKey::BarBadge), ct)
                 .tone(if prod_count > 0 {
                     Tone::Danger
                 } else {
@@ -315,10 +311,9 @@ fn build_broadcast_bar_div(
         );
 
     if multi_window {
-        let win_str = distinct_windows.len().to_string();
         header_left = header_left.child(
             Badge::new(
-                view.t_args("broadcast.bar.windows_count", &[("windows", &win_str)]),
+                view.fmt(BroadcastKey::bar_windows_count(distinct_windows.len())),
                 ct,
             )
             .tone(Tone::Neutral)
@@ -327,14 +322,9 @@ fn build_broadcast_bar_div(
     }
 
     if let Some((sent_targets, sent_bytes)) = state.last_broadcast {
-        let b_s = sent_bytes.to_string();
-        let c_s = sent_targets.to_string();
         header_left = header_left.child(
             Badge::new(
-                view.t_args(
-                    "broadcast.bar.sent_summary",
-                    &[("bytes", &b_s), ("count", &c_s)],
-                ),
+                view.fmt(BroadcastKey::bar_sent_summary(sent_bytes, sent_targets)),
                 ct,
             )
             .tone(Tone::Success)
@@ -361,7 +351,7 @@ fn build_broadcast_bar_div(
         .child(
             Chip::new(
                 "broadcast-select-all",
-                view.t("broadcast.bar.select_all").into_owned(),
+                view.msg(BroadcastKey::BarSelectAll),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -373,7 +363,7 @@ fn build_broadcast_bar_div(
         .child(
             Chip::new(
                 "broadcast-select-window",
-                view.t("broadcast.bar.select_window").into_owned(),
+                view.msg(BroadcastKey::BarSelectWindow),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -388,7 +378,7 @@ fn build_broadcast_bar_div(
         .child(
             Chip::new(
                 "broadcast-select-non-prod",
-                view.t("broadcast.bar.select_non_prod").into_owned(),
+                view.msg(BroadcastKey::BarSelectNonProd),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -403,7 +393,7 @@ fn build_broadcast_bar_div(
         .child(
             Chip::new(
                 "broadcast-select-none",
-                view.t("broadcast.bar.select_none").into_owned(),
+                view.msg(BroadcastKey::BarSelectNone),
                 ct,
             )
             .size(ControlSize::Xs)
@@ -420,7 +410,7 @@ fn build_broadcast_bar_div(
         .child(
             Button::new(
                 "broadcast-close-bar",
-                view.t("broadcast.bar.close").into_owned(),
+                view.msg(CoreKey::CommonClose),
                 ct,
             )
             .variant(ButtonVariant::Ghost)
@@ -443,7 +433,7 @@ fn build_broadcast_bar_div(
             div()
                 .text_size(px(11.0))
                 .text_color(ct.text_muted)
-                .child(view.t("broadcast.bar.no_targets").into_owned()),
+                .child(view.msg(BroadcastKey::BarNoTargets)),
         );
     } else {
         for target in &targets {
@@ -507,12 +497,11 @@ fn build_broadcast_bar_div(
 
     // Production safety guard banner (shown when any prod target is selected)
     if state.config.require_prod_confirm && prod_count > 0 {
-        let p_str = prod_count.to_string();
-        let warn_msg = view.t_args("broadcast.bar.prod_warning", &[("count", &p_str)]);
+        let warn_msg = view.fmt(BroadcastKey::bar_prod_warning(prod_count));
         let confirm_label = if state.prod_confirmed {
-            view.t("broadcast.bar.prod_armed").into_owned()
+            view.msg(BroadcastKey::BarProdArmed)
         } else {
-            view.t("broadcast.bar.prod_confirm").into_owned()
+            view.msg(BroadcastKey::BarProdConfirm)
         };
 
         bar = bar.child(
@@ -540,9 +529,9 @@ fn build_broadcast_bar_div(
 
     // Unified command input box (TextInput with full TextEditState selection/clipboard) + Send / Ctrl+C / Clear controls
     let placeholder = if selected_count == 0 {
-        view.t("broadcast.bar.placeholder_empty").into_owned()
+        view.msg(BroadcastKey::BarPlaceholderEmpty)
     } else {
-        view.t_args("broadcast.bar.placeholder", &[("count", &selected_str)])
+        view.fmt(BroadcastKey::bar_placeholder(selected_count))
     };
 
     let sel_sink = Rc::clone(sink);
@@ -561,7 +550,7 @@ fn build_broadcast_bar_div(
                 .size(ControlSize::Sm)
                 .leading_icon(IconName::Terminal)
                 .clear_icon(IconName::Close)
-                .clear_tooltip(view.t("broadcast.bar.clear").into_owned())
+                .clear_tooltip(view.msg(CoreKey::CommonClear))
                 .motion(motion)
                 .on_focus(dispatch_msg(sink, BroadcastMessage::FocusInput))
                 .on_selection_change(move |anchor, cursor, window, cx| {
@@ -591,7 +580,7 @@ fn build_broadcast_bar_div(
         .child(
             Button::new(
                 "broadcast-send-btn",
-                view.t("broadcast.bar.send").into_owned(),
+                view.msg(BroadcastKey::BarSend),
                 ct,
             )
             .variant(if prod_count > 0 && state.prod_confirmed {
@@ -620,7 +609,7 @@ fn build_broadcast_bar_div(
         .child(
             Button::new(
                 "broadcast-ctrl-c-btn",
-                view.t("broadcast.bar.ctrl_c").into_owned(),
+                view.msg(BroadcastKey::BarCtrlC),
                 ct,
             )
             .variant(ButtonVariant::DangerOutline)
@@ -644,7 +633,7 @@ fn build_broadcast_bar_div(
         .child(
             Button::new(
                 "broadcast-clear-input-btn",
-                view.t("broadcast.bar.clear").into_owned(),
+                view.msg(CoreKey::CommonClear),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -858,7 +847,7 @@ pub fn render_pane_broadcast_overlay(
             ))
             .shadow(ct.control_shadow())
             .child(
-                Badge::new(view.t("broadcast.overlay.badge").into_owned(), ct)
+                Badge::new(view.msg(BroadcastKey::OverlayBadge), ct)
                     .tone(tone)
                     .bordered(true)
                     .size(ControlSize::Xs)

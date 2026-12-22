@@ -31,11 +31,12 @@ pub use state::{HudMessage, HudMode, ShortcutsHudShared};
 
 use gpui::{AnyElement, AnyWindowHandle, App, Keystroke, Modifiers, Subscription, Task, Window};
 use parking_lot::RwLock;
-use pawsh_core::{PluginId, t_static};
+use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, HostEvent, KeybindingSpec, OverlayId, PawshPlugin,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
+    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, ModifierCancelReason, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -214,6 +215,14 @@ impl UiPlugin for ShortcutsHudUiPlugin {
 
     fn priority(&self) -> i32 {
         46
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::empty()
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::overlay_matches(view.active_overlay)
     }
 
     fn observes_modifiers(&self) -> bool {
@@ -696,7 +705,7 @@ impl UiPlugin for ShortcutsHudUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_SHORTCUTS_HUD.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: t_static("shortcuts_hud.settings.tab_label").into_owned(),
+            label: i18n::ShortcutsHudKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(ICON_SHORTCUTS_HUD.to_string()),
             priority: 46,
         }]
@@ -800,6 +809,16 @@ mod tests {
         let (plugin, ui) = create_plugin();
         assert_eq!(plugin.manifest().capabilities, ui.capabilities());
         assert!(ui.observes_modifiers());
+        assert_eq!(ui.subscribed_events(), HookFlags::empty());
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].label, "shortcuts_hud.settings.tab_label");
+
+        let fixture = TestViewFixture::new();
+        assert!(!ui.wants_input(&fixture.view(None)));
+        let hud_overlay = OverlayId::new(OVERLAY_HUD);
+        assert!(ui.wants_input(&fixture.view(Some(&hud_overlay))));
 
         host.register(plugin).expect("register shortcuts_hud");
         host.activate_configured(&PluginsConfig::default(), &PathBuf::from("/tmp/pawsh-hud"));

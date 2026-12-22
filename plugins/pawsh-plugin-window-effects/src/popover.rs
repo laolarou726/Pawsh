@@ -1,19 +1,20 @@
 //! Compact Z4 Quick Acrylic & Opacity popover anchored above the bottom status bar.
 
 use crate::acrylic_tab::{backdrop_mode_index, render_opacity_control};
+use crate::i18n::WindowEffectsKey;
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
 use crate::{PLUGIN_ID, effective_motion};
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div, px,
 };
-use pawsh_core::{BackdropMode, SurfaceStyle};
+use pawsh_core::{BackdropMode, CoreKey, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Button, ButtonVariant, Divider, IconButton, Popover, SectionHeader, SegmentedControl,
     SegmentedItem,
 };
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SM, IconName, PopoverEdge, STATUSBAR_HEIGHT,
+    ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge, STATUSBAR_HEIGHT,
     WorkspaceRenderView,
 };
 use std::rc::Rc;
@@ -44,11 +45,11 @@ pub fn render_acrylic_popover(
     let mode_row = SegmentedControl::new(
         "popover-backdrop-mode",
         vec![
-            SegmentedItem::new(i18n.t("window_effects.mode.acrylic").into_owned())
+            SegmentedItem::new(i18n.msg_shared(WindowEffectsKey::ModeAcrylic))
                 .on_select(make_mode(BackdropMode::Acrylic)),
-            SegmentedItem::new(i18n.t("window_effects.mode.glass").into_owned())
+            SegmentedItem::new(i18n.msg_shared(WindowEffectsKey::ModeGlass))
                 .on_select(make_mode(BackdropMode::Transparent)),
-            SegmentedItem::new(i18n.t("window_effects.badge.opaque").into_owned())
+            SegmentedItem::new(i18n.msg_shared(WindowEffectsKey::BadgeOpaque))
                 .on_select(make_mode(BackdropMode::Opaque)),
         ],
         backdrop_mode_index(config.backdrop_mode),
@@ -59,7 +60,7 @@ pub fn render_acrylic_popover(
 
     let opacity_bar = render_opacity_control(
         "popover-win-opacity",
-        i18n.t("window_effects.section.window_opacity").into_owned(),
+        i18n.msg_shared(WindowEffectsKey::SectionWindowOpacity),
         config.window_opacity,
         SurfaceStyle::MIN_WINDOW_OPACITY,
         SurfaceStyle::MAX_OPACITY,
@@ -84,14 +85,14 @@ pub fn render_acrylic_popover(
         272.0
     };
 
-    let header = SectionHeader::new(i18n.t("window_effects.popover.title").into_owned(), ct)
+    let header = SectionHeader::new(i18n.msg_shared(WindowEffectsKey::PopoverTitle), ct)
         .icon(IconName::Layers)
         .trailing_element(
             IconButton::new("acrylic-popover-close", IconName::Close, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(i18n.t("window_effects.tooltip.close").into_owned())
+                .tooltip(i18n.msg_shared(CoreKey::CommonClose))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     sink_close(HostAction::ClosePopover, window, cx);
@@ -100,7 +101,7 @@ pub fn render_acrylic_popover(
 
     let settings_btn = Button::new(
         "acrylic-popover-open-settings",
-        i18n.t("window_effects.popover.open_settings").into_owned(),
+        i18n.msg_shared(WindowEffectsKey::PopoverOpenSettings),
         ct,
     )
     .variant(ButtonVariant::Subtle)

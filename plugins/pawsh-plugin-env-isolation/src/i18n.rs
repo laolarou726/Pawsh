@@ -1,223 +1,256 @@
 //! English (`en`) and Simplified Chinese (`zh-CN`) translation bundles for `pawsh.env_isolation`.
 
-use pawsh_core::{Locale, TranslationBundle};
+use pawsh_core::TranslationBundle;
 
-pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "env_isolation",
-    Locale::En,
-    &[
-        ("plugin.name", "Visual Environment Isolation"),
-        (
-            "plugin.description",
-            "Color-coded window top bars, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
-        ),
-        ("tab.title", "Environment Isolation"),
-        ("cmd.toggle", "Toggle Visual Environment Isolation"),
-        (
-            "cmd.toggle_desc",
-            "Enable or disable environment top-bar tinting, borders, and watermarks",
-        ),
-        ("cmd.toggle_watermark", "Toggle Environment Watermark"),
-        (
-            "cmd.toggle_watermark_desc",
-            "Show or hide subtle terminal environment watermarks",
-        ),
-        ("cmd.open_settings", "Open Environment Isolation Settings"),
-        (
-            "cmd.open_settings_desc",
-            "Configure Prod/Staging/Dev visual isolation presets and custom host rules",
-        ),
-        ("settings.section.visuals", "ISOLATION VISUAL LAYERS"),
-        (
-            "settings.enabled.title",
-            "Enable Visual Environment Isolation",
-        ),
-        ("settings.titlebar_tint.title", "Window Top-Bar Tint"),
-        ("settings.border.title", "Highlighted Window & Pane Borders"),
-        ("settings.watermark.title", "Terminal Watermark"),
-        ("settings.watermark_opacity", "WATERMARK INTENSITY"),
-        ("settings.tab_accent.title", "Tab Pill Accent Indicator"),
-        (
-            "settings.pane_badge.title",
-            "Per-Pane Corner Environment Badge",
-        ),
-        ("settings.section.rules", "ENVIRONMENT RULES & PRESETS"),
-        ("settings.add_rule", "Add Environment"),
-        ("settings.reset_presets", "Reset Presets"),
-        ("settings.rule.edit", "Edit"),
-        ("settings.rule.done", "Done"),
-        ("settings.rule.delete", "Delete"),
-        ("settings.rule.enabled", "Enabled"),
-        ("settings.rule.disabled", "Disabled"),
-        ("settings.rule.guard_badge", "Broadcast Guard"),
-        (
-            "settings.rule.guard_toggle",
-            "Require confirmation before command broadcast",
-        ),
-        ("settings.rule.field_name", "Display Name"),
-        ("settings.rule.field_badge", "Badge & Watermark Label"),
-        ("settings.rule.field_tags", "Tag Aliases (comma-separated)"),
-        (
-            "settings.rule.field_patterns",
-            "Host / Label Glob Patterns (comma-separated)",
-        ),
-        ("settings.rule.field_color", "Accent Color Preset"),
-        ("settings.rule.patterns_empty", "Tag match only"),
-        ("settings.opacity.subtle", "Subtle"),
-        ("settings.opacity.default", "Default"),
-        ("settings.opacity.clear", "Clear"),
-        ("settings.opacity.strong", "Strong"),
-        // Dangerous-command guard settings
-        ("settings.section.guard", "DANGEROUS COMMAND PROTECTION"),
-        ("settings.guard.enabled.title", "Protect High-Risk Commands"),
-        ("settings.guard.envs_label", "Protected Environments"),
-        (
-            "settings.guard.add_placeholder",
-            "Add dangerous command pattern (e.g. helm uninstall or (?i)flushall)…",
-        ),
-        ("settings.guard.regex_toggle", "Regex"),
-        ("settings.guard.mode_regex", "Regex"),
-        ("settings.guard.mode_text", "Match"),
-        ("settings.guard.add_btn", "Add Rule"),
-        ("settings.guard.reset_btn", "Reset Rules"),
-        ("settings.guard.severity.warning", "Warning"),
-        ("settings.guard.severity.high", "High"),
-        ("settings.guard.severity.critical", "Critical"),
-        (
-            "settings.guard.rules_empty",
-            "No dangerous command rules configured",
-        ),
-    ],
-);
+pawsh_core::define_catalog! {
+    pub catalog EnvIsolationKey (namespace = "env_isolation") {
+        PluginName => "plugin.name" {
+            en: "Visual Environment Isolation",
+            zh_cn: "环境视觉隔离",
+        },
+        PluginDescription => "plugin.description" {
+            en: "Color-coded window top bars, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
+            zh_cn: "按 Prod / Staging / Dev 及自定义环境自动应用顶部栏着色、高亮边框、低干扰水印与窗格环境标签，防止误操作。",
+        },
+        TabTitle => "tab.title" {
+            en: "Environment Isolation",
+            zh_cn: "环境视觉隔离",
+        },
+        CmdToggle => "cmd.toggle" {
+            en: "Toggle Visual Environment Isolation",
+            zh_cn: "切换环境视觉隔离",
+        },
+        CmdToggleDesc => "cmd.toggle_desc" {
+            en: "Enable or disable environment top-bar tinting, borders, and watermarks",
+            zh_cn: "启用或禁用环境顶部栏着色、高亮边框与背景水印",
+        },
+        CmdToggleWatermark => "cmd.toggle_watermark" {
+            en: "Toggle Environment Watermark",
+            zh_cn: "切换环境水印显示",
+        },
+        CmdToggleWatermarkDesc => "cmd.toggle_watermark_desc" {
+            en: "Show or hide subtle terminal environment watermarks",
+            zh_cn: "显示或隐藏终端背景中的低干扰环境水印",
+        },
+        CmdOpenSettings => "cmd.open_settings" {
+            en: "Open Environment Isolation Settings",
+            zh_cn: "打开环境视觉隔离设置",
+        },
+        CmdOpenSettingsDesc => "cmd.open_settings_desc" {
+            en: "Configure Prod/Staging/Dev visual isolation presets and custom host rules",
+            zh_cn: "配置生产/预发/开发环境预设与自定义主机匹配规则",
+        },
+        SettingsSectionVisuals => "settings.section.visuals" {
+            en: "ISOLATION VISUAL LAYERS",
+            zh_cn: "视觉隔离层级",
+        },
+        SettingsEnabledTitle => "settings.enabled.title" {
+            en: "Enable Visual Environment Isolation",
+            zh_cn: "启用环境视觉隔离",
+        },
+        SettingsTitlebarTintTitle => "settings.titlebar_tint.title" {
+            en: "Window Top-Bar Tint",
+            zh_cn: "窗口顶部栏着色",
+        },
+        SettingsBorderTitle => "settings.border.title" {
+            en: "Highlighted Window & Pane Borders",
+            zh_cn: "高亮窗口与窗格边框",
+        },
+        SettingsWatermarkTitle => "settings.watermark.title" {
+            en: "Terminal Watermark",
+            zh_cn: "终端水印",
+        },
+        SettingsWatermarkOpacity => "settings.watermark_opacity" {
+            en: "WATERMARK INTENSITY",
+            zh_cn: "水印强度",
+        },
+        SettingsTabAccentTitle => "settings.tab_accent.title" {
+            en: "Tab Pill Accent Indicator",
+            zh_cn: "标签页环境色标识",
+        },
+        SettingsPaneBadgeTitle => "settings.pane_badge.title" {
+            en: "Per-Pane Corner Environment Badge",
+            zh_cn: "窗格角落环境徽章",
+        },
+        SettingsSectionRules => "settings.section.rules" {
+            en: "ENVIRONMENT RULES & PRESETS",
+            zh_cn: "环境规则与预设",
+        },
+        SettingsAddRule => "settings.add_rule" {
+            en: "Add Environment",
+            zh_cn: "新增自定义环境",
+        },
+        SettingsResetPresets => "settings.reset_presets" {
+            en: "Reset Presets",
+            zh_cn: "恢复内置预设",
+        },
+        SettingsRuleEdit => "settings.rule.edit" {
+            en: "Edit",
+            zh_cn: "编辑",
+        },
+        SettingsRuleDone => "settings.rule.done" {
+            en: "Done",
+            zh_cn: "完成",
+        },
+        SettingsRuleDelete => "settings.rule.delete" {
+            en: "Delete",
+            zh_cn: "删除",
+        },
+        SettingsRuleEnabled => "settings.rule.enabled" {
+            en: "Enabled",
+            zh_cn: "已启用",
+        },
+        SettingsRuleDisabled => "settings.rule.disabled" {
+            en: "Disabled",
+            zh_cn: "已停用",
+        },
+        SettingsRuleGuardBadge => "settings.rule.guard_badge" {
+            en: "Broadcast Guard",
+            zh_cn: "广播保护",
+        },
+        SettingsRuleGuardToggle => "settings.rule.guard_toggle" {
+            en: "Require confirmation before command broadcast",
+            zh_cn: "命令广播发送前需要二次确认",
+        },
+        SettingsRuleFieldName => "settings.rule.field_name" {
+            en: "Display Name",
+            zh_cn: "环境名称",
+        },
+        SettingsRuleFieldBadge => "settings.rule.field_badge" {
+            en: "Badge & Watermark Label",
+            zh_cn: "徽章与水印文案",
+        },
+        SettingsRuleFieldTags => "settings.rule.field_tags" {
+            en: "Tag Aliases (comma-separated)",
+            zh_cn: "标签别名（逗号分隔）",
+        },
+        SettingsRuleFieldPatterns => "settings.rule.field_patterns" {
+            en: "Host / Label Glob Patterns (comma-separated)",
+            zh_cn: "主机 / 标题通配规则（逗号分隔）",
+        },
+        SettingsRuleFieldColor => "settings.rule.field_color" {
+            en: "Accent Color Preset",
+            zh_cn: "预设配色",
+        },
+        SettingsRulePatternsEmpty => "settings.rule.patterns_empty" {
+            en: "Tag match only",
+            zh_cn: "仅匹配显式标签",
+        },
+        SettingsOpacitySubtle => "settings.opacity.subtle" {
+            en: "Subtle",
+            zh_cn: "极淡",
+        },
+        SettingsOpacityDefault => "settings.opacity.default" {
+            en: "Default",
+            zh_cn: "默认",
+        },
+        SettingsOpacityClear => "settings.opacity.clear" {
+            en: "Clear",
+            zh_cn: "清晰",
+        },
+        SettingsOpacityStrong => "settings.opacity.strong" {
+            en: "Strong",
+            zh_cn: "醒目",
+        },
+        SettingsSectionGuard => "settings.section.guard" {
+            en: "DANGEROUS COMMAND PROTECTION",
+            zh_cn: "生产高危命令防护",
+        },
+        SettingsGuardEnabledTitle => "settings.guard.enabled.title" {
+            en: "Protect High-Risk Commands",
+            zh_cn: "高危命令执行前拦截确认",
+        },
+        SettingsGuardEnvsLabel => "settings.guard.envs_label" {
+            en: "Protected Environments",
+            zh_cn: "受保护环境",
+        },
+        SettingsGuardAddPlaceholder => "settings.guard.add_placeholder" {
+            en: "Add dangerous command pattern (e.g. helm uninstall or (?i)flushall)…",
+            zh_cn: "添加高危命令规则（例如 helm uninstall 或 (?i)flushall）…",
+        },
+        SettingsGuardRegexToggle => "settings.guard.regex_toggle" {
+            en: "Regex",
+            zh_cn: "正则",
+        },
+        SettingsGuardModeRegex => "settings.guard.mode_regex" {
+            en: "Regex",
+            zh_cn: "正则",
+        },
+        SettingsGuardModeText => "settings.guard.mode_text" {
+            en: "Match",
+            zh_cn: "文本",
+        },
+        SettingsGuardAddBtn => "settings.guard.add_btn" {
+            en: "Add Rule",
+            zh_cn: "添加规则",
+        },
+        SettingsGuardResetBtn => "settings.guard.reset_btn" {
+            en: "Reset Rules",
+            zh_cn: "恢复默认规则",
+        },
+        SettingsGuardSeverityWarning => "settings.guard.severity.warning" {
+            en: "Warning",
+            zh_cn: "警告",
+        },
+        SettingsGuardSeverityHigh => "settings.guard.severity.high" {
+            en: "High",
+            zh_cn: "高危",
+        },
+        SettingsGuardSeverityCritical => "settings.guard.severity.critical" {
+            en: "Critical",
+            zh_cn: "严重",
+        },
+        SettingsGuardRulesEmpty => "settings.guard.rules_empty" {
+            en: "No dangerous command rules configured",
+            zh_cn: "尚未配置高危命令拦截规则",
+        },
+    }
+}
 
-pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "env_isolation",
-    Locale::ZhCn,
-    &[
-        ("plugin.name", "环境视觉隔离"),
-        (
-            "plugin.description",
-            "按 Prod / Staging / Dev 及自定义环境自动应用顶部栏着色、高亮边框、低干扰水印与窗格环境标签，防止误操作。",
-        ),
-        ("tab.title", "环境视觉隔离"),
-        ("cmd.toggle", "切换环境视觉隔离"),
-        (
-            "cmd.toggle_desc",
-            "启用或禁用环境顶部栏着色、高亮边框与背景水印",
-        ),
-        ("cmd.toggle_watermark", "切换环境水印显示"),
-        (
-            "cmd.toggle_watermark_desc",
-            "显示或隐藏终端背景中的低干扰环境水印",
-        ),
-        ("cmd.open_settings", "打开环境视觉隔离设置"),
-        (
-            "cmd.open_settings_desc",
-            "配置生产/预发/开发环境预设与自定义主机匹配规则",
-        ),
-        ("settings.section.visuals", "视觉隔离层级"),
-        ("settings.enabled.title", "启用环境视觉隔离"),
-        ("settings.titlebar_tint.title", "窗口顶部栏着色"),
-        ("settings.border.title", "高亮窗口与窗格边框"),
-        ("settings.watermark.title", "终端水印"),
-        ("settings.watermark_opacity", "水印强度"),
-        ("settings.tab_accent.title", "标签页环境色标识"),
-        ("settings.pane_badge.title", "窗格角落环境徽章"),
-        ("settings.section.rules", "环境规则与预设"),
-        ("settings.add_rule", "新增自定义环境"),
-        ("settings.reset_presets", "恢复内置预设"),
-        ("settings.rule.edit", "编辑"),
-        ("settings.rule.done", "完成"),
-        ("settings.rule.delete", "删除"),
-        ("settings.rule.enabled", "已启用"),
-        ("settings.rule.disabled", "已停用"),
-        ("settings.rule.guard_badge", "广播保护"),
-        ("settings.rule.guard_toggle", "命令广播发送前需要二次确认"),
-        ("settings.rule.field_name", "环境名称"),
-        ("settings.rule.field_badge", "徽章与水印文案"),
-        ("settings.rule.field_tags", "标签别名（逗号分隔）"),
-        (
-            "settings.rule.field_patterns",
-            "主机 / 标题通配规则（逗号分隔）",
-        ),
-        ("settings.rule.field_color", "预设配色"),
-        ("settings.rule.patterns_empty", "仅匹配显式标签"),
-        ("settings.opacity.subtle", "极淡"),
-        ("settings.opacity.default", "默认"),
-        ("settings.opacity.clear", "清晰"),
-        ("settings.opacity.strong", "醒目"),
-        // Dangerous-command guard settings
-        ("settings.section.guard", "生产高危命令防护"),
-        ("settings.guard.enabled.title", "高危命令执行前拦截确认"),
-        ("settings.guard.envs_label", "受保护环境"),
-        (
-            "settings.guard.add_placeholder",
-            "添加高危命令规则（例如 helm uninstall 或 (?i)flushall）…",
-        ),
-        ("settings.guard.regex_toggle", "正则"),
-        ("settings.guard.mode_regex", "正则"),
-        ("settings.guard.mode_text", "文本"),
-        ("settings.guard.add_btn", "添加规则"),
-        ("settings.guard.reset_btn", "恢复默认规则"),
-        ("settings.guard.severity.warning", "警告"),
-        ("settings.guard.severity.high", "高危"),
-        ("settings.guard.severity.critical", "严重"),
-        ("settings.guard.rules_empty", "尚未配置高危命令拦截规则"),
-    ],
-);
+pawsh_core::define_catalog! {
+    pub catalog EnvIsolationCmdKey (namespace = "cmd") {
+        ToggleTitle => "env_isolation.toggle.title" {
+            en: "Toggle Visual Environment Isolation",
+            zh_cn: "切换环境视觉隔离",
+        },
+        ToggleDesc => "env_isolation.toggle.desc" {
+            en: "Enable or disable environment top-bar tinting, borders, and watermarks",
+            zh_cn: "启用或禁用环境顶部栏着色、高亮边框与背景水印",
+        },
+        ToggleWatermarkTitle => "env_isolation.toggle_watermark.title" {
+            en: "Toggle Environment Watermark",
+            zh_cn: "切换环境水印显示",
+        },
+        ToggleWatermarkDesc => "env_isolation.toggle_watermark.desc" {
+            en: "Show or hide subtle terminal environment watermarks",
+            zh_cn: "显示或隐藏终端背景中的低干扰环境水印",
+        },
+        OpenSettingsTitle => "env_isolation.open_settings.title" {
+            en: "Open Environment Isolation Settings",
+            zh_cn: "打开环境视觉隔离设置",
+        },
+        OpenSettingsDesc => "env_isolation.open_settings.desc" {
+            en: "Configure Prod/Staging/Dev visual isolation presets and custom host rules",
+            zh_cn: "配置生产/预发/开发环境预设与自定义主机匹配规则",
+        },
+    }
+}
 
-pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::En,
-    &[
-        (
-            "env_isolation.toggle.title",
-            "Toggle Visual Environment Isolation",
-        ),
-        (
-            "env_isolation.toggle.desc",
-            "Enable or disable environment top-bar tinting, borders, and watermarks",
-        ),
-        (
-            "env_isolation.toggle_watermark.title",
-            "Toggle Environment Watermark",
-        ),
-        (
-            "env_isolation.toggle_watermark.desc",
-            "Show or hide subtle terminal environment watermarks",
-        ),
-        (
-            "env_isolation.open_settings.title",
-            "Open Environment Isolation Settings",
-        ),
-        (
-            "env_isolation.open_settings.desc",
-            "Configure Prod/Staging/Dev visual isolation presets and custom host rules",
-        ),
-    ],
-);
-
-pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
-    "cmd",
-    Locale::ZhCn,
-    &[
-        ("env_isolation.toggle.title", "切换环境视觉隔离"),
-        (
-            "env_isolation.toggle.desc",
-            "启用或禁用环境顶部栏着色、高亮边框与背景水印",
-        ),
-        ("env_isolation.toggle_watermark.title", "切换环境水印显示"),
-        (
-            "env_isolation.toggle_watermark.desc",
-            "显示或隐藏终端背景中的低干扰环境水印",
-        ),
-        ("env_isolation.open_settings.title", "打开环境视觉隔离设置"),
-        (
-            "env_isolation.open_settings.desc",
-            "配置生产/预发/开发环境预设与自定义主机匹配规则",
-        ),
-    ],
-);
+pub const BUNDLE_EN: TranslationBundle = EnvIsolationKey::BUNDLE_EN;
+pub const BUNDLE_ZH_CN: TranslationBundle = EnvIsolationKey::BUNDLE_ZH_CN;
+pub const CMD_BUNDLE_EN: TranslationBundle = EnvIsolationCmdKey::BUNDLE_EN;
+pub const CMD_BUNDLE_ZH_CN: TranslationBundle = EnvIsolationCmdKey::BUNDLE_ZH_CN;
 
 pub const BUNDLES: &[TranslationBundle] =
     &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_isolation_catalogs_are_valid() {
+        pawsh_core::assert_catalog_valid!(EnvIsolationKey);
+        pawsh_core::assert_catalog_valid!(EnvIsolationCmdKey);
+    }
+}

@@ -2,7 +2,8 @@
 //! hover tracking, bilingual tooltips, strict URI-scheme validation, and safe
 //! argument-vector OS dispatch (zero shell interpolation).
 
-use pawsh_core::Locale;
+use crate::i18n::WorkbenchKey;
+use pawsh_core::{Locale, MessageKey};
 use pawsh_term::{DetectedLink, LinkTarget};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -82,34 +83,21 @@ pub fn format_link_target(target: &LinkTarget) -> String {
 
 /// Returns the bilingual hover tooltip action hint (`Cmd+Click` on macOS, `Ctrl+Click` elsewhere).
 #[must_use]
-pub const fn link_tooltip_action_hint(locale: Locale, modifier_active: bool) -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        match (locale, modifier_active) {
-            (Locale::ZhCn, true) => "点击打开链接",
-            (Locale::ZhCn, false) => "按住 ⌘ 点击打开",
-            (Locale::En, true) => "Click to open",
-            (Locale::En, false) => "⌘+Click to open",
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        match (locale, modifier_active) {
-            (Locale::ZhCn, true) => "点击打开链接",
-            (Locale::ZhCn, false) => "按住 Ctrl 点击打开",
-            (Locale::En, true) => "Click to open",
-            (Locale::En, false) => "Ctrl+Click to open",
-        }
+pub fn link_tooltip_action_hint(locale: Locale, modifier_active: bool) -> &'static str {
+    if modifier_active {
+        WorkbenchKey::PaneLinkHintClickOpen.resolve_static(locale)
+    } else {
+        WorkbenchKey::PaneLinkHintModClickOpen.resolve_static(locale)
     }
 }
 
 /// Returns bilingual context-menu labels for opening/copying a hovered link.
 #[must_use]
-pub const fn link_context_menu_labels(locale: Locale) -> (&'static str, &'static str) {
-    match locale {
-        Locale::ZhCn => ("打开链接", "复制链接地址"),
-        Locale::En => ("Open Link", "Copy Link"),
-    }
+pub fn link_context_menu_labels(locale: Locale) -> (&'static str, &'static str) {
+    (
+        WorkbenchKey::PaneLinkOpen.resolve_static(locale),
+        WorkbenchKey::PaneLinkCopy.resolve_static(locale),
+    )
 }
 
 #[inline]

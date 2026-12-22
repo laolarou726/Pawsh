@@ -1,7 +1,8 @@
 //! Vi / Copy Mode and Quick Select / Hints Mode helpers, shortcut matching,
 //! cursor projection, and bilingual (`en` + `zh-CN`) status HUD copy.
 
-use pawsh_core::{KeyCode, Locale, Modifiers, TerminalSnapshot};
+use crate::i18n::WorkbenchKey;
+use pawsh_core::{KeyCode, Locale, MessageKey, Modifiers, TerminalSnapshot};
 use pawsh_term::{
     HintCategory, HintMatch, LinkTarget, ViModeState, ViSelectionMode, parse_file_path_target,
 };
@@ -65,23 +66,17 @@ pub const fn vi_mode_pill_label(mode: ViSelectionMode) -> &'static str {
 
 /// Returns the bilingual key-legend caption for Vi / Copy Mode.
 #[must_use]
-pub const fn vi_mode_help_text(locale: Locale) -> &'static str {
-    match locale {
-        Locale::ZhCn => "hjkl 移动 · v/V/Ctrl+v 选择 · / 搜索 · y 复制 · Esc/q 退出",
-        Locale::En => "hjkl move · v/V/Ctrl+v select · / search · y yank · Esc/q exit",
-    }
+pub fn vi_mode_help_text(locale: Locale) -> &'static str {
+    WorkbenchKey::PaneViHelp.resolve_static(locale)
 }
 
 /// Returns the bilingual status-pill label & instructions for Quick Select / Hints Mode.
 #[must_use]
-pub const fn hints_mode_copy(locale: Locale) -> (&'static str, &'static str) {
-    match locale {
-        Locale::ZhCn => ("快速选择", "输入标签复制 · Shift+标签打开链接 · Esc 退出"),
-        Locale::En => (
-            "HINTS",
-            "Type label to copy · Shift+label to open · Esc cancel",
-        ),
-    }
+pub fn hints_mode_copy(locale: Locale) -> (&'static str, &'static str) {
+    (
+        WorkbenchKey::PaneHintsBadge.resolve_static(locale),
+        WorkbenchKey::PaneHintsHelp.resolve_static(locale),
+    )
 }
 
 /// Returns the bilingual OSC 52 clipboard-read confirmation banner copy.
@@ -94,20 +89,12 @@ pub struct Osc52PromptCopy {
 }
 
 #[must_use]
-pub const fn osc52_prompt_copy(locale: Locale) -> Osc52PromptCopy {
-    match locale {
-        Locale::ZhCn => Osc52PromptCopy {
-            title: "终端应用请求读取剪贴板",
-            subtitle: "当前终端中的程序通过 OSC 52 请求读取您的系统剪贴板内容。",
-            allow_once: "允许一次",
-            deny: "拒绝",
-        },
-        Locale::En => Osc52PromptCopy {
-            title: "Application requested clipboard read",
-            subtitle: "A terminal program asked to read your system clipboard via OSC 52.",
-            allow_once: "Allow Once",
-            deny: "Deny",
-        },
+pub fn osc52_prompt_copy(locale: Locale) -> Osc52PromptCopy {
+    Osc52PromptCopy {
+        title: WorkbenchKey::PaneOsc52Title.resolve_static(locale),
+        subtitle: WorkbenchKey::PaneOsc52Subtitle.resolve_static(locale),
+        allow_once: WorkbenchKey::PaneOsc52AllowOnce.resolve_static(locale),
+        deny: WorkbenchKey::PaneOsc52Deny.resolve_static(locale),
     }
 }
 

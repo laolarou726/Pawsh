@@ -303,6 +303,26 @@ impl UiPlugin for SearchUiPlugin {
         35
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
+            | HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let Some(sid) = view.active_session.map(|s| s.id) else {
+            return false;
+        };
+        let st = self.coordinator.inner.read();
+        st.sessions
+            .get(&sid)
+            .is_some_and(|sess| sess.open && sess.input_focused)
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -558,7 +578,7 @@ impl UiPlugin for SearchUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_SEARCH.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("search.tab.label").into_owned(),
+            label: i18n::SearchKey::TabLabel.key().to_string(),
             icon_path: Some(IconName::Search.asset_path().to_string()),
             priority: 64,
         }]

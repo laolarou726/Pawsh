@@ -42,11 +42,12 @@ pub use state::{
     ThemesSharedState, ThemesUiState,
 };
 
+use crate::i18n::ThemesKey;
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
-use pawsh_core::{PluginId, RgbColor, ThemePalette, ThemeTone};
+use pawsh_core::{CoreKey, PluginId, RgbColor, ThemePalette, ThemeTone};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
@@ -380,15 +381,13 @@ impl ThemesUiPlugin {
 
         self.ui.sync_selected_slot(&report.palette, true);
         self.ui.last_import_feedback = Some(ThemeImportFeedback::from_report(report));
-        let fmt_label = pawsh_core::t(report.detected_format.i18n_key());
+        let i18n = pawsh_core::global_i18n();
+        let fmt_label = i18n.msg(report.detected_format.key());
         self.ui.set_toast(
-            pawsh_core::t_args(
-                "themes.toast.imported_with_format",
-                &[
-                    ("name", &report.palette.name),
-                    ("format", fmt_label.as_ref()),
-                ],
-            ),
+            i18n.fmt(ThemesKey::toast_imported_with_format(
+                &report.palette.name,
+                fmt_label.as_str(),
+            )),
             false,
         );
         vec![
@@ -417,7 +416,7 @@ impl ThemesUiPlugin {
             Err(err) => {
                 let err_s = err.to_string();
                 self.ui.set_toast(
-                    pawsh_core::t_args("themes.toast.import_failed", &[("err", &err_s)]),
+                    pawsh_core::global_i18n().fmt(ThemesKey::toast_import_failed(&err_s)),
                     true,
                 );
                 vec![HostAction::NotifyPluginUi]
@@ -444,7 +443,7 @@ impl ThemesUiPlugin {
             Err(err) => {
                 let err_s = err.to_string();
                 self.ui.set_toast(
-                    pawsh_core::t_args("themes.toast.import_failed", &[("err", &err_s)]),
+                    pawsh_core::global_i18n().fmt(ThemesKey::toast_import_failed(&err_s)),
                     true,
                 );
                 vec![HostAction::NotifyPluginUi]
@@ -535,14 +534,14 @@ impl UiPlugin for ThemesUiPlugin {
             SettingsTabDescriptor {
                 id: TAB_THEMES.to_string(),
                 owner: PluginId::from(PLUGIN_ID),
-                label: pawsh_core::t("themes.tab.themes").into_owned(),
+                label: ThemesKey::TabThemes.key().to_string(),
                 icon_path: Some(IconName::Palette.asset_path().to_string()),
                 priority: 10,
             },
             SettingsTabDescriptor {
                 id: TAB_COLORS.to_string(),
                 owner: PluginId::from(PLUGIN_ID),
-                label: pawsh_core::t("themes.tab.colors").into_owned(),
+                label: ThemesKey::TabColors.key().to_string(),
                 icon_path: Some(IconName::Sliders.asset_path().to_string()),
                 priority: 20,
             },
@@ -593,11 +592,7 @@ impl UiPlugin for ThemesUiPlugin {
         };
         let follow_system = guard.follow_system && guard.cli_theme_override.is_none();
         let theme_name = if follow_system {
-            format!(
-                "{} ({})",
-                palette.name,
-                view.t("themes.follow_system.badge")
-            )
+            format!("{} ({})", palette.name, view.msg(CoreKey::CommonAuto))
         } else {
             palette.name
         };
@@ -639,7 +634,7 @@ impl UiPlugin for ThemesUiPlugin {
         };
         let radius_xs = ct.radius_xs;
         let accent = theme.accent;
-        let tip = view.t("themes.statusbar.tooltip").into_owned();
+        let tip = view.msg(ThemesKey::StatusbarTooltip);
         let comp_copy = *ct;
 
         vec![
@@ -705,6 +700,29 @@ impl UiPlugin for ThemesUiPlugin {
             view,
             sink,
         ))
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_SYSTEM_APPEARANCE_CHANGED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        let popover_open = view
+            .active_popover
+            .is_some_and(|id| id.as_str() == OVERLAY_THEME_POPOVER);
+        if popover_open {
+            return true;
+        }
+        if !view.settings_open {
+            return false;
+        }
+        match view.active_settings_tab {
+            Some(TAB_THEMES) => true,
+            Some(TAB_COLORS) => self.ui.hex_focused,
+            _ => false,
+        }
     }
 
     fn handle_event(
@@ -1023,7 +1041,7 @@ impl UiPlugin for ThemesUiPlugin {
                 self.ui.hex_focused = false;
                 self.ui.sync_selected_slot(&cloned, true);
                 self.ui.set_toast(
-                    pawsh_core::t_args("themes.toast.created_custom", &[("name", &cloned.name)]),
+                    pawsh_core::global_i18n().fmt(ThemesKey::toast_created_custom(&cloned.name)),
                     false,
                 );
                 vec![
@@ -1048,10 +1066,8 @@ impl UiPlugin for ThemesUiPlugin {
                     self.ui.hex_focused = false;
                     self.ui.sync_selected_slot(&restored, true);
                     self.ui.set_toast(
-                        pawsh_core::t_args(
-                            "themes.toast.reset_builtin",
-                            &[("name", &restored.name)],
-                        ),
+                        pawsh_core::global_i18n()
+                            .fmt(ThemesKey::toast_reset_builtin(&restored.name)),
                         false,
                     );
                     vec![
@@ -1069,8 +1085,10 @@ impl UiPlugin for ThemesUiPlugin {
 
                     self.ui.hex_focused = false;
                     self.ui.sync_selected_slot(&fallback, true);
-                    self.ui
-                        .set_toast(pawsh_core::t("themes.toast.deleted_custom"), false);
+                    self.ui.set_toast(
+                        pawsh_core::global_i18n().msg(ThemesKey::ToastDeletedCustom),
+                        false,
+                    );
                     vec![
                         Self::save_config_action(cfg),
                         HostAction::NotifyAppearanceChanged,
@@ -1091,7 +1109,7 @@ impl UiPlugin for ThemesUiPlugin {
                     Ok(toml_str) => {
                         drop(guard);
                         self.ui.set_toast(
-                            pawsh_core::t_args("themes.toast.copied_toml", &[("name", &name)]),
+                            pawsh_core::global_i18n().fmt(ThemesKey::toast_copied_toml(&name)),
                             false,
                         );
                         vec![
@@ -1103,7 +1121,7 @@ impl UiPlugin for ThemesUiPlugin {
                         drop(guard);
                         let err_s = err.to_string();
                         self.ui.set_toast(
-                            pawsh_core::t_args("themes.toast.export_failed", &[("err", &err_s)]),
+                            pawsh_core::global_i18n().fmt(ThemesKey::toast_export_failed(&err_s)),
                             true,
                         );
                         vec![HostAction::NotifyPluginUi]
@@ -1120,7 +1138,7 @@ impl UiPlugin for ThemesUiPlugin {
                     Ok(json_str) => {
                         drop(guard);
                         self.ui.set_toast(
-                            pawsh_core::t_args("themes.toast.copied_json", &[("name", &name)]),
+                            pawsh_core::global_i18n().fmt(ThemesKey::toast_copied_json(&name)),
                             false,
                         );
                         vec![
@@ -1132,7 +1150,7 @@ impl UiPlugin for ThemesUiPlugin {
                         drop(guard);
                         let err_s = err.to_string();
                         self.ui.set_toast(
-                            pawsh_core::t_args("themes.toast.export_failed", &[("err", &err_s)]),
+                            pawsh_core::global_i18n().fmt(ThemesKey::toast_export_failed(&err_s)),
                             true,
                         );
                         vec![HostAction::NotifyPluginUi]
@@ -1144,8 +1162,10 @@ impl UiPlugin for ThemesUiPlugin {
                 match maybe_text {
                     Some(raw) if !raw.trim().is_empty() => self.import_theme_text(&raw),
                     _ => {
-                        self.ui
-                            .set_toast(pawsh_core::t("themes.toast.clipboard_empty"), true);
+                        self.ui.set_toast(
+                            pawsh_core::global_i18n().msg(ThemesKey::ToastClipboardEmpty),
+                            true,
+                        );
                         vec![HostAction::NotifyPluginUi]
                     }
                 }
@@ -1157,8 +1177,10 @@ impl UiPlugin for ThemesUiPlugin {
             ThemesMessage::ImportThemeFromFileInput => {
                 let raw_path = self.ui.import_path_input.text().trim().to_string();
                 if raw_path.is_empty() {
-                    self.ui
-                        .set_toast(pawsh_core::t("themes.import.path_empty"), true);
+                    self.ui.set_toast(
+                        pawsh_core::global_i18n().msg(ThemesKey::ImportPathEmpty),
+                        true,
+                    );
                     vec![HostAction::NotifyPluginUi]
                 } else {
                     self.import_theme_path(Path::new(&raw_path))
@@ -1252,8 +1274,10 @@ impl UiPlugin for ThemesUiPlugin {
                 if keystroke.key.as_str() == "enter" {
                     let raw_path = self.ui.import_path_input.text().trim().to_string();
                     if raw_path.is_empty() {
-                        self.ui
-                            .set_toast(pawsh_core::t("themes.import.path_empty"), true);
+                        self.ui.set_toast(
+                            pawsh_core::global_i18n().msg(ThemesKey::ImportPathEmpty),
+                            true,
+                        );
                         return Some(vec![HostAction::NotifyPluginUi]);
                     }
                     return Some(self.import_theme_path(Path::new(&raw_path)));
@@ -1406,9 +1430,18 @@ mod tests {
         assert_eq!(provided.id, "polar-aurora");
         assert_eq!(provided.colors.accent, RgbColor::from_u32(0x00F5D4));
 
-        // Settings tabs metadata (`themes` and `colors`).
-        let tab_ids: Vec<String> = ui.settings_tabs().into_iter().map(|t| t.id).collect();
+        // Settings tabs metadata (`themes` and `colors`) + event subscriptions.
+        let tabs = ui.settings_tabs();
+        let tab_ids: Vec<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(tab_ids, vec![TAB_THEMES, TAB_COLORS]);
+        assert_eq!(tabs[0].label, ThemesKey::TabThemes.key());
+        assert_eq!(tabs[1].label, ThemesKey::TabColors.key());
+        assert_eq!(
+            ui.subscribed_events(),
+            HookFlags::ON_SYSTEM_APPEARANCE_CHANGED
+                | HookFlags::ON_ACTIVE_PANE_CHANGED
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
+        );
 
         // Deactivate purges commands and clears loaded themes from memory.
         host.deactivate_plugin(&id).unwrap();
@@ -1654,10 +1687,10 @@ mod tests {
             .map(|(k, _)| *k)
             .collect();
         assert_eq!(cmd_en, cmd_zh);
-        assert!(cmd_en.contains("themes.toggle_system_accent.title"));
-        assert!(cmd_en.contains("themes.toggle_system_accent.desc"));
-        assert!(en_keys.contains("system_accent.title"));
-        assert!(en_keys.contains("popover.system_accent"));
+        assert!(cmd_en.contains("cmd.themes.toggle_system_accent.title"));
+        assert!(cmd_en.contains("cmd.themes.toggle_system_accent.desc"));
+        assert!(en_keys.contains("themes.system_accent.title"));
+        assert!(en_keys.contains("themes.popover.system_accent"));
     }
 
     #[test]

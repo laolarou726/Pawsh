@@ -6,7 +6,7 @@ use crate::hooks::HookFlags;
 use crate::manifest::{PluginCapabilities, PluginManifest};
 use crate::services::{ServiceRegistry, SyncContributor, TerminalOutputObserver};
 use crate::transport::{QuickConnectProvider, TransportProvider};
-use pawsh_core::{PluginId, PluginLogger, TranslationBundle};
+use pawsh_core::{I18nRegistry, I18nScopeId, Locale, PluginId, PluginLogger, TranslationBundle};
 use std::any::{Any, TypeId};
 use std::path::Path;
 use std::sync::Arc;
@@ -107,6 +107,12 @@ impl<'a> PluginInitContext<'a> {
     }
 }
 
+pub(crate) struct DynamicTranslationSpec {
+    pub locale: Locale,
+    pub namespace: String,
+    pub entries: Vec<(String, String)>,
+}
+
 /// Context passed during [`PawshPlugin::activate`] for capability-checked extension registration.
 ///
 /// Every registration is automatically tagged with `plugin_id` so deactivation purges 100% of them.
@@ -116,6 +122,8 @@ pub struct PluginActivateContext<'a> {
     config: Option<&'a toml::Value>,
     config_root: &'a Path,
     services: &'a ServiceRegistry,
+    i18n: &'a Arc<I18nRegistry>,
+    i18n_scope: I18nScopeId,
     pub(crate) transports: Vec<Arc<dyn TransportProvider>>,
     pub(crate) quick_connect: Vec<Arc<dyn QuickConnectProvider>>,
     pub(crate) commands: Vec<CommandSpec>,
@@ -124,6 +132,7 @@ pub struct PluginActivateContext<'a> {
     pub(crate) output_observers: Vec<Arc<dyn TerminalOutputObserver>>,
     pub(crate) sync_contributors: Vec<Arc<dyn SyncContributor>>,
     pub(crate) translations: Vec<TranslationBundle>,
+    pub(crate) dynamic_translations: Vec<DynamicTranslationSpec>,
 }
 
 impl<'a> PluginActivateContext<'a> {
@@ -133,6 +142,8 @@ impl<'a> PluginActivateContext<'a> {
         config: Option<&'a toml::Value>,
         config_root: &'a Path,
         services: &'a ServiceRegistry,
+        i18n: &'a Arc<I18nRegistry>,
+        i18n_scope: I18nScopeId,
     ) -> Self {
         Self {
             plugin_id,
@@ -140,6 +151,8 @@ impl<'a> PluginActivateContext<'a> {
             config,
             config_root,
             services,
+            i18n,
+            i18n_scope,
             transports: Vec::new(),
             quick_connect: Vec::new(),
             commands: Vec::new(),
@@ -148,6 +161,7 @@ impl<'a> PluginActivateContext<'a> {
             output_observers: Vec::new(),
             sync_contributors: Vec::new(),
             translations: Vec::new(),
+            dynamic_translations: Vec::new(),
         }
     }
 
@@ -164,6 +178,16 @@ impl<'a> PluginActivateContext<'a> {
     /// Returns the shared cross-plugin [`ServiceRegistry`] for resolving Core or peer services.
     pub fn services(&self) -> &'a ServiceRegistry {
         self.services
+    }
+
+    /// Returns the host's [`I18nRegistry`] backing Core and plugin translations.
+    pub fn i18n(&self) -> &'a Arc<I18nRegistry> {
+        self.i18n
+    }
+
+    /// Returns the [`I18nScopeId`] owned by the activating [`crate::PluginHost`].
+    pub const fn i18n_scope(&self) -> I18nScopeId {
+        self.i18n_scope
     }
 
     /// Returns a lightweight structured logger tagged with this plugin's ID.
@@ -192,6 +216,46 @@ impl<'a> PluginActivateContext<'a> {
     /// Registers static i18n [`TranslationBundle`]s during activation (auto-purged on deactivate).
     pub fn register_translations(&mut self, bundles: &'static [TranslationBundle]) {
         self.translations.extend_from_slice(bundles);
+    }
+
+    /// Registers dynamic owned i18n key/value translations during activation (auto-purged when
+    /// this plugin deactivates or when its host scope drops).
+    pub fn register_dynamic_translations<I>(
+        &mut self,
+        locale: Locale,
+        namespace: impl Into<String>,
+        entries: I,
+    ) -> PluginResult<()>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let namespace = namespace.into();
+        if namespace.chars().any(char::is_whitespace) {
+            return Err(PluginError::LifecycleFailed {
+                plugin_id: self.plugin_id.clone(),
+                phase: "activate",
+                message: format!("translation namespace contains invalid whitespace: '{namespace}'"),
+            });
+        }
+        let mut collected = Vec::new();
+        for (k, v) in entries {
+            if k.trim().is_empty() {
+                return Err(PluginError::LifecycleFailed {
+                    plugin_id: self.plugin_id.clone(),
+                    phase: "activate",
+                    message: "translation key must not be empty".to_string(),
+                });
+            }
+            collected.push((k, v));
+        }
+        if !collected.is_empty() {
+            self.dynamic_translations.push(DynamicTranslationSpec {
+                locale,
+                namespace,
+                entries: collected,
+            });
+        }
+        Ok(())
     }
 
     /// Registers a [`TransportProvider`] (requires `PluginCapabilities::TRANSPORT`).
@@ -264,8 +328,9 @@ impl<'a> PluginActivateContext<'a> {
     /// Registers a non-blocking bounded [`TerminalOutputObserver`] (for `pawsh.triggers` /
     /// `pawsh.recorder`; requires `PluginCapabilities::SESSION_HOOKS`).
     ///
-    /// Automatically activates [`HookFlags::ON_LINE_OUTPUT`] while this plugin is active and
-    /// purges the observer on deactivation.
+    /// Dispatches through the lock-free [`crate::TerminalOutputObserverRegistry`] gated by
+    /// [`crate::ObserverInterest`] without forcing `HookFlags::ON_LINE_OUTPUT` host-event
+    /// double-dispatch, and automatically purges the observer on deactivation.
     pub fn register_output_observer(
         &mut self,
         observer: Arc<dyn TerminalOutputObserver>,
@@ -279,7 +344,6 @@ impl<'a> PluginActivateContext<'a> {
                 capability: "SESSION_HOOKS",
             });
         }
-        self.hooks |= HookFlags::ON_LINE_OUTPUT;
         self.output_observers.push(observer);
         Ok(())
     }

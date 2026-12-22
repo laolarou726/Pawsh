@@ -3,11 +3,14 @@
 
 use crate::PLUGIN_ID;
 use crate::argv::MoshEnvironmentStatus;
+use crate::i18n::MoshKey;
 use crate::model::{MoshPluginConfig, MoshPredictMode, MoshProfile};
 use crate::ui_plugin::{MoshDraftField, MoshUiMsg, MoshUiState};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div, px,
 };
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, Divider, IconButton, Modal,
@@ -46,10 +49,10 @@ pub fn render_mosh_connect_modal(
 
     // Environment status banner
     let env_banner = if let Some(ref p) = env.mosh_path {
-        let p_str = p.to_string_lossy().into_owned();
+        let p_str = p.to_string_lossy();
         Banner::new(
             "mosh-env-banner",
-            view.t_args("mosh.modal.env_native", &[("path", &p_str)]),
+            view.fmt(MoshKey::modal_env_native(&p_str)),
             ct,
         )
         .tone(Tone::Success)
@@ -57,27 +60,23 @@ pub fn render_mosh_connect_modal(
     } else if config.use_wsl_fallback
         && let Some(ref p) = env.wsl_path
     {
-        let p_str = p.to_string_lossy().into_owned();
+        let p_str = p.to_string_lossy();
         Banner::new(
             "mosh-env-banner",
-            view.t_args("mosh.modal.env_wsl", &[("path", &p_str)]),
+            view.fmt(MoshKey::modal_env_wsl(&p_str)),
             ct,
         )
         .tone(Tone::Accent)
         .motion(motion)
     } else {
-        Banner::new(
-            "mosh-env-banner",
-            view.t("mosh.modal.env_missing").into_owned(),
-            ct,
-        )
-        .tone(Tone::Warning)
-        .motion(motion)
+        Banner::new("mosh-env-banner", view.msg(MoshKey::ModalEnvMissing), ct)
+            .tone(Tone::Warning)
+            .motion(motion)
     };
 
     // Saved profiles section
     let mut saved_section = div().flex().flex_col().gap(px(6.0)).child(
-        SectionHeader::new(view.t("mosh.modal.section_saved").into_owned(), ct)
+        SectionHeader::new(view.msg(MoshKey::ModalSectionSaved), ct)
             .trailing(config.profiles.len().to_string()),
     );
 
@@ -86,7 +85,7 @@ pub fn render_mosh_connect_modal(
             div()
                 .text_size(px(11.5))
                 .text_color(theme.text_muted)
-                .child(view.t("mosh.modal.no_saved").into_owned()),
+                .child(view.msg(MoshKey::ModalNoSaved)),
         );
     } else {
         let mut list_col = div().flex().flex_col().gap(px(4.0));
@@ -100,30 +99,26 @@ pub fn render_mosh_connect_modal(
 
     // Editor form
     let editor_heading = if is_editing {
-        view.t("mosh.modal.section_editor_edit").into_owned()
+        view.msg(MoshKey::ModalSectionEditorEdit)
     } else {
-        view.t("mosh.modal.section_editor_new").into_owned()
+        view.msg(MoshKey::ModalSectionEditorNew)
     };
 
     let new_btn_sink = Rc::clone(sink);
     let mut editor_header = SectionHeader::new(editor_heading, ct);
     if is_editing {
         editor_header = editor_header.trailing_element(
-            Button::new(
-                "mosh-draft-new",
-                view.t("mosh.modal.btn_new").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                new_btn_sink(
-                    HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ResetDraft),
-                    window,
-                    cx,
-                );
-            }),
+            Button::new("mosh-draft-new", view.msg(MoshKey::ModalBtnNew), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    new_btn_sink(
+                        HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ResetDraft),
+                        window,
+                        cx,
+                    );
+                }),
         );
     }
 
@@ -136,7 +131,7 @@ pub fn render_mosh_connect_modal(
         "mosh-draft-predict",
         MoshPredictMode::ALL
             .iter()
-            .map(|m| SegmentedItem::new(view.t(m.i18n_key()).into_owned()))
+            .map(|m| SegmentedItem::new(view.msg(m.message_key())))
             .collect(),
         predict_idx,
         ct,
@@ -160,9 +155,9 @@ pub fn render_mosh_connect_modal(
         .gap(px(8.0))
         .child(editor_header)
         .child(render_field(
-            &view.t("mosh.modal.field_name"),
+            view.msg(MoshKey::ModalFieldName),
             MoshDraftField::Name,
-            &view.t("mosh.modal.placeholder_name"),
+            view.msg(MoshKey::ModalPlaceholderName),
             ui_state,
             view,
             motion,
@@ -175,18 +170,18 @@ pub fn render_mosh_connect_modal(
                 .flex_row()
                 .gap(px(8.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_field(
-                    &view.t("mosh.modal.field_host"),
+                    view.msg(MoshKey::ModalFieldHost),
                     MoshDraftField::Host,
-                    &view.t("mosh.modal.placeholder_host"),
+                    view.msg(MoshKey::ModalPlaceholderHost),
                     ui_state,
                     view,
                     motion,
                     sink,
                 )))
                 .child(div().w(px(140.0)).flex_shrink_0().child(render_field(
-                    &view.t("mosh.modal.field_username"),
+                    view.msg(MoshKey::ModalFieldUsername),
                     MoshDraftField::Username,
-                    &view.t("mosh.modal.placeholder_username"),
+                    view.msg(MoshKey::ModalPlaceholderUsername),
                     ui_state,
                     view,
                     motion,
@@ -200,7 +195,7 @@ pub fn render_mosh_connect_modal(
                 .flex_row()
                 .gap(px(8.0))
                 .child(div().w(px(110.0)).flex_shrink_0().child(render_field(
-                    &view.t("mosh.modal.field_ssh_port"),
+                    view.msg(MoshKey::ModalFieldSshPort),
                     MoshDraftField::SshPort,
                     "22",
                     ui_state,
@@ -209,7 +204,7 @@ pub fn render_mosh_connect_modal(
                     sink,
                 )))
                 .child(div().flex_1().min_w(px(0.0)).child(render_field(
-                    &view.t("mosh.modal.field_udp_range"),
+                    view.msg(MoshKey::ModalFieldUdpRange),
                     MoshDraftField::UdpRange,
                     "60000:61000",
                     ui_state,
@@ -228,14 +223,14 @@ pub fn render_mosh_connect_modal(
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .child(view.t("mosh.modal.field_predict").into_owned()),
+                        .child(view.msg(MoshKey::ModalFieldPredict)),
                 )
                 .child(predict_seg),
         )
         .child(render_field(
-            &view.t("mosh.modal.field_server_path"),
+            view.msg(MoshKey::ModalFieldServerPath),
             MoshDraftField::ServerPath,
-            &view.t("mosh.modal.placeholder_server_path"),
+            view.msg(MoshKey::ModalPlaceholderServerPath),
             ui_state,
             view,
             motion,
@@ -248,18 +243,18 @@ pub fn render_mosh_connect_modal(
                 .flex_row()
                 .gap(px(8.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_field(
-                    &view.t("mosh.modal.field_identity"),
+                    view.msg(MoshKey::ModalFieldIdentity),
                     MoshDraftField::IdentityFile,
-                    &view.t("mosh.modal.placeholder_identity"),
+                    view.msg(MoshKey::ModalPlaceholderIdentity),
                     ui_state,
                     view,
                     motion,
                     sink,
                 )))
                 .child(div().flex_1().min_w(px(0.0)).child(render_field(
-                    &view.t("mosh.modal.field_proxy_jump"),
+                    view.msg(MoshKey::ModalFieldProxyJump),
                     MoshDraftField::ProxyJump,
-                    &view.t("mosh.modal.placeholder_proxy_jump"),
+                    view.msg(MoshKey::ModalPlaceholderProxyJump),
                     ui_state,
                     view,
                     motion,
@@ -268,7 +263,7 @@ pub fn render_mosh_connect_modal(
         )
         .child(
             Checkbox::new("mosh-draft-use-wsl", draft.use_wsl, IconName::Check, ct)
-                .label(view.t("mosh.modal.field_use_wsl").into_owned())
+                .label(view.msg(MoshKey::ModalFieldUseWsl))
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     wsl_sink(
@@ -281,9 +276,9 @@ pub fn render_mosh_connect_modal(
 
     if draft.use_wsl {
         form_col = form_col.child(render_field(
-            &view.t("mosh.modal.field_wsl_distro"),
+            view.msg(MoshKey::ModalFieldWslDistro),
             MoshDraftField::WslDistro,
-            &view.t("mosh.modal.placeholder_wsl_distro"),
+            view.msg(MoshKey::ModalPlaceholderWslDistro),
             ui_state,
             view,
             motion,
@@ -292,16 +287,8 @@ pub fn render_mosh_connect_modal(
     }
 
     if let Some(ref err_key) = draft.validation_error {
-        let msg = {
-            let localized = view.t(err_key);
-            if localized.as_ref() == err_key.as_str() {
-                err_key.clone()
-            } else {
-                localized.into_owned()
-            }
-        };
         form_col = form_col.child(
-            Banner::new("mosh-draft-error", msg, ct)
+            Banner::new("mosh-draft-error", view.tr_dyn(err_key), ct)
                 .tone(Tone::Danger)
                 .motion(motion),
         );
@@ -328,7 +315,7 @@ pub fn render_mosh_connect_modal(
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .truncate()
-                .child(view.t("mosh.modal.footer_hint").into_owned()),
+                .child(view.msg(MoshKey::ModalFooterHint)),
         )
         .child(
             div()
@@ -339,63 +326,51 @@ pub fn render_mosh_connect_modal(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    Button::new(
-                        "mosh-modal-cancel",
-                        view.t("mosh.modal.btn_cancel").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        cancel_sink(
-                            HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::CloseModal),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Button::new("mosh-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            cancel_sink(
+                                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::CloseModal),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
-                    Button::new(
-                        "mosh-modal-save",
-                        view.t("mosh.modal.btn_save").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        save_only_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                MoshUiMsg::SaveDraft { connect: false },
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Button::new("mosh-modal-save", view.msg(MoshKey::ModalBtnSave), ct)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            save_only_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    MoshUiMsg::SaveDraft { connect: false },
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
-                    Button::new(
-                        "mosh-modal-connect",
-                        view.t("mosh.modal.btn_connect").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        connect_sink(
-                            HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ConnectDraft),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Button::new("mosh-modal-connect", view.msg(MoshKey::ModalBtnConnect), ct)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            connect_sink(
+                                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ConnectDraft),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
                     Button::new(
                         "mosh-modal-save-connect",
-                        view.t("mosh.modal.btn_save_connect").into_owned(),
+                        view.msg(MoshKey::ModalBtnSaveConnect),
                         ct,
                     )
                     .variant(ButtonVariant::Primary)
@@ -419,10 +394,10 @@ pub fn render_mosh_connect_modal(
         .width(card_w)
         .max_height(max_h)
         .scrollable(true)
-        .title(view.t("mosh.modal.title").into_owned())
+        .title(view.msg(MoshKey::ModalTitle))
         .icon(IconName::Wifi)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("mosh.modal.tooltip_close").into_owned())
+        .close_tooltip(view.msg(CoreKey::CommonClose))
         .footer(footer)
         .motion(motion)
         .on_dismiss(move |window, cx| {
@@ -495,7 +470,7 @@ fn render_saved_profile_row(
                                 .child(profile.display_name()),
                         )
                         .child(
-                            Badge::new(view.t(profile.predict.i18n_key()).into_owned(), ct)
+                            Badge::new(view.msg(profile.predict.message_key()), ct)
                                 .tone(Tone::Neutral),
                         ),
                 )
@@ -525,7 +500,7 @@ fn render_saved_profile_row(
                         .box_size(24.0)
                         .icon_size(ICON_SM)
                         .active(profile.favorite)
-                        .tooltip(view.t("mosh.modal.tooltip_favorite").into_owned())
+                        .tooltip(view.msg(MoshKey::ModalTooltipFavorite))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             fav_sink(
@@ -543,7 +518,7 @@ fn render_saved_profile_row(
                         .variant(ButtonVariant::Ghost)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("mosh.modal.tooltip_edit").into_owned())
+                        .tooltip(view.msg(MoshKey::ModalTooltipEdit))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             edit_sink(
@@ -561,7 +536,7 @@ fn render_saved_profile_row(
                         .variant(ButtonVariant::Ghost)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
-                        .tooltip(view.t("mosh.modal.tooltip_delete").into_owned())
+                        .tooltip(view.msg(MoshKey::ModalTooltipDelete))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             del_sink(
@@ -575,11 +550,7 @@ fn render_saved_profile_row(
                         }),
                 )
                 .child(
-                    Button::new(
-                        ("mosh-go", idx),
-                        view.t("mosh.modal.btn_connect").into_owned(),
-                        ct,
-                    )
+                    Button::new(("mosh-go", idx), view.msg(MoshKey::ModalBtnConnect), ct)
                     .variant(ButtonVariant::Subtle)
                     .size(ControlSize::Xs)
                     .icon(IconName::Wifi)
@@ -594,9 +565,9 @@ fn render_saved_profile_row(
 }
 
 fn render_field(
-    label: &str,
+    label: impl Into<SharedString>,
     field: MoshDraftField,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     ui_state: &MoshUiState,
     view: &WorkspaceRenderView<'_>,
     motion: pawsh_ui::MotionPolicy,
@@ -619,12 +590,12 @@ fn render_field(
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(
             TextInput::new(field.element_id(), state.text().to_string(), ct)
                 .selection(state.selection_anchor(), state.cursor())
-                .placeholder(placeholder.to_string())
+                .placeholder(placeholder)
                 .focused(focused)
                 .size(ControlSize::Sm)
                 .motion(motion)

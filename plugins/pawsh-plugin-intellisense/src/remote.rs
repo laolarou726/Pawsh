@@ -20,7 +20,7 @@ use pawsh_ssh::{
 };
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -534,6 +534,7 @@ pub struct RemoteIntelliSenseProvider {
     debounce: Duration,
     session_registry: RwLock<Arc<SshSessionRegistry>>,
     runtime_handle: RwLock<Option<tokio::runtime::Handle>>,
+    services_synced: AtomicBool,
     fallback_runtime: OnceLock<tokio::runtime::Runtime>,
     /// Per-session lazily opened SFTP client guarded by an async mutex so only one channel opens
     /// per reconnect epoch while concurrent RPCs share `Arc<SftpClient>` lock-free.
@@ -585,6 +586,7 @@ impl RemoteIntelliSenseProvider {
             debounce,
             session_registry: RwLock::new(session_registry),
             runtime_handle: RwLock::new(None),
+            services_synced: AtomicBool::new(false),
             fallback_runtime: OnceLock::new(),
             sftp_slots: Mutex::new(HashMap::new()),
             sftp_backoff: Mutex::new(HashMap::new()),
@@ -599,7 +601,7 @@ impl RemoteIntelliSenseProvider {
     }
 
     /// Syncs Core's shared `AsyncRuntimeService` and `pawsh.ssh`'s `SshSessionRegistry` from
-    /// [`ServiceRegistry`] with read-only fast paths so repeated render frames incur zero contention.
+    /// [`ServiceRegistry`].
     pub fn sync_services(&self, services: &ServiceRegistry) {
         if self.runtime_handle.read().is_none()
             && let Some(async_svc) = services.get::<AsyncRuntimeService>()
@@ -612,6 +614,29 @@ impl RemoteIntelliSenseProvider {
                 *self.session_registry.write() = reg;
             }
         }
+        self.services_synced.store(true, Ordering::Release);
+    }
+
+    /// Lock-free fast-path wrapper around [`Self::sync_services`] for hot render & input hooks.
+    #[inline]
+    pub fn sync_services_if_needed(&self, services: &ServiceRegistry) {
+        if !self.services_synced.load(Ordering::Acquire) {
+            self.sync_services(services);
+        }
+    }
+
+    /// Marks cached services stale so the next render/input hook re-queries [`ServiceRegistry`]
+    /// (e.g. when `pawsh.ssh` is enabled live at runtime).
+    #[inline]
+    pub fn invalidate_services_sync(&self) {
+        self.services_synced.store(false, Ordering::Release);
+    }
+
+    /// Returns the synced Core Tokio runtime handle, if available (without lazily spinning up
+    /// a fallback runtime).
+    #[inline]
+    pub fn runtime_handle_if_synced(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime_handle.read().clone()
     }
 
     /// Explicitly binds a Tokio runtime handle (useful in async tests).

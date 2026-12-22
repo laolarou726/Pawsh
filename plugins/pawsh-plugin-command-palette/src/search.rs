@@ -8,7 +8,7 @@
 //!    when no core/plugin command already provides one, so the palette always works cleanly
 //!    even with zero transport plugins enabled).
 
-use pawsh_core::I18nSnapshot;
+use pawsh_core::{I18nSnapshot, LocalizedText};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, QuickConnectEntry, QuickConnectProvider,
     ServiceRegistry, SnippetProvider, SnippetSummary,
@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::CMD_TOGGLE_PALETTE;
+use crate::i18n::PaletteKey;
 
 /// Command prefix dispatched when launching a snippet from the Command Palette.
 pub const CMD_SNIPPET_LAUNCH_PREFIX: &str = "pawsh.snippets.launch:";
@@ -45,13 +46,17 @@ impl PaletteSection {
         }
     }
 
-    pub const fn i18n_key(self) -> &'static str {
+    pub const fn key(self) -> PaletteKey {
         match self {
-            Self::DirectConnect => "palette.section.direct_connect",
-            Self::QuickConnect => "palette.section.quick_connect",
-            Self::Snippets => "palette.section.snippets",
-            Self::Commands => "palette.section.commands",
+            Self::DirectConnect => PaletteKey::SectionDirectConnect,
+            Self::QuickConnect => PaletteKey::SectionQuickConnect,
+            Self::Snippets => PaletteKey::SectionSnippets,
+            Self::Commands => PaletteKey::SectionCommands,
         }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        self.key().key()
     }
 }
 
@@ -76,16 +81,58 @@ pub fn snippet_launch_command_id(snippet: &SnippetSummary, shift_held: bool) -> 
     CommandId::from(format!("{CMD_SNIPPET_LAUNCH_PREFIX}{mode}:{}", snippet.id))
 }
 
+/// Zero-allocation lookup for `cmd.<id>.title` returning a zero-copy [`LocalizedText`].
+#[inline]
+pub(crate) fn lookup_command_title(
+    spec: &CommandSpec,
+    i18n: &I18nSnapshot,
+) -> Option<LocalizedText> {
+    i18n.get_parts(&["cmd.", spec.id.as_str(), ".title"])
+}
+
+/// Zero-allocation lookup for `cmd.<id>.desc` returning a zero-copy [`LocalizedText`].
+#[inline]
+pub(crate) fn lookup_command_description(
+    spec: &CommandSpec,
+    i18n: &I18nSnapshot,
+) -> Option<LocalizedText> {
+    i18n.get_parts(&["cmd.", spec.id.as_str(), ".desc"])
+}
+
+/// Zero-allocation lookup for `cmd.category.<lower>` returning a zero-copy [`LocalizedText`].
+pub(crate) fn lookup_command_category(
+    spec: &CommandSpec,
+    i18n: &I18nSnapshot,
+) -> Option<LocalizedText> {
+    let cat = spec.category.as_str();
+    if cat.is_empty() {
+        return None;
+    }
+    if cat.bytes().all(|b| !b.is_ascii_uppercase()) {
+        return i18n.get_parts(&["cmd.category.", cat]);
+    }
+    if cat.len() <= 64 && cat.is_ascii() {
+        let mut lower = [0u8; 64];
+        for (dst, &src) in lower.iter_mut().zip(cat.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(lower_str) = std::str::from_utf8(&lower[..cat.len()]) {
+            return i18n.get_parts(&["cmd.category.", lower_str]);
+        }
+    }
+    let lower = cat.to_ascii_lowercase();
+    i18n.get_parts(&["cmd.category.", &lower])
+}
+
 /// Resolves a localized command title via `cmd.<id>.title` if registered, else `spec.title`.
 pub fn localized_command_title<'a>(
     spec: &'a CommandSpec,
     i18n: Option<&'a I18nSnapshot>,
 ) -> Cow<'a, str> {
-    if let Some(snap) = i18n {
-        let key = format!("cmd.{}.title", spec.id.as_str());
-        if let Some(found) = snap.get_cow(&key) {
-            return found;
-        }
+    if let Some(snap) = i18n
+        && let Some(found) = lookup_command_title(spec, snap)
+    {
+        return found.into_cow();
     }
     Cow::Borrowed(spec.title.as_str())
 }
@@ -95,11 +142,10 @@ pub fn localized_command_description<'a>(
     spec: &'a CommandSpec,
     i18n: Option<&'a I18nSnapshot>,
 ) -> Cow<'a, str> {
-    if let Some(snap) = i18n {
-        let key = format!("cmd.{}.desc", spec.id.as_str());
-        if let Some(found) = snap.get_cow(&key) {
-            return found;
-        }
+    if let Some(snap) = i18n
+        && let Some(found) = lookup_command_description(spec, snap)
+    {
+        return found.into_cow();
     }
     Cow::Borrowed(spec.description.as_str())
 }
@@ -110,12 +156,9 @@ pub fn localized_command_category<'a>(
     i18n: Option<&'a I18nSnapshot>,
 ) -> Cow<'a, str> {
     if let Some(snap) = i18n
-        && !spec.category.is_empty()
+        && let Some(found) = lookup_command_category(spec, snap)
     {
-        let key = format!("cmd.category.{}", spec.category.to_ascii_lowercase());
-        if let Some(found) = snap.get_cow(&key) {
-            return found;
-        }
+        return found.into_cow();
     }
     Cow::Borrowed(spec.category.as_str())
 }
@@ -601,8 +644,8 @@ pub fn build_palette_items_with_snippets(
                 .map(|s| s * 2 + 120)
                 .or_else(|| fuzzy_score(combined, cmd_query));
             if let Some(snap) = i18n {
-                let loc_title = snap.t("palette.local_tab.title");
-                let loc_desc = snap.t("palette.local_tab.desc");
+                let loc_title = snap.msg(PaletteKey::LocalTabTitle);
+                let loc_desc = snap.msg(PaletteKey::LocalTabDesc);
                 if let Some(s) = fuzzy_score(&loc_title, cmd_query) {
                     best = Some(best.map_or(s * 2 + 120, |b| b.max(s * 2 + 120)));
                 } else if let Some(s) = fuzzy_score(&loc_desc, cmd_query) {
@@ -875,5 +918,41 @@ mod tests {
             snippet_launch_command_id(&sp.snippets[1], true).as_str(),
             "pawsh.snippets.launch:execute:snip-git-clean"
         );
+    }
+
+    #[test]
+    fn localized_command_parts_and_local_tab_desc_resolve_cleanly() {
+        let reg = pawsh_core::I18nRegistry::new();
+        reg.register_bundles(
+            &pawsh_core::PluginId::from(crate::PLUGIN_ID),
+            crate::i18n::BUNDLES,
+        );
+        reg.set_locale(pawsh_core::Locale::ZhCn);
+        let zh = reg.snapshot();
+
+        let spec = CommandSpec::new(
+            CMD_TOGGLE_PALETTE,
+            crate::PLUGIN_ID,
+            "Command Palette & Quick Connect",
+        )
+        .with_description("Search active commands and quick-connect targets")
+        .with_category("Navigation");
+
+        assert_eq!(
+            localized_command_title(&spec, Some(&zh)),
+            "命令面板与快速连接"
+        );
+        assert_eq!(
+            localized_command_description(&spec, Some(&zh)),
+            "搜索已启用的命令与快速连接目标"
+        );
+        assert_eq!(localized_command_category(&spec, Some(&zh)), "导航");
+
+        // `palette.local_tab.desc` resolves to localized description instead of dangling key string.
+        let cmds = CommandRegistry::new();
+        let zh_desc_hits = build_palette_items_i18n("打开新的本地", &cmds, &[], Some(&zh));
+        assert_eq!(zh_desc_hits, vec![PaletteItem::OpenLocalTab]);
+        let raw_key_hits = build_palette_items_i18n("local_tab.desc", &cmds, &[], Some(&zh));
+        assert_eq!(raw_key_hits, Vec::<PaletteItem>::new());
     }
 }

@@ -315,15 +315,17 @@ impl EnvIsolationUiPlugin {
                 } else {
                     format!("Custom command pattern: {pattern}")
                 };
-                guard.config.command_guard.rules.push(DangerousCommandRule {
-                    id,
-                    pattern,
-                    is_regex,
-                    description: desc,
-                    severity: GuardSeverity::High,
-                    enabled: true,
-                    builtin: false,
-                });
+                guard
+                    .config
+                    .command_guard
+                    .rules
+                    .push(DangerousCommandRule::custom(
+                        id,
+                        pattern,
+                        is_regex,
+                        desc,
+                        GuardSeverity::High,
+                    ));
                 guard.guard_pattern_input.clear();
             }
             EnvIsolationMessage::ResetGuardRules => {
@@ -383,15 +385,17 @@ impl EnvIsolationUiPlugin {
                 } else {
                     format!("Custom command pattern: {pattern}")
                 };
-                guard.config.command_guard.rules.push(DangerousCommandRule {
-                    id,
-                    pattern,
-                    is_regex,
-                    description: desc,
-                    severity: GuardSeverity::High,
-                    enabled: true,
-                    builtin: false,
-                });
+                guard
+                    .config
+                    .command_guard
+                    .rules
+                    .push(DangerousCommandRule::custom(
+                        id,
+                        pattern,
+                        is_regex,
+                        desc,
+                        GuardSeverity::High,
+                    ));
                 guard.guard_pattern_input.clear();
                 guard.config = guard.config.clamped();
                 return Some(Self::save_and_refresh(&guard.config));
@@ -651,6 +655,22 @@ impl UiPlugin for EnvIsolationUiPlugin {
         35
     }
 
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_LOCALE_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.active_overlay.is_some()
+            || view.active_popover.is_some()
+            || !view.settings_open
+            || view.active_settings_tab != Some(TAB_ENV_ISOLATION)
+        {
+            return false;
+        }
+        let guard = self.shared.read();
+        guard.guard_pattern_focused || guard.editor.is_some()
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -800,7 +820,7 @@ impl UiPlugin for EnvIsolationUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_ENV_ISOLATION.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("env_isolation.tab.title").into_owned(),
+            label: i18n::EnvIsolationKey::TabTitle.key().to_string(),
             icon_path: Some(IconName::ShieldAlert.asset_path().to_string()),
             priority: 45,
         }]
@@ -1229,6 +1249,16 @@ mod tests {
 
         let saved = shared.read().config.to_toml();
         let reloaded = EnvIsolationConfig::from_toml(Some(&saved));
+        let custom_rule = reloaded
+            .command_guard
+            .rules
+            .iter()
+            .find(|r| r.is_regex)
+            .expect("reloaded custom regex rule");
+        assert!(
+            custom_rule.has_precompiled_regex(),
+            "custom regex rules must be precompiled on config load"
+        );
         let ctx = CommandExecutionContext {
             session_id: pawsh_core::SessionId::new(),
             pane_id: None,

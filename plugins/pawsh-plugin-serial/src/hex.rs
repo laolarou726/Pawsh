@@ -1,5 +1,6 @@
 //! Canonical Hex View dump formatter and Hex Send byte parser for embedded/protocol debugging.
 
+use crate::i18n::SerialKey;
 use std::fmt::Write as _;
 use thiserror::Error;
 
@@ -20,14 +21,21 @@ pub enum HexParseError {
 }
 
 impl HexParseError {
-    /// Returns the translation key suffix under `serial.hex_err_*`.
-    pub const fn i18n_key(&self) -> &'static str {
+    /// Returns the compile-time typed translation key for this parse error.
+    #[inline]
+    pub const fn message_key(&self) -> SerialKey {
         match self {
-            Self::EmptyInput => "serial.hex_err_empty",
-            Self::OddNibbleCount(_) => "serial.hex_err_odd",
-            Self::InvalidHexChar { .. } => "serial.hex_err_char",
-            Self::TokenTooShortOrInvalid(_) => "serial.hex_err_token",
+            Self::EmptyInput => SerialKey::HexErrEmpty,
+            Self::OddNibbleCount(_) => SerialKey::HexErrOdd,
+            Self::InvalidHexChar { .. } => SerialKey::HexErrChar,
+            Self::TokenTooShortOrInvalid(_) => SerialKey::HexErrToken,
         }
+    }
+
+    /// Returns the translation key under `serial.hex_err_*`.
+    #[inline]
+    pub const fn i18n_key(&self) -> &'static str {
+        self.message_key().key()
     }
 }
 

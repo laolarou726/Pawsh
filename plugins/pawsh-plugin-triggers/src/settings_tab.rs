@@ -13,6 +13,7 @@ use crate::engine::{
     validate_trigger_pattern,
 };
 use crate::guardrails::SuppressionReason;
+use crate::i18n::TriggersKey;
 use crate::state::{
     TriggerAuditEntry, TriggerEditField, TriggerFireOutcome, TriggerRuleEditor, TriggersMessage,
     TriggersRuntime, TriggersSharedState,
@@ -104,10 +105,6 @@ pub fn render_triggers_tab(
 
     let active_count = guard.config.rules.iter().filter(|r| r.enabled).count();
     let total_count = guard.config.rules.len();
-    let active_s = active_count.to_string();
-    let total_s = total_count.to_string();
-    let fired_s = status.total_fired.to_string();
-    let supp_s = status.total_suppressed.to_string();
 
     let mut summary_pills = div()
         .w_full()
@@ -117,10 +114,7 @@ pub fn render_triggers_tab(
         .gap(px(6.0))
         .child(
             Badge::new(
-                view.t_args(
-                    "triggers.status.rules_active",
-                    &[("active", &active_s), ("total", &total_s)],
-                ),
+                view.fmt(TriggersKey::status_rules_active(active_count, total_count)),
                 ct,
             )
             .tone(if guard.config.enabled {
@@ -132,7 +126,7 @@ pub fn render_triggers_tab(
         )
         .child(
             Badge::new(
-                view.t_args("triggers.status.fired_count", &[("count", &fired_s)]),
+                view.fmt(TriggersKey::status_fired_count(status.total_fired)),
                 ct,
             )
             .tone(Tone::Success)
@@ -140,7 +134,9 @@ pub fn render_triggers_tab(
         )
         .child(
             Badge::new(
-                view.t_args("triggers.status.suppressed_count", &[("count", &supp_s)]),
+                view.fmt(TriggersKey::status_suppressed_count(
+                    status.total_suppressed,
+                )),
                 ct,
             )
             .tone(if status.total_suppressed > 0 {
@@ -152,16 +148,12 @@ pub fn render_triggers_tab(
         );
 
     if !errors.is_empty() {
-        let err_s = errors.len().to_string();
         summary_pills = summary_pills.child(
-            Badge::new(
-                view.t_args("triggers.status.errors_count", &[("count", &err_s)]),
-                ct,
-            )
-            .tone(Tone::Danger)
-            .bordered(true)
-            .icon(IconName::ShieldAlert)
-            .size(ControlSize::Sm),
+            Badge::new(view.fmt(TriggersKey::status_errors_count(errors.len())), ct)
+                .tone(Tone::Danger)
+                .bordered(true)
+                .icon(IconName::ShieldAlert)
+                .size(ControlSize::Sm),
         );
     }
 
@@ -174,7 +166,7 @@ pub fn render_triggers_tab(
             SettingsGroup::new(ct).motion(motion).child(
                 ToggleRow::new(
                     "trig-master-toggle",
-                    view.t("triggers.master.title").into_owned(),
+                    view.msg(TriggersKey::MasterTitle),
                     guard.config.enabled,
                     ct,
                 )
@@ -195,7 +187,7 @@ pub fn render_triggers_tab(
                 .child(
                     Button::new(
                         "trig-reset-guardrails",
-                        view.t("triggers.action.reset_guardrails").into_owned(),
+                        view.msg(TriggersKey::ActionResetGuardrails),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -207,7 +199,7 @@ pub fn render_triggers_tab(
                 .child(
                     Button::new(
                         "trig-reset-defaults",
-                        view.t("triggers.action.reset_defaults").into_owned(),
+                        view.msg(TriggersKey::ActionResetDefaults),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -264,14 +256,14 @@ fn render_tester_section(
                         .justify_between()
                         .gap(px(8.0))
                         .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-                            view.t("triggers.section.tester").into_owned(),
+                            view.msg(TriggersKey::SectionTester),
                             ct,
                         )))
                         .child(
                             div().flex_shrink_0().child(
                                 Button::new(
                                     "trig-test-run",
-                                    view.t("triggers.action.test_run").into_owned(),
+                                    view.msg(TriggersKey::ActionTestRun),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -292,7 +284,7 @@ fn render_tester_section(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(ct.text)
-                                .child(view.t("triggers.tester.line_label").into_owned()),
+                                .child(view.msg(TriggersKey::TesterLineLabel)),
                         )
                         .child(
                             TextInput::new(
@@ -304,7 +296,7 @@ fn render_tester_section(
                                 guard.tester_line.selection_anchor(),
                                 guard.tester_line.cursor(),
                             )
-                            .placeholder(view.t("triggers.tester.line_placeholder").into_owned())
+                            .placeholder(view.msg(TriggersKey::TesterLinePlaceholder))
                             .focused(guard.focused_field == Some(TriggerEditField::TesterLine))
                             .size(ControlSize::Sm)
                             .motion(motion)
@@ -328,7 +320,7 @@ fn render_tester_section(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(ct.text)
-                                .child(view.t("triggers.tester.host_label").into_owned()),
+                                .child(view.msg(TriggersKey::TesterHostLabel)),
                         )
                         .child(
                             TextInput::new(
@@ -340,7 +332,7 @@ fn render_tester_section(
                                 guard.tester_host.selection_anchor(),
                                 guard.tester_host.cursor(),
                             )
-                            .placeholder(view.t("triggers.tester.host_placeholder").into_owned())
+                            .placeholder(view.msg(TriggersKey::TesterHostPlaceholder))
                             .focused(guard.focused_field == Some(TriggerEditField::TesterHost))
                             .size(ControlSize::Sm)
                             .motion(motion)
@@ -363,10 +355,9 @@ fn render_tester_section(
                     .pt(px(6.0))
                     .text_size(px(11.5))
                     .text_color(theme.text_muted)
-                    .child(view.t("triggers.tester.no_match").into_owned()),
+                    .child(view.msg(TriggersKey::TesterNoMatch)),
             );
         } else {
-            let cnt = guard.tester_results.len().to_string();
             let mut results_box = div()
                 .w_full()
                 .pt(px(6.0))
@@ -375,7 +366,9 @@ fn render_tester_section(
                 .gap(px(4.0))
                 .child(
                     Badge::new(
-                        view.t_args("triggers.tester.matched_count", &[("count", &cnt)]),
+                        view.fmt(TriggersKey::tester_matched_count(
+                            guard.tester_results.len(),
+                        )),
                         ct,
                     )
                     .tone(Tone::Success)
@@ -438,28 +431,21 @@ fn render_rules_section(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(SectionHeader::new(
-            view.t("triggers.section.rules").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(TriggersKey::SectionRules), ct))
         .child(
-            Button::new(
-                "trig-add-rule",
-                view.t("triggers.action.add_rule").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Subtle)
-            .size(ControlSize::Sm)
-            .icon(IconName::Plus)
-            .motion(motion)
-            .on_click(dispatch(sink, TriggersMessage::AddRule)),
+            Button::new("trig-add-rule", view.msg(TriggersKey::ActionAddRule), ct)
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(IconName::Plus)
+                .motion(motion)
+                .on_click(dispatch(sink, TriggersMessage::AddRule)),
         );
 
     let mut body = div().w_full().flex().flex_col().gap(px(8.0)).child(header);
 
     if guard.config.rules.is_empty() {
         body = body.child(
-            EmptyState::new(view.t("triggers.rules.empty").into_owned(), ct)
+            EmptyState::new(view.msg(TriggersKey::RulesEmpty), ct)
                 .icon(ICON_TRIGGERS_ASSET_PATH)
                 .motion(motion),
         );
@@ -503,18 +489,18 @@ fn render_rule_card(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let scope_badge = if rule.scope.is_global() {
-        view.t("triggers.scope.global").into_owned()
+    let scope_badge: SharedString = if rule.scope.is_global() {
+        view.msg(TriggersKey::ScopeGlobal)
     } else {
         let pats = rule.scope.patterns().join(", ");
         if pats.is_empty() {
-            view.t("triggers.scope.scoped").into_owned()
+            view.msg(TriggersKey::ScopeScoped)
         } else {
-            pats
+            SharedString::from(pats)
         }
     };
 
-    let action_badge = view.t(rule.action.kind().i18n_key()).into_owned();
+    let action_badge = view.msg(rule.action.kind().msg_key());
     let action_tone = match rule.action.kind() {
         TriggerActionKind::SendText => Tone::Warning,
         TriggerActionKind::Notify => Tone::Accent,
@@ -611,7 +597,7 @@ fn render_rule_card(
                     .size(ControlSize::Xs)
                     .icon_size(12.0)
                     .disabled(idx == 0)
-                    .tooltip(view.t("triggers.action.move_up").into_owned())
+                    .tooltip(view.msg(TriggersKey::ActionMoveUp))
                     .motion(motion)
                     .on_click(dispatch(sink, TriggersMessage::MoveRuleUp(rule.id.clone()))),
                 )
@@ -625,7 +611,7 @@ fn render_rule_card(
                     .size(ControlSize::Xs)
                     .icon_size(12.0)
                     .disabled(idx + 1 >= total)
-                    .tooltip(view.t("triggers.action.move_down").into_owned())
+                    .tooltip(view.msg(TriggersKey::ActionMoveDown))
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -645,14 +631,11 @@ fn render_rule_card(
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
                     .icon_size(ICON_SM)
-                    .tooltip(
-                        view.t(if expanded {
-                            "triggers.action.collapse"
-                        } else {
-                            "triggers.action.edit"
-                        })
-                        .into_owned(),
-                    )
+                    .tooltip(view.msg(if expanded {
+                        TriggersKey::ActionCollapse
+                    } else {
+                        TriggersKey::ActionEdit
+                    }))
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -668,7 +651,7 @@ fn render_rule_card(
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
                     .icon_size(12.0)
-                    .tooltip(view.t("triggers.action.delete").into_owned())
+                    .tooltip(view.msg(TriggersKey::ActionDelete))
                     .motion(motion)
                     .on_click(dispatch(sink, TriggersMessage::DeleteRule(rule.id.clone()))),
                 ),
@@ -727,7 +710,7 @@ fn render_inline_editor(
         .child(
             Chip::new(
                 SharedString::from(format!("trig-ed-mode-kw-{idx}")),
-                view.t("triggers.match.keyword").into_owned(),
+                view.msg(TriggersKey::MatchKeyword),
                 ct,
             )
             .active(rule.match_mode == TriggerMatchMode::Keyword)
@@ -745,7 +728,7 @@ fn render_inline_editor(
         .child(
             Chip::new(
                 SharedString::from(format!("trig-ed-mode-re-{idx}")),
-                view.t("triggers.match.regex").into_owned(),
+                view.msg(TriggersKey::MatchRegex),
                 ct,
             )
             .active(rule.match_mode == TriggerMatchMode::Regex)
@@ -770,7 +753,7 @@ fn render_inline_editor(
         .child(
             Chip::new(
                 SharedString::from(format!("trig-ed-scope-global-{idx}")),
-                view.t("triggers.scope.global").into_owned(),
+                view.msg(TriggersKey::ScopeGlobal),
                 ct,
             )
             .active(rule.scope.is_global())
@@ -788,7 +771,7 @@ fn render_inline_editor(
         .child(
             Chip::new(
                 SharedString::from(format!("trig-ed-scope-scoped-{idx}")),
-                view.t("triggers.scope.scoped").into_owned(),
+                view.msg(TriggersKey::ScopeScoped),
                 ct,
             )
             .active(!rule.scope.is_global())
@@ -814,7 +797,7 @@ fn render_inline_editor(
         action_ctrl = action_ctrl.child(
             Chip::new(
                 SharedString::from(format!("trig-ed-act-{idx}-{kidx}")),
-                view.t(kind.i18n_key()).into_owned(),
+                view.msg(kind.msg_key()),
                 ct,
             )
             .active(rule.action.kind() == kind)
@@ -832,8 +815,8 @@ fn render_inline_editor(
     }
 
     let labeled_input = |id: String,
-                         label_key: &'static str,
-                         placeholder_key: &'static str,
+                         label_key: TriggersKey,
+                         placeholder_key: TriggersKey,
                          field: TriggerEditField| {
         let edit = ed.edit_for(field).expect("editor field exists");
         div()
@@ -846,12 +829,12 @@ fn render_inline_editor(
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ct.text)
-                    .child(view.t(label_key).into_owned()),
+                    .child(view.msg(label_key)),
             )
             .child(
                 TextInput::new(SharedString::from(id), edit.text().to_string(), ct)
                     .selection(edit.selection_anchor(), edit.cursor())
-                    .placeholder(view.t(placeholder_key).into_owned())
+                    .placeholder(view.msg(placeholder_key))
                     .focused(focused_field == Some(field))
                     .size(ControlSize::Sm)
                     .motion(motion)
@@ -871,15 +854,15 @@ fn render_inline_editor(
         .gap(px(8.0))
         .child(labeled_input(
             format!("trig-ed-name-{idx}"),
-            "triggers.field.name",
-            "triggers.placeholder.name",
+            TriggersKey::FieldName,
+            TriggersKey::PlaceholderName,
             TriggerEditField::RuleName,
         ))
         .child(match_mode_ctrl)
         .child(labeled_input(
             format!("trig-ed-pat-{idx}"),
-            "triggers.field.pattern",
-            "triggers.placeholder.pattern",
+            TriggersKey::FieldPattern,
+            TriggersKey::PlaceholderPattern,
             TriggerEditField::RulePattern,
         ));
 
@@ -887,7 +870,7 @@ fn render_inline_editor(
         form = form.child(
             Banner::new(
                 SharedString::from(format!("trig-ed-err-{idx}")),
-                view.t_args("triggers.error.invalid_regex", &[("message", &err)]),
+                view.fmt(TriggersKey::error_invalid_regex(&err)),
                 ct,
             )
             .tone(Tone::Danger)
@@ -899,8 +882,8 @@ fn render_inline_editor(
     if rule.match_mode == TriggerMatchMode::Regex {
         form = form.child(labeled_input(
             format!("trig-ed-pf-{idx}"),
-            "triggers.field.prefilter",
-            "triggers.placeholder.prefilter",
+            TriggersKey::FieldPrefilter,
+            TriggersKey::PlaceholderPrefilter,
             TriggerEditField::RulePrefilter,
         ));
     }
@@ -909,7 +892,7 @@ fn render_inline_editor(
         .child(
             ToggleRow::new(
                 SharedString::from(format!("trig-ed-ci-{idx}")),
-                view.t("triggers.field.case_insensitive").into_owned(),
+                view.msg(TriggersKey::FieldCaseInsensitive),
                 rule.case_insensitive,
                 ct,
             )
@@ -924,8 +907,8 @@ fn render_inline_editor(
     if !rule.scope.is_global() {
         form = form.child(labeled_input(
             format!("trig-ed-scope-pats-{idx}"),
-            "triggers.field.scope_patterns",
-            "triggers.placeholder.scope",
+            TriggersKey::FieldScopePatterns,
+            TriggersKey::PlaceholderScope,
             TriggerEditField::RuleScopePatterns,
         ));
     }
@@ -942,15 +925,15 @@ fn render_inline_editor(
             form = form
                 .child(labeled_input(
                     format!("trig-ed-send-{idx}"),
-                    "triggers.field.send_text",
-                    "triggers.placeholder.send_text",
+                    TriggersKey::FieldSendText,
+                    TriggersKey::PlaceholderSendText,
                     TriggerEditField::SendText,
                 ))
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(view.t("triggers.hint.send_escapes").into_owned()),
+                        .child(view.fmt(TriggersKey::hint_send_escapes("${name}"))),
                 )
                 .child(
                     SettingsGroup::new(ct)
@@ -958,7 +941,7 @@ fn render_inline_editor(
                         .child(
                             ToggleRow::new(
                                 SharedString::from(format!("trig-ed-cr-{idx}")),
-                                view.t("triggers.field.append_newline").into_owned(),
+                                view.msg(TriggersKey::FieldAppendNewline),
                                 *append_newline,
                                 ct,
                             )
@@ -971,7 +954,7 @@ fn render_inline_editor(
                         .child(
                             ToggleRow::new(
                                 SharedString::from(format!("trig-ed-mask-{idx}")),
-                                view.t("triggers.field.mask_in_log").into_owned(),
+                                view.msg(TriggersKey::FieldMaskInLog),
                                 *mask_in_log,
                                 ct,
                             )
@@ -994,23 +977,23 @@ fn render_inline_editor(
             form = form
                 .child(labeled_input(
                     format!("trig-ed-ntitle-{idx}"),
-                    "triggers.field.notify_title",
-                    "triggers.placeholder.notify_title",
+                    TriggersKey::FieldNotifyTitle,
+                    TriggersKey::PlaceholderNotifyTitle,
                     TriggerEditField::NotifyTitle,
                 ))
                 .child(labeled_input(
                     format!("trig-ed-nbody-{idx}"),
-                    "triggers.field.notify_body",
-                    "triggers.placeholder.notify_body",
+                    TriggersKey::FieldNotifyBody,
+                    TriggersKey::PlaceholderNotifyBody,
                     TriggerEditField::NotifyBody,
                 ))
                 .child(
                     SegmentedControl::new(
                         SharedString::from(format!("trig-ed-urg-{idx}")),
                         vec![
-                            SegmentedItem::new(view.t("triggers.urgency.low").into_owned()),
-                            SegmentedItem::new(view.t("triggers.urgency.normal").into_owned()),
-                            SegmentedItem::new(view.t("triggers.urgency.critical").into_owned()),
+                            SegmentedItem::new(view.msg(TriggersKey::UrgencyLow)),
+                            SegmentedItem::new(view.msg(TriggersKey::UrgencyNormal)),
+                            SegmentedItem::new(view.msg(TriggersKey::UrgencyCritical)),
                         ],
                         urg_idx,
                         ct,
@@ -1086,8 +1069,8 @@ fn render_inline_editor(
             form = form
                 .child(labeled_input(
                     format!("trig-ed-badge-{idx}"),
-                    "triggers.field.badge_text",
-                    "triggers.placeholder.badge_text",
+                    TriggersKey::FieldBadgeText,
+                    TriggersKey::PlaceholderBadgeText,
                     TriggerEditField::BadgeText,
                 ))
                 .child(swatches)
@@ -1125,7 +1108,7 @@ fn render_inline_editor(
                     SharedString::from(format!("trig-ed-log-{idx}")),
                     SessionLogActionMode::ALL
                         .iter()
-                        .map(|m| SegmentedItem::new(view.t(m.i18n_key()).into_owned()))
+                        .map(|m| SegmentedItem::new(view.msg(m.msg_key())))
                         .collect(),
                     mode.index(),
                     ct,
@@ -1159,7 +1142,7 @@ fn render_inline_editor(
         .gap(px(6.0))
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
-            view.t("triggers.field.guardrails").into_owned(),
+            view.msg(TriggersKey::FieldGuardrails),
             ct,
         ))
         .child(
@@ -1168,7 +1151,7 @@ fn render_inline_editor(
                 .child(
                     SettingRow::new(
                         SharedString::from(format!("trig-cool-row-{idx}")),
-                        view.t("triggers.field.cooldown_ms").into_owned(),
+                        view.msg(TriggersKey::FieldCooldownMs),
                         ct,
                     )
                     .control(
@@ -1201,7 +1184,7 @@ fn render_inline_editor(
                 .child(
                     SettingRow::new(
                         SharedString::from(format!("trig-rate-row-{idx}")),
-                        view.t("triggers.field.max_per_min").into_owned(),
+                        view.msg(TriggersKey::FieldMaxPerMin),
                         ct,
                     )
                     .control(
@@ -1234,7 +1217,7 @@ fn render_inline_editor(
                 .child(
                     SettingRow::new(
                         SharedString::from(format!("trig-consec-row-{idx}")),
-                        view.t("triggers.field.max_consec").into_owned(),
+                        view.msg(TriggersKey::FieldMaxConsec),
                         ct,
                     )
                     .control(
@@ -1267,7 +1250,7 @@ fn render_inline_editor(
                 .child(
                     ToggleRow::new(
                         SharedString::from(format!("trig-once-{idx}")),
-                        view.t("triggers.field.fire_once").into_owned(),
+                        view.msg(TriggersKey::FieldFireOnce),
                         g.fire_once,
                         ct,
                     )
@@ -1280,7 +1263,7 @@ fn render_inline_editor(
                 .child(
                     ToggleRow::new(
                         SharedString::from(format!("trig-stop-{idx}")),
-                        view.t("triggers.field.stop_on_match").into_owned(),
+                        view.msg(TriggersKey::FieldStopOnMatch),
                         rule.stop_on_match,
                         ct,
                     )
@@ -1306,22 +1289,15 @@ fn render_audit_section(
         .flex()
         .items_center()
         .justify_between()
-        .child(SectionHeader::new(
-            view.t("triggers.section.audit").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(TriggersKey::SectionAudit), ct))
         .child(
-            Button::new(
-                "trig-clear-audit",
-                view.t("triggers.action.clear_log").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Xs)
-            .icon(IconName::Trash)
-            .disabled(guard.audit_log.is_empty())
-            .motion(motion)
-            .on_click(dispatch(sink, TriggersMessage::ClearAuditLog)),
+            Button::new("trig-clear-audit", view.msg(TriggersKey::ActionClearLog), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::Trash)
+                .disabled(guard.audit_log.is_empty())
+                .motion(motion)
+                .on_click(dispatch(sink, TriggersMessage::ClearAuditLog)),
         );
 
     let mut box_el = div().w_full().flex().flex_col().gap(px(6.0)).child(header);
@@ -1331,7 +1307,7 @@ fn render_audit_section(
             div()
                 .text_size(px(11.5))
                 .text_color(theme.text_muted)
-                .child(view.t("triggers.audit.empty").into_owned()),
+                .child(view.msg(TriggersKey::AuditEmpty)),
         );
     } else {
         for entry in guard.audit_log.iter().take(20) {
@@ -1346,37 +1322,35 @@ fn render_audit_row(entry: &TriggerAuditEntry, view: &WorkspaceRenderView<'_>) -
     let theme = view.theme.as_ref();
     let ct = &theme.components;
 
-    let (status_badge, status_tone, detail) = match entry.outcome {
-        TriggerFireOutcome::Fired => (
-            view.t("triggers.audit.fired").into_owned(),
-            Tone::Success,
-            entry.action_summary.clone(),
-        ),
-        TriggerFireOutcome::Suppressed(reason) => {
-            let reason_text = match reason {
-                SuppressionReason::FireOnceAlreadyFired => {
-                    view.t("triggers.guard.fire_once").into_owned()
-                }
-                SuppressionReason::CooldownActive { remaining_ms } => {
-                    let ms = remaining_ms.to_string();
-                    view.t_args("triggers.guard.cooldown", &[("ms", &ms)])
-                }
-                SuppressionReason::RateLimitExceeded { limit_per_minute } => {
-                    let lim = limit_per_minute.to_string();
-                    view.t_args("triggers.guard.rate_limit", &[("limit", &lim)])
-                }
-                SuppressionReason::MaxConsecutiveAutoSends { limit } => {
-                    let lim = limit.to_string();
-                    view.t_args("triggers.guard.consecutive", &[("limit", &lim)])
-                }
-            };
-            (
-                view.t("triggers.audit.suppressed").into_owned(),
-                Tone::Warning,
-                reason_text,
-            )
-        }
-    };
+    let (status_badge, status_tone, detail): (SharedString, Tone, SharedString) =
+        match entry.outcome {
+            TriggerFireOutcome::Fired => (
+                view.msg(TriggersKey::AuditFired),
+                Tone::Success,
+                SharedString::from(entry.action_summary.clone()),
+            ),
+            TriggerFireOutcome::Suppressed(reason) => {
+                let reason_text = match reason {
+                    SuppressionReason::FireOnceAlreadyFired => {
+                        view.msg(TriggersKey::GuardFireOnce)
+                    }
+                    SuppressionReason::CooldownActive { remaining_ms } => {
+                        view.fmt(TriggersKey::guard_cooldown(remaining_ms))
+                    }
+                    SuppressionReason::RateLimitExceeded { limit_per_minute } => {
+                        view.fmt(TriggersKey::guard_rate_limit(limit_per_minute))
+                    }
+                    SuppressionReason::MaxConsecutiveAutoSends { limit } => {
+                        view.fmt(TriggersKey::guard_consecutive(limit))
+                    }
+                };
+                (
+                    view.msg(TriggersKey::AuditSuppressed),
+                    Tone::Warning,
+                    reason_text,
+                )
+            }
+        };
 
     div()
         .w_full()

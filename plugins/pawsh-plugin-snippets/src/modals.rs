@@ -3,6 +3,7 @@
 //! 2. Interactive Parameter Prompt modal (`OVERLAY_PARAM_PROMPT`)
 //! 3. Add / Edit Command Snippet modal (`OVERLAY_EDITOR`)
 
+use crate::i18n::SnippetsKey;
 use crate::model::{ExecutionMode, OsHint, ShellHint};
 use crate::search::{SnippetFilter, search_snippets};
 use crate::state::{
@@ -15,6 +16,7 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, ControlSize, Divider, EmptyState, ListRow,
@@ -90,7 +92,7 @@ pub fn render_quick_run_modal(
         state.quick_run_query.selection_anchor(),
         state.quick_run_query.cursor(),
     )
-    .placeholder(view.t("snippets.quick_run.placeholder").into_owned())
+    .placeholder(view.msg(SnippetsKey::QuickRunPlaceholder))
     .clear_icon(IconName::Close)
     .focused(true)
     .motion(motion)
@@ -112,7 +114,7 @@ pub fn render_quick_run_modal(
         "snippets-quick-run-mode",
         ExecutionMode::ALL
             .iter()
-            .map(|m| SegmentedItem::new(view.t(m.i18n_key()).into_owned()))
+            .map(|m| SegmentedItem::new(view.msg(m.key())))
             .collect(),
         state.quick_run_mode.index(),
         ct,
@@ -142,7 +144,7 @@ pub fn render_quick_run_modal(
 
     if results.is_empty() {
         list = list.child(
-            EmptyState::new(view.t("snippets.quick_run.empty").into_owned(), ct)
+            EmptyState::new(view.msg(SnippetsKey::QuickRunEmpty), ct)
                 .icon(ICON_SNIPPETS_ASSET_PATH)
                 .motion(motion),
         );
@@ -182,14 +184,10 @@ pub fn render_quick_run_modal(
             ));
 
             if vars_count > 0 {
-                let vc = vars_count.to_string();
                 row = row.trailing(
-                    Badge::new(
-                        view.t_args("snippets.quick_run.vars_badge", &[("count", &vc)]),
-                        ct,
-                    )
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
+                    Badge::new(view.fmt(SnippetsKey::quick_run_vars_badge(vars_count)), ct)
+                        .tone(Tone::Accent)
+                        .size(ControlSize::Xs),
                 );
             }
             list = list.child(row);
@@ -213,11 +211,11 @@ pub fn render_quick_run_modal(
         .width(modal_w)
         .max_height(modal_max_h)
         .scrollable(true)
-        .title(view.t("snippets.quick_run.title").into_owned())
-        .subtitle(view.t("snippets.quick_run.subtitle").into_owned())
+        .title(view.msg(SnippetsKey::QuickRunTitle))
+        .subtitle(view.msg(SnippetsKey::QuickRunSubtitle))
         .icon(ICON_SNIPPETS_ASSET_PATH)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("snippets.action.close").into_owned())
+        .close_tooltip(view.msg(CoreKey::CommonClose))
         .motion(motion)
         .on_dismiss(dispatch(sink, SnippetsMessage::CloseQuickRun))
         .child(
@@ -247,7 +245,7 @@ pub fn render_param_prompt_modal(
     let mut fields = div().w_full().flex().flex_col().gap(px(10.0));
     for (idx, (spec, edit)) in prompt.vars.iter().zip(prompt.inputs.iter()).enumerate() {
         let sel_sink = Rc::clone(sink);
-        let placeholder = view.t_args("snippets.prompt.placeholder", &[("name", &spec.name)]);
+        let placeholder = view.fmt(SnippetsKey::prompt_placeholder(&spec.name));
         let focused = idx == prompt.focused_index;
 
         fields = fields.child(
@@ -308,10 +306,7 @@ pub fn render_param_prompt_modal(
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(SectionHeader::new(
-            view.t("snippets.prompt.preview").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SnippetsKey::PromptPreview), ct))
         .child(
             div()
                 .w_full()
@@ -332,7 +327,7 @@ pub fn render_param_prompt_modal(
         "snippets-param-mode",
         ExecutionMode::ALL
             .iter()
-            .map(|m| SegmentedItem::new(view.t(m.i18n_key()).into_owned()))
+            .map(|m| SegmentedItem::new(view.msg(m.key())))
             .collect(),
         prompt.mode.index(),
         ct,
@@ -357,11 +352,11 @@ pub fn render_param_prompt_modal(
         IconName::Check,
         ct,
     )
-    .label(view.t("snippets.prompt.remember_defaults").into_owned())
+    .label(view.msg(SnippetsKey::PromptRememberDefaults))
     .motion(motion)
     .on_toggle(dispatch(sink, SnippetsMessage::ToggleParamSaveDefaults));
 
-    let confirm_label = view.t(prompt.mode.i18n_key()).into_owned();
+    let confirm_label = view.msg(prompt.mode.key());
     let footer = div()
         .w_full()
         .flex()
@@ -376,7 +371,7 @@ pub fn render_param_prompt_modal(
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .truncate()
-                .child(view.t("snippets.prompt.hint_keys").into_owned()),
+                .child(view.msg(SnippetsKey::PromptHintKeys)),
         )
         .child(
             div()
@@ -387,7 +382,7 @@ pub fn render_param_prompt_modal(
                 .child(
                     Button::new(
                         "snippets-param-cancel",
-                        view.t("snippets.action.cancel").into_owned(),
+                        view.msg(CoreKey::CommonCancel),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
@@ -420,12 +415,12 @@ pub fn render_param_prompt_modal(
         .width(modal_w)
         .title(format!(
             "{}: {}",
-            view.t("snippets.prompt.title"),
+            view.msg(SnippetsKey::PromptTitle),
             prompt.snippet_title
         ))
         .icon(ICON_SNIPPETS_ASSET_PATH)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("snippets.action.close").into_owned())
+        .close_tooltip(view.msg(CoreKey::CommonClose))
         .scrollable(true)
         .max_height(modal_max_h)
         .footer(footer)
@@ -456,14 +451,14 @@ pub fn render_editor_modal(
     let motion = view.effective_motion();
 
     let title_key = if editor.editing_id.is_some() {
-        "snippets.editor.title_edit"
+        SnippetsKey::EditorTitleEdit
     } else {
-        "snippets.editor.title_new"
+        SnippetsKey::EditorTitleNew
     };
 
     let render_field = |id: &'static str,
-                        label_key: &'static str,
-                        placeholder_key: &'static str,
+                        label_key: SnippetsKey,
+                        placeholder_key: SnippetsKey,
                         field: EditorField| {
         let edit = editor.edit_for(field);
         let sel_sink = Rc::clone(sink);
@@ -477,12 +472,12 @@ pub fn render_editor_modal(
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ct.text)
-                    .child(view.t(label_key).into_owned()),
+                    .child(view.msg(label_key)),
             )
             .child(
                 TextInput::new(id, edit.text().to_string(), ct)
                     .selection(edit.selection_anchor(), edit.cursor())
-                    .placeholder(view.t(placeholder_key).into_owned())
+                    .placeholder(view.msg(placeholder_key))
                     .focused(editor.focused_field == field)
                     .motion(motion)
                     .on_focus(dispatch(sink, SnippetsMessage::FocusEditorField(field)))
@@ -556,38 +551,38 @@ pub fn render_editor_modal(
         .gap(px(10.0))
         .child(render_field(
             "snippets-ed-title",
-            "snippets.editor.field.title",
-            "snippets.editor.placeholder.title",
+            SnippetsKey::EditorFieldTitle,
+            SnippetsKey::EditorPlaceholderTitle,
             EditorField::Title,
         ))
         .child(render_field(
             "snippets-ed-command",
-            "snippets.editor.field.command",
-            "snippets.editor.placeholder.command",
+            SnippetsKey::EditorFieldCommand,
+            SnippetsKey::EditorPlaceholderCommand,
             EditorField::Command,
         ))
         .child(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(view.t("snippets.editor.vars_help").into_owned()),
+                .child(view.msg(SnippetsKey::EditorVarsHelp)),
         )
         .child(render_field(
             "snippets-ed-folder",
-            "snippets.editor.field.folder",
-            "snippets.editor.placeholder.folder",
+            SnippetsKey::EditorFieldFolder,
+            SnippetsKey::EditorPlaceholderFolder,
             EditorField::Folder,
         ))
         .child(render_field(
             "snippets-ed-tags",
-            "snippets.editor.field.tags",
-            "snippets.editor.placeholder.tags",
+            SnippetsKey::EditorFieldTags,
+            SnippetsKey::EditorPlaceholderTags,
             EditorField::Tags,
         ))
         .child(render_field(
             "snippets-ed-desc",
-            "snippets.editor.field.description",
-            "snippets.editor.placeholder.description",
+            SnippetsKey::EditorFieldDescription,
+            SnippetsKey::EditorPlaceholderDescription,
             EditorField::Description,
         ))
         .child(
@@ -596,7 +591,7 @@ pub fn render_editor_modal(
                 .child(
                     SettingRow::new(
                         "snippets-ed-shell-row",
-                        view.t("snippets.editor.field.shell").into_owned(),
+                        view.msg(SnippetsKey::EditorFieldShell),
                         ct,
                     )
                     .stacked(true)
@@ -606,7 +601,7 @@ pub fn render_editor_modal(
                 .child(
                     SettingRow::new(
                         "snippets-ed-os-row",
-                        view.t("snippets.editor.field.os").into_owned(),
+                        view.msg(SnippetsKey::EditorFieldOs),
                         ct,
                     )
                     .stacked(true)
@@ -616,7 +611,7 @@ pub fn render_editor_modal(
                 .child(
                     ToggleRow::new(
                         "snippets-ed-fav",
-                        view.t("snippets.editor.field.favorite").into_owned(),
+                        view.msg(SnippetsKey::EditorFieldFavorite),
                         editor.favorite,
                         ct,
                     )
@@ -626,7 +621,7 @@ pub fn render_editor_modal(
                 .child(
                     ToggleRow::new(
                         "snippets-ed-auto",
-                        view.t("snippets.editor.field.auto_execute").into_owned(),
+                        view.msg(SnippetsKey::EditorFieldAutoExecute),
                         editor.auto_execute,
                         ct,
                     )
@@ -637,7 +632,7 @@ pub fn render_editor_modal(
 
     if let Some(err_key) = &editor.validation_error {
         body = body.child(
-            Banner::new("snippets-ed-err", view.t(err_key).into_owned(), ct)
+            Banner::new("snippets-ed-err", view.tr_dyn(err_key), ct)
                 .tone(Tone::Danger)
                 .icon(IconName::ShieldAlert)
                 .motion(motion),
@@ -651,25 +646,17 @@ pub fn render_editor_modal(
         .justify_end()
         .gap(px(6.0))
         .child(
-            Button::new(
-                "snippets-ed-cancel",
-                view.t("snippets.action.cancel").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .motion(motion)
-            .on_click(dispatch(sink, SnippetsMessage::CancelEditor)),
+            Button::new("snippets-ed-cancel", view.msg(CoreKey::CommonCancel), ct)
+                .variant(ButtonVariant::Secondary)
+                .motion(motion)
+                .on_click(dispatch(sink, SnippetsMessage::CancelEditor)),
         )
         .child(
-            Button::new(
-                "snippets-ed-save",
-                view.t("snippets.action.save").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .icon(IconName::Check)
-            .motion(motion)
-            .on_click(dispatch(sink, SnippetsMessage::SaveEditor)),
+            Button::new("snippets-ed-save", view.msg(CoreKey::CommonSave), ct)
+                .variant(ButtonVariant::Primary)
+                .icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch(sink, SnippetsMessage::SaveEditor)),
         );
 
     let vw = f32::from(view.viewport_size.width);
@@ -687,10 +674,10 @@ pub fn render_editor_modal(
 
     Modal::new("snippets-editor-modal", ct)
         .width(modal_w)
-        .title(view.t(title_key).into_owned())
+        .title(view.msg(title_key))
         .icon(ICON_SNIPPETS_ASSET_PATH)
         .close_icon(IconName::Close)
-        .close_tooltip(view.t("snippets.action.close").into_owned())
+        .close_tooltip(view.msg(CoreKey::CommonClose))
         .scrollable(true)
         .max_height(modal_max_h)
         .footer(footer)

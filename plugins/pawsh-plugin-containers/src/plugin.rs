@@ -78,6 +78,9 @@ pub struct ContainersSharedState {
     pub workspace_hub: Option<Arc<dyn WorkspaceHub>>,
     /// Event-driven wakeup notifier triggering GPUI refreshes on revision bumps.
     pub ui_notify: Arc<tokio::sync::Notify>,
+    /// Event-driven wakeup notifier parking the periodic discovery loop while the sidebar is
+    /// closed (or auto-refresh is disabled) and waking it immediately on open/config/refresh.
+    pub poll_notify: Arc<tokio::sync::Notify>,
     pub revision: u64,
     pub runtime_handle: Option<tokio::runtime::Handle>,
     pub fallback_runtime: OnceLock<tokio::runtime::Runtime>,
@@ -111,6 +114,7 @@ impl Default for ContainersSharedState {
             remote_runner: None,
             workspace_hub: None,
             ui_notify: Arc::new(tokio::sync::Notify::new()),
+            poll_notify: Arc::new(tokio::sync::Notify::new()),
             revision: 0,
             runtime_handle: None,
             fallback_runtime: OnceLock::new(),
@@ -193,6 +197,7 @@ impl ContainersSharedState {
             }
         }
         self.bump_revision();
+        self.wake_poll_loop();
     }
 
     pub fn clear_ephemeral(&mut self) {
@@ -203,6 +208,7 @@ impl ContainersSharedState {
         self.pinned_source = None;
         self.active_source = DiscoverySource::Local;
         self.bump_revision();
+        self.wake_poll_loop();
     }
 
     /// Returns a snapshot clone for the currently active discovery source.
@@ -416,6 +422,13 @@ impl ContainersSharedState {
         self.revision = self.revision.wrapping_add(1);
         self.ui_notify.notify_one();
     }
+
+    /// Wakes the background auto-refresh polling loop (e.g. sidebar toggled, interval changed,
+    /// manual refresh triggered, or plugin deactivated).
+    #[inline]
+    pub fn wake_poll_loop(&self) {
+        self.poll_notify.notify_waiters();
+    }
 }
 
 /// Spawns a non-blocking discovery task for the currently active source updating `shared`.
@@ -621,6 +634,7 @@ impl PawshPlugin for ContainersPlugin {
         let mut st = self.shared.write();
         st.active = false;
         st.clear_ephemeral();
+        st.wake_poll_loop();
         Ok(())
     }
 

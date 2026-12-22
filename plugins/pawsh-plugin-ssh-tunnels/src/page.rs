@@ -1,6 +1,7 @@
 //! GPUI 0.3 workspace page, inline Create/Edit drawer, titlebar button, status bar segment,
 //! and Preferences tab for `pawsh.ssh_tunnels`.
 
+use crate::i18n::SshTunnelsKey;
 use crate::state::{
     TunnelDraftField, TunnelEditorDraft, TunnelFilter, TunnelModeChoice, TunnelTrafficView,
     TunnelsSharedState, TunnelsUiState, format_bytes, format_endpoint_diagram, format_rate,
@@ -62,7 +63,7 @@ fn open_tunnels_tab_action(view: &WorkspaceRenderView<'_>) -> HostAction {
     HostAction::OpenPluginTab {
         plugin_id: PluginId::from(PLUGIN_ID),
         view_id: VIEW_TUNNELS.to_string(),
-        title: view.t("ssh_tunnels.title").into_owned(),
+        title: view.msg(SshTunnelsKey::Title).to_string(),
         icon_path: Some(IconName::Wifi.asset_path().to_string()),
         bound_session: view.active_session.map(|s| s.id),
     }
@@ -105,7 +106,7 @@ pub fn render_titlebar_button(
         theme.text_muted
     };
 
-    let tip = view.t("ssh_tunnels.title").into_owned();
+    let tip = view.msg(SshTunnelsKey::Title);
     let comp_copy = theme.components;
     with_hover_motion(
         "ssh-tunnels-titlebar-hover",
@@ -184,10 +185,9 @@ pub fn render_status_segment(
     let hover_bg = theme.control_hover_bg;
     let active_bg = theme.control_active_bg;
     let base_label = if agg.active_count > 0 {
-        let count_s = agg.active_count.to_string();
-        view.t_args("ssh_tunnels.status_bar.active", &[("count", &count_s)])
+        view.fmt(SshTunnelsKey::status_bar_active(agg.active_count))
     } else {
-        view.t("ssh_tunnels.status_bar.idle").into_owned()
+        view.msg(SshTunnelsKey::StatusBarIdle)
     };
     let rate_label =
         (agg.active_count > 0 && (agg.total_tx_bps > 0 || agg.total_rx_bps > 0)).then(|| {
@@ -206,11 +206,11 @@ pub fn render_status_segment(
         theme.text_muted
     };
 
-    let title = view.t("ssh_tunnels.title").into_owned();
+    let title = view.msg(SshTunnelsKey::Title);
     let bound = view.active_session.map(|s| s.id);
     let sink = Rc::clone(sink);
 
-    let tip = view.t("ssh_tunnels.action.open_page").into_owned();
+    let tip = view.msg(SshTunnelsKey::ActionOpenPage);
     let comp_copy = theme.components;
     let text_fg = theme.text;
     let muted_fg = theme.text_muted;
@@ -238,7 +238,7 @@ pub fn render_status_segment(
                         HostAction::OpenPluginTab {
                             plugin_id: PluginId::from(PLUGIN_ID),
                             view_id: VIEW_TUNNELS.to_string(),
-                            title: title.clone(),
+                            title: title.to_string(),
                             icon_path: Some(IconName::Wifi.asset_path().to_string()),
                             bound_session: bound,
                         },
@@ -313,24 +313,20 @@ pub fn render_tunnels_page(
         .items_center()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "ssh-tunnels-new-btn",
-                view.t("ssh_tunnels.action.new").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Plus)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
-            )),
+            Button::new("ssh-tunnels-new-btn", view.msg(SshTunnelsKey::ActionNew), ct)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Plus)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
+                )),
         )
         .child(
             Button::new(
                 "ssh-tunnels-import-btn",
-                view.t("ssh_tunnels.action.import").into_owned(),
+                view.msg(SshTunnelsKey::ActionImport),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -342,7 +338,7 @@ pub fn render_tunnels_page(
         .child(
             Button::new(
                 "ssh-tunnels-reprobe-btn",
-                view.t("ssh_tunnels.action.reprobe").into_owned(),
+                view.msg(SshTunnelsKey::ActionReprobe),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -356,7 +352,7 @@ pub fn render_tunnels_page(
         header_actions = header_actions.child(
             Button::new(
                 "ssh-tunnels-stop-all-btn",
-                view.t("ssh_tunnels.action.stop_all").into_owned(),
+                view.msg(SshTunnelsKey::ActionStopAll),
                 ct,
             )
             .variant(ButtonVariant::DangerOutline)
@@ -407,7 +403,7 @@ pub fn render_tunnels_page(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .truncate()
-                                .child(view.t("ssh_tunnels.title").into_owned()),
+                                .child(view.msg(SshTunnelsKey::Title)),
                         ),
                 ),
         )
@@ -415,9 +411,8 @@ pub fn render_tunnels_page(
 
     // 2. Summary KPI cards (equal-height `CardRow`, adapting 4-col -> 2x2 on narrow viewports)
     let conflict_caption = if agg.conflict_count > 0 {
-        let cs = agg.conflict_count.to_string();
         Some((
-            view.t_args("ssh_tunnels.kpi.conflicts", &[("count", &cs)]),
+            view.fmt(SshTunnelsKey::kpi_conflicts(agg.conflict_count)),
             theme.warning,
         ))
     } else {
@@ -425,7 +420,7 @@ pub fn render_tunnels_page(
     };
 
     let card_active = kpi_card(
-        view.t("ssh_tunnels.kpi.active").into_owned(),
+        view.msg(SshTunnelsKey::KpiActive),
         format!("{} / {}", agg.active_count, agg.total_count),
         conflict_caption,
         if agg.active_count > 0 {
@@ -437,23 +432,23 @@ pub fn render_tunnels_page(
         motion,
     );
     let card_upload = kpi_card(
-        view.t("ssh_tunnels.kpi.upload").into_owned(),
+        view.msg(SshTunnelsKey::KpiUpload),
         format_rate(agg.total_tx_bps),
-        Some((format_bytes(agg.total_tx_bytes), theme.text_muted)),
+        Some((SharedString::from(format_bytes(agg.total_tx_bytes)), theme.text_muted)),
         theme.accent,
         theme,
         motion,
     );
     let card_download = kpi_card(
-        view.t("ssh_tunnels.kpi.download").into_owned(),
+        view.msg(SshTunnelsKey::KpiDownload),
         format_rate(agg.total_rx_bps),
-        Some((format_bytes(agg.total_rx_bytes), theme.text_muted)),
+        Some((SharedString::from(format_bytes(agg.total_rx_bytes)), theme.text_muted)),
         theme.success,
         theme,
         motion,
     );
     let card_conns = kpi_card(
-        view.t("ssh_tunnels.kpi.connections").into_owned(),
+        view.msg(SshTunnelsKey::KpiConnections),
         agg.active_connections.to_string(),
         None,
         theme.text,
@@ -502,7 +497,7 @@ pub fn render_tunnels_page(
                     f.matches(&t.spec, &tv.state)
                 })
                 .count();
-            SegmentedItem::new(format!("{} ({count})", view.t(f.i18n_key())))
+            SegmentedItem::new(format!("{} ({count})", view.msg(f.key())))
         })
         .collect();
     let active_filter_idx = TunnelFilter::ALL
@@ -586,9 +581,9 @@ pub fn render_tunnels_page(
 
     if visible_tunnels.is_empty() {
         let empty_title = if cfg.tunnels.is_empty() {
-            view.t("ssh_tunnels.empty.title").into_owned()
+            view.msg(SshTunnelsKey::EmptyTitle)
         } else {
-            view.t("ssh_tunnels.empty.filtered").into_owned()
+            view.msg(SshTunnelsKey::EmptyFiltered)
         };
         let empty_state = EmptyState::new(empty_title, ct)
             .icon(IconName::Wifi)
@@ -608,24 +603,20 @@ pub fn render_tunnels_page(
                     .justify_center()
                     .gap(px(8.0))
                     .child(
-                        Button::new(
-                            "ssh-tunnels-empty-new",
-                            view.t("ssh_tunnels.action.new").into_owned(),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Primary)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Plus)
-                        .motion(motion)
-                        .on_click(dispatch_msg(
-                            sink,
-                            TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
-                        )),
+                        Button::new("ssh-tunnels-empty-new", view.msg(SshTunnelsKey::ActionNew), ct)
+                            .variant(ButtonVariant::Primary)
+                            .size(ControlSize::Sm)
+                            .icon(IconName::Plus)
+                            .motion(motion)
+                            .on_click(dispatch_msg(
+                                sink,
+                                TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
+                            )),
                     )
                     .child(
                         Button::new(
                             "ssh-tunnels-empty-import",
-                            view.t("ssh_tunnels.action.import").into_owned(),
+                            view.msg(SshTunnelsKey::ActionImport),
                             ct,
                         )
                         .variant(ButtonVariant::Secondary)
@@ -706,9 +697,9 @@ pub fn render_tunnels_page(
 }
 
 fn kpi_card(
-    label: String,
-    value: String,
-    caption: Option<(String, Hsla)>,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    caption: Option<(SharedString, Hsla)>,
     value_color: Hsla,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -727,7 +718,7 @@ fn kpi_card(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .truncate()
-                .child(label),
+                .child(label.into()),
         )
         .child(
             div()
@@ -737,7 +728,7 @@ fn kpi_card(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(value_color)
                 .truncate()
-                .child(value),
+                .child(value.into()),
         );
     if let Some((cap, cap_color)) = caption {
         inner = inner.child(
@@ -784,45 +775,42 @@ fn render_tunnel_card(
 
     let (status_label, status_tone, status_fg, pulsing) = match &tv.state {
         TunnelState::Stopped => (
-            view.t("ssh_tunnels.status.stopped").into_owned(),
+            view.msg(SshTunnelsKey::StatusStopped),
             Tone::Neutral,
             theme.text_muted,
             false,
         ),
         TunnelState::Starting => (
-            view.t("ssh_tunnels.status.starting").into_owned(),
+            view.msg(SshTunnelsKey::StatusStarting),
             Tone::Accent,
             theme.accent,
             true,
         ),
-        TunnelState::Active { bound_port } => {
-            let p = bound_port.to_string();
-            (
-                view.t_args("ssh_tunnels.status.active_port", &[("port", &p)]),
-                Tone::Success,
-                theme.success,
-                false,
-            )
-        }
+        TunnelState::Active { bound_port } => (
+            view.fmt(SshTunnelsKey::status_active_port(*bound_port)),
+            Tone::Success,
+            theme.success,
+            false,
+        ),
         TunnelState::Reconnecting => (
-            view.t("ssh_tunnels.status.reconnecting").into_owned(),
+            view.msg(SshTunnelsKey::StatusReconnecting),
             Tone::Warning,
             theme.warning,
             true,
         ),
         TunnelState::Error { .. } => (
-            view.t("ssh_tunnels.status.error").into_owned(),
+            view.msg(SshTunnelsKey::StatusError),
             Tone::Danger,
             theme.danger,
             false,
         ),
     };
 
-    let host_label = shared
+    let host_label: SharedString = shared
         .profile_display_label(&tunnel.profile_id)
         .map_or_else(
-            || view.t("ssh_tunnels.badge.unassigned_host").into_owned(),
-            |(l, _)| l,
+            || view.msg(SshTunnelsKey::BadgeUnassignedHost),
+            |(l, _)| SharedString::from(l),
         );
 
     let is_running = tv.state.is_running();
@@ -871,9 +859,9 @@ fn render_tunnel_card(
 
     if is_running {
         let mode_badge = if tv.is_standalone {
-            view.t("ssh_tunnels.badge.standalone").into_owned()
+            view.msg(SshTunnelsKey::BadgeStandalone)
         } else {
-            view.t("ssh_tunnels.badge.live_session").into_owned()
+            view.msg(SshTunnelsKey::BadgeLiveSession)
         };
         title_meta = title_meta.child(
             Badge::new(mode_badge, ct)
@@ -883,7 +871,7 @@ fn render_tunnel_card(
     }
     if tunnel.auto_start {
         title_meta = title_meta.child(
-            Badge::new(view.t("ssh_tunnels.badge.auto_start").into_owned(), ct)
+            Badge::new(view.msg(SshTunnelsKey::BadgeAutoStart), ct)
                 .tone(Tone::Neutral)
                 .size(ControlSize::Xs),
         );
@@ -892,7 +880,7 @@ fn render_tunnel_card(
     let toggle_btn = if is_running {
         Button::new(
             format!("ssh-tunnel-toggle-{tid_hash}"),
-            view.t("ssh_tunnels.action.disable").into_owned(),
+            view.msg(SshTunnelsKey::ActionDisable),
             ct,
         )
         .variant(ButtonVariant::DangerOutline)
@@ -909,7 +897,7 @@ fn render_tunnel_card(
     } else {
         Button::new(
             format!("ssh-tunnel-toggle-{tid_hash}"),
-            view.t("ssh_tunnels.action.enable").into_owned(),
+            view.msg(SshTunnelsKey::ActionEnable),
             ct,
         )
         .variant(ButtonVariant::Subtle)
@@ -935,7 +923,7 @@ fn render_tunnel_card(
             IconButton::new(format!("ssh-tunnel-edit-{tid_hash}"), IconName::Edit, ct)
                 .box_size(26.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.t("ssh_tunnels.action.edit").into_owned())
+                .tooltip(view.msg(SshTunnelsKey::ActionEdit))
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -947,7 +935,7 @@ fn render_tunnel_card(
                 .box_size(26.0)
                 .icon_size(ICON_SM)
                 .danger_hover(true)
-                .tooltip(view.t("ssh_tunnels.action.delete").into_owned())
+                .tooltip(view.msg(SshTunnelsKey::ActionDelete))
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -1013,7 +1001,7 @@ fn render_tunnel_card(
                 .child(render_icon(IconName::ArrowUp, 12.0, theme.accent).flex_shrink_0())
                 .child(format!(
                     "{}: {} ({})",
-                    view.t("ssh_tunnels.stats.tx"),
+                    view.msg(SshTunnelsKey::StatsTx),
                     format_bytes(stats.bytes_tx),
                     format_rate(stats.tx_bytes_per_sec)
                 )),
@@ -1027,14 +1015,14 @@ fn render_tunnel_card(
                 .child(render_icon(IconName::ArrowDown, 12.0, theme.success).flex_shrink_0())
                 .child(format!(
                     "{}: {} ({})",
-                    view.t("ssh_tunnels.stats.rx"),
+                    view.msg(SshTunnelsKey::StatsRx),
                     format_bytes(stats.bytes_rx),
                     format_rate(stats.rx_bytes_per_sec)
                 )),
         )
         .child(div().whitespace_nowrap().child(format!(
             "{}: {} / {}",
-            view.t("ssh_tunnels.stats.conns"),
+            view.msg(SshTunnelsKey::StatsConns),
             stats.active_connections,
             stats.total_connections
         )));
@@ -1043,7 +1031,7 @@ fn render_tunnel_card(
         stats_row = stats_row.child(div().whitespace_nowrap().text_color(theme.warning).child(
             format!(
                 "{}: {}",
-                view.t("ssh_tunnels.stats.failed"),
+                view.msg(SshTunnelsKey::StatsFailed),
                 stats.failed_connections
             ),
         ));
@@ -1117,14 +1105,13 @@ fn render_conflict_banner(
         conflict.detail.clone(),
         ct,
     )
-    .title(view.t("ssh_tunnels.conflict.title").into_owned())
+    .title(view.msg(SshTunnelsKey::ConflictTitle))
     .tone(Tone::Warning)
     .icon(IconName::ShieldAlert)
     .motion(view.effective_motion());
 
     if let Some(suggested) = conflict.suggested_port {
-        let port_s = suggested.to_string();
-        let btn_label = view.t_args("ssh_tunnels.action.switch_port", &[("port", &port_s)]);
+        let btn_label = view.fmt(SshTunnelsKey::action_switch_port(suggested));
         banner = banner.action(
             btn_label,
             dispatch_msg(
@@ -1152,17 +1139,15 @@ fn render_editor_drawer(
     let motion = view.effective_motion();
     let invalid_field = draft.invalid_field();
     let title = if draft.editing_id.is_some() {
-        view.t("ssh_tunnels.form.title_edit").into_owned()
+        view.msg(SshTunnelsKey::FormTitleEdit)
     } else {
-        view.t("ssh_tunnels.form.title_new").into_owned()
+        view.msg(SshTunnelsKey::FormTitleNew)
     };
 
     // 1. Mode segmented picker (`SegmentedControl`)
     let mode_items: Vec<SegmentedItem> = TunnelModeChoice::ALL
         .iter()
-        .map(|&mode| {
-            SegmentedItem::new(view.t(mode.i18n_key()).into_owned()).disabled(!interactive)
-        })
+        .map(|&mode| SegmentedItem::new(view.msg(mode.key())).disabled(!interactive))
         .collect();
     let active_mode_idx = TunnelModeChoice::ALL
         .iter()
@@ -1188,7 +1173,7 @@ fn render_editor_drawer(
     let host_picker: AnyElement = if profiles.is_empty() {
         Banner::new(
             "ssh-tunnel-draft-no-hosts",
-            view.t("ssh_tunnels.form.no_hosts").into_owned(),
+            view.msg(SshTunnelsKey::FormNoHosts),
             ct,
         )
         .tone(Tone::Neutral)
@@ -1242,22 +1227,22 @@ fn render_editor_drawer(
     // 3. Mode-adapted bind/target fields
     let (bind_host_key, bind_port_key, target_host_key, target_port_key) = match draft.mode {
         TunnelModeChoice::Local => (
-            "ssh_tunnels.form.bind_host",
-            "ssh_tunnels.form.local_port",
-            "ssh_tunnels.form.target_host",
-            "ssh_tunnels.form.target_port",
+            SshTunnelsKey::FormBindHost,
+            SshTunnelsKey::FormLocalPort,
+            Some(SshTunnelsKey::FormTargetHost),
+            Some(SshTunnelsKey::FormTargetPort),
         ),
         TunnelModeChoice::Remote => (
-            "ssh_tunnels.form.remote_bind_host",
-            "ssh_tunnels.form.remote_port",
-            "ssh_tunnels.form.local_target_host",
-            "ssh_tunnels.form.local_target_port",
+            SshTunnelsKey::FormRemoteBindHost,
+            SshTunnelsKey::FormRemotePort,
+            Some(SshTunnelsKey::FormLocalTargetHost),
+            Some(SshTunnelsKey::FormLocalTargetPort),
         ),
         TunnelModeChoice::Dynamic => (
-            "ssh_tunnels.form.bind_host",
-            "ssh_tunnels.form.local_port",
-            "",
-            "",
+            SshTunnelsKey::FormBindHost,
+            SshTunnelsKey::FormLocalPort,
+            None,
+            None,
         ),
     };
 
@@ -1269,9 +1254,9 @@ fn render_editor_drawer(
         .child(render_text_input(
             "ssh-tunnel-draft-name",
             TunnelDraftField::Name,
-            view.t("ssh_tunnels.form.name").into_owned(),
+            view.msg(SshTunnelsKey::FormName),
             &draft.name,
-            &view.t("ssh_tunnels.form.name_placeholder"),
+            Some(view.msg(SshTunnelsKey::FormNamePlaceholder)),
             interactive && draft.focused_field == Some(TunnelDraftField::Name),
             !interactive,
             invalid_field == Some(TunnelDraftField::Name),
@@ -1288,9 +1273,9 @@ fn render_editor_drawer(
                 .child(div().flex_1().min_w_0().child(render_text_input(
                     "ssh-tunnel-draft-bind-host",
                     TunnelDraftField::BindHost,
-                    view.t(bind_host_key).into_owned(),
+                    view.msg(bind_host_key),
                     &draft.bind_host,
-                    "127.0.0.1",
+                    Some(SharedString::new_static("127.0.0.1")),
                     interactive && draft.focused_field == Some(TunnelDraftField::BindHost),
                     !interactive,
                     invalid_field == Some(TunnelDraftField::BindHost),
@@ -1301,9 +1286,9 @@ fn render_editor_drawer(
                 .child(div().w(px(142.0)).flex_shrink_0().child(render_text_input(
                     "ssh-tunnel-draft-local-port",
                     TunnelDraftField::LocalPort,
-                    view.t(bind_port_key).into_owned(),
+                    view.msg(bind_port_key),
                     &draft.local_port,
-                    "5432",
+                    Some(SharedString::new_static("5432")),
                     interactive && draft.focused_field == Some(TunnelDraftField::LocalPort),
                     !interactive,
                     invalid_field == Some(TunnelDraftField::LocalPort),
@@ -1313,7 +1298,7 @@ fn render_editor_drawer(
                 ))),
         );
 
-    if draft.mode != TunnelModeChoice::Dynamic {
+    if let (Some(th_key), Some(tp_key)) = (target_host_key, target_port_key) {
         form_fields = form_fields.child(
             div()
                 .w_full()
@@ -1323,9 +1308,9 @@ fn render_editor_drawer(
                 .child(div().flex_1().min_w_0().child(render_text_input(
                     "ssh-tunnel-draft-target-host",
                     TunnelDraftField::TargetHost,
-                    view.t(target_host_key).into_owned(),
+                    view.msg(th_key),
                     &draft.target_host,
-                    "127.0.0.1",
+                    Some(SharedString::new_static("127.0.0.1")),
                     interactive && draft.focused_field == Some(TunnelDraftField::TargetHost),
                     !interactive,
                     invalid_field == Some(TunnelDraftField::TargetHost),
@@ -1336,9 +1321,9 @@ fn render_editor_drawer(
                 .child(div().w(px(142.0)).flex_shrink_0().child(render_text_input(
                     "ssh-tunnel-draft-target-port",
                     TunnelDraftField::TargetPort,
-                    view.t(target_port_key).into_owned(),
+                    view.msg(tp_key),
                     &draft.target_port,
-                    "5432",
+                    Some(SharedString::new_static("5432")),
                     interactive && draft.focused_field == Some(TunnelDraftField::TargetPort),
                     !interactive,
                     invalid_field == Some(TunnelDraftField::TargetPort),
@@ -1352,9 +1337,9 @@ fn render_editor_drawer(
     form_fields = form_fields.child(render_text_input(
         "ssh-tunnel-draft-notes",
         TunnelDraftField::Notes,
-        view.t("ssh_tunnels.form.notes").into_owned(),
+        view.msg(SshTunnelsKey::FormNotes),
         &draft.notes,
-        "",
+        None,
         interactive && draft.focused_field == Some(TunnelDraftField::Notes),
         !interactive,
         invalid_field == Some(TunnelDraftField::Notes),
@@ -1374,13 +1359,10 @@ fn render_editor_drawer(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(SectionHeader::new(
-            view.t("ssh_tunnels.form.mode").into_owned(),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshTunnelsKey::FormMode), ct))
         .child(mode_seg)
         .child(SectionHeader::new(
-            view.t("ssh_tunnels.form.host_profile").into_owned(),
+            view.msg(SshTunnelsKey::FormHostProfile),
             ct,
         ))
         .child(host_picker)
@@ -1388,7 +1370,7 @@ fn render_editor_drawer(
         .child(
             ToggleRow::new(
                 "ssh-tunnel-draft-autostart",
-                view.t("ssh_tunnels.form.auto_start").into_owned(),
+                view.msg(SshTunnelsKey::FormAutoStart),
                 draft.auto_start,
                 ct,
             )
@@ -1404,7 +1386,7 @@ fn render_editor_drawer(
             .px(px(16.0))
             .pt(px(8.0))
             .child(
-                Banner::new("ssh-tunnel-draft-err", view.t(err_key).into_owned(), ct)
+                Banner::new("ssh-tunnel-draft-err", view.tr_dyn(err_key), ct)
                     .tone(Tone::Danger)
                     .icon(IconName::ShieldAlert)
                     .motion(motion),
@@ -1437,7 +1419,7 @@ fn render_editor_drawer(
                 .box_size(24.0)
                 .icon_size(ICON_SM)
                 .disabled(!interactive)
-                .tooltip(view.t("ssh_tunnels.tooltip.close").into_owned())
+                .tooltip(view.msg(SshTunnelsKey::TooltipClose))
                 .motion(motion)
                 .on_click(dispatch_msg(sink, TunnelsUiMsg::CancelDraft)),
         );
@@ -1457,7 +1439,7 @@ fn render_editor_drawer(
         .child(
             Button::new(
                 "ssh-tunnel-draft-cancel",
-                view.t("ssh_tunnels.action.cancel").into_owned(),
+                view.msg(SshTunnelsKey::ActionCancel),
                 ct,
             )
             .variant(ButtonVariant::Secondary)
@@ -1470,7 +1452,7 @@ fn render_editor_drawer(
         .child(
             Button::new(
                 "ssh-tunnel-draft-save",
-                view.t("ssh_tunnels.action.save").into_owned(),
+                view.msg(SshTunnelsKey::ActionSave),
                 ct,
             )
             .variant(ButtonVariant::Primary)
@@ -1499,9 +1481,9 @@ fn render_editor_drawer(
 fn render_text_input(
     id: impl Into<SharedString>,
     field: TunnelDraftField,
-    label: String,
+    label: impl Into<SharedString>,
     state: &TextEditState,
-    placeholder: &str,
+    placeholder: Option<SharedString>,
     focused: bool,
     disabled: bool,
     invalid: bool,
@@ -1531,8 +1513,10 @@ fn render_text_input(
                 cx,
             );
         });
-    if !placeholder.is_empty() {
-        input = input.placeholder(placeholder.to_string());
+    if let Some(ph) = placeholder
+        && !ph.is_empty()
+    {
+        input = input.placeholder(ph);
     }
 
     let label_color = if invalid {
@@ -1557,7 +1541,7 @@ fn render_text_input(
                 .text_color(label_color)
                 .whitespace_nowrap()
                 .truncate()
-                .child(label),
+                .child(label.into()),
         )
         .child(input)
 }
@@ -1602,7 +1586,7 @@ pub fn render_settings_tab(
         }
     });
 
-    let title = view.t("ssh_tunnels.title").into_owned();
+    let title = view.msg(SshTunnelsKey::Title);
     let bound = view.active_session.map(|s| s.id);
     let open_sink = Rc::clone(sink);
 
@@ -1612,7 +1596,7 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(12.0))
         .child(SectionHeader::new(
-            view.t("ssh_tunnels.settings.section_behavior").into_owned(),
+            view.msg(SshTunnelsKey::SettingsSectionBehavior),
             ct,
         ))
         .child(
@@ -1621,7 +1605,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-tunnels-set-autostart",
-                        view.t("ssh_tunnels.settings.auto_start_title").into_owned(),
+                        view.msg(SshTunnelsKey::SettingsAutoStartTitle),
                         cfg.auto_start_on_session_connect,
                         ct,
                     )
@@ -1634,11 +1618,11 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-tunnels-set-conflict",
-                        view.t("ssh_tunnels.settings.conflict_title").into_owned(),
+                        view.msg(SshTunnelsKey::SettingsConflictTitle),
                         cfg.proactive_conflict_probe,
                         ct,
                     )
-                    .subtitle(view.t("ssh_tunnels.settings.conflict_desc").into_owned())
+                    .subtitle(view.msg(SshTunnelsKey::SettingsConflictDesc))
                     .motion(motion)
                     .on_toggle(dispatch_msg(
                         sink,
@@ -1648,7 +1632,7 @@ pub fn render_settings_tab(
                 .child(
                     ToggleRow::new(
                         "ssh-tunnels-set-status-bar",
-                        view.t("ssh_tunnels.settings.status_bar_title").into_owned(),
+                        view.msg(SshTunnelsKey::SettingsStatusBarTitle),
                         cfg.show_status_segment,
                         ct,
                     )
@@ -1661,7 +1645,7 @@ pub fn render_settings_tab(
                 .child(
                     SettingRow::new(
                         "ssh-tunnels-set-refresh",
-                        view.t("ssh_tunnels.settings.refresh_title").into_owned(),
+                        view.msg(SshTunnelsKey::SettingsRefreshTitle),
                         ct,
                     )
                     .control(refresh_seg)
@@ -1679,7 +1663,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "ssh-tunnels-settings-open-page",
-                        view.t("ssh_tunnels.action.open_page").into_owned(),
+                        view.msg(SshTunnelsKey::ActionOpenPage),
                         ct,
                     )
                     .variant(ButtonVariant::Primary)
@@ -1691,7 +1675,7 @@ pub fn render_settings_tab(
                             HostAction::OpenPluginTab {
                                 plugin_id: PluginId::from(PLUGIN_ID),
                                 view_id: VIEW_TUNNELS.to_string(),
-                                title: title.clone(),
+                                title: title.to_string(),
                                 icon_path: Some(IconName::Wifi.asset_path().to_string()),
                                 bound_session: bound,
                             },
@@ -1703,7 +1687,7 @@ pub fn render_settings_tab(
                 .child(
                     Button::new(
                         "ssh-tunnels-settings-import",
-                        view.t("ssh_tunnels.action.import").into_owned(),
+                        view.msg(SshTunnelsKey::ActionImport),
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)

@@ -2,6 +2,7 @@
 //! `TitlebarSlot::Right`), zero-alloc tuple `ElementId` tab pills, and preserved
 //! cross-platform window controls and brand emblem (`IconName::Pawsh`).
 
+use crate::i18n::{AppSettingsKey, WorkbenchKey};
 use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgba,
@@ -199,8 +200,8 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     let tab_inactive_text = glass.tab_inactive_text;
     let comp_copy = theme.components;
     let motion_copy = *view.motion;
-    let new_tab_tip = view.i18n.t("core.tooltip.new_local_tab").into_owned();
-    let profile_menu_tip = view.i18n.t("core.tooltip.terminal_profiles").into_owned();
+    let new_tab_tip = view.msg(WorkbenchKey::TooltipNewLocalTab);
+    let profile_menu_tip = view.msg(WorkbenchKey::TooltipTerminalProfiles);
     bar = bar.child(
         div()
             .id("titlebar-new-tab-group")
@@ -350,7 +351,6 @@ pub fn render_local_profiles_popover(
     let theme = view.theme.as_ref();
     let comp = &theme.components;
     let motion = *view.motion;
-    let i18n = view.i18n.as_ref();
     let exiting = phase.is_exiting();
     let hover_bg = theme.control_hover_bg;
     let default_hover_bg = comp.accent_subtle_hover();
@@ -389,7 +389,7 @@ pub fn render_local_profiles_popover(
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(i18n.t("core.profiles.popover_title").into_owned()),
+                        .child(view.msg(AppSettingsKey::ProfilesPopoverTitle)),
                 ),
         )
         .child(
@@ -404,7 +404,7 @@ pub fn render_local_profiles_popover(
                         .box_size(22.0)
                         .icon_size(ICON_SM)
                         .disabled(exiting)
-                        .tooltip(i18n.t("core.tooltip.refresh_profiles").into_owned())
+                        .tooltip(view.msg(WorkbenchKey::TooltipRefreshProfiles))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             refresh_sink(
@@ -422,7 +422,7 @@ pub fn render_local_profiles_popover(
                         .box_size(22.0)
                         .icon_size(ICON_SM)
                         .disabled(exiting)
-                        .tooltip(i18n.t("core.tooltip.close").into_owned())
+                        .tooltip(view.msg(AppSettingsKey::TooltipClose))
                         .motion(motion)
                         .on_click(move |window, cx| {
                             close_sink(HostAction::ClosePopover, window, cx);
@@ -447,7 +447,7 @@ pub fn render_local_profiles_popover(
                 .py(px(10.0))
                 .text_size(px(12.0))
                 .text_color(theme.text_muted)
-                .child(i18n.t("core.profiles.empty").into_owned()),
+                .child(view.msg(AppSettingsKey::ProfilesEmpty)),
         );
     } else {
         for (idx, profile) in catalog.profiles.iter().enumerate() {
@@ -490,7 +490,7 @@ pub fn render_local_profiles_popover(
                 hover_bg
             };
             let profile_name = profile.name.clone();
-            let split_tip = i18n.t("core.tooltip.open_in_split").into_owned();
+            let split_tip = view.msg(WorkbenchKey::TooltipOpenInSplit);
             let comp_copy = *comp;
             let text_muted = theme.text_muted;
             let text_fg = theme.text;
@@ -613,7 +613,7 @@ pub fn render_local_profiles_popover(
         }
     }
 
-    let manage_label = i18n.t("core.profiles.manage").into_owned();
+    let manage_label = view.msg(AppSettingsKey::ProfilesManage);
     let manage_accent = theme.accent;
     let manage_row = with_hover_motion(
         "local-profiles-open-settings-hover",
@@ -783,7 +783,7 @@ fn render_tab_pill(
     .icon(leading_icon)
     .close_icon(IconName::Close)
     .close_tooltip_with_shortcut(
-        view.i18n.t("core.tooltip.close_tab").into_owned(),
+        view.msg(WorkbenchKey::TooltipCloseTab),
         if cfg!(target_os = "macos") {
             "⌘W"
         } else {
@@ -1044,9 +1044,9 @@ fn render_right_toolbar(
     settings_theme.text_muted = icon_fg;
     let pin_sink = sink.clone();
     let pin_tip = if always_on_top {
-        view.i18n.t("core.tooltip.unpin_always_on_top").into_owned()
+        view.msg(WorkbenchKey::TooltipUnpinAlwaysOnTop)
     } else {
-        view.i18n.t("core.tooltip.always_on_top").into_owned()
+        view.msg(WorkbenchKey::TooltipAlwaysOnTop)
     };
     row.child(
         div()
@@ -1091,7 +1091,7 @@ fn render_right_toolbar(
                     .icon_size(ICON_TOOLBAR)
                     .active(view.settings_open)
                     .tooltip_with_shortcut(
-                        view.i18n.t("core.tooltip.preferences").into_owned(),
+                        view.msg(WorkbenchKey::TooltipPreferences),
                         if cfg!(target_os = "macos") {
                             "⌘,"
                         } else {
@@ -1114,9 +1114,8 @@ fn render_right_platform_controls(
     window_maximized: bool,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let i18n = view.i18n.as_ref();
     let policy = *view.motion;
-    let _ = (i18n, policy, window_maximized);
+    let _ = (policy, window_maximized);
     #[cfg(target_os = "macos")]
     {
         let _ = (theme, glass, sink);
@@ -1145,9 +1144,9 @@ fn render_right_platform_controls(
         };
 
         let comp_copy = theme.components;
-        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
-        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
-        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+        let min_tip = view.msg(WorkbenchKey::TooltipMinimize);
+        let max_tip = view.msg(WorkbenchKey::TooltipMaximize);
+        let close_tip = view.msg(WorkbenchKey::TooltipCloseWindow);
 
         div()
             .flex()
@@ -1267,9 +1266,9 @@ fn render_right_platform_controls(
         };
 
         let comp_copy = theme.components;
-        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
-        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
-        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+        let min_tip = view.msg(WorkbenchKey::TooltipMinimize);
+        let max_tip = view.msg(WorkbenchKey::TooltipMaximize);
+        let close_tip = view.msg(WorkbenchKey::TooltipCloseWindow);
 
         div()
             .flex()

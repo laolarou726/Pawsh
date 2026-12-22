@@ -10,6 +10,7 @@ use crate::config::{
     TELNET_TRANSPORT_ID, TelnetPluginConfig, TelnetProfile, TransportMode,
 };
 use crate::hex::{HexParseError, parse_hex_send};
+use crate::i18n::TelnetKey;
 use crate::plugin::{TelnetSharedState, telnet_capabilities};
 use crate::transport::{TelnetPluginEvent, TelnetTransportControl};
 use crate::{
@@ -18,13 +19,13 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Styled, Window, div, px,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 use parking_lot::RwLock;
-use pawsh_core::{PluginId, SessionId};
+use pawsh_core::{CoreKey, PluginId, SessionId};
 use pawsh_plugin_api::{
-    CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsTabDescriptor,
-    StatusAlign, TerminalBarDock,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -36,6 +37,21 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 use uuid::Uuid;
+
+const TIMEOUT_OPTIONS: [(u64, &str); 5] = [
+    (5, "5s"),
+    (10, "10s"),
+    (15, "15s"),
+    (30, "30s"),
+    (60, "60s"),
+];
+const KEEPALIVE_OPTIONS: [(u64, Option<&str>); 5] = [
+    (0, None),
+    (15, Some("15s")),
+    (30, Some("30s")),
+    (60, Some("60s")),
+    (120, Some("120s")),
+];
 
 /// Identifies which text input inside `pawsh.telnet` owns keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,12 +128,14 @@ impl TelnetDraftState {
     pub fn build_profile(&mut self) -> Result<TelnetProfile, &'static str> {
         let host = self.host.text().trim().to_string();
         if host.is_empty() {
-            self.validation_error = Some("telnet.dialog.err_host_required");
-            return Err("telnet.dialog.err_host_required");
+            let key = TelnetKey::DialogErrHostRequired.key();
+            self.validation_error = Some(key);
+            return Err(key);
         }
         if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            self.validation_error = Some("telnet.dialog.err_host_invalid");
-            return Err("telnet.dialog.err_host_invalid");
+            let key = TelnetKey::DialogErrHostInvalid.key();
+            self.validation_error = Some(key);
+            return Err(key);
         }
         let port = self
             .port
@@ -126,7 +144,7 @@ impl TelnetDraftState {
             .parse::<u16>()
             .ok()
             .filter(|&p| p > 0)
-            .ok_or("telnet.dialog.err_port_invalid")
+            .ok_or(TelnetKey::DialogErrPortInvalid.key())
             .inspect_err(|err| {
                 self.validation_error = Some(*err);
             })?;
@@ -467,8 +485,8 @@ impl TelnetUiPlugin {
         let mode_seg = SegmentedControl::new(
             "telnet-draft-mode",
             vec![
-                SegmentedItem::new(view.t("telnet.dialog.mode_telnet").into_owned()),
-                SegmentedItem::new(view.t("telnet.dialog.mode_raw_tcp").into_owned()),
+                SegmentedItem::new(view.msg(TelnetKey::DialogModeTelnet)),
+                SegmentedItem::new(view.msg(TelnetKey::DialogModeRawTcp)),
             ],
             self.draft.mode.index(),
             ct,
@@ -489,9 +507,9 @@ impl TelnetUiPlugin {
         let echo_seg = SegmentedControl::new(
             "telnet-draft-echo",
             vec![
-                SegmentedItem::new(view.t("telnet.dialog.echo_auto").into_owned()),
-                SegmentedItem::new(view.t("telnet.dialog.echo_on").into_owned()),
-                SegmentedItem::new(view.t("telnet.dialog.echo_off").into_owned()),
+                SegmentedItem::new(view.msg(CoreKey::CommonAuto)),
+                SegmentedItem::new(view.msg(TelnetKey::DialogEchoOn)),
+                SegmentedItem::new(view.msg(TelnetKey::DialogEchoOff)),
             ],
             self.draft.local_echo.index(),
             ct,
@@ -537,7 +555,7 @@ impl TelnetUiPlugin {
                 div()
                     .text_size(px(11.5))
                     .text_color(ct.text_muted)
-                    .child(view.t("telnet.dialog.no_saved").into_owned()),
+                    .child(view.msg(TelnetKey::DialogNoSaved)),
             );
         } else {
             for (idx, host) in saved_hosts.into_iter().enumerate() {
@@ -548,8 +566,8 @@ impl TelnetUiPlugin {
                 let e_sink = Rc::clone(sink);
                 let d_sink = Rc::clone(sink);
                 let badge = match host.mode {
-                    TransportMode::Telnet => view.t("telnet.qc.badge_telnet").into_owned(),
-                    TransportMode::RawTcp => view.t("telnet.qc.badge_raw_tcp").into_owned(),
+                    TransportMode::Telnet => view.msg(TelnetKey::QcBadgeTelnet),
+                    TransportMode::RawTcp => view.msg(TelnetKey::QcBadgeRawTcp),
                 };
                 saved_col = saved_col.child(
                     ListRow::new(("telnet-saved-row", idx), host.display_name(), ct)
@@ -577,7 +595,7 @@ impl TelnetUiPlugin {
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
-                                        .tooltip(view.t("telnet.dialog.btn_edit").into_owned())
+                                        .tooltip(view.msg(CoreKey::CommonEdit))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
                                             e_sink(
@@ -595,7 +613,7 @@ impl TelnetUiPlugin {
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
-                                        .tooltip(view.t("telnet.dialog.btn_delete").into_owned())
+                                        .tooltip(view.msg(CoreKey::CommonDelete))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
                                             d_sink(
@@ -618,9 +636,9 @@ impl TelnetUiPlugin {
             .max_height(modal_max_h)
             .scrollable(true)
             .icon(ICON_TELNET_PATH)
-            .title(view.t("telnet.dialog.title").into_owned())
+            .title(view.msg(TelnetKey::DialogTitle))
             .close_icon(IconName::Close)
-            .close_tooltip(view.t("telnet.tooltip.close").into_owned())
+            .close_tooltip(view.msg(CoreKey::CommonClose))
             .motion(motion)
             .on_dismiss(move |w, cx| {
                 dismiss_sink(
@@ -640,7 +658,7 @@ impl TelnetUiPlugin {
                         div()
                             .text_size(px(11.0))
                             .text_color(ct.text_muted)
-                            .child(view.t("telnet.dialog.footer_hint").into_owned()),
+                            .child(view.msg(TelnetKey::DialogFooterHint)),
                     )
                     .child(
                         div()
@@ -650,7 +668,7 @@ impl TelnetUiPlugin {
                             .child(
                                 Button::new(
                                     "telnet-modal-cancel",
-                                    view.t("telnet.dialog.btn_cancel").into_owned(),
+                                    view.msg(CoreKey::CommonCancel),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Ghost)
@@ -670,7 +688,7 @@ impl TelnetUiPlugin {
                             .child(
                                 Button::new(
                                     "telnet-modal-save",
-                                    view.t("telnet.dialog.btn_save").into_owned(),
+                                    view.msg(TelnetKey::DialogBtnSave),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Secondary)
@@ -690,7 +708,7 @@ impl TelnetUiPlugin {
                             .child(
                                 Button::new(
                                     "telnet-modal-connect",
-                                    view.t("telnet.dialog.btn_connect").into_owned(),
+                                    view.msg(TelnetKey::DialogBtnConnect),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Primary)
@@ -711,10 +729,7 @@ impl TelnetUiPlugin {
                     ),
             )
             .child(mode_seg)
-            .child(SectionHeader::new(
-                view.t("telnet.dialog.sec_target").into_owned(),
-                ct,
-            ))
+            .child(SectionHeader::new(view.msg(TelnetKey::DialogSecTarget), ct))
             .child(
                 div()
                     .w_full()
@@ -722,19 +737,15 @@ impl TelnetUiPlugin {
                     .gap(px(10.0))
                     .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
                         "telnet-input-host",
-                        &view.t("telnet.dialog.field_host"),
+                        view.msg(TelnetKey::DialogFieldHost),
                         &self.draft.host,
-                        &view.t("telnet.dialog.placeholder_host"),
+                        view.msg(TelnetKey::DialogPlaceholderHost),
                         TelnetInputFocus::DraftHost,
                         self.focused_input,
                         true,
-                        matches!(
-                            self.draft.validation_error,
-                            Some(
-                                "telnet.dialog.err_host_required"
-                                    | "telnet.dialog.err_host_invalid"
-                            )
-                        ),
+                        self.draft.validation_error == Some(TelnetKey::DialogErrHostRequired.key())
+                            || self.draft.validation_error
+                                == Some(TelnetKey::DialogErrHostInvalid.key()),
                         view,
                         sink,
                     )))
@@ -744,14 +755,14 @@ impl TelnetUiPlugin {
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "telnet-input-port",
-                                &view.t("telnet.dialog.field_port"),
+                                view.msg(TelnetKey::DialogFieldPort),
                                 &self.draft.port,
                                 "23",
                                 TelnetInputFocus::DraftPort,
                                 self.focused_input,
                                 true,
                                 self.draft.validation_error
-                                    == Some("telnet.dialog.err_port_invalid"),
+                                    == Some(TelnetKey::DialogErrPortInvalid.key()),
                                 view,
                                 sink,
                             )),
@@ -759,9 +770,9 @@ impl TelnetUiPlugin {
             )
             .child(render_labeled_input(
                 "telnet-input-name",
-                &view.t("telnet.dialog.field_name"),
+                view.msg(TelnetKey::DialogFieldName),
                 &self.draft.name,
-                &view.t("telnet.dialog.placeholder_name"),
+                view.msg(TelnetKey::DialogPlaceholderName),
                 TelnetInputFocus::DraftName,
                 self.focused_input,
                 false,
@@ -776,12 +787,12 @@ impl TelnetUiPlugin {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(labeled_box(
-                        &view.t("telnet.dialog.field_local_echo"),
+                        view.msg(TelnetKey::DialogFieldLocalEcho),
                         echo_seg.into_any_element(),
                         ct,
                     ))
                     .child(labeled_box(
-                        &view.t("telnet.dialog.field_eol"),
+                        view.msg(TelnetKey::DialogFieldEol),
                         eol_seg.into_any_element(),
                         ct,
                     )),
@@ -795,7 +806,7 @@ impl TelnetUiPlugin {
                     .gap(px(10.0))
                     .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
                         "telnet-input-ttype",
-                        &view.t("telnet.dialog.field_term_type"),
+                        view.msg(TelnetKey::DialogFieldTermType),
                         &self.draft.term_type,
                         DEFAULT_TERM_TYPE,
                         TelnetInputFocus::DraftTermType,
@@ -811,7 +822,7 @@ impl TelnetUiPlugin {
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "telnet-input-timeout",
-                                &view.t("telnet.dialog.field_timeout"),
+                                view.msg(TelnetKey::DialogFieldTimeout),
                                 &self.draft.timeout_secs,
                                 "10",
                                 TelnetInputFocus::DraftTimeout,
@@ -828,7 +839,7 @@ impl TelnetUiPlugin {
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "telnet-input-keepalive",
-                                &view.t("telnet.dialog.field_keepalive"),
+                                view.msg(TelnetKey::DialogFieldKeepalive),
                                 &self.draft.keepalive_secs,
                                 "30",
                                 TelnetInputFocus::DraftKeepalive,
@@ -843,7 +854,7 @@ impl TelnetUiPlugin {
         } else {
             modal = modal.child(div().w(px(120.0)).child(render_labeled_input(
                 "telnet-input-timeout-raw",
-                &view.t("telnet.dialog.field_timeout"),
+                view.msg(TelnetKey::DialogFieldTimeout),
                 &self.draft.timeout_secs,
                 "10",
                 TelnetInputFocus::DraftTimeout,
@@ -857,7 +868,7 @@ impl TelnetUiPlugin {
 
         modal = modal.child(
             Checkbox::new("telnet-draft-hex", self.draft.hex_view, IconName::Check, ct)
-                .label(view.t("telnet.dialog.hex_view").into_owned())
+                .label(view.msg(TelnetKey::DialogHexView))
                 .motion(motion)
                 .on_toggle(move |w, cx| {
                     hex_sink(
@@ -870,7 +881,7 @@ impl TelnetUiPlugin {
 
         if let Some(err_key) = self.draft.validation_error {
             modal = modal.child(
-                Banner::new("telnet-draft-err", view.t(err_key).into_owned(), ct)
+                Banner::new("telnet-draft-err", view.tr(err_key), ct)
                     .tone(Tone::Danger)
                     .motion(motion),
             );
@@ -878,10 +889,7 @@ impl TelnetUiPlugin {
 
         modal = modal
             .child(Divider::horizontal(ct))
-            .child(SectionHeader::new(
-                view.t("telnet.dialog.sec_saved").into_owned(),
-                ct,
-            ))
+            .child(SectionHeader::new(view.msg(TelnetKey::DialogSecSaved), ct))
             .child(saved_col);
 
         modal.into_any_element()
@@ -899,6 +907,17 @@ impl UiPlugin for TelnetUiPlugin {
 
     fn priority(&self) -> i32 {
         56
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_TRANSPORT_INTERACTION
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        view.active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT)
+            || (self.focused_input == Some(TelnetInputFocus::HexSend)
+                && Self::active_session(view).is_some())
     }
 
     fn handle_message(
@@ -1111,9 +1130,9 @@ impl UiPlugin for TelnetUiPlugin {
             });
 
         let echo_label = match local_echo {
-            LocalEchoMode::Auto => view.t("telnet.bar.echo_auto").into_owned(),
-            LocalEchoMode::On => view.t("telnet.bar.echo_on").into_owned(),
-            LocalEchoMode::Off => view.t("telnet.bar.echo_off").into_owned(),
+            LocalEchoMode::Auto => view.msg(TelnetKey::BarEchoAuto),
+            LocalEchoMode::On => view.msg(TelnetKey::BarEchoOn),
+            LocalEchoMode::Off => view.msg(TelnetKey::BarEchoOff),
         };
 
         let echo_sink = Rc::clone(sink);
@@ -1127,12 +1146,11 @@ impl UiPlugin for TelnetUiPlugin {
             .gap(px(6.0))
             .child(
                 Badge::new(
-                    view.t(if mode == TransportMode::Telnet {
-                        "telnet.bar.mode_telnet"
+                    view.msg(if mode == TransportMode::Telnet {
+                        TelnetKey::BarModeTelnet
                     } else {
-                        "telnet.bar.mode_raw_tcp"
-                    })
-                    .into_owned(),
+                        TelnetKey::BarModeRawTcp
+                    }),
                     ct,
                 )
                 .tone(Tone::Accent),
@@ -1177,29 +1195,25 @@ impl UiPlugin for TelnetUiPlugin {
                     }),
             )
             .child(
-                Chip::new(
-                    "telnet-bar-hex",
-                    view.t("telnet.bar.hex_view").into_owned(),
-                    ct,
-                )
-                .active(hex_on)
-                .tone(if hex_on { Tone::Warning } else { Tone::Neutral })
-                .size(ControlSize::Xs)
-                .bordered(true)
-                .motion(motion)
-                .on_click(move |w, cx| {
-                    hex_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TelnetUiMsg::SendControl {
-                                session_id,
-                                control: TelnetTransportControl::ToggleHexView,
-                            },
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
+                Chip::new("telnet-bar-hex", view.msg(TelnetKey::BarHexView), ct)
+                    .active(hex_on)
+                    .tone(if hex_on { Tone::Warning } else { Tone::Neutral })
+                    .size(ControlSize::Xs)
+                    .bordered(true)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        hex_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SendControl {
+                                    session_id,
+                                    control: TelnetTransportControl::ToggleHexView,
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
             );
 
         if mode == TransportMode::Telnet {
@@ -1207,50 +1221,42 @@ impl UiPlugin for TelnetUiPlugin {
             let ayt_sink = Rc::clone(sink);
             row = row
                 .child(
-                    Button::new(
-                        "telnet-bar-brk",
-                        view.t("telnet.bar.send_break").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        brk_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                TelnetUiMsg::SendControl {
-                                    session_id,
-                                    control: TelnetTransportControl::SendBreak,
-                                },
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
+                    Button::new("telnet-bar-brk", view.msg(TelnetKey::BarSendBreak), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            brk_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::SendControl {
+                                        session_id,
+                                        control: TelnetTransportControl::SendBreak,
+                                    },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
-                    Button::new(
-                        "telnet-bar-ayt",
-                        view.t("telnet.bar.send_ayt").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        ayt_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                TelnetUiMsg::SendControl {
-                                    session_id,
-                                    control: TelnetTransportControl::SendAyt,
-                                },
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
+                    Button::new("telnet-bar-ayt", view.msg(TelnetKey::BarSendAyt), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            ayt_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::SendControl {
+                                        session_id,
+                                        control: TelnetTransportControl::SendAyt,
+                                    },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
                 );
         }
 
@@ -1268,7 +1274,7 @@ impl UiPlugin for TelnetUiPlugin {
                             .monospace(true)
                             .focused(self.focused_input == Some(TelnetInputFocus::HexSend))
                             .invalid(self.hex_send_error.is_some())
-                            .placeholder(view.t("telnet.bar.hex_placeholder").into_owned())
+                            .placeholder(view.msg(TelnetKey::BarHexPlaceholder))
                             .clear_icon(IconName::Close)
                             .motion(motion)
                             .on_focus(move |w, cx| {
@@ -1308,24 +1314,20 @@ impl UiPlugin for TelnetUiPlugin {
                     ),
                 )
                 .child(
-                    Button::new(
-                        "telnet-bar-send-hex",
-                        view.t("telnet.bar.send_hex").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        send_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                TelnetUiMsg::SubmitHexSend { session_id },
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
+                    Button::new("telnet-bar-send-hex", view.msg(TelnetKey::BarSendHex), ct)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            send_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::SubmitHexSend { session_id },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
                 );
         }
 
@@ -1348,15 +1350,14 @@ impl UiPlugin for TelnetUiPlugin {
                 div()
                     .text_size(px(11.0))
                     .text_color(ct.danger)
-                    .child(view.t(err.i18n_key()).into_owned()),
+                    .child(view.msg(err.message_key())),
             );
         } else if let Some(count) = self.hex_last_sent {
-            let count_s = count.to_string();
             bar = bar.child(
                 div()
                     .text_size(px(11.0))
                     .text_color(ct.text_muted)
-                    .child(view.t_args("telnet.bar.hex_sent", &[("count", &count_s)])),
+                    .child(view.fmt(TelnetKey::bar_hex_sent(count))),
             );
         }
 
@@ -1401,21 +1402,21 @@ impl UiPlugin for TelnetUiPlugin {
         if status.mode == TransportMode::Telnet {
             if status.negotiated.naws_enabled {
                 segments.push(
-                    Badge::new(view.t("telnet.status.naws").into_owned(), ct)
+                    Badge::new(view.msg(TelnetKey::StatusNaws), ct)
                         .tone(Tone::Success)
                         .into_any_element(),
                 );
             }
             if status.negotiated.remote_sga || status.negotiated.local_sga {
                 segments.push(
-                    Badge::new(view.t("telnet.status.sga").into_owned(), ct)
+                    Badge::new(view.msg(TelnetKey::StatusSga), ct)
                         .tone(Tone::Neutral)
                         .into_any_element(),
                 );
             }
             if status.negotiated.remote_echo {
                 segments.push(
-                    Badge::new(view.t("telnet.status.remote_echo").into_owned(), ct)
+                    Badge::new(view.msg(TelnetKey::StatusRemoteEcho), ct)
                         .tone(Tone::Neutral)
                         .into_any_element(),
                 );
@@ -1423,7 +1424,7 @@ impl UiPlugin for TelnetUiPlugin {
         }
         if status.hex_view {
             segments.push(
-                Badge::new(view.t("telnet.status.hex").into_owned(), ct)
+                Badge::new(view.msg(TelnetKey::StatusHex), ct)
                     .tone(Tone::Warning)
                     .into_any_element(),
             );
@@ -1433,18 +1434,10 @@ impl UiPlugin for TelnetUiPlugin {
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
-        let label = {
-            let localized = pawsh_core::t("telnet.settings.tab_label");
-            if localized.as_ref() == "telnet.settings.tab_label" {
-                "Telnet / TCP".to_string()
-            } else {
-                localized.into_owned()
-            }
-        };
         vec![SettingsTabDescriptor {
             id: TAB_TELNET.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label,
+            label: TelnetKey::SettingsTabLabel.key().to_string(),
             icon_path: Some(ICON_TELNET_PATH.to_string()),
             priority: 47,
         }]
@@ -1489,10 +1482,10 @@ impl UiPlugin for TelnetUiPlugin {
         }
 
         let mut timeout_row = div().w_full().flex().flex_wrap().gap(px(6.0));
-        for secs in [5u64, 10, 15, 30, 60] {
+        for (secs, label) in TIMEOUT_OPTIONS {
             let to_sink = Rc::clone(sink);
             timeout_row = timeout_row.child(
-                Chip::new(("telnet-set-to", secs as usize), format!("{secs}s"), ct)
+                Chip::new(("telnet-set-to", secs as usize), label, ct)
                     .active(cfg.default_connect_timeout_secs == secs)
                     .bordered(true)
                     .size(ControlSize::Xs)
@@ -1511,12 +1504,11 @@ impl UiPlugin for TelnetUiPlugin {
         }
 
         let mut ka_row = div().w_full().flex().flex_wrap().gap(px(6.0));
-        for secs in [0u64, 15, 30, 60, 120] {
+        for (secs, static_label) in KEEPALIVE_OPTIONS {
             let ka_sink = Rc::clone(sink);
-            let label = if secs == 0 {
-                view.t("telnet.settings.keepalive_off").into_owned()
-            } else {
-                format!("{secs}s")
+            let label = match static_label {
+                Some(s) => SharedString::new_static(s),
+                None => view.msg(TelnetKey::SettingsKeepaliveOff),
             };
             ka_row = ka_row.child(
                 Chip::new(("telnet-set-ka", secs as usize), label, ct)
@@ -1548,7 +1540,7 @@ impl UiPlugin for TelnetUiPlugin {
             .flex_col()
             .gap(px(12.0))
             .child(SectionHeader::new(
-                view.t("telnet.settings.sec_defaults").into_owned(),
+                view.msg(TelnetKey::SettingsSecDefaults),
                 ct,
             ))
             .child(
@@ -1557,7 +1549,7 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         SettingRow::new(
                             "telnet-set-term-row",
-                            view.t("telnet.settings.term_type").into_owned(),
+                            view.msg(TelnetKey::SettingsTermType),
                             ct,
                         )
                         .stacked(true)
@@ -1567,22 +1559,16 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         SettingRow::new(
                             "telnet-set-echo-row",
-                            view.t("telnet.settings.local_echo").into_owned(),
+                            view.msg(TelnetKey::SettingsLocalEcho),
                             ct,
                         )
                         .control(
                             SegmentedControl::new(
                                 "telnet-set-echo",
                                 vec![
-                                    SegmentedItem::new(
-                                        view.t("telnet.dialog.echo_auto").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("telnet.dialog.echo_on").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("telnet.dialog.echo_off").into_owned(),
-                                    ),
+                                    SegmentedItem::new(view.msg(CoreKey::CommonAuto)),
+                                    SegmentedItem::new(view.msg(TelnetKey::DialogEchoOn)),
+                                    SegmentedItem::new(view.msg(TelnetKey::DialogEchoOff)),
                                 ],
                                 cfg.default_local_echo.index(),
                                 ct,
@@ -1608,7 +1594,7 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         SettingRow::new(
                             "telnet-set-eol-row",
-                            view.t("telnet.settings.line_ending").into_owned(),
+                            view.msg(TelnetKey::SettingsLineEnding),
                             ct,
                         )
                         .control(
@@ -1642,7 +1628,7 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         SettingRow::new(
                             "telnet-set-timeout-row",
-                            view.t("telnet.settings.timeout").into_owned(),
+                            view.msg(TelnetKey::SettingsTimeout),
                             ct,
                         )
                         .stacked(true)
@@ -1652,7 +1638,7 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         SettingRow::new(
                             "telnet-set-keepalive-row",
-                            view.t("telnet.settings.keepalive").into_owned(),
+                            view.msg(TelnetKey::SettingsKeepalive),
                             ct,
                         )
                         .stacked(true)
@@ -1661,7 +1647,7 @@ impl UiPlugin for TelnetUiPlugin {
                     ),
             )
             .child(SectionHeader::new(
-                view.t("telnet.settings.sec_actions").into_owned(),
+                view.msg(TelnetKey::SettingsSecActions),
                 ct,
             ))
             .child(
@@ -1673,7 +1659,7 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         Button::new(
                             "telnet-settings-open-telnet",
-                            view.t("telnet.settings.open_telnet").into_owned(),
+                            view.msg(TelnetKey::SettingsOpenTelnet),
                             ct,
                         )
                         .variant(ButtonVariant::Subtle)
@@ -1694,7 +1680,7 @@ impl UiPlugin for TelnetUiPlugin {
                     .child(
                         Button::new(
                             "telnet-settings-open-tcp",
-                            view.t("telnet.settings.open_raw_tcp").into_owned(),
+                            view.msg(TelnetKey::SettingsOpenRawTcp),
                             ct,
                         )
                         .variant(ButtonVariant::Secondary)
@@ -1718,7 +1704,11 @@ impl UiPlugin for TelnetUiPlugin {
     }
 }
 
-fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) -> AnyElement {
+fn labeled_box(
+    label: impl Into<SharedString>,
+    child: AnyElement,
+    ct: &pawsh_ui::ComponentTheme,
+) -> AnyElement {
     div()
         .flex_1()
         .min_w(px(0.0))
@@ -1730,7 +1720,7 @@ fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) ->
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
-                .child(label.to_string()),
+                .child(label.into()),
         )
         .child(child)
         .into_any_element()
@@ -1739,9 +1729,9 @@ fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) ->
 #[allow(clippy::too_many_arguments)]
 fn render_labeled_input(
     id: &'static str,
-    label: &str,
+    label: impl Into<SharedString>,
     state: &TextEditState,
-    placeholder: &str,
+    placeholder: impl Into<SharedString>,
     focus: TelnetInputFocus,
     active_focus: Option<TelnetInputFocus>,
     monospace: bool,
@@ -1760,7 +1750,7 @@ fn render_labeled_input(
             .monospace(monospace)
             .focused(active_focus == Some(focus))
             .invalid(invalid)
-            .placeholder(placeholder.to_string())
+            .placeholder(placeholder)
             .motion(motion)
             .on_focus(move |w, cx| {
                 focus_sink(
@@ -1834,6 +1824,20 @@ mod tests {
             ok_actions
                 .iter()
                 .any(|a| matches!(a, HostAction::SendTransportControl { .. }))
+        );
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, TAB_TELNET);
+        assert_eq!(tabs[0].label, TelnetKey::SettingsTabLabel.key());
+        assert_eq!(ui.subscribed_events(), HookFlags::ON_TRANSPORT_INTERACTION);
+
+        let reg = pawsh_core::I18nRegistry::with_locale(pawsh_core::Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        assert_eq!(
+            pawsh_ui::I18nUiExt::resolve_settings_tab_label(reg.snapshot().as_ref(), &tabs[0])
+                .as_str(),
+            "Telnet / TCP"
         );
     }
 }

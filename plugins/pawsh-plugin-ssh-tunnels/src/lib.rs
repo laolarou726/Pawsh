@@ -15,14 +15,17 @@ pub mod i18n;
 pub mod page;
 pub mod state;
 
-pub use i18n::{SSH_TUNNELS_BUNDLE_EN, SSH_TUNNELS_BUNDLE_ZH_CN, SSH_TUNNELS_BUNDLES};
+pub use i18n::{
+    SSH_TUNNELS_BUNDLE_EN, SSH_TUNNELS_BUNDLE_ZH_CN, SSH_TUNNELS_BUNDLES, SshTunnelsCmdKey,
+    SshTunnelsKey,
+};
 pub use state::{
     PageNoticeBanner, TunnelAggregateStats, TunnelDraftField, TunnelEditorDraft, TunnelFilter,
     TunnelModeChoice, TunnelTrafficView, TunnelsPluginConfig, TunnelsSharedState, TunnelsUiState,
     format_bytes, format_endpoint_diagram, format_rate, load_saved_ssh_profiles_from_config_root,
 };
 
-use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
+use gpui::{AnyElement, App, Keystroke, Task, Window};
 use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
@@ -30,11 +33,12 @@ use pawsh_plugin_api::{
     PluginResult, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::{ProfileId, TunnelId};
-use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, IconName, UiPlugin, WorkspaceRenderView, spawn_notify_refresh_task,
+};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Canonical plugin identifier for Pawsh's SSH Tunnels plugin.
 pub const PLUGIN_ID: &str = "pawsh.ssh_tunnels";
@@ -164,36 +168,36 @@ impl PawshPlugin for SshTunnelsPlugin {
             .set_config(TunnelsPluginConfig::from_toml(ctx.raw_config()));
         self.shared.sync_services(ctx.services());
 
+        let i18n = pawsh_core::global_i18n();
+        let cat_network = i18n.msg(SshTunnelsCmdKey::CategoryNetwork).into_owned();
         ctx.register_command(
             CommandSpec::new(
                 CMD_OPEN_TUNNELS,
                 PLUGIN_ID,
-                pawsh_core::t("cmd.pawsh.ssh_tunnels.open.title").into_owned(),
+                i18n.msg(SshTunnelsCmdKey::OpenTitle).into_owned(),
             )
-            .with_description(pawsh_core::t("cmd.pawsh.ssh_tunnels.open.desc").into_owned())
-            .with_category(pawsh_core::t("cmd.category.network").into_owned())
+            .with_description(i18n.msg(SshTunnelsCmdKey::OpenDesc).into_owned())
+            .with_category(cat_network.clone())
             .with_icon(IconName::Wifi.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
                 CMD_STOP_ALL,
                 PLUGIN_ID,
-                pawsh_core::t("cmd.pawsh.ssh_tunnels.stop_all.title").into_owned(),
+                i18n.msg(SshTunnelsCmdKey::StopAllTitle).into_owned(),
             )
-            .with_description(pawsh_core::t("cmd.pawsh.ssh_tunnels.stop_all.desc").into_owned())
-            .with_category(pawsh_core::t("cmd.category.network").into_owned())
+            .with_description(i18n.msg(SshTunnelsCmdKey::StopAllDesc).into_owned())
+            .with_category(cat_network.clone())
             .with_icon(IconName::Close.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
                 CMD_IMPORT_CONFIG,
                 PLUGIN_ID,
-                pawsh_core::t("cmd.pawsh.ssh_tunnels.import_config.title").into_owned(),
+                i18n.msg(SshTunnelsCmdKey::ImportConfigTitle).into_owned(),
             )
-            .with_description(
-                pawsh_core::t("cmd.pawsh.ssh_tunnels.import_config.desc").into_owned(),
-            )
-            .with_category(pawsh_core::t("cmd.category.network").into_owned())
+            .with_description(i18n.msg(SshTunnelsCmdKey::ImportConfigDesc).into_owned())
+            .with_category(cat_network)
             .with_icon(IconName::Download.asset_path()),
         )?;
 
@@ -231,7 +235,7 @@ impl PawshPlugin for SshTunnelsPlugin {
                 self.shared.handle_session_closed(*session_id);
             }
             HostEvent::SessionOpened { .. } => {
-                self.shared.refresh_known_profiles();
+                self.shared.refresh_known_profiles_async();
             }
             _ => {}
         }
@@ -297,7 +301,9 @@ impl SshTunnelsUiPlugin {
             TunnelsUiMsg::StopAll => {
                 self.shared.stop_all_async();
                 self.ui.banner = Some(PageNoticeBanner {
-                    message: pawsh_core::t("ssh_tunnels.notice.stopped_all").into_owned(),
+                    message: pawsh_core::global_i18n()
+                        .msg(SshTunnelsKey::NoticeStoppedAll)
+                        .into_owned(),
                     is_error: false,
                 });
                 vec![HostAction::NotifyPluginUi]
@@ -318,12 +324,9 @@ impl SshTunnelsUiPlugin {
             }
             TunnelsUiMsg::ApplySuggestedPort { id, port } => {
                 if let Some(next_cfg) = self.shared.apply_suggested_port(&id, port) {
-                    let port_s = port.to_string();
                     self.ui.banner = Some(PageNoticeBanner {
-                        message: pawsh_core::t_args(
-                            "ssh_tunnels.notice.port_switched",
-                            &[("port", &port_s)],
-                        ),
+                        message: pawsh_core::global_i18n()
+                            .fmt(SshTunnelsKey::notice_port_switched(port)),
                         is_error: false,
                     });
                     save_and_notify(&next_cfg)
@@ -334,37 +337,36 @@ impl SshTunnelsUiPlugin {
             TunnelsUiMsg::ImportSshConfig => {
                 let (imported, next_cfg) = self.shared.import_tunnels_from_ssh_sources();
                 if imported > 0 {
-                    let c = imported.to_string();
                     self.ui.banner = Some(PageNoticeBanner {
-                        message: pawsh_core::t_args(
-                            "ssh_tunnels.notice.imported",
-                            &[("count", &c)],
-                        ),
+                        message: pawsh_core::global_i18n()
+                            .fmt(SshTunnelsKey::notice_imported(imported)),
                         is_error: false,
                     });
                     save_and_notify(&next_cfg)
                 } else {
                     self.ui.banner = Some(PageNoticeBanner {
-                        message: pawsh_core::t("ssh_tunnels.notice.import_none").into_owned(),
+                        message: pawsh_core::global_i18n()
+                            .msg(SshTunnelsKey::NoticeImportNone)
+                            .into_owned(),
                         is_error: false,
                     });
                     vec![HostAction::NotifyPluginUi]
                 }
             }
             TunnelsUiMsg::ReprobeConflicts => {
-                self.shared.refresh_known_profiles();
+                self.shared.refresh_known_profiles_async();
                 self.shared.sample_once();
                 vec![HostAction::NotifyPluginUi]
             }
             TunnelsUiMsg::StartCreate(mode) => {
-                self.shared.refresh_known_profiles();
+                self.shared.refresh_known_profiles_async();
                 let default_profile = self.shared.known_profiles().first().map(|p| p.id.clone());
                 self.ui.closing_draft = None;
                 self.ui.draft = Some(TunnelEditorDraft::new_for_mode(mode, default_profile));
                 vec![HostAction::NotifyPluginUi]
             }
             TunnelsUiMsg::StartEdit(id) => {
-                self.shared.refresh_known_profiles();
+                self.shared.refresh_known_profiles_async();
                 let cfg = self.shared.config();
                 if let Some(existing) = cfg.tunnels.iter().find(|t| t.id == id) {
                     self.ui.closing_draft = None;
@@ -478,7 +480,9 @@ impl SshTunnelsUiPlugin {
             CMD_OPEN_TUNNELS => vec![HostAction::OpenPluginTab {
                 plugin_id: PluginId::from(PLUGIN_ID),
                 view_id: VIEW_TUNNELS.to_string(),
-                title: pawsh_core::t("ssh_tunnels.title").into_owned(),
+                title: pawsh_core::global_i18n()
+                    .msg(SshTunnelsKey::Title)
+                    .into_owned(),
                 icon_path: Some(IconName::Wifi.asset_path().to_string()),
                 bound_session: active_session,
             }],
@@ -586,26 +590,14 @@ impl UiPlugin for SshTunnelsUiPlugin {
             .set_config(TunnelsPluginConfig::from_toml(config));
         self.shared.start_sampler();
 
-        // Revision-gated repaint trigger: wakes GPUI only when stats/state/conflicts actually change.
+        // Event-driven repaint trigger: zero periodic polling when idle.
         let shared = Arc::clone(&self.shared);
-        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            let mut last_rev = shared.ui_revision();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                if !shared.is_running() {
-                    break;
-                }
-                let rev = shared.ui_revision();
-                if rev != last_rev {
-                    last_rev = rev;
-                    if cx.update(|window, _cx| window.refresh()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }));
+        self.ui_refresh_task = Some(spawn_notify_refresh_task(
+            self.shared.ui_notify(),
+            move || shared.is_running().then(|| shared.ui_revision()),
+            window,
+            cx,
+        ));
 
         vec![HostAction::NotifyPluginUi]
     }
@@ -615,8 +607,24 @@ impl UiPlugin for SshTunnelsUiPlugin {
         self.ui.draft = None;
         self.ui.closing_draft = None;
         self.ui.banner = None;
+        self.shared.set_page_open(false);
         self.shared.stop_all_and_shutdown();
         Vec::new()
+    }
+
+    fn subscribed_events(&self) -> HookFlags {
+        HookFlags::ON_ACTIVE_TAB_CHANGED
+    }
+
+    fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.ui
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.focused_field.is_some())
+            && !view.settings_open
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
+            && is_tunnels_tab_active(view)
     }
 
     fn handle_message(
@@ -745,6 +753,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
     ) -> Vec<AnyElement> {
         self.shared.sync_services(view.services);
         if slot == TitlebarSlot::Right {
+            self.shared.set_page_open(is_tunnels_tab_active(view));
             vec![page::render_titlebar_button(&self.shared, view, sink)]
         } else {
             Vec::new()
@@ -776,6 +785,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
             return None;
         }
         self.shared.sync_services(view.services);
+        self.shared.set_page_open(true);
         Some(page::render_tunnels_page(
             &self.ui,
             &self.shared,
@@ -789,7 +799,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_TUNNELS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: pawsh_core::t("ssh_tunnels.settings_tab").into_owned(),
+            label: SshTunnelsKey::SettingsTab.key().to_string(),
             icon_path: Some(IconName::Wifi.asset_path().to_string()),
             priority: 65,
         }]
@@ -816,7 +826,7 @@ mod tests {
     use pawsh_ssh::{
         SshProfile, SshSessionRegistry, TunnelConfig, TunnelCounters, TunnelManager, TunnelSpec,
     };
-    use std::collections::HashSet;
+    use pawsh_ui::I18nUiExt;
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -836,37 +846,8 @@ mod tests {
 
     #[test]
     fn i18n_en_and_zh_cn_have_exact_key_parity() {
-        let en_keys: HashSet<&str> = SSH_TUNNELS_BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: HashSet<&str> = SSH_TUNNELS_BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        assert_eq!(
-            en_keys.len(),
-            SSH_TUNNELS_BUNDLE_EN.entries.len(),
-            "duplicate EN i18n keys"
-        );
-        assert_eq!(
-            zh_keys.len(),
-            SSH_TUNNELS_BUNDLE_ZH_CN.entries.len(),
-            "duplicate ZH-CN i18n keys"
-        );
-        let missing_zh: Vec<_> = en_keys.difference(&zh_keys).copied().collect();
-        let extra_zh: Vec<_> = zh_keys.difference(&en_keys).copied().collect();
-        assert!(missing_zh.is_empty(), "missing ZH-CN keys: {missing_zh:?}");
-        assert!(extra_zh.is_empty(), "extra ZH-CN keys: {extra_zh:?}");
-
-        for (k, v) in SSH_TUNNELS_BUNDLE_EN.entries {
-            assert!(!v.trim().is_empty(), "empty EN value for {k}");
-        }
-        for (k, v) in SSH_TUNNELS_BUNDLE_ZH_CN.entries {
-            assert!(!v.trim().is_empty(), "empty ZH-CN value for {k}");
-        }
+        pawsh_core::assert_catalog_valid!(SshTunnelsKey);
+        pawsh_core::assert_catalog_valid!(SshTunnelsCmdKey);
     }
 
     #[test]
@@ -1369,5 +1350,39 @@ Host prod-bastion
         let err = draft.build_config().unwrap_err();
         draft.validation_error = Some(err.to_string());
         assert_eq!(draft.invalid_field(), Some(TunnelDraftField::Name));
+    }
+
+    #[test]
+    fn tunnels_consumes_shared_ssh_profiles_service_and_filters_events() {
+        let shared = Arc::new(TunnelsSharedState::new());
+        let ui = SshTunnelsUiPlugin::new();
+
+        // Settings tab descriptor uses i18n key resolved via I18nUiExt.
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].label, SshTunnelsKey::SettingsTab.key());
+        let reg = pawsh_core::I18nRegistry::new();
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), SSH_TUNNELS_BUNDLES);
+        assert_eq!(
+            reg.snapshot().resolve_settings_tab_label(&tabs[0]).as_ref(),
+            "SSH Tunnels"
+        );
+
+        // Subscribed events only include ActiveTabChanged.
+        assert_eq!(ui.subscribed_events(), HookFlags::ON_ACTIVE_TAB_CHANGED);
+
+        // ServiceRegistry shared SSH profiles snapshot populates known_profiles with 0 disk I/O.
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let published = Arc::new(parking_lot::RwLock::new(vec![SshProfile::new(
+            "shared-bastion",
+            "10.88.0.1",
+            "ops",
+        )]));
+        services.register(PluginId::from("pawsh.ssh"), Arc::clone(&published));
+        shared.sync_services(&services);
+        shared.refresh_known_profiles();
+        let known = shared.known_profiles();
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].name, "shared-bastion");
     }
 }

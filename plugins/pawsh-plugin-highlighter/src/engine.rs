@@ -9,14 +9,37 @@
 //! 4. Stack-backed zero-allocation priority overlap resolution and exact UTF-8/wide-char `col_map`
 //!    column projection.
 
+use crate::i18n::HighlighterKey;
 use aho_corasick::{AhoCorasick, MatchKind};
 use arc_swap::ArcSwap;
 use pawsh_core::{HighlightSpan, HighlightStyle, RgbColor, RowHighlighter};
 use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+static DEFAULT_PRESET_RULES: OnceLock<Vec<HighlightRule>> = OnceLock::new();
+static DEFAULT_COMPILED_ENABLED: OnceLock<Arc<CompiledRuleSet>> = OnceLock::new();
+static DISABLED_COMPILED_SET: OnceLock<Arc<CompiledRuleSet>> = OnceLock::new();
+
+fn disabled_compiled_ruleset() -> Arc<CompiledRuleSet> {
+    Arc::clone(DISABLED_COMPILED_SET.get_or_init(|| Arc::new(CompiledRuleSet::disabled())))
+}
+
+fn cached_compiled_ruleset(master_enabled: bool, rules: &[HighlightRule]) -> Arc<CompiledRuleSet> {
+    if !master_enabled || rules.is_empty() {
+        return disabled_compiled_ruleset();
+    }
+    let defaults = DEFAULT_PRESET_RULES.get_or_init(default_preset_rules);
+    if rules == defaults.as_slice() {
+        return Arc::clone(
+            DEFAULT_COMPILED_ENABLED
+                .get_or_init(|| Arc::new(CompiledRuleSet::compile(true, defaults))),
+        );
+    }
+    Arc::new(CompiledRuleSet::compile(master_enabled, rules))
+}
 
 /// Match mode for a [`HighlightRule`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,11 +124,16 @@ impl PresetGroup {
     ];
 
     pub const fn i18n_key(self) -> &'static str {
+        self.msg_key().key()
+    }
+
+    #[inline]
+    pub const fn msg_key(self) -> HighlighterKey {
         match self {
-            Self::LogLevels => "highlighter.preset.log_levels",
-            Self::HttpStatus => "highlighter.preset.http_status",
-            Self::NetworkAndIds => "highlighter.preset.network_ids",
-            Self::GitDiff => "highlighter.preset.git_diff",
+            Self::LogLevels => HighlighterKey::PresetLogLevels,
+            Self::HttpStatus => HighlighterKey::PresetHttpStatus,
+            Self::NetworkAndIds => HighlighterKey::PresetNetworkIds,
+            Self::GitDiff => HighlighterKey::PresetGitDiff,
         }
     }
 }
@@ -1175,9 +1203,10 @@ impl Default for HighlighterEngine {
 }
 
 impl HighlighterEngine {
-    /// Creates a new engine compiled with `master_enabled` and `rules`.
+    /// Creates a new engine compiled with `master_enabled` and `rules`, reusing the cached
+    /// process-wide compiled snapshot for unmodified default preset packs and disabled states.
     pub fn new(master_enabled: bool, rules: &[HighlightRule]) -> Self {
-        let compiled = Arc::new(CompiledRuleSet::compile(master_enabled, rules));
+        let compiled = cached_compiled_ruleset(master_enabled, rules);
         let enabled = compiled.is_enabled();
         Self {
             compiled: ArcSwap::new(compiled),
@@ -1186,10 +1215,11 @@ impl HighlighterEngine {
         }
     }
 
-    /// Recompiles `rules` off the hot path, atomically swaps the compiled rule set, and bumps
-    /// the monotonic revision counter. Returns the new revision.
+    /// Recompiles `rules` off the hot path (reusing cached default preset snapshots when
+    /// unmodified), atomically swaps the compiled rule set, and bumps the monotonic revision
+    /// counter. Returns the new revision.
     pub fn update(&self, master_enabled: bool, rules: &[HighlightRule]) -> u64 {
-        let next = Arc::new(CompiledRuleSet::compile(master_enabled, rules));
+        let next = cached_compiled_ruleset(master_enabled, rules);
         let is_enabled = next.is_enabled();
         self.compiled.store(next);
         self.enabled.store(is_enabled, Ordering::Release);
@@ -1198,7 +1228,7 @@ impl HighlighterEngine {
 
     /// Disables highlighting immediately (used on plugin deactivation) and bumps revision.
     pub fn disable(&self) -> u64 {
-        self.compiled.store(Arc::new(CompiledRuleSet::disabled()));
+        self.compiled.store(disabled_compiled_ruleset());
         self.enabled.store(false, Ordering::Release);
         self.revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
     }
