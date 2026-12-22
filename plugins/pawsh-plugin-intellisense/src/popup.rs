@@ -419,7 +419,10 @@ fn estimate_completion_list_width(
         .get(selected_index.min(result.items.len().saturating_sub(1)))
         .filter(|it| item_has_docs_strip(it, show_descriptions))
     {
-        let heading_len = format_selected_item_header(selected).chars().count().min(48) as f32;
+        let heading_len = format_selected_item_header(selected)
+            .chars()
+            .count()
+            .min(48) as f32;
         let source_w = selected
             .source_tag
             .as_deref()
@@ -603,7 +606,11 @@ pub fn split_signature_highlight<'a>(
 /// (`-m, --message <message>`) when present, else `label + detail`.
 #[must_use]
 pub fn format_selected_item_header(item: &CompletionItemV2) -> String {
-    let detail = item.detail.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let detail = item
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(aliases) = item
         .flag_aliases
         .as_deref()
@@ -1327,36 +1334,30 @@ fn render_footer_strip_v2(
     ));
 
     if popup_width >= 250.0 {
-        hints_row = hints_row
-            .child(div().flex_shrink_0().child("·"))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .child(format!("⇧Tab {prev_hint}")),
-            );
+        hints_row = hints_row.child(div().flex_shrink_0().child("·")).child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("⇧Tab {prev_hint}")),
+        );
     }
 
     if popup_width >= 325.0 {
-        hints_row = hints_row
-            .child(div().flex_shrink_0().child("·"))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .child(format!("Esc {dismiss_hint}")),
-            );
+        hints_row = hints_row.child(div().flex_shrink_0().child("·")).child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("Esc {dismiss_hint}")),
+        );
     }
 
     if popup_width >= 410.0 {
-        hints_row = hints_row
-            .child(div().flex_shrink_0().child("·"))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .child(format!("↑↓ {nav_hint}")),
-            );
+        hints_row = hints_row.child(div().flex_shrink_0().child("·")).child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("↑↓ {nav_hint}")),
+        );
     }
 
     let mut right_meta = div()
@@ -1598,14 +1599,21 @@ mod tests {
 
         // Compact result stays near min width rather than wasting screen space
         let compact = CompletionResult {
-            items: vec![CompletionItemV2::new("src/", "src/", CompletionKindV2::Directory)],
+            items: vec![CompletionItemV2::new(
+                "src/",
+                "src/",
+                CompletionKindV2::Directory,
+            )],
             signature: None,
             loading: false,
         };
-        let a_compact =
-            compute_popup_anchor_v2(wide_pane, cursor, 18.0, &compact, 0, true, true);
+        let a_compact = compute_popup_anchor_v2(wide_pane, cursor, 18.0, &compact, 0, true, true);
         assert!(a_compact.width >= POPUP_MIN_WIDTH - 0.01);
-        assert!(a_compact.width < 340.0, "expected compact width, got {}", a_compact.width);
+        assert!(
+            a_compact.width < 340.0,
+            "expected compact width, got {}",
+            a_compact.width
+        );
 
         // Rich result with signature + long description expands cleanly up to POPUP_MAX_WIDTH (480)
         let rich = CompletionResult {
@@ -1764,8 +1772,10 @@ mod tests {
 
     #[test]
     fn split_signature_highlight_and_docs_header_format_accurately() {
-        let (runs, matched) =
-            split_signature_highlight("git checkout [flags] <branch> [-- <path>...]", Some("<branch>"));
+        let (runs, matched) = split_signature_highlight(
+            "git checkout [flags] <branch> [-- <path>...]",
+            Some("<branch>"),
+        );
         assert!(matched);
         assert_eq!(
             runs,
@@ -1797,8 +1807,8 @@ mod tests {
             "-m, --message <message>"
         );
 
-        let branch_item = CompletionItemV2::new("main", "main", CompletionKindV2::GitRef)
-            .with_detail("HEAD");
+        let branch_item =
+            CompletionItemV2::new("main", "main", CompletionKindV2::GitRef).with_detail("HEAD");
         assert_eq!(format_selected_item_header(&branch_item), "main HEAD");
     }
 

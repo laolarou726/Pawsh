@@ -8,12 +8,8 @@ use crate::parser::{
     ActiveTokenKind, EnvVarStyle, ParsedCommandLine, QuoteState, compute_item_replacement_bytes,
     escape_for_shell, parse_command_line,
 };
-use crate::paths::{
-    DynamicProviderRegistry, PathCompleteOptions, PathProvider, complete_env_vars,
-};
-use crate::remote::{
-    RemoteIntelliSenseProvider, should_suggest_remote_paths_in_context,
-};
+use crate::paths::{DynamicProviderRegistry, PathCompleteOptions, PathProvider, complete_env_vars};
+use crate::remote::{RemoteIntelliSenseProvider, should_suggest_remote_paths_in_context};
 use crate::specs::{
     ResolvedCommandContext, all_specs, lookup_spec, resolve_command_context, specs_for_env,
 };
@@ -1158,7 +1154,9 @@ impl IntelliSenseEngine {
         config: &IntelliSenseConfig,
         manual_trigger: bool,
     ) -> Vec<CompletionItem> {
-        let env = self.env.snapshot_for_session(None, true, false, "local", None);
+        let env = self
+            .env
+            .snapshot_for_session(None, true, false, "local", None);
         self.complete_sync_v2(line_before_cursor, None, cwd, &env, config, manual_trigger)
             .items
     }
@@ -1183,10 +1181,7 @@ impl IntelliSenseEngine {
         {
             return CompletionResult::default();
         }
-        if !req.manual_trigger
-            && parsed.command_name.is_none()
-            && parsed.token_unquoted == "/"
-        {
+        if !req.manual_trigger && parsed.command_name.is_none() && parsed.token_unquoted == "/" {
             return CompletionResult::default();
         }
 
@@ -1203,11 +1198,7 @@ impl IntelliSenseEngine {
                 parsed.after_double_dash,
             )
         } else {
-            should_suggest_remote_paths_in_context(
-                token_query,
-                false,
-                parsed.after_double_dash,
-            )
+            should_suggest_remote_paths_in_context(token_query, false, parsed.after_double_dash)
         };
 
         // Enforce `min_prefix_chars` strictly on the first command token (never block
@@ -1349,13 +1340,7 @@ impl IntelliSenseEngine {
                     } else {
                         MAX_SECONDARY_HISTORY_ITEMS
                     };
-                    self.collect_scoped_history(
-                        req,
-                        seg_query,
-                        hist_limit,
-                        &mut seen,
-                        &mut items,
-                    );
+                    self.collect_scoped_history(req, seg_query, hist_limit, &mut seen, &mut items);
                 }
             }
             return self.finalize_result(
@@ -1378,8 +1363,7 @@ impl IntelliSenseEngine {
         if config.show_parameter_hints
             && let Some(ref r) = resolved
         {
-            let ctx_label =
-                format_context_label(req.cwd, env, req.transport_id, r.expects_path());
+            let ctx_label = format_context_label(req.cwd, env, req.transport_id, r.expects_path());
             signature = Some(r.build_signature(ctx_label));
         }
 
@@ -1642,7 +1626,11 @@ impl IntelliSenseEngine {
                 };
                 let _ = self.collect_spec_flags(
                     r,
-                    if parsed.trailing_space { "" } else { token_query },
+                    if parsed.trailing_space {
+                        ""
+                    } else {
+                        token_query
+                    },
                     base_tier,
                     req.manual_trigger,
                     common_only,
@@ -1652,8 +1640,7 @@ impl IntelliSenseEngine {
             }
 
             // Do not pollute explicit path or exact-matched freeform commands with unrelated noise.
-            if r.active_arg_spec()
-                .is_some_and(|a| a.source.is_freeform())
+            if r.active_arg_spec().is_some_and(|a| a.source.is_freeform())
                 && !parsed.trailing_space
                 && items.is_empty()
                 && !req.manual_trigger
@@ -1741,7 +1728,8 @@ impl IntelliSenseEngine {
     ) {
         let query_lower = query.to_ascii_lowercase();
         let q_bytes = query_lower.as_bytes();
-        let case_insensitive = env.os.is_case_insensitive_commands() || env.shell.is_windows_shell();
+        let case_insensitive =
+            env.os.is_case_insensitive_commands() || env.shell.is_windows_shell();
 
         let exact_known = !manual_trigger
             && (env.is_builtin(query)
@@ -1780,7 +1768,11 @@ impl IntelliSenseEngine {
                 } else {
                     CompletionKind::Command
                 };
-                let prefix_bonus = if starts_with_ci(spec.name, query) { 20 } else { 0 };
+                let prefix_bonus = if starts_with_ci(spec.name, query) {
+                    20
+                } else {
+                    0
+                };
                 let chains_next = !spec.subcommands.is_empty()
                     || !spec.args.is_empty()
                     || spec.flags.iter().any(|f| f.common);
@@ -1848,10 +1840,7 @@ impl IntelliSenseEngine {
                 if !seen.insert(dedup_key) {
                     continue;
                 }
-                let desc = exec
-                    .full_path
-                    .as_deref()
-                    .unwrap_or("Installed executable");
+                let desc = exec.full_path.as_deref().unwrap_or("Installed executable");
                 out.push(
                     CompletionItem::new(name, name, CompletionKind::Command)
                         .with_description(desc)
@@ -1945,8 +1934,8 @@ impl IntelliSenseEngine {
                 continue;
             }
 
-            let is_exact = !query.is_empty()
-                && (flag.short == Some(query) || flag.long == Some(query));
+            let is_exact =
+                !query.is_empty() && (flag.short == Some(query) || flag.long == Some(query));
             if is_exact && flag.takes_value() {
                 exact_value_flag = Some(flag);
             }
@@ -2000,10 +1989,7 @@ impl IntelliSenseEngine {
                 flag.primary_token().to_string()
             };
 
-            let detail = flag
-                .value
-                .as_ref()
-                .map(|arg| format!("<{}>", arg.name));
+            let detail = flag.value.as_ref().map(|arg| format!("<{}>", arg.name));
             let common_bonus = if flag.common { 20 } else { 0 };
             let order_bonus = if query.is_empty() {
                 flags.len().saturating_sub(order_idx).min(16) as i32
@@ -2272,7 +2258,10 @@ impl IntelliSenseEngine {
                 let mut item = CompletionItem::new(&r.name, &r.name, CompletionKind::GitRef)
                     .with_description(desc)
                     .with_score(
-                        TIER_LIVE_VALUE + primary_bonus + order_bonus + scale_fuzzy_score(raw_score),
+                        TIER_LIVE_VALUE
+                            + primary_bonus
+                            + order_bonus
+                            + scale_fuzzy_score(raw_score),
                     )
                     .with_source_tag("SSH • git")
                     .with_append_space(true)
@@ -2493,9 +2482,7 @@ impl IntelliSenseEngine {
         partial_top_k(&mut scored, limit.saturating_mul(2));
         for (score, idx) in scored {
             let mut item = res.items[idx].clone();
-            if !req.manual_trigger
-                && item.kind == CompletionKind::File
-                && item.insert_text == token
+            if !req.manual_trigger && item.kind == CompletionKind::File && item.insert_text == token
             {
                 continue;
             }
@@ -2576,7 +2563,9 @@ impl IntelliSenseEngine {
             if !show_hidden && entry.is_hidden {
                 continue;
             }
-            if !entry.is_dir && !extensions.is_empty() && !matches_extensions(&entry.name, extensions)
+            if !entry.is_dir
+                && !extensions.is_empty()
+                && !matches_extensions(&entry.name, extensions)
             {
                 continue;
             }
@@ -2807,27 +2796,26 @@ fn collect_history_from_store(
     let target_k = limit.saturating_mul(6).max(16);
     let mut scored: Vec<(i32, usize)> = Vec::with_capacity(target_k.min(256));
 
-    let score_idx = |idx: usize,
-                     finder: Option<&memmem::Finder<'_>>,
-                     out_v: &mut Vec<(i32, usize)>| {
-        let cand_lower = store.entry_lower(idx);
-        let cmd_end = store.first_cmd_end(idx);
-        if let Some(raw_match) = score_history_indexed(parsed, cand_lower, cmd_end, strict_auto, finder)
-        {
-            let entry = &entries[idx];
-            if filter_by_env && !is_history_entry_compatible(&entry.command, store.entry_dialect(idx), env)
+    let score_idx =
+        |idx: usize, finder: Option<&memmem::Finder<'_>>, out_v: &mut Vec<(i32, usize)>| {
+            let cand_lower = store.entry_lower(idx);
+            let cmd_end = store.first_cmd_end(idx);
+            if let Some(raw_match) =
+                score_history_indexed(parsed, cand_lower, cmd_end, strict_auto, finder)
             {
-                return;
+                let entry = &entries[idx];
+                if filter_by_env
+                    && !is_history_entry_compatible(&entry.command, store.entry_dialect(idx), env)
+                {
+                    return;
+                }
+                let meta = history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq);
+                let total =
+                    (TIER_HISTORY_BASE + scale_history_match(raw_match) + meta + remote_tiebreak)
+                        .min(HISTORY_MAX_TOTAL_SCORE);
+                out_v.push((total, idx));
             }
-            let meta = history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq);
-            let total = (TIER_HISTORY_BASE
-                + scale_history_match(raw_match)
-                + meta
-                + remote_tiebreak)
-                .min(HISTORY_MAX_TOTAL_SCORE);
-            out_v.push((total, idx));
-        }
-    };
+        };
 
     if strict_auto {
         if parsed.has_ws || parsed.trailing_space {
@@ -3073,7 +3061,11 @@ fn compact_cwd_display(cwd: &str, abbreviate_home: bool) -> String {
     };
     let parts: Vec<&str> = display.split(sep).filter(|s| !s.is_empty()).collect();
     if parts.len() >= 2 {
-        format!("…{sep}{}{sep}{}", parts[parts.len() - 2], parts[parts.len() - 1])
+        format!(
+            "…{sep}{}{sep}{}",
+            parts[parts.len() - 2],
+            parts[parts.len() - 1]
+        )
     } else {
         display
     }
@@ -3268,7 +3260,11 @@ mod tests {
         // Live directories MUST sit at the top, strictly ahead of every history item!
         assert_eq!(res.items[0].kind, CompletionKind::Directory);
         assert_eq!(res.items[1].kind, CompletionKind::Directory);
-        assert!(res.items.iter().any(|i| i.label == "src/" && i.kind == CompletionKind::Directory));
+        assert!(
+            res.items
+                .iter()
+                .any(|i| i.label == "src/" && i.kind == CompletionKind::Directory)
+        );
         assert!(
             res.items
                 .iter()
@@ -3294,7 +3290,11 @@ mod tests {
             .map(|i| i.score)
             .min()
             .expect("at least one dir");
-        for hist in res.items.iter().filter(|i| i.kind == CompletionKind::History) {
+        for hist in res
+            .items
+            .iter()
+            .filter(|i| i.kind == CompletionKind::History)
+        {
             assert!(
                 min_dir_score > hist.score,
                 "live dir score ({min_dir_score}) must beat history ({})",
@@ -3452,10 +3452,7 @@ mod tests {
             let items = engine.complete_sync_v2(forbidden, None, None, &macos, &cfg, false);
             assert!(
                 !items.items.iter().any(|i| {
-                    matches!(
-                        i.label.as_str(),
-                        "apt" | "pacman" | "winget" | "systemctl"
-                    )
+                    matches!(i.label.as_str(), "apt" | "pacman" | "winget" | "systemctl")
                 }),
                 "macOS leaked forbidden tool on {forbidden}: {:?}",
                 items.items
@@ -3491,22 +3488,50 @@ mod tests {
                 is_head: true,
             }],
         );
-        let rem_wing = engine.complete_sync_v2("wing", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
+        let rem_wing = engine.complete_sync_v2(
+            "wing",
+            Some(sid),
+            Some("/srv/app"),
+            &remote_arch,
+            &cfg,
+            false,
+        );
         assert!(
             rem_wing.items.is_empty(),
             "remote SSH must never leak local Windows history/tools: {:?}",
             rem_wing.items
         );
-        let rem_pac = engine.complete_sync_v2("pac", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
+        let rem_pac = engine.complete_sync_v2(
+            "pac",
+            Some(sid),
+            Some("/srv/app"),
+            &remote_arch,
+            &cfg,
+            false,
+        );
         assert!(rem_pac.items.iter().any(|i| i.label == "pacman"));
-        let rem_cd = engine.complete_sync_v2("cd ", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
+        let rem_cd = engine.complete_sync_v2(
+            "cd ",
+            Some(sid),
+            Some("/srv/app"),
+            &remote_arch,
+            &cfg,
+            false,
+        );
         assert!(
             rem_cd
                 .items
                 .iter()
                 .any(|i| i.label == "releases/" && i.kind == CompletionKind::Directory)
         );
-        let rem_git = engine.complete_sync_v2("git checkout ", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
+        let rem_git = engine.complete_sync_v2(
+            "git checkout ",
+            Some(sid),
+            Some("/srv/app"),
+            &remote_arch,
+            &cfg,
+            false,
+        );
         assert!(
             rem_git
                 .items
@@ -3535,8 +3560,11 @@ mod tests {
             r#"{"scripts":{"dev":"vite","test":"vitest"}}"#,
         )
         .expect("write package.json");
-        fs::write(temp.0.join("Makefile"), "build:\n\tcargo build\ndeploy:\n\techo ok\n")
-            .expect("write Makefile");
+        fs::write(
+            temp.0.join("Makefile"),
+            "build:\n\tcargo build\ndeploy:\n\techo ok\n",
+        )
+        .expect("write Makefile");
         fs::write(temp.0.join("archive.tar.gz"), b"tar").expect("write archive");
         fs::write(temp.0.join("notes.txt"), b"txt").expect("write notes");
 
@@ -3545,77 +3573,221 @@ mod tests {
             TargetOs::Linux,
             LinuxDistro::Arch,
             ShellDialect::Posix,
-            &["git", "rm", "kubectl", "tar", "cargo", "npm", "make", "echo"],
+            &[
+                "git", "rm", "kubectl", "tar", "cargo", "npm", "make", "echo",
+            ],
         );
         let cfg = IntelliSenseConfig::default();
 
         // 1. `git commit ` proactively shows common flags (`-m, --message`, `--amend`, `-a`) + signature.
-        let commit_space = engine.complete_sync_v2("git commit ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(commit_space.items.iter().any(|i| i.kind == CompletionKind::Flag && i.label.contains("--message")));
-        assert!(commit_space.items.iter().any(|i| i.kind == CompletionKind::Flag && i.label.contains("--amend")));
+        let commit_space = engine.complete_sync_v2(
+            "git commit ",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
+        assert!(
+            commit_space
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Flag && i.label.contains("--message"))
+        );
+        assert!(
+            commit_space
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Flag && i.label.contains("--amend"))
+        );
         assert!(commit_space.signature.is_some());
 
         // 2. `git commit -m ` returns `is_signature_only() == true` with ActiveParamHint!
-        let commit_m = engine.complete_sync_v2("git commit -m ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(commit_m.is_signature_only(), "expected signature-only pill: {commit_m:?}");
+        let commit_m = engine.complete_sync_v2(
+            "git commit -m ",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
+        assert!(
+            commit_m.is_signature_only(),
+            "expected signature-only pill: {commit_m:?}"
+        );
         let param = commit_m
             .signature
             .as_ref()
             .and_then(|s| s.active_param.as_ref())
             .expect("active_param for -m");
-        assert!(param.flag_label.as_deref().is_some_and(|l| l.contains("-m")));
+        assert!(
+            param
+                .flag_label
+                .as_deref()
+                .is_some_and(|l| l.contains("-m"))
+        );
 
         // 3. `git checkout ` shows live git branches/tags + common `-b` flag.
-        let checkout_space = engine.complete_sync_v2("git checkout ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(checkout_space.items.iter().any(|i| i.label == "main" && i.kind == CompletionKind::GitRef));
-        assert!(checkout_space.items.iter().any(|i| i.label == "feature-auth" && i.kind == CompletionKind::GitRef));
-        assert!(checkout_space.items.iter().any(|i| i.kind == CompletionKind::Flag && i.insert_text == "-b"));
+        let checkout_space = engine.complete_sync_v2(
+            "git checkout ",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
+        assert!(
+            checkout_space
+                .items
+                .iter()
+                .any(|i| i.label == "main" && i.kind == CompletionKind::GitRef)
+        );
+        assert!(
+            checkout_space
+                .items
+                .iter()
+                .any(|i| i.label == "feature-auth" && i.kind == CompletionKind::GitRef)
+        );
+        assert!(
+            checkout_space
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Flag && i.insert_text == "-b")
+        );
 
         // 4. `git checkout -b ` shows freeform param hint pill (NEVER file paths!).
-        let checkout_b = engine.complete_sync_v2("git checkout -b ", None, Some(temp.str_path()), &env, &cfg, false);
+        let checkout_b = engine.complete_sync_v2(
+            "git checkout -b ",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
         assert!(checkout_b.is_signature_only());
         assert!(!checkout_b.items.iter().any(|i| i.kind.is_path()));
 
         // 5. `rm -f ` recognizes `-f` is boolean and suggests files/dirs!
-        let rm_f = engine.complete_sync_v2("rm -f ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(rm_f.items.iter().any(|i| i.label == "notes.txt" && i.kind == CompletionKind::File));
+        let rm_f =
+            engine.complete_sync_v2("rm -f ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(
+            rm_f.items
+                .iter()
+                .any(|i| i.label == "notes.txt" && i.kind == CompletionKind::File)
+        );
 
         // 6. `kubectl get pods -o ` & `kubectl get pods --output=ya` suggest enum values with exact `--output=` replacement!
-        let kube_o = engine.complete_sync_v2("kubectl get pods -o ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(kube_o.items.iter().any(|i| i.label == "yaml" && i.kind == CompletionKind::ArgValue));
-        assert!(kube_o.items.iter().any(|i| i.label == "wide" && i.kind == CompletionKind::ArgValue));
-        assert!(kube_o.items.iter().any(|i| i.label == "json" && i.kind == CompletionKind::ArgValue));
+        let kube_o = engine.complete_sync_v2(
+            "kubectl get pods -o ",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
+        assert!(
+            kube_o
+                .items
+                .iter()
+                .any(|i| i.label == "yaml" && i.kind == CompletionKind::ArgValue)
+        );
+        assert!(
+            kube_o
+                .items
+                .iter()
+                .any(|i| i.label == "wide" && i.kind == CompletionKind::ArgValue)
+        );
+        assert!(
+            kube_o
+                .items
+                .iter()
+                .any(|i| i.label == "json" && i.kind == CompletionKind::ArgValue)
+        );
 
-        let kube_eq = engine.complete_sync_v2("kubectl get pods --output=ya", None, Some(temp.str_path()), &env, &cfg, false);
+        let kube_eq = engine.complete_sync_v2(
+            "kubectl get pods --output=ya",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
         let yaml_item = kube_eq
             .items
             .iter()
             .find(|i| i.label == "yaml")
             .expect("yaml enum match");
         assert_eq!(
-            compute_replacement_bytes("kubectl get pods --output=ya", ShellDialect::Posix, yaml_item),
+            compute_replacement_bytes(
+                "kubectl get pods --output=ya",
+                ShellDialect::Posix,
+                yaml_item
+            ),
             b"ml ".to_vec()
         );
 
         // 7. `tar -xzf ` recognizes combined short cluster ending in `-f` and suggests archive path!
-        let tar_xzf = engine.complete_sync_v2("tar -xzf ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(tar_xzf.items.iter().any(|i| i.label == "archive.tar.gz" && i.kind == CompletionKind::File));
+        let tar_xzf =
+            engine.complete_sync_v2("tar -xzf ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(
+            tar_xzf
+                .items
+                .iter()
+                .any(|i| i.label == "archive.tar.gz" && i.kind == CompletionKind::File)
+        );
 
         // 8. `git checkout -- -file` treats everything after `--` as positional, NOT flags!
-        let after_dd = engine.complete_sync_v2("git checkout -- -", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(!after_dd.items.iter().any(|i| i.kind == CompletionKind::Flag));
+        let after_dd = engine.complete_sync_v2(
+            "git checkout -- -",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
+        assert!(
+            !after_dd
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Flag)
+        );
 
         // 9. Dynamic project/env providers (`cargo run --bin `, `npm run `, `make `, `echo $HO`)!
-        let cargo_bin = engine.complete_sync_v2("cargo run --bin ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(cargo_bin.items.iter().any(|i| i.label == "demo-cli" && i.kind == CompletionKind::Target));
+        let cargo_bin = engine.complete_sync_v2(
+            "cargo run --bin ",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
+        assert!(
+            cargo_bin
+                .items
+                .iter()
+                .any(|i| i.label == "demo-cli" && i.kind == CompletionKind::Target)
+        );
 
-        let npm_run = engine.complete_sync_v2("npm run ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(npm_run.items.iter().any(|i| i.label == "dev" && i.kind == CompletionKind::Target));
+        let npm_run =
+            engine.complete_sync_v2("npm run ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(
+            npm_run
+                .items
+                .iter()
+                .any(|i| i.label == "dev" && i.kind == CompletionKind::Target)
+        );
 
-        let make_t = engine.complete_sync_v2("make ", None, Some(temp.str_path()), &env, &cfg, false);
-        assert!(make_t.items.iter().any(|i| i.label == "deploy" && i.kind == CompletionKind::Target));
+        let make_t =
+            engine.complete_sync_v2("make ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(
+            make_t
+                .items
+                .iter()
+                .any(|i| i.label == "deploy" && i.kind == CompletionKind::Target)
+        );
 
-        let env_ho = engine.complete_sync_v2("echo $HO", None, Some(temp.str_path()), &env, &cfg, false);
+        let env_ho =
+            engine.complete_sync_v2("echo $HO", None, Some(temp.str_path()), &env, &cfg, false);
         let home_item = env_ho
             .items
             .iter()
@@ -3627,7 +3799,14 @@ mod tests {
         );
 
         // 10. Highlight index fix: typing `git commit -m` highlights `-m` at tail of `--message, -m`!
-        let commit_flag = engine.complete_sync_v2("git commit -m", None, Some(temp.str_path()), &env, &cfg, false);
+        let commit_flag = engine.complete_sync_v2(
+            "git commit -m",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
         let m_item = commit_flag
             .items
             .iter()
@@ -3662,7 +3841,8 @@ mod tests {
         // 12. Post-`--` dash-prefixed filenames work for BOTH `rm -- -weird` and `git checkout -- -weird`!
         fs::write(temp.0.join("-weird.txt"), b"x").expect("write -weird.txt");
         engine.clear_path_cache();
-        let rm_dash = engine.complete_sync_v2("rm -- -wei", None, Some(temp.str_path()), &env, &cfg, false);
+        let rm_dash =
+            engine.complete_sync_v2("rm -- -wei", None, Some(temp.str_path()), &env, &cfg, false);
         assert!(
             rm_dash
                 .items
@@ -3671,7 +3851,14 @@ mod tests {
             "rm -- -wei must suggest -weird.txt: {:?}",
             rm_dash.items
         );
-        let co_dash = engine.complete_sync_v2("git checkout -- -wei", None, Some(temp.str_path()), &env, &cfg, false);
+        let co_dash = engine.complete_sync_v2(
+            "git checkout -- -wei",
+            None,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
+            false,
+        );
         assert!(
             co_dash
                 .items
@@ -3691,7 +3878,8 @@ mod tests {
         fs::create_dir_all(temp.0.join("ps_dir")).expect("mkdir ps_dir");
         engine.clear_path_cache();
         for ps_cmd in ["mkdir ", "md ", "pushd ", "Push-Location "] {
-            let res = engine.complete_sync_v2(ps_cmd, None, Some(temp.str_path()), &ps_env, &cfg, false);
+            let res =
+                engine.complete_sync_v2(ps_cmd, None, Some(temp.str_path()), &ps_env, &cfg, false);
             assert!(
                 res.items
                     .iter()
@@ -3748,7 +3936,12 @@ mod tests {
             g.record("ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-cli");
         }
         let engine = IntelliSenseEngine::new(store);
-        let env = make_env(TargetOs::Linux, LinuxDistro::Arch, ShellDialect::Posix, &["ls"]);
+        let env = make_env(
+            TargetOs::Linux,
+            LinuxDistro::Arch,
+            ShellDialect::Posix,
+            &["ls"],
+        );
         let cfg = IntelliSenseConfig::default();
 
         for silent in [

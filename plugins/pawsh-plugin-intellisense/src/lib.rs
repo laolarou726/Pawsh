@@ -401,10 +401,7 @@ impl PawshPlugin for IntelliSensePlugin {
                 self.shared.handle_cwd_updated(*session_id, cwd);
             }
             HostEvent::SessionClosed { session_id } => {
-                self.shared
-                    .engine
-                    .env_registry()
-                    .clear_session(*session_id);
+                self.shared.engine.env_registry().clear_session(*session_id);
                 self.shared
                     .engine
                     .remote()
@@ -1002,8 +999,8 @@ impl IntelliSenseUiPlugin {
             && popup
                 .hidden_at
                 .is_some_and(|t| t.elapsed() < TRANSIENT_REOPEN_GRACE);
-        let should_show = !result.is_empty()
-            && (!result.is_signature_only() || config.show_parameter_hints);
+        let should_show =
+            !result.is_empty() && (!result.is_signature_only() || config.show_parameter_hints);
 
         popup.last_line.clone_from(&cur.line_before_cursor);
         popup.last_dialect = env.shell;
@@ -1590,10 +1587,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 Vec::new()
             }
             HostEvent::SessionClosed { session_id } => {
-                self.shared
-                    .engine
-                    .env_registry()
-                    .clear_session(*session_id);
+                self.shared.engine.env_registry().clear_session(*session_id);
                 self.shared
                     .engine
                     .remote()
@@ -1782,13 +1776,14 @@ impl UiPlugin for IntelliSenseUiPlugin {
         let history_count = self.shared.engine.history().read().len()
             + self.shared.engine.remote().total_remote_history_count();
         let update_sink = Rc::clone(sink);
-        let on_update: settings_tab::SettingsUpdateCallback = Rc::new(move |updated, window, cx| {
-            update_sink(
-                HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated)),
-                window,
-                cx,
-            );
-        });
+        let on_update: settings_tab::SettingsUpdateCallback =
+            Rc::new(move |updated, window, cx| {
+                update_sink(
+                    HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated)),
+                    window,
+                    cx,
+                );
+            });
         Some(settings_tab::render_intellisense_settings_tab_v2(
             &config,
             history_count,
@@ -1944,7 +1939,12 @@ mod tests {
         assert!(!ui.is_popup_visible());
 
         // Normal shells (`pwsh.exe`, `/bin/zsh`, `-bash`) NEVER suppress popup
-        for shell in ["pwsh.exe", "/bin/zsh", "-bash", "C:\\Windows\\System32\\cmd.exe"] {
+        for shell in [
+            "pwsh.exe",
+            "/bin/zsh",
+            "-bash",
+            "C:\\Windows\\System32\\cmd.exe",
+        ] {
             let mut shell_cur = make_cursor(pane, sess, "git ch", false);
             shell_cur.foreground_process = Some(Arc::from(shell));
             let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
@@ -2084,7 +2084,9 @@ mod tests {
         // PowerShell `RevertLine`) and `Enter` records history before passing through, while
         // Tab/Up/Down/Right/Shift+Tab/Home/End/PageUp/PageDown are NEVER intercepted!
         assert!(ui.wants_input_for_cursor(Some(&cur), false));
-        for key in ["tab", "up", "down", "right", "home", "end", "pageup", "pagedown"] {
+        for key in [
+            "tab", "up", "down", "right", "home", "end", "pageup", "pagedown",
+        ] {
             assert!(
                 ui.process_keystroke(&make_keystroke(key, false), Some(&cur), false)
                     .is_none(),
@@ -2262,9 +2264,11 @@ mod tests {
             .process_keystroke(&make_keystroke("tab", false), Some(&cur_before), false)
             .expect("tab accepts prefix suggestion");
         assert!(!ui.is_popup_visible());
-        assert!(actions.iter().any(
-            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"end ")
-        ));
+        assert!(
+            actions.iter().any(
+                |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"end ")
+            )
+        );
 
         // Re-sync BEFORE PTY echoes: still on `git commit --am` -> MUST stay hidden!
         ui.sync_popup_for_cursor(Some(&cur_before), false);
@@ -2685,10 +2689,11 @@ mod tests {
         assert_eq!(shared.engine.remote().session_cwd(sess), None);
         assert!(shared.engine.remote().path_cache().is_empty());
         assert_eq!(shared.engine.remote().session_history_len(sess), 0);
-        let after_close_env = shared
-            .engine
-            .env_registry()
-            .snapshot_for_session(Some(sess), false, true, "ssh", None);
+        let after_close_env =
+            shared
+                .engine
+                .env_registry()
+                .snapshot_for_session(Some(sess), false, true, "ssh", None);
         assert_eq!(after_close_env.distro, LinuxDistro::Unknown);
     }
 

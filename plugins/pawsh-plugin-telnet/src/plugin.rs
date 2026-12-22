@@ -11,12 +11,12 @@ use crate::{
 };
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId};
-use pawsh_ui::IconName;
 use pawsh_plugin_api::{
     CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult,
 };
+use pawsh_ui::IconName;
 use std::collections::HashMap;
 use std::sync::Arc;
 

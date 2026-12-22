@@ -286,9 +286,11 @@ impl WorkspaceHubState {
         guard.window_order.retain(|id| *id != window_id);
         guard.adopt_requests.remove(&window_id);
         guard.incoming_tabs.remove(&window_id);
-        if guard.cross_window_drag_preview.as_ref().is_some_and(|p| {
-            p.source_window_id == window_id || p.target_window_id == window_id
-        }) {
+        if guard
+            .cross_window_drag_preview
+            .as_ref()
+            .is_some_and(|p| p.source_window_id == window_id || p.target_window_id == window_id)
+        {
             guard.cross_window_drag_preview = None;
             self.drag_visual_mode
                 .store(TabDragVisualMode::InWindow.to_u8(), Ordering::Release);
@@ -560,10 +562,7 @@ impl WorkspaceHub for WorkspaceHubState {
     }
 
     fn update_window_tab_slots(&self, window_id: WindowId, slots: Vec<TabSlotRect>) {
-        self.inner
-            .write()
-            .window_tab_slots
-            .insert(window_id, slots);
+        self.inner.write().window_tab_slots.insert(window_id, slots);
     }
 
     fn active_tab_drag_visual_mode(&self) -> TabDragVisualMode {
@@ -934,9 +933,8 @@ mod tests {
                 dirty_slot,
             },
         );
-        let token = hub.stage_detached_tab(DetachedTabTransfer::single(
-            win1, tab, sessions, None, true,
-        ));
+        let token =
+            hub.stage_detached_tab(DetachedTabTransfer::single(win1, tab, sessions, None, true));
         let taken = hub.take_staged_tab(token).expect("staged tab");
         assert_eq!(taken.active_tab_id, tab_id);
         assert_eq!(taken.tabs[0].tab.id, tab_id);

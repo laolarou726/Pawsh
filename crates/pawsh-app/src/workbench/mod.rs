@@ -1101,8 +1101,11 @@ impl PawshWorkbench {
                 for (sid, bundle) in &transfer.sessions {
                     sessions_map.insert(*sid, bundle.meta.clone());
                 }
-                let tabs_vec: Vec<WorkspaceTab> =
-                    transfer.tabs.iter().map(|entry| entry.tab.clone()).collect();
+                let tabs_vec: Vec<WorkspaceTab> = transfer
+                    .tabs
+                    .iter()
+                    .map(|entry| entry.tab.clone())
+                    .collect();
                 let state = CoreState::from_tabs(
                     config_store,
                     config,
@@ -2017,9 +2020,7 @@ impl PawshWorkbench {
 
         // Kick off cached full local profile discovery (vswhere + wsl) off the UI thread.
         wb.discover_local_profiles_in_background(false, cx);
-        if wb.should_poll_foreground_process()
-            && wb.state.has_non_osc133_live_local_session()
-        {
+        if wb.should_poll_foreground_process() && wb.state.has_non_osc133_live_local_session() {
             wb.fg_cmd_poll_notify.notify_one();
         }
         wb.sync_window_title(window);
@@ -4769,12 +4770,8 @@ impl PawshWorkbench {
             .filter(|s| s.payload == payload)
             .map_or(pos, |s| s.origin_pos);
 
-        let hit = window_drag::hit_test_other_workbench_window(
-            self.state.window_id,
-            pos,
-            window,
-            cx,
-        );
+        let hit =
+            window_drag::hit_test_other_workbench_window(self.state.window_id, pos, window, cx);
 
         let (resolved_slot, visual_mode, next_preview) = if let Some(ref target_hit) = hit {
             let slots = self
@@ -4811,8 +4808,9 @@ impl PawshWorkbench {
         };
 
         self.workspace_hub.set_tab_drag_visual_mode(visual_mode);
-        let (preview_changed, prev_target, next_target) =
-            self.workspace_hub.set_cross_window_drag_preview(next_preview);
+        let (preview_changed, prev_target, next_target) = self
+            .workspace_hub
+            .set_cross_window_drag_preview(next_preview);
         if hit.is_some() {
             self.clear_local_tab_drag_indicator(window, cx);
         }
@@ -5072,14 +5070,9 @@ impl PawshWorkbench {
             TabDragPayload::Group { group_id, .. } => Some(*group_id),
             TabDragPayload::Tab { .. } => None,
         };
-        let Some(transfer) = self.extract_live_tabs_transfer(
-            &moving_ids,
-            dragged_group_id,
-            None,
-            true,
-            window,
-            cx,
-        ) else {
+        let Some(transfer) =
+            self.extract_live_tabs_transfer(&moving_ids, dragged_group_id, None, true, window, cx)
+        else {
             return;
         };
         self.spawn_window_for_transfer(transfer, placement, window, cx);
@@ -5218,9 +5211,7 @@ impl PawshWorkbench {
         let resolved_handle = target_handle.or_else(|| {
             other_workbench_windows(self_window, cx)
                 .into_iter()
-                .find_map(|(h, wb)| {
-                    (wb.read(cx).state.window_id == target_window_id).then_some(h)
-                })
+                .find_map(|(h, wb)| (wb.read(cx).state.window_id == target_window_id).then_some(h))
         });
         if let Some(handle) = resolved_handle {
             cx.defer(move |cx| {
@@ -5386,7 +5377,9 @@ impl PawshWorkbench {
             if let Some(prog) = entry.progress {
                 self.state.tab_progress.insert(tab_id, prog);
             }
-            self.state.tabs.insert(insert_idx.min(self.state.tabs.len()), tab);
+            self.state
+                .tabs
+                .insert(insert_idx.min(self.state.tabs.len()), tab);
 
             let mut first_sid = None;
             for (pid, sid) in leaves {
@@ -5528,7 +5521,8 @@ impl PawshWorkbench {
         if !self.state.config.workspace.restore_workspace {
             return;
         }
-        self.workspace_hub.remove_window_snapshot(excluded_window_id);
+        self.workspace_hub
+            .remove_window_snapshot(excluded_window_id);
         let ws = self
             .workspace_hub
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
@@ -6203,19 +6197,21 @@ impl PawshWorkbench {
                                 .services()
                                 .get::<Arc<dyn TabOrganizationProvider>>()
                                 .map(|p| p.snapshot());
-                            let bounds = wb.state.config.workspace.restore_window_bounds.then(|| {
-                                pawsh_config::WindowBoundsState {
-                                    x: f32::from(wb.last_window_bounds.origin.x),
-                                    y: f32::from(wb.last_window_bounds.origin.y),
-                                    width: f32::from(wb.last_window_bounds.size.width).max(720.0),
-                                    height: f32::from(wb.last_window_bounds.size.height).max(480.0),
-                                    maximized: false,
-                                    fullscreen: false,
-                                    display_id: None,
-                                }
-                            });
-                            let snap =
-                                capture_window_snapshot(&wb.state, bounds, tab_org.as_ref());
+                            let bounds =
+                                wb.state.config.workspace.restore_window_bounds.then(|| {
+                                    pawsh_config::WindowBoundsState {
+                                        x: f32::from(wb.last_window_bounds.origin.x),
+                                        y: f32::from(wb.last_window_bounds.origin.y),
+                                        width: f32::from(wb.last_window_bounds.size.width)
+                                            .max(720.0),
+                                        height: f32::from(wb.last_window_bounds.size.height)
+                                            .max(480.0),
+                                        maximized: false,
+                                        fullscreen: false,
+                                        display_id: None,
+                                    }
+                                });
+                            let snap = capture_window_snapshot(&wb.state, bounds, tab_org.as_ref());
                             self.workspace_hub
                                 .update_window_snapshot(wb.state.window_id, snap);
                         }
@@ -7322,12 +7318,11 @@ impl Render for PawshWorkbench {
         let focused_a11y_node = self.a11y.focus_manager().focused();
 
         let close_confirm_modal = close_confirm_phase.is_mounted().then(|| {
-            let active_sessions =
-                self.collect_sessions_for_close_confirm(
-                    self.close_confirm_intent,
-                    window.window_handle(),
-                    cx,
-                );
+            let active_sessions = self.collect_sessions_for_close_confirm(
+                self.close_confirm_intent,
+                window.window_handle(),
+                cx,
+            );
             let cb = Self::make_close_confirm_callback(cx);
             render_close_confirm_modal(
                 self.close_confirm_intent,
@@ -9072,11 +9067,7 @@ mod motion_policy_tests {
             &'life0 self,
             _data: &'life1 [u8],
         ) -> std::pin::Pin<
-            Box<
-                dyn Future<Output = Result<(), pawsh_core::TransportError>>
-                    + Send
-                    + 'async_trait,
-            >,
+            Box<dyn Future<Output = Result<(), pawsh_core::TransportError>> + Send + 'async_trait>,
         >
         where
             'life0: 'async_trait,
@@ -9090,11 +9081,7 @@ mod motion_policy_tests {
             &'life0 self,
             _size: TerminalSize,
         ) -> std::pin::Pin<
-            Box<
-                dyn Future<Output = Result<(), pawsh_core::TransportError>>
-                    + Send
-                    + 'async_trait,
-            >,
+            Box<dyn Future<Output = Result<(), pawsh_core::TransportError>> + Send + 'async_trait>,
         >
         where
             'life0: 'async_trait,
@@ -9106,11 +9093,7 @@ mod motion_policy_tests {
         fn close<'life0, 'async_trait>(
             &'life0 self,
         ) -> std::pin::Pin<
-            Box<
-                dyn Future<Output = Result<(), pawsh_core::TransportError>>
-                    + Send
-                    + 'async_trait,
-            >,
+            Box<dyn Future<Output = Result<(), pawsh_core::TransportError>> + Send + 'async_trait>,
         >
         where
             'life0: 'async_trait,
@@ -9426,27 +9409,15 @@ mod motion_policy_tests {
         let mut win_b_id = None;
 
         let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, tabs, closed) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                2,
-                window,
-                cx,
-            );
+            let (wb, tabs, closed) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
             a_tabs = tabs;
             a_closed = closed;
             wb
         });
         let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, tabs, _closed) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (wb, tabs, _closed) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             win_b_id = Some(wb.state.window_id);
             b_tabs = tabs;
             wb
@@ -9515,28 +9486,16 @@ mod motion_policy_tests {
         let mut win_b_id = None;
 
         let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, tabs, closed) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (wb, tabs, closed) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             win_a_id = Some(wb.state.window_id);
             a_tabs = tabs;
             a_closed = closed;
             wb
         });
         let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, _tabs, _closed) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (wb, _tabs, _closed) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             win_b_id = Some(wb.state.window_id);
             wb
         });
@@ -9555,15 +9514,7 @@ mod motion_policy_tests {
                     color: None,
                     pinned: false,
                 };
-                wb.transfer_payload_to_window(
-                    &payload,
-                    win_b_id,
-                    None,
-                    None,
-                    true,
-                    window,
-                    cx,
-                );
+                wb.transfer_payload_to_window(&payload, win_b_id, None, None, true, window, cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -9600,14 +9551,8 @@ mod motion_policy_tests {
         let mut win_a_id = None;
 
         let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, tabs, closed) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                2,
-                window,
-                cx,
-            );
+            let (wb, tabs, closed) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
             win_a_id = Some(wb.state.window_id);
             a_tabs = tabs;
             a_closed = closed;
@@ -9626,7 +9571,11 @@ mod motion_policy_tests {
         cx.run_until_parked();
 
         let windows = cx.update(|cx| all_workbench_windows(cx));
-        assert_eq!(windows.len(), 2, "expected detached tab to open a new window");
+        assert_eq!(
+            windows.len(),
+            2,
+            "expected detached tab to open a new window"
+        );
 
         win_a
             .update(cx, |wb, _, _| {
@@ -9646,7 +9595,10 @@ mod motion_policy_tests {
                     && wb.pane_views.contains_key(&detached_pane_id)
             })
         });
-        assert!(found_adopted, "new window must adopt the exact live tab and session");
+        assert!(
+            found_adopted,
+            "new window must adopt the exact live tab and session"
+        );
         assert!(
             !a_closed[&detached_session_id].load(Ordering::SeqCst),
             "detached session worker must remain alive"
@@ -9662,27 +9614,16 @@ mod motion_policy_tests {
         let mut win_b_id = None;
 
         let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             wb
         });
         let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (mut wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (mut wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             win_b_id = Some(wb.state.window_id);
-            wb.last_window_bounds = Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
+            wb.last_window_bounds =
+                Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
             wb.last_viewport_size = size(px(960.0), px(640.0));
             wb
         });
@@ -9729,26 +9670,14 @@ mod motion_policy_tests {
         let mut win_b_id = None;
 
         let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             win_a_id = Some(wb.state.window_id);
             wb
         });
         let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-            let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
-                &hub,
-                &rt,
-                dir.clone(),
-                1,
-                window,
-                cx,
-            );
+            let (wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
             win_b_id = Some(wb.state.window_id);
             wb
         });

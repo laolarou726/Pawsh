@@ -2,13 +2,13 @@
 //! exit status filter, OSC 9/99/777 terminal protocol settings, content/BEL toggles,
 //! ignored commands input, in-app notification history list, OSC 133 link, and test button.
 
+use crate::PLUGIN_ID;
 use crate::i18n::NotificationsKey;
 use crate::state::{
     DURATION_PRESETS_SECS, NotificationHistoryEntry, NotificationHistoryKind, NotificationsMessage,
     NotificationsState, NotifyFocusScope, NotifyStatusFilter, OSC_COOLDOWN_PRESETS_MS,
     urgency_from_index, urgency_index,
 };
-use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,

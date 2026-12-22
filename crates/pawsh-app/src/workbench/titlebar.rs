@@ -48,9 +48,9 @@ pub const fn local_profile_icon(kind: LocalProfileKind) -> IconName {
         LocalProfileKind::VisualStudio => IconName::Code,
         LocalProfileKind::Conda => IconName::Package,
         LocalProfileKind::GitBash => IconName::GitBranch,
-        LocalProfileKind::CommandPrompt | LocalProfileKind::UnixShell | LocalProfileKind::Custom => {
-            IconName::Terminal
-        }
+        LocalProfileKind::CommandPrompt
+        | LocalProfileKind::UnixShell
+        | LocalProfileKind::Custom => IconName::Terminal,
     }
 }
 
@@ -1048,7 +1048,12 @@ impl Render for CoreTabDragPreview {
     }
 }
 
-fn reorder_tab_relative(order: &[TabId], dragged: TabId, target: TabId, after: bool) -> Option<Vec<TabId>> {
+fn reorder_tab_relative(
+    order: &[TabId],
+    dragged: TabId,
+    target: TabId,
+    after: bool,
+) -> Option<Vec<TabId>> {
     if dragged == target || order.len() <= 1 {
         return None;
     }
@@ -1246,7 +1251,8 @@ fn render_tab_pill(
             }
         })
         .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
-            let place_after = matches!(drag_indicator, Some(TabDropIndicator::AfterTab(tid)) if tid == tab_id);
+            let place_after =
+                matches!(drag_indicator, Some(TabDropIndicator::AfterTab(tid)) if tid == tab_id);
             drop_sink(
                 HostAction::InvokeCommand(CommandId::new("core.tabs.core_drag_indicator:none")),
                 window,

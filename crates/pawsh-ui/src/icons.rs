@@ -790,10 +790,7 @@ mod tests {
             );
             let lt_count = xml.bytes().filter(|&b| b == b'<').count();
             let gt_count = xml.bytes().filter(|&b| b == b'>').count();
-            assert_eq!(
-                lt_count, gt_count,
-                "{icon:?} has unbalanced angle brackets"
-            );
+            assert_eq!(lt_count, gt_count, "{icon:?} has unbalanced angle brackets");
         }
     }
 

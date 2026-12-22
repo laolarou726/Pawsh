@@ -1760,7 +1760,8 @@ mod tests {
 
     #[test]
     fn local_pty_transport_exposes_resolved_shell_program_and_cwd_contract() {
-        let (default_prog, _) = LocalPtyTransport::resolve_shell_command(&LocalShellConfig::default());
+        let (default_prog, _) =
+            LocalPtyTransport::resolve_shell_command(&LocalShellConfig::default());
         assert!(
             !default_prog.is_empty(),
             "default shell resolution should produce a non-empty program"

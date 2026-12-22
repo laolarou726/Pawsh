@@ -30,21 +30,66 @@ const MAX_ENV_PREVIEW_CHARS: usize = 64;
 
 /// Built-in commands for POSIX shells (`bash`, `zsh`, `sh`, `dash`, `ksh`).
 pub const POSIX_BUILTINS: &[&str] = &[
-    "cd", "pushd", "popd", "dirs", "pwd", "echo", "printf", "export", "unset", "local",
-    "readonly", "declare", "typeset", "alias", "unalias", "source", ".", "eval", "exec",
-    "command", "builtin", "type", "hash", "history", "jobs", "fg", "bg", "wait", "disown", "kill",
-    "set", "shopt", "setopt", "unsetopt", "umask", "ulimit", "read", "trap", "test", "[", "true",
-    "false", "exit", "return", "break", "continue", "shift", "times", "help", "fc", "bind",
-    "complete", "compgen", "autoload", "whence", "zstyle",
+    "cd", "pushd", "popd", "dirs", "pwd", "echo", "printf", "export", "unset", "local", "readonly",
+    "declare", "typeset", "alias", "unalias", "source", ".", "eval", "exec", "command", "builtin",
+    "type", "hash", "history", "jobs", "fg", "bg", "wait", "disown", "kill", "set", "shopt",
+    "setopt", "unsetopt", "umask", "ulimit", "read", "trap", "test", "[", "true", "false", "exit",
+    "return", "break", "continue", "shift", "times", "help", "fc", "bind", "complete", "compgen",
+    "autoload", "whence", "zstyle",
 ];
 
 /// Built-in commands for Fish shell.
 pub const FISH_BUILTINS: &[&str] = &[
-    "cd", "pushd", "popd", "prevd", "nextd", "dirh", "pwd", "echo", "printf", "set", "set_color",
-    "functions", "function", "abbr", "alias", "source", ".", "eval", "exec", "command", "builtin",
-    "type", "status", "string", "math", "contains", "count", "jobs", "fg", "bg", "wait", "disown",
-    "history", "read", "test", "[", "true", "false", "exit", "return", "break", "continue",
-    "random", "ulimit", "umask", "complete", "bind", "emit", "argparse", "path",
+    "cd",
+    "pushd",
+    "popd",
+    "prevd",
+    "nextd",
+    "dirh",
+    "pwd",
+    "echo",
+    "printf",
+    "set",
+    "set_color",
+    "functions",
+    "function",
+    "abbr",
+    "alias",
+    "source",
+    ".",
+    "eval",
+    "exec",
+    "command",
+    "builtin",
+    "type",
+    "status",
+    "string",
+    "math",
+    "contains",
+    "count",
+    "jobs",
+    "fg",
+    "bg",
+    "wait",
+    "disown",
+    "history",
+    "read",
+    "test",
+    "[",
+    "true",
+    "false",
+    "exit",
+    "return",
+    "break",
+    "continue",
+    "random",
+    "ulimit",
+    "umask",
+    "complete",
+    "bind",
+    "emit",
+    "argparse",
+    "path",
 ];
 
 /// Built-in commands, core cmdlets, and standard aliases for PowerShell (`pwsh` / `powershell`).
@@ -302,8 +347,8 @@ pub fn command_platform_filter(cmd_name: &str) -> Option<PlatformFilter> {
 
         // Windows-only tools
         "winget" | "choco" | "scoop" | "wsl" | "cmd" | "powershell" | "netsh" | "tasklist"
-        | "taskkill" | "icacls" | "reg" | "robocopy" | "xcopy" | "attrib" | "wmic"
-        | "diskpart" | "bcdedit" | "sfc" | "dism" | "setx" | "clip" | "explorer" => {
+        | "taskkill" | "icacls" | "reg" | "robocopy" | "xcopy" | "attrib" | "wmic" | "diskpart"
+        | "bcdedit" | "sfc" | "dism" | "setx" | "clip" | "explorer" => {
             Some(PlatformFilter::WINDOWS)
         }
 
@@ -619,7 +664,9 @@ struct LocalProbeData {
     revision: u64,
 }
 
-fn scan_local_path_and_env(os: TargetOs) -> (HashSet<String>, Vec<PathExecutable>, Vec<EnvVarEntry>) {
+fn scan_local_path_and_env(
+    os: TargetOs,
+) -> (HashSet<String>, Vec<PathExecutable>, Vec<EnvVarEntry>) {
     let mut available_commands = HashSet::with_capacity(512);
     let mut executables = Vec::with_capacity(512);
 
@@ -1206,7 +1253,9 @@ mod tests {
             assert_eq!(format_env_preview(secret, "super-secret-value"), None);
         }
 
-        for safe in ["HOME", "USER", "SHELL", "EDITOR", "LANG", "PWD", "OLDPWD", "TERM", "PATH"] {
+        for safe in [
+            "HOME", "USER", "SHELL", "EDITOR", "LANG", "PWD", "OLDPWD", "TERM", "PATH",
+        ] {
             assert!(!is_sensitive_env_var(safe), "{safe} must stay visible");
             assert!(format_env_preview(safe, "/home/alice").is_some());
         }

@@ -46,7 +46,10 @@ const SYSTEMD_UNIT_REQ: ArgSpec = ArgSpec::required(
 );
 
 const KUBE_OUTPUT_ENUM: &[EnumValue] = &[
-    EnumValue::new("wide", "Plain-text table with extra columns (node, IP, etc.)"),
+    EnumValue::new(
+        "wide",
+        "Plain-text table with extra columns (node, IP, etc.)",
+    ),
     EnumValue::new("yaml", "YAML formatted API object"),
     EnumValue::new("json", "JSON formatted API object"),
     EnumValue::new("name", "Only print resource type/name"),
@@ -214,7 +217,8 @@ const COMPOSE_SUBCOMMANDS: &[SubcommandSpec] = &[
         "up",
         "Create and start compose services",
         &[
-            FlagSpec::bool_flag(Some("-d"), Some("--detach"), "Run containers in background").common(),
+            FlagSpec::bool_flag(Some("-d"), Some("--detach"), "Run containers in background")
+                .common(),
             FlagSpec::long_only("--build", "Build images before starting containers").common(),
             FlagSpec::long_only("--force-recreate", "Recreate containers even if unchanged"),
             FlagSpec::long_only("--remove-orphans", "Remove undefined service containers"),
@@ -227,7 +231,12 @@ const COMPOSE_SUBCOMMANDS: &[SubcommandSpec] = &[
         "down",
         "Stop and remove compose containers and networks",
         &[
-            FlagSpec::bool_flag(Some("-v"), Some("--volumes"), "Remove named and anonymous volumes").common(),
+            FlagSpec::bool_flag(
+                Some("-v"),
+                Some("--volumes"),
+                "Remove named and anonymous volumes",
+            )
+            .common(),
             FlagSpec::long_only("--remove-orphans", "Remove undefined service containers").common(),
             FlagSpec::with_value(
                 None,
@@ -261,7 +270,11 @@ const COMPOSE_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--since"),
-                ArgSpec::required("time", "Timestamp or relative duration", ValueSource::Freeform),
+                ArgSpec::required(
+                    "time",
+                    "Timestamp or relative duration",
+                    ValueSource::Freeform,
+                ),
                 "Show logs since timestamp",
             ),
         ],
@@ -318,7 +331,11 @@ const COMPOSE_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 Some("-w"),
                 Some("--workdir"),
-                ArgSpec::required("dir", "Working directory in container", ValueSource::Freeform),
+                ArgSpec::required(
+                    "dir",
+                    "Working directory in container",
+                    ValueSource::Freeform,
+                ),
                 "Path to workdir directory for this command",
             ),
             FlagSpec::with_value(
@@ -335,35 +352,132 @@ const COMPOSE_SUBCOMMANDS: &[SubcommandSpec] = &[
         ],
     ),
     SubcommandSpec::with_args("pull", "Pull service images", &[], &[COMPOSE_SERVICES_OPT]),
-    SubcommandSpec::with_args("stop", "Stop running services", &[], &[COMPOSE_SERVICES_OPT]),
-    SubcommandSpec::with_args("start", "Start existing service containers", &[], &[COMPOSE_SERVICES_OPT]),
+    SubcommandSpec::with_args(
+        "stop",
+        "Stop running services",
+        &[],
+        &[COMPOSE_SERVICES_OPT],
+    ),
+    SubcommandSpec::with_args(
+        "start",
+        "Start existing service containers",
+        &[],
+        &[COMPOSE_SERVICES_OPT],
+    ),
     SubcommandSpec::with_args(
         "rm",
         "Remove stopped service containers",
         &[
-            FlagSpec::bool_flag(Some("-f"), Some("--force"), "Don't ask to confirm removal").common(),
-            FlagSpec::bool_flag(Some("-s"), Some("--stop"), "Stop containers before removing"),
+            FlagSpec::bool_flag(Some("-f"), Some("--force"), "Don't ask to confirm removal")
+                .common(),
+            FlagSpec::bool_flag(
+                Some("-s"),
+                Some("--stop"),
+                "Stop containers before removing",
+            ),
             FlagSpec::bool_flag(Some("-v"), Some("--volumes"), "Remove anonymous volumes"),
         ],
         &[COMPOSE_SERVICES_OPT],
     ),
-    SubcommandSpec::simple("config", "Parse, resolve, and render compose configuration", &[]),
+    SubcommandSpec::simple(
+        "config",
+        "Parse, resolve, and render compose configuration",
+        &[],
+    ),
 ];
 
 const DOCKER_NETWORK_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec::simple("ls", "List networks", &[]),
-    SubcommandSpec::with_args("create", "Create a network", &[], &[ArgSpec::required("network", "Network name", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("inspect", "Display detailed network info", &[], &[ArgSpec::variadic("network", "Network name(s)", true, ValueSource::Freeform)]),
-    SubcommandSpec::with_args("rm", "Remove networks", &[], &[ArgSpec::variadic("network", "Network name(s)", true, ValueSource::Freeform)]),
-    SubcommandSpec::simple("prune", "Remove all unused networks", &[FlagSpec::bool_flag(Some("-f"), Some("--force"), "Do not prompt")]),
+    SubcommandSpec::with_args(
+        "create",
+        "Create a network",
+        &[],
+        &[ArgSpec::required(
+            "network",
+            "Network name",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "inspect",
+        "Display detailed network info",
+        &[],
+        &[ArgSpec::variadic(
+            "network",
+            "Network name(s)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "rm",
+        "Remove networks",
+        &[],
+        &[ArgSpec::variadic(
+            "network",
+            "Network name(s)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::simple(
+        "prune",
+        "Remove all unused networks",
+        &[FlagSpec::bool_flag(
+            Some("-f"),
+            Some("--force"),
+            "Do not prompt",
+        )],
+    ),
 ];
 
 const DOCKER_VOLUME_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec::simple("ls", "List volumes", &[]),
-    SubcommandSpec::with_args("create", "Create a volume", &[], &[ArgSpec::optional("name", "Volume name", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("inspect", "Display detailed volume info", &[], &[ArgSpec::variadic("volume", "Volume name(s)", true, ValueSource::Freeform)]),
-    SubcommandSpec::with_args("rm", "Remove volumes", &[FlagSpec::bool_flag(Some("-f"), Some("--force"), "Force removal")], &[ArgSpec::variadic("volume", "Volume name(s)", true, ValueSource::Freeform)]),
-    SubcommandSpec::simple("prune", "Remove unused local volumes", &[FlagSpec::bool_flag(Some("-f"), Some("--force"), "Do not prompt")]),
+    SubcommandSpec::with_args(
+        "create",
+        "Create a volume",
+        &[],
+        &[ArgSpec::optional(
+            "name",
+            "Volume name",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "inspect",
+        "Display detailed volume info",
+        &[],
+        &[ArgSpec::variadic(
+            "volume",
+            "Volume name(s)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "rm",
+        "Remove volumes",
+        &[FlagSpec::bool_flag(
+            Some("-f"),
+            Some("--force"),
+            "Force removal",
+        )],
+        &[ArgSpec::variadic(
+            "volume",
+            "Volume name(s)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::simple(
+        "prune",
+        "Remove unused local volumes",
+        &[FlagSpec::bool_flag(
+            Some("-f"),
+            Some("--force"),
+            "Do not prompt",
+        )],
+    ),
 ];
 
 const DOCKER_GLOBAL_FLAGS: &[FlagSpec] = &[
@@ -382,7 +496,11 @@ const DOCKER_GLOBAL_FLAGS: &[FlagSpec] = &[
     FlagSpec::with_value(
         Some("-l"),
         Some("--log-level"),
-        ArgSpec::required("level", "Log level", ValueSource::Enum(DOCKER_LOG_LEVEL_ENUM)),
+        ArgSpec::required(
+            "level",
+            "Log level",
+            ValueSource::Enum(DOCKER_LOG_LEVEL_ENUM),
+        ),
         "Set logging level",
     ),
 ];
@@ -392,7 +510,8 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
         "run",
         "Create and run a new container from an image",
         &[
-            FlagSpec::bool_flag(Some("-d"), Some("--detach"), "Run container in background").common(),
+            FlagSpec::bool_flag(Some("-d"), Some("--detach"), "Run container in background")
+                .common(),
             FlagSpec::short_only("-it", "Interactive mode with pseudo-TTY").common(),
             FlagSpec::bool_flag(Some("-i"), Some("--interactive"), "Keep STDIN open"),
             FlagSpec::bool_flag(Some("-t"), Some("--tty"), "Allocate a pseudo-TTY"),
@@ -400,7 +519,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 Some("-p"),
                 Some("--publish"),
-                ArgSpec::required("host:container", "Port mapping (e.g. 8080:80)", ValueSource::Freeform),
+                ArgSpec::required(
+                    "host:container",
+                    "Port mapping (e.g. 8080:80)",
+                    ValueSource::Freeform,
+                ),
                 "Publish container port(s) to host",
             )
             .common()
@@ -444,7 +567,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 Some("-w"),
                 Some("--workdir"),
-                ArgSpec::required("dir", "Working directory inside container", ValueSource::Freeform),
+                ArgSpec::required(
+                    "dir",
+                    "Working directory inside container",
+                    ValueSource::Freeform,
+                ),
                 "Working directory inside the container",
             ),
             FlagSpec::with_value(
@@ -462,7 +589,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--restart"),
-                ArgSpec::required("policy", "Restart policy", ValueSource::Enum(DOCKER_RESTART_ENUM)),
+                ArgSpec::required(
+                    "policy",
+                    "Restart policy",
+                    ValueSource::Enum(DOCKER_RESTART_ENUM),
+                ),
                 "Restart policy to apply when container exits",
             ),
             FlagSpec::with_value(
@@ -480,7 +611,12 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
         ],
         &[
             ArgSpec::required("image", "Container image name[:tag]", ValueSource::Freeform),
-            ArgSpec::variadic("command", "Command and arguments", false, ValueSource::Freeform),
+            ArgSpec::variadic(
+                "command",
+                "Command and arguments",
+                false,
+                ValueSource::Freeform,
+            ),
         ],
     ),
     SubcommandSpec::with_args(
@@ -520,12 +656,21 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
         "ps",
         "List containers",
         &[
-            FlagSpec::bool_flag(Some("-a"), Some("--all"), "Show all containers (default shows running)").common(),
+            FlagSpec::bool_flag(
+                Some("-a"),
+                Some("--all"),
+                "Show all containers (default shows running)",
+            )
+            .common(),
             FlagSpec::bool_flag(Some("-q"), Some("--quiet"), "Only display container IDs").common(),
             FlagSpec::with_value(
                 Some("-f"),
                 Some("--filter"),
-                ArgSpec::required("filter", "Filter condition (key=val)", ValueSource::Freeform),
+                ArgSpec::required(
+                    "filter",
+                    "Filter condition (key=val)",
+                    ValueSource::Freeform,
+                ),
                 "Filter output based on conditions",
             )
             .repeatable(),
@@ -541,7 +686,12 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
         "images",
         "List local images",
         &[
-            FlagSpec::bool_flag(Some("-a"), Some("--all"), "Show all images including intermediates").common(),
+            FlagSpec::bool_flag(
+                Some("-a"),
+                Some("--all"),
+                "Show all images including intermediates",
+            )
+            .common(),
             FlagSpec::bool_flag(Some("-q"), Some("--quiet"), "Only show image IDs"),
             FlagSpec::long_only("--digests", "Show image digests"),
             FlagSpec::with_value(
@@ -596,11 +746,19 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--progress"),
-                ArgSpec::required("type", "Progress output style", ValueSource::Enum(DOCKER_PROGRESS_ENUM)),
+                ArgSpec::required(
+                    "type",
+                    "Progress output style",
+                    ValueSource::Enum(DOCKER_PROGRESS_ENUM),
+                ),
                 "Set type of progress output",
             ),
         ],
-        &[ArgSpec::required("context", "Build context directory", ValueSource::PATH_DIRS)],
+        &[ArgSpec::required(
+            "context",
+            "Build context directory",
+            ValueSource::PATH_DIRS,
+        )],
     ),
     SubcommandSpec::with_args(
         "pull",
@@ -615,7 +773,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
             FlagSpec::bool_flag(Some("-q"), Some("--quiet"), "Suppress verbose output"),
         ],
-        &[ArgSpec::required("image", "Image name[:tag]", ValueSource::Freeform)],
+        &[ArgSpec::required(
+            "image",
+            "Image name[:tag]",
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "push",
@@ -624,7 +786,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::bool_flag(Some("-a"), Some("--all-tags"), "Push all tags of an image"),
             FlagSpec::bool_flag(Some("-q"), Some("--quiet"), "Suppress verbose output"),
         ],
-        &[ArgSpec::required("image", "Image name[:tag]", ValueSource::Freeform)],
+        &[ArgSpec::required(
+            "image",
+            "Image name[:tag]",
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "logs",
@@ -646,7 +812,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
                 "Show logs since timestamp",
             ),
         ],
-        &[ArgSpec::required("container", "Container name or ID", ValueSource::Freeform)],
+        &[ArgSpec::required(
+            "container",
+            "Container name or ID",
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "stop",
@@ -654,10 +824,19 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
         &[FlagSpec::with_value(
             Some("-t"),
             Some("--time"),
-            ArgSpec::required("secs", "Seconds to wait before killing", ValueSource::Freeform),
+            ArgSpec::required(
+                "secs",
+                "Seconds to wait before killing",
+                ValueSource::Freeform,
+            ),
             "Grace period before SIGKILL",
         )],
-        &[ArgSpec::variadic("container", "Container name(s) or ID(s)", true, ValueSource::Freeform)],
+        &[ArgSpec::variadic(
+            "container",
+            "Container name(s) or ID(s)",
+            true,
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "start",
@@ -666,26 +845,61 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::bool_flag(Some("-a"), Some("--attach"), "Attach STDOUT/STDERR"),
             FlagSpec::bool_flag(Some("-i"), Some("--interactive"), "Attach container STDIN"),
         ],
-        &[ArgSpec::variadic("container", "Container name(s) or ID(s)", true, ValueSource::Freeform)],
+        &[ArgSpec::variadic(
+            "container",
+            "Container name(s) or ID(s)",
+            true,
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "rm",
         "Remove one or more containers",
         &[
-            FlagSpec::bool_flag(Some("-f"), Some("--force"), "Force removal of running container").common(),
+            FlagSpec::bool_flag(
+                Some("-f"),
+                Some("--force"),
+                "Force removal of running container",
+            )
+            .common(),
             FlagSpec::bool_flag(Some("-v"), Some("--volumes"), "Remove anonymous volumes"),
         ],
-        &[ArgSpec::variadic("container", "Container name(s) or ID(s)", true, ValueSource::Freeform)],
+        &[ArgSpec::variadic(
+            "container",
+            "Container name(s) or ID(s)",
+            true,
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "rmi",
         "Remove one or more images",
         &[FlagSpec::bool_flag(Some("-f"), Some("--force"), "Force removal of image").common()],
-        &[ArgSpec::variadic("image", "Image name(s) or ID(s)", true, ValueSource::Freeform)],
+        &[ArgSpec::variadic(
+            "image",
+            "Image name(s) or ID(s)",
+            true,
+            ValueSource::Freeform,
+        )],
     ),
-    SubcommandSpec::with_nested("network", "Manage Docker networks", &[], DOCKER_NETWORK_SUBCOMMANDS),
-    SubcommandSpec::with_nested("volume", "Manage Docker volumes", &[], DOCKER_VOLUME_SUBCOMMANDS),
-    SubcommandSpec::with_nested("compose", "Define and run multi-container applications", COMPOSE_GLOBAL_FLAGS, COMPOSE_SUBCOMMANDS),
+    SubcommandSpec::with_nested(
+        "network",
+        "Manage Docker networks",
+        &[],
+        DOCKER_NETWORK_SUBCOMMANDS,
+    ),
+    SubcommandSpec::with_nested(
+        "volume",
+        "Manage Docker volumes",
+        &[],
+        DOCKER_VOLUME_SUBCOMMANDS,
+    ),
+    SubcommandSpec::with_nested(
+        "compose",
+        "Define and run multi-container applications",
+        COMPOSE_GLOBAL_FLAGS,
+        COMPOSE_SUBCOMMANDS,
+    ),
 ];
 
 // ---------------------------------------------------------------------------
@@ -693,23 +907,42 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
 // ---------------------------------------------------------------------------
 
 const KUBECTL_GLOBAL_FLAGS: &[FlagSpec] = &[
-    FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target Kubernetes namespace")
-        .common()
-        .conflicts_with(&["-A", "--all-namespaces"]),
-    FlagSpec::with_value(None, Some("--context"), KUBE_CTX_ARG, "Kubeconfig context to use").common(),
+    FlagSpec::with_value(
+        Some("-n"),
+        Some("--namespace"),
+        KUBE_NS_ARG,
+        "Target Kubernetes namespace",
+    )
+    .common()
+    .conflicts_with(&["-A", "--all-namespaces"]),
+    FlagSpec::with_value(
+        None,
+        Some("--context"),
+        KUBE_CTX_ARG,
+        "Kubeconfig context to use",
+    )
+    .common(),
     FlagSpec::with_value(
         None,
         Some("--kubeconfig"),
         ArgSpec::required("path", "Path to kubeconfig file", ValueSource::PATH_ANY),
         "Path to kubeconfig file",
     ),
-    FlagSpec::bool_flag(Some("-A"), Some("--all-namespaces"), "List across all namespaces")
-        .common()
-        .conflicts_with(&["-n", "--namespace"]),
+    FlagSpec::bool_flag(
+        Some("-A"),
+        Some("--all-namespaces"),
+        "List across all namespaces",
+    )
+    .common()
+    .conflicts_with(&["-n", "--namespace"]),
     FlagSpec::with_value(
         Some("-o"),
         Some("--output"),
-        ArgSpec::required("format", "Output format", ValueSource::Enum(KUBE_OUTPUT_ENUM)),
+        ArgSpec::required(
+            "format",
+            "Output format",
+            ValueSource::Enum(KUBE_OUTPUT_ENUM),
+        ),
         "Output format (wide, yaml, json, name, jsonpath=...)",
     )
     .common(),
@@ -728,15 +961,28 @@ const KUBECTL_GLOBAL_FLAGS: &[FlagSpec] = &[
     FlagSpec::with_value(
         Some("-l"),
         Some("--selector"),
-        ArgSpec::required("selector", "Label selector (e.g. app=web)", ValueSource::Freeform),
+        ArgSpec::required(
+            "selector",
+            "Label selector (e.g. app=web)",
+            ValueSource::Freeform,
+        ),
         "Filter resources by label selector",
     )
     .common(),
-    FlagSpec::bool_flag(Some("-w"), Some("--watch"), "Watch for changes after listing"),
+    FlagSpec::bool_flag(
+        Some("-w"),
+        Some("--watch"),
+        "Watch for changes after listing",
+    ),
 ];
 
 const KUBECTL_CONFIG_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("use-context", "Set the current-context in kubeconfig", &[], &[KUBE_CTX_ARG]),
+    SubcommandSpec::with_args(
+        "use-context",
+        "Set the current-context in kubeconfig",
+        &[],
+        &[KUBE_CTX_ARG],
+    ),
     SubcommandSpec::simple("current-context", "Display the current-context", &[]),
     SubcommandSpec::simple(
         "get-contexts",
@@ -744,7 +990,11 @@ const KUBECTL_CONFIG_SUBCOMMANDS: &[SubcommandSpec] = &[
         &[FlagSpec::with_value(
             Some("-o"),
             Some("--output"),
-            ArgSpec::required("format", "Output format", ValueSource::Enum(&[EnumValue::new("name", "Print context names only")])),
+            ArgSpec::required(
+                "format",
+                "Output format",
+                ValueSource::Enum(&[EnumValue::new("name", "Print context names only")]),
+            ),
             "Output format",
         )],
     ),
@@ -753,9 +1003,19 @@ const KUBECTL_CONFIG_SUBCOMMANDS: &[SubcommandSpec] = &[
         "Set a context entry in kubeconfig",
         &[
             FlagSpec::long_only("--current", "Modify the current context").common(),
-            FlagSpec::with_value(None, Some("--namespace"), KUBE_NS_ARG, "Default namespace for context").common(),
+            FlagSpec::with_value(
+                None,
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Default namespace for context",
+            )
+            .common(),
         ],
-        &[ArgSpec::optional("context", "Context name", ValueSource::Dynamic(DynamicProviderKind::KubeContexts))],
+        &[ArgSpec::optional(
+            "context",
+            "Context name",
+            ValueSource::Dynamic(DynamicProviderKind::KubeContexts),
+        )],
     ),
     SubcommandSpec::simple(
         "view",
@@ -768,12 +1028,66 @@ const KUBECTL_CONFIG_SUBCOMMANDS: &[SubcommandSpec] = &[
 ];
 
 const KUBECTL_ROLLOUT_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("status", "Show rollout status", &[], &[ArgSpec::required("resource", "Resource (e.g. deploy/api)", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("restart", "Restart a resource rollout", &[], &[ArgSpec::required("resource", "Resource (e.g. deploy/api)", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("undo", "Undo a previous rollout", &[], &[ArgSpec::required("resource", "Resource (e.g. deploy/api)", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("history", "View rollout revision history", &[], &[ArgSpec::required("resource", "Resource (e.g. deploy/api)", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("pause", "Pause rollout", &[], &[ArgSpec::required("resource", "Resource", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("resume", "Resume paused rollout", &[], &[ArgSpec::required("resource", "Resource", ValueSource::Freeform)]),
+    SubcommandSpec::with_args(
+        "status",
+        "Show rollout status",
+        &[],
+        &[ArgSpec::required(
+            "resource",
+            "Resource (e.g. deploy/api)",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "restart",
+        "Restart a resource rollout",
+        &[],
+        &[ArgSpec::required(
+            "resource",
+            "Resource (e.g. deploy/api)",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "undo",
+        "Undo a previous rollout",
+        &[],
+        &[ArgSpec::required(
+            "resource",
+            "Resource (e.g. deploy/api)",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "history",
+        "View rollout revision history",
+        &[],
+        &[ArgSpec::required(
+            "resource",
+            "Resource (e.g. deploy/api)",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "pause",
+        "Pause rollout",
+        &[],
+        &[ArgSpec::required(
+            "resource",
+            "Resource",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "resume",
+        "Resume paused rollout",
+        &[],
+        &[ArgSpec::required(
+            "resource",
+            "Resource",
+            ValueSource::Freeform,
+        )],
+    ),
 ];
 
 const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
@@ -784,16 +1098,29 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 Some("-o"),
                 Some("--output"),
-                ArgSpec::required("format", "Output format", ValueSource::Enum(KUBE_OUTPUT_ENUM)),
+                ArgSpec::required(
+                    "format",
+                    "Output format",
+                    ValueSource::Enum(KUBE_OUTPUT_ENUM),
+                ),
                 "Output format (wide, yaml, json, name, jsonpath=...)",
             )
             .common(),
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace")
-                .common()
-                .conflicts_with(&["-A", "--all-namespaces"]),
-            FlagSpec::bool_flag(Some("-A"), Some("--all-namespaces"), "List across all namespaces")
-                .common()
-                .conflicts_with(&["-n", "--namespace"]),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common()
+            .conflicts_with(&["-A", "--all-namespaces"]),
+            FlagSpec::bool_flag(
+                Some("-A"),
+                Some("--all-namespaces"),
+                "List across all namespaces",
+            )
+            .common()
+            .conflicts_with(&["-n", "--namespace"]),
             FlagSpec::bool_flag(Some("-w"), Some("--watch"), "Watch for changes").common(),
             FlagSpec::with_value(
                 Some("-l"),
@@ -805,7 +1132,11 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::long_only("--show-labels", "Show all labels as last column"),
         ],
         &[
-            ArgSpec::required("resource", "Resource type", ValueSource::Enum(KUBE_RESOURCES_ENUM)),
+            ArgSpec::required(
+                "resource",
+                "Resource type",
+                ValueSource::Enum(KUBE_RESOURCES_ENUM),
+            ),
             ArgSpec::variadic("name", "Resource name(s)", false, ValueSource::Freeform),
         ],
     ),
@@ -813,8 +1144,18 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
         "describe",
         "Show detailed state of specific resource(s)",
         &[
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
-            FlagSpec::bool_flag(Some("-A"), Some("--all-namespaces"), "Across all namespaces"),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
+            FlagSpec::bool_flag(
+                Some("-A"),
+                Some("--all-namespaces"),
+                "Across all namespaces",
+            ),
             FlagSpec::with_value(
                 Some("-l"),
                 Some("--selector"),
@@ -823,7 +1164,11 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
         ],
         &[
-            ArgSpec::required("resource", "Resource type", ValueSource::Enum(KUBE_RESOURCES_ENUM)),
+            ArgSpec::required(
+                "resource",
+                "Resource type",
+                ValueSource::Enum(KUBE_RESOURCES_ENUM),
+            ),
             ArgSpec::variadic("name", "Resource name(s)", false, ValueSource::Freeform),
         ],
     ),
@@ -839,7 +1184,11 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
                 "Specify container name",
             )
             .common(),
-            FlagSpec::bool_flag(Some("-p"), Some("--previous"), "Print logs for previous container instance"),
+            FlagSpec::bool_flag(
+                Some("-p"),
+                Some("--previous"),
+                "Print logs for previous container instance",
+            ),
             FlagSpec::with_value(
                 None,
                 Some("--tail"),
@@ -850,14 +1199,31 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--since"),
-                ArgSpec::required("duration", "Relative duration (e.g. 5m, 1h)", ValueSource::Freeform),
+                ArgSpec::required(
+                    "duration",
+                    "Relative duration (e.g. 5m, 1h)",
+                    ValueSource::Freeform,
+                ),
                 "Return logs newer than duration",
             ),
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
             FlagSpec::long_only("--timestamps", "Include timestamps on each line"),
-            FlagSpec::long_only("--all-containers", "Get logs from all containers in the pod"),
+            FlagSpec::long_only(
+                "--all-containers",
+                "Get logs from all containers in the pod",
+            ),
         ],
-        &[ArgSpec::required("pod", "Pod name or type/name", ValueSource::Freeform)],
+        &[ArgSpec::required(
+            "pod",
+            "Pod name or type/name",
+            ValueSource::Freeform,
+        )],
     ),
     SubcommandSpec::with_args(
         "exec",
@@ -872,11 +1238,22 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
                 ArgSpec::required("container", "Container name", ValueSource::Freeform),
                 "Target container name",
             ),
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
         ],
         &[
             ArgSpec::required("pod", "Pod name", ValueSource::Freeform),
-            ArgSpec::variadic("command", "Command to execute", false, ValueSource::Freeform),
+            ArgSpec::variadic(
+                "command",
+                "Command to execute",
+                false,
+                ValueSource::Freeform,
+            ),
         ],
     ),
     SubcommandSpec::simple(
@@ -901,14 +1278,23 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
                 ArgSpec::required("dir", "Kustomization directory", ValueSource::PATH_DIRS),
                 "Process kustomization directory",
             ),
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
             FlagSpec::with_value(
                 None,
                 Some("--dry-run"),
                 ArgSpec::required("mode", "Dry-run mode", ValueSource::Enum(KUBE_DRY_RUN_ENUM)),
                 "Simulate apply without persisting",
             ),
-            FlagSpec::long_only("--server-side", "Run apply in the server rather than client"),
+            FlagSpec::long_only(
+                "--server-side",
+                "Run apply in the server rather than client",
+            ),
         ],
     ),
     SubcommandSpec::with_args(
@@ -927,7 +1313,13 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             )
             .common()
             .repeatable(),
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
             FlagSpec::with_value(
                 Some("-l"),
                 Some("--selector"),
@@ -938,7 +1330,11 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::long_only("--all", "Delete all resources of specified type"),
         ],
         &[
-            ArgSpec::optional("resource", "Resource type", ValueSource::Enum(KUBE_RESOURCES_ENUM)),
+            ArgSpec::optional(
+                "resource",
+                "Resource type",
+                ValueSource::Enum(KUBE_RESOURCES_ENUM),
+            ),
             ArgSpec::variadic("name", "Resource name(s)", false, ValueSource::Freeform),
         ],
     ),
@@ -946,16 +1342,33 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
         "edit",
         "Edit a resource on the server in default editor",
         &[
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
             FlagSpec::with_value(
                 Some("-o"),
                 Some("--output"),
-                ArgSpec::required("format", "Edit format", ValueSource::Enum(&[EnumValue::new("yaml", "YAML"), EnumValue::new("json", "JSON")])),
+                ArgSpec::required(
+                    "format",
+                    "Edit format",
+                    ValueSource::Enum(&[
+                        EnumValue::new("yaml", "YAML"),
+                        EnumValue::new("json", "JSON"),
+                    ]),
+                ),
                 "Output format for editing",
             ),
         ],
         &[
-            ArgSpec::required("resource", "Resource type", ValueSource::Enum(KUBE_RESOURCES_ENUM)),
+            ArgSpec::required(
+                "resource",
+                "Resource type",
+                ValueSource::Enum(KUBE_RESOURCES_ENUM),
+            ),
             ArgSpec::required("name", "Resource name", ValueSource::Freeform),
         ],
     ),
@@ -970,44 +1383,105 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
                 "New desired number of replicas",
             )
             .common(),
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
         ],
-        &[ArgSpec::required("resource/name", "Target workload (e.g. deploy/api)", ValueSource::Freeform)],
+        &[ArgSpec::required(
+            "resource/name",
+            "Target workload (e.g. deploy/api)",
+            ValueSource::Freeform,
+        )],
     ),
-    SubcommandSpec::with_nested("rollout", "Manage deployment/daemonset rollouts", &[], KUBECTL_ROLLOUT_SUBCOMMANDS),
+    SubcommandSpec::with_nested(
+        "rollout",
+        "Manage deployment/daemonset rollouts",
+        &[],
+        KUBECTL_ROLLOUT_SUBCOMMANDS,
+    ),
     SubcommandSpec::with_args(
         "port-forward",
         "Forward local ports to a pod or service",
         &[
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
             FlagSpec::with_value(
                 None,
                 Some("--address"),
-                ArgSpec::required("addr", "Bind addresses (e.g. 0.0.0.0)", ValueSource::Freeform),
+                ArgSpec::required(
+                    "addr",
+                    "Bind addresses (e.g. 0.0.0.0)",
+                    ValueSource::Freeform,
+                ),
                 "Addresses to listen on",
             ),
         ],
         &[
             ArgSpec::required("target", "Pod or svc/name", ValueSource::Freeform),
-            ArgSpec::required("local:remote", "Port mapping (e.g. 8080:80)", ValueSource::Freeform),
+            ArgSpec::required(
+                "local:remote",
+                "Port mapping (e.g. 8080:80)",
+                ValueSource::Freeform,
+            ),
         ],
     ),
-    SubcommandSpec::with_nested("config", "Modify kubeconfig files and contexts", &[], KUBECTL_CONFIG_SUBCOMMANDS),
+    SubcommandSpec::with_nested(
+        "config",
+        "Modify kubeconfig files and contexts",
+        &[],
+        KUBECTL_CONFIG_SUBCOMMANDS,
+    ),
 ];
 
 const HELM_REPO_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("add", "Add a chart repository", &[], &[ArgSpec::required("name", "Repo name", ValueSource::Freeform), ArgSpec::required("url", "Repo URL", ValueSource::Freeform)]),
+    SubcommandSpec::with_args(
+        "add",
+        "Add a chart repository",
+        &[],
+        &[
+            ArgSpec::required("name", "Repo name", ValueSource::Freeform),
+            ArgSpec::required("url", "Repo URL", ValueSource::Freeform),
+        ],
+    ),
     SubcommandSpec::simple("update", "Update local chart repository cache", &[]),
     SubcommandSpec::simple("list", "List configured chart repositories", &[]),
-    SubcommandSpec::with_args("remove", "Remove chart repositories", &[], &[ArgSpec::variadic("name", "Repo name(s)", true, ValueSource::Freeform)]),
+    SubcommandSpec::with_args(
+        "remove",
+        "Remove chart repositories",
+        &[],
+        &[ArgSpec::variadic(
+            "name",
+            "Repo name(s)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
 ];
 
 const HELM_RELEASE_FLAGS: &[FlagSpec] = &[
-    FlagSpec::bool_flag(Some("-i"), Some("--install"), "Install release if it does not exist").common(),
+    FlagSpec::bool_flag(
+        Some("-i"),
+        Some("--install"),
+        "Install release if it does not exist",
+    )
+    .common(),
     FlagSpec::with_value(
         Some("-f"),
         Some("--values"),
-        ArgSpec::required("values-file", "Values YAML file", ValueSource::path_with_extensions(&["yaml", "yml"])),
+        ArgSpec::required(
+            "values-file",
+            "Values YAML file",
+            ValueSource::path_with_extensions(&["yaml", "yml"]),
+        ),
         "Specify values in a YAML file",
     )
     .common()
@@ -1020,7 +1494,13 @@ const HELM_RELEASE_FLAGS: &[FlagSpec] = &[
     )
     .common()
     .repeatable(),
-    FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target Kubernetes namespace").common(),
+    FlagSpec::with_value(
+        Some("-n"),
+        Some("--namespace"),
+        KUBE_NS_ARG,
+        "Target Kubernetes namespace",
+    )
+    .common(),
     FlagSpec::long_only("--create-namespace", "Create release namespace if missing"),
     FlagSpec::long_only("--atomic", "Roll back changes automatically on failure"),
     FlagSpec::long_only("--wait", "Wait until all resources are ready"),
@@ -1028,16 +1508,115 @@ const HELM_RELEASE_FLAGS: &[FlagSpec] = &[
 ];
 
 const HELM_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("install", "Install a Helm chart", HELM_RELEASE_FLAGS, &[ArgSpec::required("release", "Release name", ValueSource::Freeform), ArgSpec::required("chart", "Chart reference or path", ValueSource::PATH_ANY)]),
-    SubcommandSpec::with_args("upgrade", "Upgrade a release", HELM_RELEASE_FLAGS, &[ArgSpec::required("release", "Release name", ValueSource::Freeform), ArgSpec::required("chart", "Chart reference or path", ValueSource::PATH_ANY)]),
-    SubcommandSpec::with_args("uninstall", "Uninstall a release", &[FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common()], &[ArgSpec::variadic("release", "Release name(s)", true, ValueSource::Freeform)]),
-    SubcommandSpec::simple("list", "List releases", &[FlagSpec::bool_flag(Some("-A"), Some("--all-namespaces"), "List across all namespaces").common(), FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common()]).with_aliases(&["ls"]),
-    SubcommandSpec::with_args("status", "Display status of a named release", &[], &[ArgSpec::required("release", "Release name", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("history", "Fetch release revision history", &[], &[ArgSpec::required("release", "Release name", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("rollback", "Roll back a release to a previous revision", &[], &[ArgSpec::required("release", "Release name", ValueSource::Freeform), ArgSpec::optional("revision", "Revision number", ValueSource::Freeform)]),
-    SubcommandSpec::with_nested("repo", "Add, list, remove, and update chart repositories", &[], HELM_REPO_SUBCOMMANDS),
-    SubcommandSpec::with_args("template", "Locally render chart templates", HELM_RELEASE_FLAGS, &[ArgSpec::required("release", "Release name", ValueSource::Freeform), ArgSpec::required("chart", "Chart path or ref", ValueSource::PATH_ANY)]),
-    SubcommandSpec::with_args("lint", "Examine a chart for possible issues", &[], &[ArgSpec::optional("path", "Chart directory", ValueSource::PATH_DIRS)]),
+    SubcommandSpec::with_args(
+        "install",
+        "Install a Helm chart",
+        HELM_RELEASE_FLAGS,
+        &[
+            ArgSpec::required("release", "Release name", ValueSource::Freeform),
+            ArgSpec::required("chart", "Chart reference or path", ValueSource::PATH_ANY),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "upgrade",
+        "Upgrade a release",
+        HELM_RELEASE_FLAGS,
+        &[
+            ArgSpec::required("release", "Release name", ValueSource::Freeform),
+            ArgSpec::required("chart", "Chart reference or path", ValueSource::PATH_ANY),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "uninstall",
+        "Uninstall a release",
+        &[FlagSpec::with_value(
+            Some("-n"),
+            Some("--namespace"),
+            KUBE_NS_ARG,
+            "Target namespace",
+        )
+        .common()],
+        &[ArgSpec::variadic(
+            "release",
+            "Release name(s)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::simple(
+        "list",
+        "List releases",
+        &[
+            FlagSpec::bool_flag(
+                Some("-A"),
+                Some("--all-namespaces"),
+                "List across all namespaces",
+            )
+            .common(),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
+        ],
+    )
+    .with_aliases(&["ls"]),
+    SubcommandSpec::with_args(
+        "status",
+        "Display status of a named release",
+        &[],
+        &[ArgSpec::required(
+            "release",
+            "Release name",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "history",
+        "Fetch release revision history",
+        &[],
+        &[ArgSpec::required(
+            "release",
+            "Release name",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "rollback",
+        "Roll back a release to a previous revision",
+        &[],
+        &[
+            ArgSpec::required("release", "Release name", ValueSource::Freeform),
+            ArgSpec::optional("revision", "Revision number", ValueSource::Freeform),
+        ],
+    ),
+    SubcommandSpec::with_nested(
+        "repo",
+        "Add, list, remove, and update chart repositories",
+        &[],
+        HELM_REPO_SUBCOMMANDS,
+    ),
+    SubcommandSpec::with_args(
+        "template",
+        "Locally render chart templates",
+        HELM_RELEASE_FLAGS,
+        &[
+            ArgSpec::required("release", "Release name", ValueSource::Freeform),
+            ArgSpec::required("chart", "Chart path or ref", ValueSource::PATH_ANY),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "lint",
+        "Examine a chart for possible issues",
+        &[],
+        &[ArgSpec::optional(
+            "path",
+            "Chart directory",
+            ValueSource::PATH_DIRS,
+        )],
+    ),
 ];
 
 // ---------------------------------------------------------------------------
@@ -1048,7 +1627,11 @@ const TF_VAR_FLAGS: &[FlagSpec] = &[
     FlagSpec::with_value(
         Some("-var"),
         None,
-        ArgSpec::required("key=val", "Input variable assignment", ValueSource::Freeform),
+        ArgSpec::required(
+            "key=val",
+            "Input variable assignment",
+            ValueSource::Freeform,
+        ),
         "Set a Terraform input variable",
     )
     .common()
@@ -1056,7 +1639,11 @@ const TF_VAR_FLAGS: &[FlagSpec] = &[
     FlagSpec::with_value(
         Some("-var-file"),
         None,
-        ArgSpec::required("file", "Variable definitions file", ValueSource::path_with_extensions(&["tfvars", "json"])),
+        ArgSpec::required(
+            "file",
+            "Variable definitions file",
+            ValueSource::path_with_extensions(&["tfvars", "json"]),
+        ),
         "Load variable values from file",
     )
     .common()
@@ -1072,18 +1659,81 @@ const TF_VAR_FLAGS: &[FlagSpec] = &[
 
 const TF_STATE_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec::simple("list", "List resources in the state", &[]),
-    SubcommandSpec::with_args("show", "Show a resource in the state", &[], &[ArgSpec::required("address", "Resource address", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("mv", "Move an item in the state", &[], &[ArgSpec::required("source", "Source address", ValueSource::Freeform), ArgSpec::required("dest", "Destination address", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("rm", "Remove instances from the state", &[], &[ArgSpec::variadic("address", "Resource address(es)", true, ValueSource::Freeform)]),
+    SubcommandSpec::with_args(
+        "show",
+        "Show a resource in the state",
+        &[],
+        &[ArgSpec::required(
+            "address",
+            "Resource address",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "mv",
+        "Move an item in the state",
+        &[],
+        &[
+            ArgSpec::required("source", "Source address", ValueSource::Freeform),
+            ArgSpec::required("dest", "Destination address", ValueSource::Freeform),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "rm",
+        "Remove instances from the state",
+        &[],
+        &[ArgSpec::variadic(
+            "address",
+            "Resource address(es)",
+            true,
+            ValueSource::Freeform,
+        )],
+    ),
     SubcommandSpec::simple("pull", "Pull current state and output to stdout", &[]),
-    SubcommandSpec::with_args("push", "Update remote state from local state file", &[], &[ArgSpec::required("file", "State file", ValueSource::PATH_ANY)]),
+    SubcommandSpec::with_args(
+        "push",
+        "Update remote state from local state file",
+        &[],
+        &[ArgSpec::required(
+            "file",
+            "State file",
+            ValueSource::PATH_ANY,
+        )],
+    ),
 ];
 
 const TF_WORKSPACE_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec::simple("list", "List workspaces", &[]),
-    SubcommandSpec::with_args("select", "Select a workspace", &[], &[ArgSpec::required("name", "Workspace name", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("new", "Create a new workspace", &[], &[ArgSpec::required("name", "Workspace name", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("delete", "Delete an existing workspace", &[], &[ArgSpec::required("name", "Workspace name", ValueSource::Freeform)]),
+    SubcommandSpec::with_args(
+        "select",
+        "Select a workspace",
+        &[],
+        &[ArgSpec::required(
+            "name",
+            "Workspace name",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "new",
+        "Create a new workspace",
+        &[],
+        &[ArgSpec::required(
+            "name",
+            "Workspace name",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "delete",
+        "Delete an existing workspace",
+        &[],
+        &[ArgSpec::required(
+            "name",
+            "Workspace name",
+            ValueSource::Freeform,
+        )],
+    ),
     SubcommandSpec::simple("show", "Show the name of the current workspace", &[]),
 ];
 
@@ -1098,7 +1748,11 @@ const TERRAFORM_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::with_value(
                 Some("-backend-config"),
                 None,
-                ArgSpec::required("path", "Backend config file or key=val", ValueSource::PATH_ANY),
+                ArgSpec::required(
+                    "path",
+                    "Backend config file or key=val",
+                    ValueSource::PATH_ANY,
+                ),
                 "Provide partial backend configuration",
             )
             .repeatable(),
@@ -1166,7 +1820,11 @@ const TERRAFORM_SUBCOMMANDS: &[SubcommandSpec] = &[
             )
             .repeatable(),
         ],
-        &[ArgSpec::optional("plan-file", "Optional saved plan file", ValueSource::PATH_ANY)],
+        &[ArgSpec::optional(
+            "plan-file",
+            "Optional saved plan file",
+            ValueSource::PATH_ANY,
+        )],
     ),
     SubcommandSpec::simple(
         "destroy",
@@ -1198,7 +1856,14 @@ const TERRAFORM_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::short_only("-diff", "Display diffs of formatting changes"),
         ],
     ),
-    SubcommandSpec::simple("validate", "Validate configuration syntax and consistency", &[FlagSpec::short_only("-json", "Produce machine-readable JSON output")]),
+    SubcommandSpec::simple(
+        "validate",
+        "Validate configuration syntax and consistency",
+        &[FlagSpec::short_only(
+            "-json",
+            "Produce machine-readable JSON output",
+        )],
+    ),
     SubcommandSpec::with_args(
         "output",
         "Show output values from root module",
@@ -1206,62 +1871,198 @@ const TERRAFORM_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::short_only("-raw", "Print raw string value without quotes").common(),
             FlagSpec::short_only("-json", "Format outputs as JSON").common(),
         ],
-        &[ArgSpec::optional("name", "Output variable name", ValueSource::Freeform)],
+        &[ArgSpec::optional(
+            "name",
+            "Output variable name",
+            ValueSource::Freeform,
+        )],
     ),
-    SubcommandSpec::with_nested("state", "Advanced state management", &[], TF_STATE_SUBCOMMANDS),
-    SubcommandSpec::with_nested("workspace", "Workspace management", &[], TF_WORKSPACE_SUBCOMMANDS),
-    SubcommandSpec::simple("refresh", "Update state to match remote systems", TF_VAR_FLAGS),
+    SubcommandSpec::with_nested(
+        "state",
+        "Advanced state management",
+        &[],
+        TF_STATE_SUBCOMMANDS,
+    ),
+    SubcommandSpec::with_nested(
+        "workspace",
+        "Workspace management",
+        &[],
+        TF_WORKSPACE_SUBCOMMANDS,
+    ),
+    SubcommandSpec::simple(
+        "refresh",
+        "Update state to match remote systems",
+        TF_VAR_FLAGS,
+    ),
 ];
 
 const AWS_S3_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("ls", "List S3 objects and prefixes", &[], &[ArgSpec::optional("s3-uri", "s3://bucket/prefix", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("cp", "Copy files to/from S3", &[FlagSpec::long_only("--recursive", "Copy recursively").common()], &[ArgSpec::required("src", "Source path or s3:// URI", ValueSource::PATH_ANY), ArgSpec::required("dst", "Destination path or s3:// URI", ValueSource::PATH_ANY)]),
-    SubcommandSpec::with_args("mv", "Move files to/from S3", &[FlagSpec::long_only("--recursive", "Move recursively")], &[ArgSpec::required("src", "Source", ValueSource::PATH_ANY), ArgSpec::required("dst", "Destination", ValueSource::PATH_ANY)]),
-    SubcommandSpec::with_args("rm", "Delete S3 objects", &[FlagSpec::long_only("--recursive", "Delete recursively")], &[ArgSpec::required("s3-uri", "s3://bucket/key", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("sync", "Sync directories and S3 prefixes", &[FlagSpec::long_only("--delete", "Delete files not in source").common(), FlagSpec::long_only("--dryrun", "Preview operations")], &[ArgSpec::required("src", "Source", ValueSource::PATH_ANY), ArgSpec::required("dst", "Destination", ValueSource::PATH_ANY)]),
+    SubcommandSpec::with_args(
+        "ls",
+        "List S3 objects and prefixes",
+        &[],
+        &[ArgSpec::optional(
+            "s3-uri",
+            "s3://bucket/prefix",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "cp",
+        "Copy files to/from S3",
+        &[FlagSpec::long_only("--recursive", "Copy recursively").common()],
+        &[
+            ArgSpec::required("src", "Source path or s3:// URI", ValueSource::PATH_ANY),
+            ArgSpec::required(
+                "dst",
+                "Destination path or s3:// URI",
+                ValueSource::PATH_ANY,
+            ),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "mv",
+        "Move files to/from S3",
+        &[FlagSpec::long_only("--recursive", "Move recursively")],
+        &[
+            ArgSpec::required("src", "Source", ValueSource::PATH_ANY),
+            ArgSpec::required("dst", "Destination", ValueSource::PATH_ANY),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "rm",
+        "Delete S3 objects",
+        &[FlagSpec::long_only("--recursive", "Delete recursively")],
+        &[ArgSpec::required(
+            "s3-uri",
+            "s3://bucket/key",
+            ValueSource::Freeform,
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "sync",
+        "Sync directories and S3 prefixes",
+        &[
+            FlagSpec::long_only("--delete", "Delete files not in source").common(),
+            FlagSpec::long_only("--dryrun", "Preview operations"),
+        ],
+        &[
+            ArgSpec::required("src", "Source", ValueSource::PATH_ANY),
+            ArgSpec::required("dst", "Destination", ValueSource::PATH_ANY),
+        ],
+    ),
 ];
 
 const AWS_STS_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::simple("get-caller-identity", "Return details about the active IAM identity", &[]),
-    SubcommandSpec::simple("assume-role", "Request temporary security credentials for a role", &[]),
+    SubcommandSpec::simple(
+        "get-caller-identity",
+        "Return details about the active IAM identity",
+        &[],
+    ),
+    SubcommandSpec::simple(
+        "assume-role",
+        "Request temporary security credentials for a role",
+        &[],
+    ),
 ];
 
 const AWS_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_nested("s3", "Amazon S3 high-level file commands", &[], AWS_S3_SUBCOMMANDS),
+    SubcommandSpec::with_nested(
+        "s3",
+        "Amazon S3 high-level file commands",
+        &[],
+        AWS_S3_SUBCOMMANDS,
+    ),
     SubcommandSpec::simple("ec2", "Amazon EC2 virtual machine operations", &[]),
     SubcommandSpec::simple("eks", "Amazon EKS Kubernetes cluster management", &[]),
     SubcommandSpec::simple("ecs", "Amazon ECS container service management", &[]),
     SubcommandSpec::simple("lambda", "AWS Lambda serverless functions", &[]),
     SubcommandSpec::simple("iam", "AWS Identity and Access Management", &[]),
-    SubcommandSpec::with_nested("sts", "AWS Security Token Service", &[], AWS_STS_SUBCOMMANDS),
+    SubcommandSpec::with_nested(
+        "sts",
+        "AWS Security Token Service",
+        &[],
+        AWS_STS_SUBCOMMANDS,
+    ),
     SubcommandSpec::simple("logs", "Amazon CloudWatch Logs", &[]),
-    SubcommandSpec::simple("ssm", "AWS Systems Manager (Parameter Store, Session Manager)", &[]),
+    SubcommandSpec::simple(
+        "ssm",
+        "AWS Systems Manager (Parameter Store, Session Manager)",
+        &[],
+    ),
     SubcommandSpec::simple("secretsmanager", "AWS Secrets Manager", &[]),
     SubcommandSpec::simple("ecr", "Amazon Elastic Container Registry", &[]),
-    SubcommandSpec::simple("configure", "Configure AWS CLI profiles and credentials", &[]),
+    SubcommandSpec::simple(
+        "configure",
+        "Configure AWS CLI profiles and credentials",
+        &[],
+    ),
 ];
 
 const GCLOUD_AUTH_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec::simple("login", "Authorize gcloud to access Google Cloud", &[]),
     SubcommandSpec::simple("list", "List credentialed accounts", &[]),
     SubcommandSpec::simple("print-access-token", "Print an OAuth2 access token", &[]),
-    SubcommandSpec::simple("application-default", "Manage Application Default Credentials", &[]),
+    SubcommandSpec::simple(
+        "application-default",
+        "Manage Application Default Credentials",
+        &[],
+    ),
 ];
 
 const GCLOUD_CONFIG_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("set", "Set a gcloud configuration property", &[], &[ArgSpec::required("property", "Property name (e.g. project)", ValueSource::Freeform), ArgSpec::required("value", "Property value", ValueSource::Freeform)]),
-    SubcommandSpec::with_args("get", "Print value of a configuration property", &[], &[ArgSpec::required("property", "Property name", ValueSource::Freeform)]),
+    SubcommandSpec::with_args(
+        "set",
+        "Set a gcloud configuration property",
+        &[],
+        &[
+            ArgSpec::required(
+                "property",
+                "Property name (e.g. project)",
+                ValueSource::Freeform,
+            ),
+            ArgSpec::required("value", "Property value", ValueSource::Freeform),
+        ],
+    ),
+    SubcommandSpec::with_args(
+        "get",
+        "Print value of a configuration property",
+        &[],
+        &[ArgSpec::required(
+            "property",
+            "Property name",
+            ValueSource::Freeform,
+        )],
+    ),
     SubcommandSpec::simple("list", "List all properties in active configuration", &[]),
     SubcommandSpec::simple("configurations", "Manage named gcloud configurations", &[]),
 ];
 
 const GCLOUD_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_nested("auth", "Manage oauth2 credentials for Google Cloud", &[], GCLOUD_AUTH_SUBCOMMANDS),
-    SubcommandSpec::with_nested("config", "View and edit gcloud CLI properties", &[], GCLOUD_CONFIG_SUBCOMMANDS),
-    SubcommandSpec::simple("compute", "Create and manipulate Compute Engine resources", &[]),
+    SubcommandSpec::with_nested(
+        "auth",
+        "Manage oauth2 credentials for Google Cloud",
+        &[],
+        GCLOUD_AUTH_SUBCOMMANDS,
+    ),
+    SubcommandSpec::with_nested(
+        "config",
+        "View and edit gcloud CLI properties",
+        &[],
+        GCLOUD_CONFIG_SUBCOMMANDS,
+    ),
+    SubcommandSpec::simple(
+        "compute",
+        "Create and manipulate Compute Engine resources",
+        &[],
+    ),
     SubcommandSpec::simple("container", "Deploy and manage GKE clusters", &[]),
     SubcommandSpec::simple("run", "Manage Cloud Run services and jobs", &[]),
-    SubcommandSpec::simple("storage", "Create and manage Cloud Storage buckets and objects", &[]),
+    SubcommandSpec::simple(
+        "storage",
+        "Create and manage Cloud Storage buckets and objects",
+        &[],
+    ),
     SubcommandSpec::simple("iam", "Manage IAM service accounts and policies", &[]),
     SubcommandSpec::simple("projects", "Create and manage project access policies", &[]),
     SubcommandSpec::simple("logging", "Read and write Cloud Logging entries", &[]),
@@ -1270,20 +2071,47 @@ const GCLOUD_SUBCOMMANDS: &[SubcommandSpec] = &[
 
 const AZ_ACCOUNT_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec::simple("list", "List available Azure subscriptions", &[]),
-    SubcommandSpec::with_args("set", "Set active subscription", &[FlagSpec::with_value(Some("-s"), Some("--subscription"), ArgSpec::required("sub", "Subscription name or ID", ValueSource::Freeform), "Target subscription").common()], &[]),
+    SubcommandSpec::with_args(
+        "set",
+        "Set active subscription",
+        &[FlagSpec::with_value(
+            Some("-s"),
+            Some("--subscription"),
+            ArgSpec::required("sub", "Subscription name or ID", ValueSource::Freeform),
+            "Target subscription",
+        )
+        .common()],
+        &[],
+    ),
     SubcommandSpec::simple("show", "Show details of active subscription", &[]),
 ];
 
 const AZ_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::simple("login", "Log in to Azure", &[FlagSpec::long_only("--use-device-code", "Use device code auth flow")]),
-    SubcommandSpec::with_nested("account", "Manage Azure subscription information", &[], AZ_ACCOUNT_SUBCOMMANDS),
+    SubcommandSpec::simple(
+        "login",
+        "Log in to Azure",
+        &[FlagSpec::long_only(
+            "--use-device-code",
+            "Use device code auth flow",
+        )],
+    ),
+    SubcommandSpec::with_nested(
+        "account",
+        "Manage Azure subscription information",
+        &[],
+        AZ_ACCOUNT_SUBCOMMANDS,
+    ),
     SubcommandSpec::simple("group", "Manage Azure resource groups", &[]),
     SubcommandSpec::simple("vm", "Manage Linux or Windows virtual machines", &[]),
     SubcommandSpec::simple("aks", "Manage Azure Kubernetes Services", &[]),
     SubcommandSpec::simple("webapp", "Manage Azure web apps", &[]),
     SubcommandSpec::simple("storage", "Manage Azure Cloud Storage resources", &[]),
     SubcommandSpec::simple("acr", "Manage Azure Container Registries", &[]),
-    SubcommandSpec::simple("keyvault", "Manage KeyVault keys, secrets, and certificates", &[]),
+    SubcommandSpec::simple(
+        "keyvault",
+        "Manage KeyVault keys, secrets, and certificates",
+        &[],
+    ),
     SubcommandSpec::simple("network", "Manage Azure network resources", &[]),
 ];
 
@@ -1292,45 +2120,132 @@ const AZ_SUBCOMMANDS: &[SubcommandSpec] = &[
 // ---------------------------------------------------------------------------
 
 const SYSTEMCTL_GLOBAL_FLAGS: &[FlagSpec] = &[
-    FlagSpec::long_only("--user", "Connect to user service manager instead of system")
-        .common()
-        .conflicts_with(&["--system"]),
-    FlagSpec::long_only("--system", "Connect to system service manager").conflicts_with(&["--user"]),
-    FlagSpec::long_only("--now", "Start or stop unit immediately when enabling/disabling").common(),
+    FlagSpec::long_only(
+        "--user",
+        "Connect to user service manager instead of system",
+    )
+    .common()
+    .conflicts_with(&["--system"]),
+    FlagSpec::long_only("--system", "Connect to system service manager")
+        .conflicts_with(&["--user"]),
+    FlagSpec::long_only(
+        "--now",
+        "Start or stop unit immediately when enabling/disabling",
+    )
+    .common(),
     FlagSpec::long_only("--failed", "Show only failed units").common(),
     FlagSpec::long_only("--no-pager", "Do not pipe output into a pager"),
     FlagSpec::bool_flag(Some("-q"), Some("--quiet"), "Suppress output"),
     FlagSpec::with_value(
         Some("-H"),
         Some("--host"),
-        ArgSpec::required("host", "Remote SSH host", ValueSource::Dynamic(DynamicProviderKind::SshHosts)),
+        ArgSpec::required(
+            "host",
+            "Remote SSH host",
+            ValueSource::Dynamic(DynamicProviderKind::SshHosts),
+        ),
         "Execute operation on remote host",
     ),
 ];
 
 const SYSTEMCTL_SUBCOMMANDS: &[SubcommandSpec] = &[
-    SubcommandSpec::with_args("start", "Start (activate) one or more units", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("stop", "Stop (deactivate) one or more units", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("restart", "Stop and start one or more units", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("reload", "Reload unit configuration without restarting", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("status", "Show runtime status of units", SYSTEMCTL_GLOBAL_FLAGS, &[ArgSpec::variadic("unit", "Systemd unit name(s)", false, ValueSource::Dynamic(DynamicProviderKind::SystemdUnits))]),
-    SubcommandSpec::with_args("enable", "Enable units to start at boot", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("disable", "Disable units from starting at boot", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("is-active", "Check whether units are active", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("is-enabled", "Check whether unit files are enabled", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("cat", "Show unit files and drop-in overrides", SYSTEMCTL_GLOBAL_FLAGS, &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::with_args("edit", "Edit a drop-in snippet or full unit file", &[FlagSpec::long_only("--full", "Edit full copy of unit file").common(), FlagSpec::long_only("--user", "Edit user unit").common()], &[SYSTEMD_UNITS_REQ]),
-    SubcommandSpec::simple("daemon-reload", "Reload systemd manager configuration", &[FlagSpec::long_only("--user", "Reload user systemd instance").common()]),
+    SubcommandSpec::with_args(
+        "start",
+        "Start (activate) one or more units",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "stop",
+        "Stop (deactivate) one or more units",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "restart",
+        "Stop and start one or more units",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "reload",
+        "Reload unit configuration without restarting",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "status",
+        "Show runtime status of units",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[ArgSpec::variadic(
+            "unit",
+            "Systemd unit name(s)",
+            false,
+            ValueSource::Dynamic(DynamicProviderKind::SystemdUnits),
+        )],
+    ),
+    SubcommandSpec::with_args(
+        "enable",
+        "Enable units to start at boot",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "disable",
+        "Disable units from starting at boot",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "is-active",
+        "Check whether units are active",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "is-enabled",
+        "Check whether unit files are enabled",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "cat",
+        "Show unit files and drop-in overrides",
+        SYSTEMCTL_GLOBAL_FLAGS,
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::with_args(
+        "edit",
+        "Edit a drop-in snippet or full unit file",
+        &[
+            FlagSpec::long_only("--full", "Edit full copy of unit file").common(),
+            FlagSpec::long_only("--user", "Edit user unit").common(),
+        ],
+        &[SYSTEMD_UNITS_REQ],
+    ),
+    SubcommandSpec::simple(
+        "daemon-reload",
+        "Reload systemd manager configuration",
+        &[FlagSpec::long_only("--user", "Reload user systemd instance").common()],
+    ),
     SubcommandSpec::simple(
         "list-units",
         "List units currently in memory",
         &[
             FlagSpec::long_only("--failed", "Show only failed units").common(),
-            FlagSpec::bool_flag(Some("-a"), Some("--all"), "Show inactive/unloaded units too"),
+            FlagSpec::bool_flag(
+                Some("-a"),
+                Some("--all"),
+                "Show inactive/unloaded units too",
+            ),
             FlagSpec::with_value(
                 Some("-t"),
                 Some("--type"),
-                ArgSpec::required("type", "Unit type", ValueSource::Enum(SYSTEMD_UNIT_TYPE_ENUM)),
+                ArgSpec::required(
+                    "type",
+                    "Unit type",
+                    ValueSource::Enum(SYSTEMD_UNIT_TYPE_ENUM),
+                ),
                 "List units of a particular type",
             )
             .common(),
@@ -1343,15 +2258,36 @@ const SYSTEMCTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::long_only("--user", "List user units"),
         ],
     ),
-    SubcommandSpec::simple("list-unit-files", "List installed unit files and their enablement", SYSTEMCTL_GLOBAL_FLAGS),
-    SubcommandSpec::simple("list-timers", "List active systemd timers", &[FlagSpec::bool_flag(Some("-a"), Some("--all"), "Show inactive timers too").common(), FlagSpec::long_only("--user", "Show user timers")]),
+    SubcommandSpec::simple(
+        "list-unit-files",
+        "List installed unit files and their enablement",
+        SYSTEMCTL_GLOBAL_FLAGS,
+    ),
+    SubcommandSpec::simple(
+        "list-timers",
+        "List active systemd timers",
+        &[
+            FlagSpec::bool_flag(Some("-a"), Some("--all"), "Show inactive timers too").common(),
+            FlagSpec::long_only("--user", "Show user timers"),
+        ],
+    ),
 ];
 
 const JOURNALCTL_FLAGS: &[FlagSpec] = &[
-    FlagSpec::with_value(Some("-u"), Some("--unit"), SYSTEMD_UNIT_REQ, "Show logs for specified systemd unit")
-        .common()
-        .repeatable(),
-    FlagSpec::bool_flag(Some("-f"), Some("--follow"), "Follow the journal in real time").common(),
+    FlagSpec::with_value(
+        Some("-u"),
+        Some("--unit"),
+        SYSTEMD_UNIT_REQ,
+        "Show logs for specified systemd unit",
+    )
+    .common()
+    .repeatable(),
+    FlagSpec::bool_flag(
+        Some("-f"),
+        Some("--follow"),
+        "Follow the journal in real time",
+    )
+    .common(),
     FlagSpec::with_value(
         Some("-n"),
         Some("--lines"),
@@ -1359,19 +2295,37 @@ const JOURNALCTL_FLAGS: &[FlagSpec] = &[
         "Number of journal entries to show",
     )
     .common(),
-    FlagSpec::bool_flag(Some("-e"), Some("--pager-end"), "Immediately jump to end of journal").common(),
-    FlagSpec::bool_flag(Some("-b"), Some("--boot"), "Show messages from current boot").common(),
+    FlagSpec::bool_flag(
+        Some("-e"),
+        Some("--pager-end"),
+        "Immediately jump to end of journal",
+    )
+    .common(),
+    FlagSpec::bool_flag(
+        Some("-b"),
+        Some("--boot"),
+        "Show messages from current boot",
+    )
+    .common(),
     FlagSpec::with_value(
         Some("-p"),
         Some("--priority"),
-        ArgSpec::required("level", "Log priority level", ValueSource::Enum(JOURNALCTL_PRIORITY_ENUM)),
+        ArgSpec::required(
+            "level",
+            "Log priority level",
+            ValueSource::Enum(JOURNALCTL_PRIORITY_ENUM),
+        ),
         "Filter output by message priority",
     )
     .common(),
     FlagSpec::with_value(
         Some("-S"),
         Some("--since"),
-        ArgSpec::required("time", "Start time (e.g. '1 hour ago', 'today')", ValueSource::Freeform),
+        ArgSpec::required(
+            "time",
+            "Start time (e.g. '1 hour ago', 'today')",
+            ValueSource::Freeform,
+        ),
         "Show entries not older than specified date",
     )
     .common(),
@@ -1383,11 +2337,19 @@ const JOURNALCTL_FLAGS: &[FlagSpec] = &[
     ),
     FlagSpec::long_only("--user", "Show entries from user systemd units").common(),
     FlagSpec::bool_flag(Some("-k"), Some("--dmesg"), "Show kernel messages only"),
-    FlagSpec::bool_flag(Some("-x"), Some("--catalog"), "Augment log lines with explanatory texts"),
+    FlagSpec::bool_flag(
+        Some("-x"),
+        Some("--catalog"),
+        "Augment log lines with explanatory texts",
+    ),
     FlagSpec::with_value(
         Some("-o"),
         Some("--output"),
-        ArgSpec::required("format", "Output format", ValueSource::Enum(JOURNALCTL_OUTPUT_ENUM)),
+        ArgSpec::required(
+            "format",
+            "Output format",
+            ValueSource::Enum(JOURNALCTL_OUTPUT_ENUM),
+        ),
         "Change journal output format",
     ),
     FlagSpec::long_only("--no-pager", "Do not pipe output into a pager"),
@@ -1395,13 +2357,21 @@ const JOURNALCTL_FLAGS: &[FlagSpec] = &[
     FlagSpec::with_value(
         None,
         Some("--vacuum-time"),
-        ArgSpec::required("duration", "Retention duration (e.g. 7d)", ValueSource::Freeform),
+        ArgSpec::required(
+            "duration",
+            "Retention duration (e.g. 7d)",
+            ValueSource::Freeform,
+        ),
         "Remove archived journal files older than duration",
     ),
     FlagSpec::with_value(
         None,
         Some("--vacuum-size"),
-        ArgSpec::required("size", "Target max disk size (e.g. 500M)", ValueSource::Freeform),
+        ArgSpec::required(
+            "size",
+            "Target max disk size (e.g. 500M)",
+            ValueSource::Freeform,
+        ),
         "Reduce disk usage below specified size",
     ),
 ];
@@ -1411,12 +2381,18 @@ const JOURNALCTL_FLAGS: &[FlagSpec] = &[
 // ---------------------------------------------------------------------------
 
 pub static SPECS: &[CommandSpec] = &[
-    CommandSpec::new("docker", "Container runtime, image builder, and compose CLI")
-        .with_flags(DOCKER_GLOBAL_FLAGS)
-        .with_subcommands(DOCKER_SUBCOMMANDS),
-    CommandSpec::new("docker-compose", "Define and run multi-container Docker applications")
-        .with_flags(COMPOSE_GLOBAL_FLAGS)
-        .with_subcommands(COMPOSE_SUBCOMMANDS),
+    CommandSpec::new(
+        "docker",
+        "Container runtime, image builder, and compose CLI",
+    )
+    .with_flags(DOCKER_GLOBAL_FLAGS)
+    .with_subcommands(DOCKER_SUBCOMMANDS),
+    CommandSpec::new(
+        "docker-compose",
+        "Define and run multi-container Docker applications",
+    )
+    .with_flags(COMPOSE_GLOBAL_FLAGS)
+    .with_subcommands(COMPOSE_SUBCOMMANDS),
     CommandSpec::new("podman", "Daemonless OCI container engine CLI")
         .with_flags(DOCKER_GLOBAL_FLAGS)
         .with_subcommands(DOCKER_SUBCOMMANDS),
@@ -1426,8 +2402,19 @@ pub static SPECS: &[CommandSpec] = &[
         .with_subcommands(KUBECTL_SUBCOMMANDS),
     CommandSpec::new("helm", "Kubernetes package manager for Helm charts")
         .with_flags(&[
-            FlagSpec::with_value(Some("-n"), Some("--namespace"), KUBE_NS_ARG, "Target namespace").common(),
-            FlagSpec::with_value(None, Some("--kube-context"), KUBE_CTX_ARG, "Kubeconfig context"),
+            FlagSpec::with_value(
+                Some("-n"),
+                Some("--namespace"),
+                KUBE_NS_ARG,
+                "Target namespace",
+            )
+            .common(),
+            FlagSpec::with_value(
+                None,
+                Some("--kube-context"),
+                KUBE_CTX_ARG,
+                "Kubeconfig context",
+            ),
         ])
         .with_subcommands(HELM_SUBCOMMANDS),
     CommandSpec::new("terraform", "Infrastructure-as-code provisioning CLI")
@@ -1445,14 +2432,22 @@ pub static SPECS: &[CommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--region"),
-                ArgSpec::required("region", "AWS region (e.g. us-east-1)", ValueSource::Freeform),
+                ArgSpec::required(
+                    "region",
+                    "AWS region (e.g. us-east-1)",
+                    ValueSource::Freeform,
+                ),
                 "Override default AWS region",
             )
             .common(),
             FlagSpec::with_value(
                 None,
                 Some("--output"),
-                ArgSpec::required("format", "Output format", ValueSource::Enum(AWS_OUTPUT_ENUM)),
+                ArgSpec::required(
+                    "format",
+                    "Output format",
+                    ValueSource::Enum(AWS_OUTPUT_ENUM),
+                ),
                 "Formatting style for command output",
             )
             .common(),
@@ -1489,10 +2484,18 @@ pub static SPECS: &[CommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--format"),
-                ArgSpec::required("format", "Output format", ValueSource::Enum(GCLOUD_FORMAT_ENUM)),
+                ArgSpec::required(
+                    "format",
+                    "Output format",
+                    ValueSource::Enum(GCLOUD_FORMAT_ENUM),
+                ),
                 "Set output format",
             ),
-            FlagSpec::bool_flag(Some("-q"), Some("--quiet"), "Disable all interactive prompts"),
+            FlagSpec::bool_flag(
+                Some("-q"),
+                Some("--quiet"),
+                "Disable all interactive prompts",
+            ),
         ])
         .with_subcommands(GCLOUD_SUBCOMMANDS),
     CommandSpec::new("az", "Microsoft Azure CLI")
@@ -1521,44 +2524,54 @@ pub static SPECS: &[CommandSpec] = &[
             FlagSpec::with_value(
                 None,
                 Some("--query"),
-                ArgSpec::required("jmespath", "JMESPath query expression", ValueSource::Freeform),
+                ArgSpec::required(
+                    "jmespath",
+                    "JMESPath query expression",
+                    ValueSource::Freeform,
+                ),
                 "Filter output with JMESPath",
             ),
         ])
         .with_subcommands(AZ_SUBCOMMANDS),
-    CommandSpec::new("systemctl", "Control the Linux systemd system and service manager")
-        .with_platform(PlatformFilter::LINUX)
-        .with_flags(SYSTEMCTL_GLOBAL_FLAGS)
-        .with_subcommands(SYSTEMCTL_SUBCOMMANDS),
+    CommandSpec::new(
+        "systemctl",
+        "Control the Linux systemd system and service manager",
+    )
+    .with_platform(PlatformFilter::LINUX)
+    .with_flags(SYSTEMCTL_GLOBAL_FLAGS)
+    .with_subcommands(SYSTEMCTL_SUBCOMMANDS),
     CommandSpec::new("journalctl", "Query and display Linux systemd journal logs")
         .with_platform(PlatformFilter::LINUX)
         .with_flags(JOURNALCTL_FLAGS),
-    CommandSpec::new("nginx", "High-performance HTTP server and reverse proxy")
-        .with_flags(&[
-            FlagSpec::short_only("-t", "Test configuration syntax and exit").common(),
-            FlagSpec::short_only("-T", "Test configuration, dump it, and exit"),
-            FlagSpec::with_value(
-                Some("-s"),
-                None,
-                ArgSpec::required("signal", "Master process signal", ValueSource::Enum(NGINX_SIGNAL_ENUM)),
-                "Send signal to master process (reload, stop, quit, reopen)",
-            )
-            .common(),
-            FlagSpec::with_value(
-                Some("-c"),
-                None,
-                ArgSpec::required("file", "Configuration file", ValueSource::PATH_ANY),
-                "Use an alternate nginx.conf file",
+    CommandSpec::new("nginx", "High-performance HTTP server and reverse proxy").with_flags(&[
+        FlagSpec::short_only("-t", "Test configuration syntax and exit").common(),
+        FlagSpec::short_only("-T", "Test configuration, dump it, and exit"),
+        FlagSpec::with_value(
+            Some("-s"),
+            None,
+            ArgSpec::required(
+                "signal",
+                "Master process signal",
+                ValueSource::Enum(NGINX_SIGNAL_ENUM),
             ),
-            FlagSpec::with_value(
-                Some("-p"),
-                None,
-                ArgSpec::required("prefix", "Prefix directory", ValueSource::PATH_DIRS),
-                "Set prefix path",
-            ),
-            FlagSpec::short_only("-v", "Show nginx version"),
-            FlagSpec::short_only("-V", "Show nginx version and configure options"),
-        ]),
+            "Send signal to master process (reload, stop, quit, reopen)",
+        )
+        .common(),
+        FlagSpec::with_value(
+            Some("-c"),
+            None,
+            ArgSpec::required("file", "Configuration file", ValueSource::PATH_ANY),
+            "Use an alternate nginx.conf file",
+        ),
+        FlagSpec::with_value(
+            Some("-p"),
+            None,
+            ArgSpec::required("prefix", "Prefix directory", ValueSource::PATH_DIRS),
+            "Set prefix path",
+        ),
+        FlagSpec::short_only("-v", "Show nginx version"),
+        FlagSpec::short_only("-V", "Show nginx version and configure options"),
+    ]),
     CommandSpec::new("crontab", "Maintain per-user scheduled cron tables")
         .with_platform(PlatformFilter::UNIX)
         .with_flags(&[

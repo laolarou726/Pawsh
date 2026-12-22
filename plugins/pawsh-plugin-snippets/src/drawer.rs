@@ -1,6 +1,7 @@
 //! Right-docked collapsible Command Snippets Library drawer and titlebar toggle button
 //! for `pawsh.snippets`.
 
+use crate::PLUGIN_ID;
 use crate::i18n::SnippetsKey;
 use crate::model::{ExecutionMode, FolderTreeRow, SnippetEntry, parent_folder_path};
 use crate::search::search_snippets;
@@ -9,7 +10,6 @@ use crate::state::{
     collect_broadcast_session_ids,
 };
 use crate::template::{TemplateToken, extract_interactive_vars, parse_template};
-use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div, px, relative,
@@ -221,11 +221,7 @@ pub fn render_snippets_drawer(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .child(render_icon(
-                    IconName::Code,
-                    ICON_TOOLBAR,
-                    theme.accent,
-                ))
+                .child(render_icon(IconName::Code, ICON_TOOLBAR, theme.accent))
                 .child(
                     div()
                         .min_w(px(0.0))

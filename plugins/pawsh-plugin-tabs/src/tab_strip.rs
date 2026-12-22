@@ -771,11 +771,7 @@ fn render_tab_item(
 
         if is_pinned {
             has_any_badge = true;
-            badge_row = badge_row.child(render_icon(
-                IconName::Pin,
-                11.0,
-                effective_accent,
-            ));
+            badge_row = badge_row.child(render_icon(IconName::Pin, 11.0, effective_accent));
         }
 
         if has_unread && let Some(hint_el) = render_unread_hint(hint_style, theme, view) {

@@ -1199,12 +1199,7 @@ impl TerminalPaneView {
         {
             let prompt = worker.latest_prompt_snapshot();
             let os_cwd = worker.cached_working_directory();
-            compute_cursor_signature(
-                &self.snapshot,
-                prompt.as_ref(),
-                os_cwd.as_deref(),
-                false,
-            )
+            compute_cursor_signature(&self.snapshot, prompt.as_ref(), os_cwd.as_deref(), false)
         } else {
             None
         };

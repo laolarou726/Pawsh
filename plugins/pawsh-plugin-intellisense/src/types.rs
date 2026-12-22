@@ -897,7 +897,11 @@ pub struct ArgSpec {
 }
 
 impl ArgSpec {
-    pub const fn required(name: &'static str, description: &'static str, source: ValueSource) -> Self {
+    pub const fn required(
+        name: &'static str,
+        description: &'static str,
+        source: ValueSource,
+    ) -> Self {
         Self {
             name,
             description,
@@ -907,7 +911,11 @@ impl ArgSpec {
         }
     }
 
-    pub const fn optional(name: &'static str, description: &'static str, source: ValueSource) -> Self {
+    pub const fn optional(
+        name: &'static str,
+        description: &'static str,
+        source: ValueSource,
+    ) -> Self {
         Self {
             name,
             description,
@@ -1429,11 +1437,17 @@ mod tests {
     #[test]
     fn shell_dialect_inference_and_escape_properties() {
         assert_eq!(
-            ShellDialect::from_shell_program(Some("C:\\Program Files\\PowerShell\\7\\pwsh.exe"), TargetOs::Windows),
+            ShellDialect::from_shell_program(
+                Some("C:\\Program Files\\PowerShell\\7\\pwsh.exe"),
+                TargetOs::Windows
+            ),
             ShellDialect::PowerShell
         );
         assert_eq!(
-            ShellDialect::from_shell_program(Some("C:\\Windows\\System32\\cmd.exe"), TargetOs::Windows),
+            ShellDialect::from_shell_program(
+                Some("C:\\Windows\\System32\\cmd.exe"),
+                TargetOs::Windows
+            ),
             ShellDialect::Cmd
         );
         assert_eq!(
@@ -1523,7 +1537,10 @@ mod tests {
         assert_eq!(LinuxDistro::parse_os_release_text(cachy), LinuxDistro::Arch);
 
         let mint = "NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\n";
-        assert_eq!(LinuxDistro::parse_os_release_text(mint), LinuxDistro::Ubuntu);
+        assert_eq!(
+            LinuxDistro::parse_os_release_text(mint),
+            LinuxDistro::Ubuntu
+        );
 
         let rocky = "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n";
         assert_eq!(LinuxDistro::parse_os_release_text(rocky), LinuxDistro::Rhel);
@@ -1555,8 +1572,10 @@ mod tests {
             revision: 1,
         };
 
-        let apt = CommandSpec::new("apt", "Debian pkg").with_platform(PlatformFilter::DEBIAN_FAMILY);
-        let pacman = CommandSpec::new("pacman", "Arch pkg").with_platform(PlatformFilter::ARCH_FAMILY);
+        let apt =
+            CommandSpec::new("apt", "Debian pkg").with_platform(PlatformFilter::DEBIAN_FAMILY);
+        let pacman =
+            CommandSpec::new("pacman", "Arch pkg").with_platform(PlatformFilter::ARCH_FAMILY);
         let docker = CommandSpec::new("docker", "Container CLI");
         let cd = CommandSpec::builtin("cd", "Change dir", PlatformFilter::ALL);
 

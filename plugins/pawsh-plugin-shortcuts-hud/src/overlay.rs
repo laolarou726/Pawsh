@@ -121,11 +121,7 @@ pub fn render_shortcuts_hud_overlay(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(render_icon(
-                    IconName::Keyboard,
-                    ICON_TOOLBAR,
-                    ct.accent,
-                )),
+                .child(render_icon(IconName::Keyboard, ICON_TOOLBAR, ct.accent)),
         )
         .child(
             div()

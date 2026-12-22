@@ -1345,7 +1345,8 @@ impl UiExtensionRegistry {
         if self.active_tab_strip.is_empty() {
             return None;
         }
-        let mut tab_badges: Vec<Vec<AnyElement>> = if view.active_sessions_display.shows_top_tabs() {
+        let mut tab_badges: Vec<Vec<AnyElement>> = if view.active_sessions_display.shows_top_tabs()
+        {
             view.tabs
                 .iter()
                 .map(|tab| self.render_tab_badges(tab, view))

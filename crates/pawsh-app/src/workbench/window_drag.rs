@@ -21,9 +21,9 @@ use gpui_kit::{
 };
 use pawsh_core::{TabId, WindowId};
 use pawsh_plugin_api::{TabDragPayload, TabSlotRect};
+use pawsh_ui::WorkspaceRenderView;
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::window_chrome::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
-use pawsh_ui::WorkspaceRenderView;
 
 /// Default logical dimensions for newly opened or torn-off Pawsh windows.
 pub const DEFAULT_NEW_WINDOW_WIDTH: f32 = 1240.0;
@@ -293,7 +293,10 @@ fn fallback_hit_test_other_workbench_window(
     let source_vp = source_window.viewport_size();
     let lx = f32::from(source_local_pos.x);
     let ly = f32::from(source_local_pos.y);
-    if lx >= 0.0 && lx <= f32::from(source_vp.width) && ly >= 0.0 && ly <= f32::from(source_vp.height)
+    if lx >= 0.0
+        && lx <= f32::from(source_vp.width)
+        && ly >= 0.0
+        && ly <= f32::from(source_vp.height)
     {
         return None;
     }
@@ -626,9 +629,8 @@ fn win32_tear_off_placement(
     let mut dpi_x = 96u32;
     let mut dpi_y = 96u32;
     // SAFETY: valid out-pointers for monitor effective DPI query.
-    let dpi_hr = unsafe {
-        GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y)
-    };
+    let dpi_hr =
+        unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
     let scale = if dpi_hr == 0 && dpi_x > 0 {
         dpi_x as f32 / 96.0
     } else {
@@ -690,7 +692,11 @@ pub fn render_cross_window_drop_overlay(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let accent = theme.accent;
-    let mut overlay = div().absolute().inset_0().border_2().border_color(accent.alpha(0.75));
+    let mut overlay = div()
+        .absolute()
+        .inset_0()
+        .border_2()
+        .border_color(accent.alpha(0.75));
 
     // Titlebar highlight wash so the user immediately sees the docking strip.
     overlay = overlay.child(

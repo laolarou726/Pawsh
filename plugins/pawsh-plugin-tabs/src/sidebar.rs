@@ -602,24 +602,24 @@ fn render_sidebar_tab_node(
             },
             ct,
         )
-            .variant(ButtonVariant::Ghost)
-            .box_size(20.0)
-            .icon_size(11.0)
-            .active(is_pinned)
-            .tooltip(if is_pinned {
-                view.msg(TabsKey::MenuUnpin)
-            } else {
-                view.msg(TabsKey::MenuPin)
-            })
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cx.stop_propagation();
-                pin_sink(
-                    HostAction::plugin_message(PLUGIN_ID, TabsMessage::TogglePinTab(tab_id)),
-                    window,
-                    cx,
-                );
-            }),
+        .variant(ButtonVariant::Ghost)
+        .box_size(20.0)
+        .icon_size(11.0)
+        .active(is_pinned)
+        .tooltip(if is_pinned {
+            view.msg(TabsKey::MenuUnpin)
+        } else {
+            view.msg(TabsKey::MenuPin)
+        })
+        .motion(motion)
+        .on_click(move |window, cx| {
+            cx.stop_propagation();
+            pin_sink(
+                HostAction::plugin_message(PLUGIN_ID, TabsMessage::TogglePinTab(tab_id)),
+                window,
+                cx,
+            );
+        }),
     );
 
     if !is_pinned {
@@ -738,8 +738,8 @@ fn render_sidebar_tab_node(
                         {
                             return;
                         }
-                        let mid_y = f32::from(ev.bounds.origin.y)
-                            + f32::from(ev.bounds.size.height) * 0.5;
+                        let mid_y =
+                            f32::from(ev.bounds.origin.y) + f32::from(ev.bounds.size.height) * 0.5;
                         let next = if f32::from(ev.event.position.y) >= mid_y {
                             DragDropIndicator::AfterTab(tab_id)
                         } else {

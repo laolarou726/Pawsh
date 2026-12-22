@@ -73,8 +73,7 @@ pub fn lookup_spec(cmd: &str, env: &SessionEnvSnapshot) -> Option<&'static Comma
         return None;
     }
 
-    let case_insensitive =
-        env.os.is_case_insensitive_commands() || env.shell.is_windows_shell();
+    let case_insensitive = env.os.is_case_insensitive_commands() || env.shell.is_windows_shell();
 
     let mut best: Option<(&'static CommandSpec, u8)> = None;
 
@@ -331,7 +330,9 @@ pub fn resolve_command_context<'a>(
         }
 
         // 3. Flag tokens (before `--`).
-        if !seen_double_dash && is_candidate_flag_token(arg, command, &subcommand_chain, case_insensitive_flags) {
+        if !seen_double_dash
+            && is_candidate_flag_token(arg, command, &subcommand_chain, case_insensitive_flags)
+        {
             if let Some((flag_part, _inline_val)) = arg.split_once('=') {
                 if let Some(found) = find_flag_in_scopes(
                     flag_part,
@@ -339,7 +340,13 @@ pub fn resolve_command_context<'a>(
                     &subcommand_chain,
                     case_insensitive_flags,
                 ) {
-                    record_used_flag(found, command, &subcommand_chain, allow_short_clusters, &mut used_flags);
+                    record_used_flag(
+                        found,
+                        command,
+                        &subcommand_chain,
+                        allow_short_clusters,
+                        &mut used_flags,
+                    );
                 } else if allow_short_clusters && is_short_cluster_candidate(flag_part) {
                     let _ = expand_short_cluster(
                         flag_part,
@@ -353,13 +360,16 @@ pub fn resolve_command_context<'a>(
             }
 
             // Exact flag match (`-f`, `--output`, `-Syu`, `-xzvf`, `-type`, `-Path`, `/IM`, ...).
-            if let Some(found) = find_flag_in_scopes(
-                arg,
-                command,
-                &subcommand_chain,
-                case_insensitive_flags,
-            ) {
-                record_used_flag(found, command, &subcommand_chain, allow_short_clusters, &mut used_flags);
+            if let Some(found) =
+                find_flag_in_scopes(arg, command, &subcommand_chain, case_insensitive_flags)
+            {
+                record_used_flag(
+                    found,
+                    command,
+                    &subcommand_chain,
+                    allow_short_clusters,
+                    &mut used_flags,
+                );
                 if found.takes_value() {
                     pending_flag = Some(found);
                 }
@@ -428,8 +438,7 @@ pub fn resolve_command_context<'a>(
             } else if allow_short_clusters
                 && is_short_cluster_candidate(flag_token)
                 && let Some(last_ch) = flag_token.chars().last()
-                && let Some(found) =
-                    find_short_char_in_scopes(last_ch, command, &subcommand_chain)
+                && let Some(found) = find_short_char_in_scopes(last_ch, command, &subcommand_chain)
             {
                 if found.takes_value() {
                     pending_flag = Some(found);
@@ -948,7 +957,10 @@ mod tests {
             panic!("expected pending flag -m");
         };
         assert_eq!(m_flag.long, Some("--message"));
-        assert!(ctx.active_arg_spec().is_some_and(|a| a.source.is_freeform()));
+        assert!(
+            ctx.active_arg_spec()
+                .is_some_and(|a| a.source.is_freeform())
+        );
     }
 
     #[test]
@@ -1051,10 +1063,8 @@ mod tests {
         assert!(ctx_commit.is_flag_excluded(msg_flag));
 
         // Repeatable `-H` on `curl` still allowed after use.
-        let parsed_curl = parse_command_line(
-            "curl -H 'Accept: application/json' ",
-            ShellDialect::Posix,
-        );
+        let parsed_curl =
+            parse_command_line("curl -H 'Accept: application/json' ", ShellDialect::Posix);
         let Some(ctx_curl) = resolve_command_context(&parsed_curl, &env) else {
             panic!("expected curl context");
         };
@@ -1128,7 +1138,10 @@ mod tests {
             panic!("expected pending /IM flag");
         };
         assert_eq!(im_flag.short, Some("/IM"));
-        assert_eq!(ctx_cmd.active_arg_spec().map(|a| a.name), Some("image-name"));
+        assert_eq!(
+            ctx_cmd.active_arg_spec().map(|a| a.name),
+            Some("image-name")
+        );
 
         // Attached short flag value (`head -n20 ` does NOT leave `-n` pending)
         let linux_env = linux_posix();

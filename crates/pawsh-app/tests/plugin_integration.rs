@@ -1831,10 +1831,7 @@ mod full_plugin_suite {
                 .load(path)
                 .unwrap_or_else(|e| panic!("failed loading icon {path} for {label}: {e}"))
                 .unwrap_or_else(|| panic!("missing icon asset {path} for {label}"));
-            assert!(
-                !loaded.is_empty(),
-                "empty icon asset {path} for {label}"
-            );
+            assert!(!loaded.is_empty(), "empty icon asset {path} for {label}");
         };
 
         // 1. Core + all built-in plugin settings tabs must resolve and be 100% unique.
@@ -2114,9 +2111,7 @@ fn active_sessions_display_controls_top_tabs_and_left_sidebar_with_grouping_and_
     use pawsh_config::{ActiveSessionsDisplay, PluginsConfig, UiSettings};
     use pawsh_core::{I18nRegistry, Locale, PluginId, SurfaceStyle};
     use pawsh_plugin_api::{CommandId, TabDropIndicator, TabOrganizationProvider};
-    use pawsh_plugin_ssh::{
-        SidebarFilterCache, SshUiState, sidebar::render_ssh_sidebar,
-    };
+    use pawsh_plugin_ssh::{SidebarFilterCache, SshUiState, sidebar::render_ssh_sidebar};
     use pawsh_ui::{
         ActiveSessionSummary, TabSummary, UiExtensionRegistry, WorkspaceRenderView,
         host_action_sink,

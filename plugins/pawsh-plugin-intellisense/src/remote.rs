@@ -1445,15 +1445,10 @@ impl RemoteIntelliSenseProvider {
     }
 
     /// Seeds cached remote git refs directly for `(session_id, cwd)` (ideal for tests).
-    pub fn seed_remote_git_refs(
-        &self,
-        session_id: SessionId,
-        cwd: &str,
-        refs: Vec<RemoteGitRef>,
-    ) {
+    pub fn seed_remote_git_refs(&self, session_id: SessionId, cwd: &str, refs: Vec<RemoteGitRef>) {
         let home = self.session_home(session_id);
-        let normalized = normalize_remote_dir(cwd, home.as_deref())
-            .unwrap_or_else(|| cwd.trim().to_string());
+        let normalized =
+            normalize_remote_dir(cwd, home.as_deref()).unwrap_or_else(|| cwd.trim().to_string());
         self.insert_remote_git_refs(session_id, normalized, refs, Instant::now());
     }
 
@@ -1507,12 +1502,8 @@ impl RemoteIntelliSenseProvider {
         };
 
         if needs_fetch && allow_bg_fetch {
-            let scheduled = self.schedule_remote_git_probe(
-                session_id,
-                remote_cwd,
-                None,
-                notify.cloned(),
-            );
+            let scheduled =
+                self.schedule_remote_git_probe(session_id, remote_cwd, None, notify.cloned());
             return (cached_refs, scheduled);
         }
 
@@ -1596,9 +1587,7 @@ impl RemoteIntelliSenseProvider {
                 guard.remove(&evict);
             }
         }
-        let unchanged = guard
-            .get(&key)
-            .is_some_and(|prev| prev.refs == arc_refs);
+        let unchanged = guard.get(&key).is_some_and(|prev| prev.refs == arc_refs);
         guard.insert(
             key,
             CachedRemoteGitRefs {
@@ -2640,7 +2629,9 @@ mod tests {
         {
             Box::pin(async move {
                 if session_id != self.supported {
-                    return Err(TransportError::Unsupported("session unsupported".to_string()));
+                    return Err(TransportError::Unsupported(
+                        "session unsupported".to_string(),
+                    ));
                 }
                 *self.last_cmd.lock() = Some(command.to_string());
                 Ok(self.response.lock().clone())
@@ -2832,8 +2823,7 @@ refs/tags/v2.0.0\tv2.0.0\t \n";
         assert!(cached_refs[1].is_tag);
 
         provider.handle_session_closed(sid);
-        let (after_close, _) =
-            provider.lookup_remote_git_refs(sid, Some("/srv/app"), false, None);
+        let (after_close, _) = provider.lookup_remote_git_refs(sid, Some("/srv/app"), false, None);
         assert!(after_close.is_empty());
     }
 }

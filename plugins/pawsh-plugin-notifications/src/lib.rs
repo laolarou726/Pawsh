@@ -29,12 +29,12 @@ pub use state::{
 use gpui_kit::{AnyElement, App, Keystroke, SharedString, SystemNotification, Window};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
-use pawsh_ui::IconName;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult, SettingsTabDescriptor, WorkspaceHub,
 };
+use pawsh_ui::IconName;
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, UiPlugin, WorkspaceRenderView};
 use std::any::Any;

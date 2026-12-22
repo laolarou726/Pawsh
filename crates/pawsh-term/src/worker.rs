@@ -388,9 +388,7 @@ impl SessionWorkerHandle {
                 };
 
                 let transport_arc: Arc<dyn SessionTransport> = Arc::from(active_transport);
-                let next_shell = transport_arc
-                    .resolved_shell_program()
-                    .map(Arc::<str>::from);
+                let next_shell = transport_arc.resolved_shell_program().map(Arc::<str>::from);
                 worker_shared
                     .resolved_shell_program
                     .store(Arc::new(next_shell));

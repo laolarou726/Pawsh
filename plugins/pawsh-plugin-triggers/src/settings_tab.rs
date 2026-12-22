@@ -8,6 +8,7 @@
 //!   for all 5 trigger actions and all 4 loop/rate-limit guardrails
 //! - Trigger firing audit log & guardrail status section
 
+use crate::PLUGIN_ID;
 use crate::engine::{
     SessionLogActionMode, TriggerAction, TriggerActionKind, TriggerMatchMode, TriggerRule,
     validate_trigger_pattern,
@@ -18,7 +19,6 @@ use crate::state::{
     TriggerAuditEntry, TriggerEditField, TriggerFireOutcome, TriggerRuleEditor, TriggersMessage,
     TriggersRuntime, TriggersSharedState,
 };
-use crate::PLUGIN_ID;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::RgbColor;
 use pawsh_plugin_api::{HostAction, NotificationUrgency};

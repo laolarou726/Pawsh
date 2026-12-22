@@ -283,59 +283,54 @@ fn render_plugin_card(
         .justify_center()
         .child(render_icon(plugin_icon, ICON_INLINE, icon_fg));
 
-    let mut card_body = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_start()
-                .gap(px(10.0))
-                .child(icon_badge)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .child(title_row)
-                                .child(div().flex_shrink_0().child(toggle)),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w(px(0.0))
-                                .text_size(px(11.0))
-                                .text_color(if desc.enabled || is_faulted {
-                                    theme.text_muted
-                                } else {
-                                    theme.text_muted.alpha(0.78)
-                                })
-                                .child(localized_desc),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w(px(0.0))
-                                .text_size(px(10.0))
-                                .text_color(theme.text_muted.alpha(0.72))
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(meta_line),
-                        ),
-                ),
-        );
+    let mut card_body = div().w_full().flex().flex_col().gap(px(6.0)).child(
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(10.0))
+            .child(icon_badge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(title_row)
+                            .child(div().flex_shrink_0().child(toggle)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_size(px(11.0))
+                            .text_color(if desc.enabled || is_faulted {
+                                theme.text_muted
+                            } else {
+                                theme.text_muted.alpha(0.78)
+                            })
+                            .child(localized_desc),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted.alpha(0.72))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(meta_line),
+                    ),
+            ),
+    );
 
     if let Some(reason) = &desc.fault_reason {
         card_body = card_body.child(

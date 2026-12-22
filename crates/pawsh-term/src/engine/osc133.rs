@@ -1432,8 +1432,8 @@ fn parse_cwd_path_string(raw: &str, allow_tilde: bool) -> Option<String> {
         && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/');
     let is_unc = trimmed.starts_with("\\\\") && trimmed.len() > 2;
     let is_posix_abs = trimmed.starts_with('/');
-    let is_tilde = allow_tilde
-        && (trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\"));
+    let is_tilde =
+        allow_tilde && (trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\"));
     if is_posix_abs || is_windows_drive || is_unc || is_tilde {
         Some(trimmed.to_string())
     } else {

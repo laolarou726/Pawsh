@@ -947,21 +947,22 @@ pub fn render_ssh_sidebar(
             let grp_provider = Arc::clone(provider);
             let grp_sink = Rc::clone(sink);
             let active_tab_id = view.active_tab;
-            let grp_btn = IconButton::new("ssh-sidebar-sessions-new-group", IconName::FolderPlus, ct)
-                .variant(ButtonVariant::Ghost)
-                .box_size(22.0)
-                .icon_size(ICON_SM)
-                .tooltip(view.tr("tabs.sidebar.new_group"))
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    ACTIVE_SESSIONS_TREE_MODE.store(true, Ordering::Relaxed);
-                    dispatch_actions(
-                        grp_provider.create_group_for_tab(active_tab_id),
-                        &grp_sink,
-                        window,
-                        cx,
-                    );
-                });
+            let grp_btn =
+                IconButton::new("ssh-sidebar-sessions-new-group", IconName::FolderPlus, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(22.0)
+                    .icon_size(ICON_SM)
+                    .tooltip(view.tr("tabs.sidebar.new_group"))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        ACTIVE_SESSIONS_TREE_MODE.store(true, Ordering::Relaxed);
+                        dispatch_actions(
+                            grp_provider.create_group_for_tab(active_tab_id),
+                            &grp_sink,
+                            window,
+                            cx,
+                        );
+                    });
             trailing_controls.push(grp_btn.into_any_element());
 
             let toggle_sink = Rc::clone(sink);
@@ -970,21 +971,18 @@ pub fn render_ssh_sidebar(
             } else {
                 view.tr("tabs.sidebar.view_tree")
             };
-            let tree_btn = IconButton::new(
-                "ssh-sidebar-sessions-tree-toggle",
-                IconName::ListTree,
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .box_size(22.0)
-            .icon_size(ICON_SM)
-            .active(tree_mode)
-            .tooltip(tooltip)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
-                toggle_sink(HostAction::NotifyPluginUi, window, cx);
-            });
+            let tree_btn =
+                IconButton::new("ssh-sidebar-sessions-tree-toggle", IconName::ListTree, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(22.0)
+                    .icon_size(ICON_SM)
+                    .active(tree_mode)
+                    .tooltip(tooltip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
+                        toggle_sink(HostAction::NotifyPluginUi, window, cx);
+                    });
             trailing_controls.push(tree_btn.into_any_element());
         }
 
@@ -1014,13 +1012,13 @@ pub fn render_ssh_sidebar(
             sink,
         );
 
-        let tabs_by_id: HashMap<TabId, &TabSummary> =
-            view.tabs.iter().map(|t| (t.id, t)).collect();
+        let tabs_by_id: HashMap<TabId, &TabSummary> = view.tabs.iter().map(|t| (t.id, t)).collect();
         let mut sec = div().flex().flex_col().gap(px(2.0)).child(header);
         if !collapsed {
-            if let (Some(provider), Some(org)) =
-                (tab_org_provider.as_ref().filter(|_| tree_mode), &org_snapshot)
-            {
+            if let (Some(provider), Some(org)) = (
+                tab_org_provider.as_ref().filter(|_| tree_mode),
+                &org_snapshot,
+            ) {
                 sec = sec.child(render_active_sessions_tree(
                     &filtered_sessions,
                     &filtered_plugin_tabs,
@@ -2232,8 +2230,7 @@ fn render_tree_tab_branch(
 
     // Multi-pane tab: render parent tab node with right-click menu, drag-and-drop, and
     // indented split-pane leaf rows
-    let tab_title = tab_summary
-        .map_or_else(|| items[0].title.clone(), |t| t.title.clone());
+    let tab_title = tab_summary.map_or_else(|| items[0].title.clone(), |t| t.title.clone());
     let focused_session_id = tab_summary
         .and_then(|t| t.focused_session_id)
         .or_else(|| items.first().map(|s| s.session_id));
@@ -2362,8 +2359,8 @@ fn render_tree_tab_branch(
                         {
                             return;
                         }
-                        let mid_y = f32::from(ev.bounds.origin.y)
-                            + f32::from(ev.bounds.size.height) * 0.5;
+                        let mid_y =
+                            f32::from(ev.bounds.origin.y) + f32::from(ev.bounds.size.height) * 0.5;
                         let next = if f32::from(ev.event.position.y) >= mid_y {
                             TabDropIndicator::AfterTab(tab_id)
                         } else {
@@ -2380,8 +2377,7 @@ fn render_tree_tab_branch(
                     },
                 )
                 .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
-                    let place_after =
-                        matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
+                    let place_after = matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
                     dispatch_actions(
                         drop_provider.drop_on_tab(
                             payload.clone(),
@@ -2498,10 +2494,10 @@ fn render_plugin_tab_row(
     let close_sink = Rc::clone(sink);
     let mid_close_sink = Rc::clone(sink);
 
-    let row_icon: IconSource = tab.icon_path.clone().map_or_else(
-        || IconName::AppWindow.into(),
-        IconSource::new,
-    );
+    let row_icon: IconSource = tab
+        .icon_path
+        .clone()
+        .map_or_else(|| IconName::AppWindow.into(), IconSource::new);
 
     let mut row = ListRow::new(("ssh-ptab-row", tab_key), tab.title.clone(), ct)
         .icon(row_icon)
@@ -2968,8 +2964,8 @@ fn render_active_session_row(
                         {
                             return;
                         }
-                        let mid_y = f32::from(ev.bounds.origin.y)
-                            + f32::from(ev.bounds.size.height) * 0.5;
+                        let mid_y =
+                            f32::from(ev.bounds.origin.y) + f32::from(ev.bounds.size.height) * 0.5;
                         let next = if f32::from(ev.event.position.y) >= mid_y {
                             TabDropIndicator::AfterTab(tab_id)
                         } else {
@@ -2986,8 +2982,7 @@ fn render_active_session_row(
                     },
                 )
                 .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
-                    let place_after =
-                        matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
+                    let place_after = matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
                     dispatch_actions(
                         drop_provider.drop_on_tab(
                             payload.clone(),

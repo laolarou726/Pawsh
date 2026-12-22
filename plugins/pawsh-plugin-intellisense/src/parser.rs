@@ -446,9 +446,7 @@ pub fn parse_command_line(line: &str, dialect: ShellDialect) -> ParsedCommandLin
     let is_comment = segment_raw.starts_with('#');
 
     let tokens = scan_shell_tokens(line, effective_seg_start, dialect);
-    let last_quote_state = tokens
-        .last()
-        .map_or(QuoteState::None, |t| t.quote_state);
+    let last_quote_state = tokens.last().map_or(QuoteState::None, |t| t.quote_state);
     let in_open_quote = last_quote_state != QuoteState::None;
     let trailing_space = !in_open_quote && line.chars().last().is_some_and(char::is_whitespace);
 
@@ -478,8 +476,7 @@ pub fn parse_command_line(line: &str, dialect: ShellDialect) -> ParsedCommandLin
     let (command_name, prev_args, entered_flags, after_double_dash) =
         if let Some(cmd_idx) = cmd_idx_opt {
             let cmd_name = completed_slice[cmd_idx].unquoted.clone();
-            let (args, flags, saw_dd) =
-                extract_args_and_flags(&completed_slice[cmd_idx + 1..]);
+            let (args, flags, saw_dd) = extract_args_and_flags(&completed_slice[cmd_idx + 1..]);
             (Some(cmd_name), args, flags, saw_dd)
         } else {
             (None, Vec::new(), Vec::new(), false)
@@ -691,11 +688,7 @@ fn find_active_segment_start(line: &str, dialect: ShellDialect) -> usize {
         }
 
         // Subshells & command substitutions.
-        if b == b'$'
-            && i + 1 < len
-            && bytes[i + 1] == b'('
-            && dialect != ShellDialect::Cmd
-        {
+        if b == b'$' && i + 1 < len && bytes[i + 1] == b'(' && dialect != ShellDialect::Cmd {
             paren_stack.push(SubshellFrame {
                 outer_seg_start: seg_start,
                 outer_in_double: false,
@@ -845,8 +838,7 @@ fn scan_shell_tokens(line: &str, start_offset: usize, dialect: ShellDialect) -> 
                 if i > tok_start && match_redirection_at(line, i, dialect).is_some() {
                     // Do not split mid-word digits like `file2>out` unless preceded by whitespace;
                     // only split directly on `>` / `<` / `&>`.
-                    if matches!(ch, '>' | '<')
-                        || (ch == '&' && i + 1 < len && bytes[i + 1] == b'>')
+                    if matches!(ch, '>' | '<') || (ch == '&' && i + 1 < len && bytes[i + 1] == b'>')
                     {
                         break;
                     }
@@ -874,56 +866,54 @@ fn scan_shell_tokens(line: &str, start_offset: usize, dialect: ShellDialect) -> 
             }
 
             match quote_state {
-                QuoteState::Single => {
-                    match dialect {
-                        ShellDialect::Posix => {
-                            if ch == '\'' {
-                                quote_state = QuoteState::None;
-                            } else {
-                                unquoted.push(ch);
-                            }
-                            i += ch_len;
-                        }
-                        ShellDialect::Fish => {
-                            if ch == '\\' && i + 1 < len {
-                                if let Some(next_ch) = line[i + 1..].chars().next()
-                                    && matches!(next_ch, '\'' | '\\')
-                                {
-                                    unquoted.push(next_ch);
-                                    i += 1 + next_ch.len_utf8();
-                                    continue;
-                                }
-                                unquoted.push(ch);
-                                i += ch_len;
-                            } else if ch == '\'' {
-                                quote_state = QuoteState::None;
-                                i += ch_len;
-                            } else {
-                                unquoted.push(ch);
-                                i += ch_len;
-                            }
-                        }
-                        ShellDialect::PowerShell => {
-                            if ch == '\'' {
-                                if i + 1 < len && bytes[i + 1] == b'\'' {
-                                    unquoted.push('\'');
-                                    i += 2;
-                                } else {
-                                    quote_state = QuoteState::None;
-                                    i += 1;
-                                }
-                            } else {
-                                unquoted.push(ch);
-                                i += ch_len;
-                            }
-                        }
-                        ShellDialect::Cmd => {
+                QuoteState::Single => match dialect {
+                    ShellDialect::Posix => {
+                        if ch == '\'' {
                             quote_state = QuoteState::None;
+                        } else {
+                            unquoted.push(ch);
+                        }
+                        i += ch_len;
+                    }
+                    ShellDialect::Fish => {
+                        if ch == '\\' && i + 1 < len {
+                            if let Some(next_ch) = line[i + 1..].chars().next()
+                                && matches!(next_ch, '\'' | '\\')
+                            {
+                                unquoted.push(next_ch);
+                                i += 1 + next_ch.len_utf8();
+                                continue;
+                            }
+                            unquoted.push(ch);
+                            i += ch_len;
+                        } else if ch == '\'' {
+                            quote_state = QuoteState::None;
+                            i += ch_len;
+                        } else {
                             unquoted.push(ch);
                             i += ch_len;
                         }
                     }
-                }
+                    ShellDialect::PowerShell => {
+                        if ch == '\'' {
+                            if i + 1 < len && bytes[i + 1] == b'\'' {
+                                unquoted.push('\'');
+                                i += 2;
+                            } else {
+                                quote_state = QuoteState::None;
+                                i += 1;
+                            }
+                        } else {
+                            unquoted.push(ch);
+                            i += ch_len;
+                        }
+                    }
+                    ShellDialect::Cmd => {
+                        quote_state = QuoteState::None;
+                        unquoted.push(ch);
+                        i += ch_len;
+                    }
+                },
                 QuoteState::Double => match dialect {
                     ShellDialect::Posix | ShellDialect::Fish => {
                         if ch == '"' {
@@ -1071,10 +1061,7 @@ fn match_redirection_at(line: &str, pos: usize, dialect: ShellDialect) -> Option
     }
 
     // `&>` / `&>>` (POSIX/Fish)
-    if bytes[pos] == b'&'
-        && dialect != ShellDialect::Cmd
-        && pos + 1 < len
-        && bytes[pos + 1] == b'>'
+    if bytes[pos] == b'&' && dialect != ShellDialect::Cmd && pos + 1 < len && bytes[pos + 1] == b'>'
     {
         let mut end = pos + 2;
         if end < len && bytes[end] == b'>' {
@@ -1085,10 +1072,7 @@ fn match_redirection_at(line: &str, pos: usize, dialect: ShellDialect) -> Option
 
     // Optional single FD digit prefix (`0`..`9`) immediately before `>` or `<`.
     let mut cur = pos;
-    if bytes[cur].is_ascii_digit()
-        && cur + 1 < len
-        && matches!(bytes[cur + 1], b'>' | b'<')
-    {
+    if bytes[cur].is_ascii_digit() && cur + 1 < len && matches!(bytes[cur + 1], b'>' | b'<') {
         cur += 1;
     }
 
@@ -1257,9 +1241,7 @@ fn unwrap_prefixes(
     (env_assignments, wrappers, None)
 }
 
-fn extract_args_and_flags(
-    tokens: &[ShellToken],
-) -> (Vec<String>, Vec<EnteredFlag>, bool) {
+fn extract_args_and_flags(tokens: &[ShellToken]) -> (Vec<String>, Vec<EnteredFlag>, bool) {
     let mut prev_args = Vec::with_capacity(tokens.len());
     let mut entered_flags = Vec::new();
     let mut after_double_dash = false;
@@ -1396,10 +1378,7 @@ fn classify_active_token(
 
     // 6. Long flag or short flag cluster (only when active token was NOT quoted).
     if !active_was_quoted && token_raw.starts_with('-') {
-        if token_unquoted == "-"
-            || token_unquoted.starts_with("--")
-            || dialect.is_windows_shell()
-        {
+        if token_unquoted == "-" || token_unquoted.starts_with("--") || dialect.is_windows_shell() {
             return (
                 ActiveTokenKind::LongFlag {
                     prefix: token_unquoted.to_string(),
@@ -1418,10 +1397,7 @@ fn classify_active_token(
     }
 
     // 7. Subcommand or positional argument.
-    let raw_positional_index = prev_args
-        .iter()
-        .filter(|a| !a.starts_with('-'))
-        .count();
+    let raw_positional_index = prev_args.iter().filter(|a| !a.starts_with('-')).count();
     (
         ActiveTokenKind::SubcommandOrArg {
             raw_positional_index,
@@ -1447,10 +1423,7 @@ fn detect_trailing_env_var(
         }
         if odd_pct && let Some(rel) = token_raw.rfind('%') {
             let rest = &token_raw[rel + 1..];
-            if rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
+            if rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                 return Some((
                     token_start_byte + rel,
                     EnvVarStyle::CmdPercent,
@@ -1489,10 +1462,7 @@ fn detect_trailing_env_var(
             .is_some_and(|b| b.eq_ignore_ascii_case(b"env:"))
     {
         let rest = &after[4..];
-        if rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
+        if rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Some((
                 token_start_byte + rel,
                 EnvVarStyle::PowerShellEnv,
@@ -1504,10 +1474,7 @@ fn detect_trailing_env_var(
 
     // `${PREFIX` (unclosed brace)
     if let Some(rest) = after.strip_prefix('{') {
-        if rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
+        if rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Some((
                 token_start_byte + rel,
                 EnvVarStyle::DollarBrace,
@@ -1622,7 +1589,12 @@ pub fn compute_item_replacement_bytes(
     } else {
         parsed.replace_start_byte
     };
-    compute_replacement_bytes(line_before_cursor, start, &item.insert_text, item.append_space)
+    compute_replacement_bytes(
+        line_before_cursor,
+        start,
+        &item.insert_text,
+        item.append_space,
+    )
 }
 
 fn clamp_to_char_boundary(s: &str, mut byte_idx: usize) -> usize {
@@ -1963,7 +1935,10 @@ mod tests {
 
     #[test]
     fn wrappers_and_env_assignments_unwrap_with_correct_arity() {
-        let sudo = parse_command_line("RUST_LOG=debug sudo -u root git commit -m \"hi\"", ShellDialect::Posix);
+        let sudo = parse_command_line(
+            "RUST_LOG=debug sudo -u root git commit -m \"hi\"",
+            ShellDialect::Posix,
+        );
         assert_eq!(sudo.env_assignments, vec!["RUST_LOG=debug"]);
         assert_eq!(sudo.wrappers, vec!["sudo"]);
         assert_eq!(sudo.command_name.as_deref(), Some("git"));
@@ -2014,7 +1989,12 @@ mod tests {
         );
         assert_eq!(inline.replace_start_byte, 26);
         assert_eq!(
-            compute_replacement_bytes("kubectl get pods --output=ya", inline.replace_start_byte, "yaml", true),
+            compute_replacement_bytes(
+                "kubectl get pods --output=ya",
+                inline.replace_start_byte,
+                "yaml",
+                true
+            ),
             b"ml ".to_vec()
         );
 
@@ -2112,11 +2092,21 @@ mod tests {
     #[test]
     fn escaping_and_replacement_handle_open_quotes_tilde_and_powershell() {
         // Open double quote + dir keeps quote open for chaining.
-        let open_dir = escape_for_shell("My Documents/", ShellDialect::Posix, QuoteState::Double, true);
+        let open_dir = escape_for_shell(
+            "My Documents/",
+            ShellDialect::Posix,
+            QuoteState::Double,
+            true,
+        );
         assert_eq!(open_dir, "\"My Documents/");
 
         // Open double quote + file closes quote cleanly.
-        let open_file = escape_for_shell("My File.txt", ShellDialect::Posix, QuoteState::Double, false);
+        let open_file = escape_for_shell(
+            "My File.txt",
+            ShellDialect::Posix,
+            QuoteState::Double,
+            false,
+        );
         assert_eq!(open_file, "\"My File.txt\"");
 
         // Unquoted POSIX dir with space uses backslash escape (Enter & chaining both work!).
@@ -2124,11 +2114,21 @@ mod tests {
         assert_eq!(posix_dir, r"My\ Docs/");
 
         // Tilde path keeps `~/` unquoted so shell tilde expansion still runs!
-        let tilde_file = escape_for_shell("~/My Docs/a.txt", ShellDialect::Posix, QuoteState::None, false);
+        let tilde_file = escape_for_shell(
+            "~/My Docs/a.txt",
+            ShellDialect::Posix,
+            QuoteState::None,
+            false,
+        );
         assert_eq!(tilde_file, r"~/My\ Docs/a.txt");
 
         // PowerShell preserves `\` and escapes spaces with backtick when chaining dirs.
-        let ps_dir = escape_for_shell(r"C:\Program Files\", ShellDialect::PowerShell, QuoteState::None, true);
+        let ps_dir = escape_for_shell(
+            r"C:\Program Files\",
+            ShellDialect::PowerShell,
+            QuoteState::None,
+            true,
+        );
         assert_eq!(ps_dir, r"C:\Program` Files\");
         let ps_reparsed = parse_command_line(&format!("cd {ps_dir}"), ShellDialect::PowerShell);
         assert_eq!(ps_reparsed.token_unquoted, r"C:\Program Files\");

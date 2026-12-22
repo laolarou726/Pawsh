@@ -666,7 +666,10 @@ fn discover_shell_history_paths_from(
     }
 
     if let Some(zd) = zdotdir.map(str::trim).filter(|s| !s.is_empty()) {
-        paths.push((ShellHistoryKind::Zsh, PathBuf::from(zd).join(".zsh_history")));
+        paths.push((
+            ShellHistoryKind::Zsh,
+            PathBuf::from(zd).join(".zsh_history"),
+        ));
     }
 
     if let Some(home) = home {
@@ -1021,11 +1024,17 @@ mod tests {
 
         let mut store = HistoryStore::new(64);
         store.record_with_dialect("apt install neovim", Some(ShellDialect::Posix));
-        store.record_with_dialect("sudo apt update && sudo apt upgrade", Some(ShellDialect::Posix));
+        store.record_with_dialect(
+            "sudo apt update && sudo apt upgrade",
+            Some(ShellDialect::Posix),
+        );
         store.record_with_dialect("pacman -Syu", Some(ShellDialect::Posix));
         store.record_with_dialect("winget install ripgrep", Some(ShellDialect::PowerShell));
         store.record_with_dialect("Get-ChildItem -Force", Some(ShellDialect::PowerShell));
-        store.record_with_dialect("cd C:\\Users\\alice\\Projects", Some(ShellDialect::PowerShell));
+        store.record_with_dialect(
+            "cd C:\\Users\\alice\\Projects",
+            Some(ShellDialect::PowerShell),
+        );
         store.record_with_dialect("git status", Some(ShellDialect::Posix));
         store.record_with_dialect("git checkout main", Some(ShellDialect::Posix));
 
@@ -1044,11 +1053,26 @@ mod tests {
             env_vars: Arc::from([]),
             revision: 1,
         };
-        assert_eq!(store.search_filtered("apt", 8, &arch_env), [] as [&HistoryEntry; 0]);
-        assert_eq!(store.search_filtered("sudo apt", 8, &arch_env), [] as [&HistoryEntry; 0]);
-        assert_eq!(store.search_filtered("winget", 8, &arch_env), [] as [&HistoryEntry; 0]);
-        assert_eq!(store.search_filtered("Get-Child", 8, &arch_env), [] as [&HistoryEntry; 0]);
-        assert_eq!(store.search_filtered("cd ", 8, &arch_env), [] as [&HistoryEntry; 0]);
+        assert_eq!(
+            store.search_filtered("apt", 8, &arch_env),
+            [] as [&HistoryEntry; 0]
+        );
+        assert_eq!(
+            store.search_filtered("sudo apt", 8, &arch_env),
+            [] as [&HistoryEntry; 0]
+        );
+        assert_eq!(
+            store.search_filtered("winget", 8, &arch_env),
+            [] as [&HistoryEntry; 0]
+        );
+        assert_eq!(
+            store.search_filtered("Get-Child", 8, &arch_env),
+            [] as [&HistoryEntry; 0]
+        );
+        assert_eq!(
+            store.search_filtered("cd ", 8, &arch_env),
+            [] as [&HistoryEntry; 0]
+        );
         assert_eq!(
             store
                 .search_filtered("pac", 8, &arch_env)
@@ -1065,8 +1089,14 @@ mod tests {
             ..arch_env
         };
         assert_eq!(store.search_filtered("apt", 8, &ubuntu_env).len(), 1);
-        assert_eq!(store.search_filtered("pac", 8, &ubuntu_env), [] as [&HistoryEntry; 0]);
-        assert_eq!(store.search_filtered("winget", 8, &ubuntu_env), [] as [&HistoryEntry; 0]);
+        assert_eq!(
+            store.search_filtered("pac", 8, &ubuntu_env),
+            [] as [&HistoryEntry; 0]
+        );
+        assert_eq!(
+            store.search_filtered("winget", 8, &ubuntu_env),
+            [] as [&HistoryEntry; 0]
+        );
 
         // `$HISTFILE` and `$ZDOTDIR` discovery paths are included and deduplicated.
         let discovered = discover_shell_history_paths_from(

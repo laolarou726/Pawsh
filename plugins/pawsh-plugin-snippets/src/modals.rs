@@ -3,6 +3,7 @@
 //! 2. Interactive Parameter Prompt modal (`OVERLAY_PARAM_PROMPT`)
 //! 3. Add / Edit Command Snippet modal (`OVERLAY_EDITOR`)
 
+use crate::PLUGIN_ID;
 use crate::i18n::SnippetsKey;
 use crate::model::{ExecutionMode, OsHint, ShellHint};
 use crate::search::{SnippetFilter, search_snippets};
@@ -11,7 +12,6 @@ use crate::state::{
     SnippetsRuntime, collect_broadcast_session_ids,
 };
 use crate::template::extract_interactive_vars;
-use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,

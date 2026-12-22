@@ -290,10 +290,7 @@ impl DynamicProviderRegistry {
         };
 
         // Fast sync fast-path for tiny local files so first-frame completions are instant.
-        if is_miss
-            && allow_fast_sync
-            && can_fast_sync(kind, &key.scope)
-            && !is_unc_path(&key.scope)
+        if is_miss && allow_fast_sync && can_fast_sync(kind, &key.scope) && !is_unc_path(&key.scope)
         {
             let candidates: Arc<[DynamicCandidate]> = Arc::from(compute_provider(kind, &key.scope));
             store_cached_dynamic(
@@ -935,10 +932,8 @@ pub fn collect_git_refs(cwd: &Path) -> Vec<DynamicCandidate> {
         }
     }
     if seen.insert("HEAD".to_string()) {
-        let desc = head_branch.map_or_else(
-            || "Detached HEAD".to_string(),
-            |b| format!("HEAD -> {b}"),
-        );
+        let desc =
+            head_branch.map_or_else(|| "Detached HEAD".to_string(), |b| format!("HEAD -> {b}"));
         out.push(DynamicCandidate {
             label: "HEAD".to_string(),
             insert_text: "HEAD".to_string(),
@@ -1344,10 +1339,7 @@ fn parse_ssh_config_recursive(
         } else if keyword.eq_ignore_ascii_case("host") {
             active_hosts.clear();
             for pat in split_ssh_patterns(value) {
-                if pat.is_empty()
-                    || pat.contains('*')
-                    || pat.contains('?')
-                    || pat.starts_with('!')
+                if pat.is_empty() || pat.contains('*') || pat.contains('?') || pat.starts_with('!')
                 {
                     continue;
                 }
@@ -1400,7 +1392,9 @@ fn split_ssh_directive(line: &str) -> Option<(&str, &str)> {
         (None, None) => return None,
     };
     let key = line[..split_idx].trim();
-    let val = line[split_idx + 1..].trim_start_matches([' ', '\t', '=']).trim();
+    let val = line[split_idx + 1..]
+        .trim_start_matches([' ', '\t', '='])
+        .trim();
     if key.is_empty() || val.is_empty() {
         None
     } else {
@@ -1430,7 +1424,10 @@ fn split_ssh_patterns(val: &str) -> Vec<String> {
 }
 
 fn expand_ssh_include_pattern(pattern: &str, base_ssh_dir: &Path) -> Vec<PathBuf> {
-    let expanded = if let Some(rest) = pattern.strip_prefix("~/").or_else(|| pattern.strip_prefix("~\\")) {
+    let expanded = if let Some(rest) = pattern
+        .strip_prefix("~/")
+        .or_else(|| pattern.strip_prefix("~\\"))
+    {
         if let Some(home) = dirs::home_dir() {
             home.join(rest)
         } else {
@@ -1499,9 +1496,7 @@ pub fn parse_known_hosts_text(content: &str) -> Vec<String> {
                 continue;
             }
             let host = if let Some(after_open) = trimmed.strip_prefix('[') {
-                after_open
-                    .split_once(']')
-                    .map_or(trimmed, |(h, _)| h)
+                after_open.split_once(']').map_or(trimmed, |(h, _)| h)
             } else {
                 trimmed
             };
@@ -1635,13 +1630,19 @@ fn parse_cargo_toml_lightweight(content: &str) -> ParsedCargoToml {
                         parsed.workspace_excludes.extend(items);
                     }
                 } else if val.starts_with('[') {
-                    collecting_array = Some(if key == "members" { "members" } else { "exclude" });
+                    collecting_array = Some(if key == "members" {
+                        "members"
+                    } else {
+                        "exclude"
+                    });
                     array_buf.clear();
                     array_buf.push_str(val);
                 }
             }
             Section::Features if !key.is_empty() => {
-                parsed.features.push((key.to_string(), truncate_preview(val, 64)));
+                parsed
+                    .features
+                    .push((key.to_string(), truncate_preview(val, 64)));
             }
             _ => {}
         }
@@ -1742,7 +1743,9 @@ pub fn collect_cargo_packages(cwd: &Path) -> Vec<DynamicCandidate> {
         &parsed.workspace_members,
         &parsed.workspace_excludes,
     ) {
-        if let Some(text) = read_bounded_utf8(&member_dir.join("Cargo.toml"), MAX_FAST_SYNC_FILE_BYTES) {
+        if let Some(text) =
+            read_bounded_utf8(&member_dir.join("Cargo.toml"), MAX_FAST_SYNC_FILE_BYTES)
+        {
             let member = parse_cargo_toml_lightweight(&text);
             if let Some(name) = member.package_name
                 && seen.insert(name.clone())
@@ -1791,9 +1794,18 @@ pub fn collect_cargo_bins(cwd: &Path) -> Vec<DynamicCandidate> {
         && let Some(pkg) = parsed.package_name
         && seen.insert(pkg.clone())
     {
-        out.push(make_cargo_target(pkg, "bin", "Default Cargo binary (src/main.rs)"));
+        out.push(make_cargo_target(
+            pkg,
+            "bin",
+            "Default Cargo binary (src/main.rs)",
+        ));
     }
-    collect_rs_targets_in_dir(&crate_dir.join("src").join("bin"), "bin", &mut seen, &mut out);
+    collect_rs_targets_in_dir(
+        &crate_dir.join("src").join("bin"),
+        "bin",
+        &mut seen,
+        &mut out,
+    );
     out
 }
 
@@ -2337,10 +2349,7 @@ pub fn parse_justfile_recipes(content: &str) -> Vec<DynamicCandidate> {
 
         // Skip keywords & variable assignments (`foo := bar`).
         let first_word = trimmed.split_whitespace().next().unwrap_or("");
-        if matches!(
-            first_word,
-            "set" | "export" | "import" | "mod" | "unexport"
-        ) {
+        if matches!(first_word, "set" | "export" | "import" | "mod" | "unexport") {
             doc_lines.clear();
             is_private = false;
             continue;
@@ -2652,7 +2661,11 @@ pub fn parse_kubeconfig_contexts(content: &str) -> Vec<DynamicCandidate> {
             })
         })
         .collect();
-    items.sort_by(|a, b| b.is_primary.cmp(&a.is_primary).then_with(|| a.label.cmp(&b.label)));
+    items.sort_by(|a, b| {
+        b.is_primary
+            .cmp(&a.is_primary)
+            .then_with(|| a.label.cmp(&b.label))
+    });
     items
 }
 
@@ -2938,15 +2951,9 @@ pub fn lookup_external_flags(cmd: &str) -> Vec<DynamicFlagHint> {
                 .join(&file_name),
         );
     }
-    search_paths.push(
-        Path::new("/opt/homebrew/share/fish/completions").join(&file_name),
-    );
-    search_paths.push(
-        Path::new("/usr/local/share/fish/completions").join(&file_name),
-    );
-    search_paths.push(
-        Path::new("/usr/share/fish/completions").join(&file_name),
-    );
+    search_paths.push(Path::new("/opt/homebrew/share/fish/completions").join(&file_name));
+    search_paths.push(Path::new("/usr/local/share/fish/completions").join(&file_name));
+    search_paths.push(Path::new("/usr/share/fish/completions").join(&file_name));
 
     for path in search_paths {
         if let Some(content) = read_bounded_utf8(&path, MAX_READ_FILE_BYTES) {
@@ -3341,7 +3348,10 @@ mod tests {
 
         // Remotes with URL description.
         let remotes = collect_git_remotes(&nested_cwd);
-        let origin = remotes.iter().find(|r| r.label == "origin").expect("origin");
+        let origin = remotes
+            .iter()
+            .find(|r| r.label == "origin")
+            .expect("origin");
         assert_eq!(origin.description, "git@github.com:pawsh/pawsh.git");
         assert!(remotes.iter().any(|r| r.label == "upstream"));
 
@@ -3410,7 +3420,11 @@ mod tests {
              [features]\ndefault = [\"tls\"]\ntls = [\"rustls\"]\nmetrics = []\n",
         )
         .expect("write member Cargo.toml");
-        fs::write(proj.path().join("crates/core/src/main.rs"), "fn main() {}\n").expect("main.rs");
+        fs::write(
+            proj.path().join("crates/core/src/main.rs"),
+            "fn main() {}\n",
+        )
+        .expect("main.rs");
         fs::write(
             proj.path().join("crates/core/src/bin/extra_tool.rs"),
             "fn main() {}\n",
@@ -3433,7 +3447,11 @@ mod tests {
         assert!(examples.iter().any(|e| e.label == "demo"));
         assert!(examples.iter().any(|e| e.label == "bench_ex"));
         let features = collect_cargo_features(&member_dir);
-        assert!(features.iter().any(|f| f.label == "default" && f.is_primary));
+        assert!(
+            features
+                .iter()
+                .any(|f| f.label == "default" && f.is_primary)
+        );
         assert!(features.iter().any(|f| f.label == "tls"));
         assert!(features.iter().any(|f| f.label == "metrics"));
 
@@ -3453,7 +3471,11 @@ mod tests {
         .expect("write package.json");
         let scripts = collect_npm_scripts(&member_dir);
         assert_eq!(scripts.len(), 3);
-        assert!(scripts.iter().any(|s| s.label == "dev" && s.description == "vite --port 3000"));
+        assert!(
+            scripts
+                .iter()
+                .any(|s| s.label == "dev" && s.description == "vite --port 3000")
+        );
         assert!(scripts.iter().any(|s| s.label == "build"));
 
         // Makefile.
@@ -3471,7 +3493,11 @@ mod tests {
         )
         .expect("write Makefile");
         let make_targets = collect_make_targets(proj.path());
-        assert!(make_targets.iter().any(|t| t.label == "build" && t.description == "Build release artifacts"));
+        assert!(
+            make_targets
+                .iter()
+                .any(|t| t.label == "build" && t.description == "Build release artifacts")
+        );
         assert!(make_targets.iter().any(|t| t.label == "test"));
         assert!(!make_targets.iter().any(|t| t.label == ".PHONY"));
         assert!(!make_targets.iter().any(|t| t.label == "CC"));
@@ -3496,7 +3522,11 @@ _helper:
         )
         .expect("write justfile");
         let just_recipes = collect_just_recipes(proj.path());
-        assert!(just_recipes.iter().any(|r| r.label == "test" && r.description == "Run full test suite"));
+        assert!(
+            just_recipes
+                .iter()
+                .any(|r| r.label == "test" && r.description == "Run full test suite")
+        );
         assert!(just_recipes.iter().any(|r| r.label == "build"));
         assert!(just_recipes.iter().any(|r| r.label == "b"));
         assert!(!just_recipes.iter().any(|r| r.label == "internal"));
@@ -3520,8 +3550,16 @@ volumes:
         .expect("write docker-compose.yml");
         let services = collect_docker_compose_services(proj.path());
         assert_eq!(services.len(), 2);
-        assert!(services.iter().any(|s| s.label == "api" && s.description == "ghcr.io/org/api:latest"));
-        assert!(services.iter().any(|s| s.label == "db" && s.description == "postgres:16-alpine"));
+        assert!(
+            services
+                .iter()
+                .any(|s| s.label == "api" && s.description == "ghcr.io/org/api:latest")
+        );
+        assert!(
+            services
+                .iter()
+                .any(|s| s.label == "db" && s.description == "postgres:16-alpine")
+        );
     }
 
     #[test]
@@ -3569,8 +3607,15 @@ volumes:
         assert!(labels.contains(&"prod-api"));
         assert!(labels.contains(&"bastion.example.com"));
         assert!(labels.contains(&"10.0.0.9"));
-        assert!(!labels.iter().any(|l| l.contains('*') || l.starts_with('!') || l.starts_with("|1|")));
-        let prod = ssh_hosts.iter().find(|h| h.label == "prod-web").expect("prod-web");
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.contains('*') || l.starts_with('!') || l.starts_with("|1|"))
+        );
+        let prod = ssh_hosts
+            .iter()
+            .find(|h| h.label == "prod-web")
+            .expect("prod-web");
         assert_eq!(prod.detail.as_deref(), Some("deploy@10.0.1.5:2222"));
 
         // Kubeconfig YAML.
@@ -3611,14 +3656,34 @@ contexts:
         fs::write(sysd_dir.join("README.txt"), "").expect("README.txt");
         let units = scan_systemd_unit_dirs(&[sysd_dir.as_path()]);
         assert_eq!(units.len(), 3);
-        assert!(units.iter().any(|u| u.label == "nginx.service" && u.detail.as_deref() == Some("service")));
-        assert!(units.iter().any(|u| u.label == "certbot.timer" && u.detail.as_deref() == Some("timer")));
-        assert!(units.iter().any(|u| u.label == "docker.socket" && u.detail.as_deref() == Some("socket")));
+        assert!(
+            units
+                .iter()
+                .any(|u| u.label == "nginx.service" && u.detail.as_deref() == Some("service"))
+        );
+        assert!(
+            units
+                .iter()
+                .any(|u| u.label == "certbot.timer" && u.detail.as_deref() == Some("timer"))
+        );
+        assert!(
+            units
+                .iter()
+                .any(|u| u.label == "docker.socket" && u.detail.as_deref() == Some("socket"))
+        );
 
         // POSIX signals.
         let signals = static_posix_signals();
-        assert!(signals.iter().any(|s| s.label == "TERM" && s.detail.as_deref() == Some("sig 15")));
-        assert!(signals.iter().any(|s| s.label == "KILL" && s.detail.as_deref() == Some("sig 9")));
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.label == "TERM" && s.detail.as_deref() == Some("sig 15"))
+        );
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.label == "KILL" && s.detail.as_deref() == Some("sig 9"))
+        );
 
         // Env vars formatting per style.
         let mut env = SessionEnvSnapshot::local_default();
@@ -3698,7 +3763,8 @@ complete -c rg -s t \
         }
 
         // Porcelain parser guards against malformed multi-byte UTF-8 lines and relativizes subdirs.
-        let weird = parse_git_status_porcelain("中文file\n🚀x\n M src/ui/popup.rs\n?? Cargo.toml\n");
+        let weird =
+            parse_git_status_porcelain("中文file\n🚀x\n M src/ui/popup.rs\n?? Cargo.toml\n");
         assert_eq!(weird.len(), 2);
         let root = proj.path();
         let subdir = root.join("src").join("ui");

@@ -608,8 +608,8 @@ fn inspect_dir_entry(item: &fs::DirEntry) -> DirEntryInfo {
     let is_hidden = name.starts_with('.');
     let ft = item.file_type().ok();
     let is_symlink = ft.as_ref().is_some_and(fs::FileType::is_symlink);
-    let is_dir = ft.as_ref().is_some_and(fs::FileType::is_dir)
-        || (is_symlink && item.path().is_dir());
+    let is_dir =
+        ft.as_ref().is_some_and(fs::FileType::is_dir) || (is_symlink && item.path().is_dir());
     DirEntryInfo {
         name,
         is_dir,
@@ -902,7 +902,8 @@ mod tests {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
-            let path = std::env::temp_dir().join(format!("pawsh_path_test_{tag}_{pid}_{seq}_{nanos}"));
+            let path =
+                std::env::temp_dir().join(format!("pawsh_path_test_{tag}_{pid}_{seq}_{nanos}"));
             fs::create_dir_all(&path).expect("create temp test dir");
             Self { path }
         }
@@ -972,7 +973,11 @@ mod tests {
         assert!(hidden_res.items.iter().any(|e| e.label == ".hidden"));
 
         // Unknown CWD must never fall back to Pawsh's process current_dir().
-        assert!(provider.complete_paths_v2("", None, &sync_opts, None).is_none());
+        assert!(
+            provider
+                .complete_paths_v2("", None, &sync_opts, None)
+                .is_none()
+        );
 
         // dirs_only filters out files cleanly.
         let dirs_opts = PathCompleteOptions {
@@ -1178,7 +1183,14 @@ mod tests {
         // Mark stale -> nonblocking lookup still serves cached entries immediately.
         provider.mark_all_stale();
         let (stale, _loading) = provider
-            .lookup_dir_entries_v2("", Some(temp.str_path()), ShellDialect::Posix, false, true, None)
+            .lookup_dir_entries_v2(
+                "",
+                Some(temp.str_path()),
+                ShellDialect::Posix,
+                false,
+                true,
+                None,
+            )
             .expect("stale hit");
         assert!(stale.entries.iter().any(|e| e.name == "docs"));
     }
@@ -1250,7 +1262,15 @@ mod tests {
             .complete_paths_v2("", Some(temp.str_path()), &opts, None)
             .expect("cached hit");
         assert!(!hit.loading);
-        assert!(hit.items.iter().any(|i| i.label == "alpha/" && i.kind == CompletionKind::Directory));
-        assert!(hit.items.iter().any(|i| i.label == "readme.md" && i.kind == CompletionKind::File));
+        assert!(
+            hit.items
+                .iter()
+                .any(|i| i.label == "alpha/" && i.kind == CompletionKind::Directory)
+        );
+        assert!(
+            hit.items
+                .iter()
+                .any(|i| i.label == "readme.md" && i.kind == CompletionKind::File)
+        );
     }
 }

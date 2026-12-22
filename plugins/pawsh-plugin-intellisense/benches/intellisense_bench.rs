@@ -114,8 +114,16 @@ fn bench_prefix_subcommand_flags(c: &mut Criterion) {
 
     c.bench_function("intellisense/prefix_subcommand_flags", |b| {
         b.iter(|| {
-            let r1 = engine.complete_sync_v2(black_box("git commit --a"), None, None, &env, &cfg, false);
-            let r2 = engine.complete_sync_v2(black_box("docker compose u"), None, None, &env, &cfg, false);
+            let r1 =
+                engine.complete_sync_v2(black_box("git commit --a"), None, None, &env, &cfg, false);
+            let r2 = engine.complete_sync_v2(
+                black_box("docker compose u"),
+                None,
+                None,
+                &env,
+                &cfg,
+                false,
+            );
             let r3 = engine.complete_sync_v2(
                 black_box("kubectl get pods --output=ya"),
                 None,

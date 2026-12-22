@@ -5,10 +5,10 @@
 //! Speed Control (`0.5x`, `1x`, `1.5x`, `2x`, `4x`), elapsed/total duration, markers,
 //! recent recordings browser, and one-click session export actions.
 
+use crate::PLUGIN_ID;
 use crate::i18n::RecorderKey;
 use crate::replay::{RecordingFileEntry, ReplayMarker, ReplaySpeed, format_duration_mmss};
 use crate::state::{RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderState};
-use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,

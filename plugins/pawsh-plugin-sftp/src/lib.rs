@@ -1131,20 +1131,24 @@ impl UiPlugin for SftpUiPlugin {
                     cx.stop_propagation();
                 })
                 .child(
-                    IconButton::new("sftp-titlebar-toggle", IconName::FolderSync, &theme.components)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(26.0)
-                        .icon_size(ICON_TOOLBAR)
-                        .active(open)
-                        .tooltip_with_shortcut(tip, shortcut)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            sink_click(
-                                HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
-                                window,
-                                cx,
-                            );
-                        }),
+                    IconButton::new(
+                        "sftp-titlebar-toggle",
+                        IconName::FolderSync,
+                        &theme.components,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_TOOLBAR)
+                    .active(open)
+                    .tooltip_with_shortcut(tip, shortcut)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        sink_click(
+                            HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
+                            window,
+                            cx,
+                        );
+                    }),
                 );
             return vec![btn.into_any_element()];
         }

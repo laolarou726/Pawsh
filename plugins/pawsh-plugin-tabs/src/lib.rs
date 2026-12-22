@@ -40,8 +40,7 @@ use pawsh_plugin_api::{
     SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
 };
 use pawsh_ui::components::{
-    ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome,
-    TextEditState,
+    ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
 };
 use pawsh_ui::{
     HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
@@ -1331,31 +1330,27 @@ impl UiPlugin for TabsUiPlugin {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                IconButton::new(
-                    "tabs-titlebar-toggle-tree-sidebar",
-                    IconName::ListTree,
-                    ct,
-                )
-                .variant(ButtonVariant::Ghost)
-                .box_size(26.0)
-                .icon_size(ICON_TOOLBAR)
-                .active(sidebar_open)
-                .tooltip_with_shortcut(
-                    view.msg(i18n::TabsKey::SidebarToggleTooltip),
-                    if cfg!(target_os = "macos") {
-                        "⌘⌥B"
-                    } else {
-                        "Alt+Shift+B"
-                    },
-                )
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    toggle_sink(
-                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::ToggleSidebar),
-                        window,
-                        cx,
-                    );
-                }),
+                IconButton::new("tabs-titlebar-toggle-tree-sidebar", IconName::ListTree, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_TOOLBAR)
+                    .active(sidebar_open)
+                    .tooltip_with_shortcut(
+                        view.msg(i18n::TabsKey::SidebarToggleTooltip),
+                        if cfg!(target_os = "macos") {
+                            "⌘⌥B"
+                        } else {
+                            "Alt+Shift+B"
+                        },
+                    )
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        toggle_sink(
+                            HostAction::plugin_message(PLUGIN_ID, TabsMessage::ToggleSidebar),
+                            window,
+                            cx,
+                        );
+                    }),
             )
             .into_any_element();
 
