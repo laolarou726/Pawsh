@@ -48,7 +48,7 @@ use pawsh_plugin_api::{
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
-use pawsh_ui::{HostActionSink, SidebarRenderOutput, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
@@ -59,7 +59,7 @@ pub const PLUGIN_ID: &str = "pawsh.snippets";
 /// Embedded SVG icon asset path registered during `SnippetsPlugin::init`.
 pub const ICON_SNIPPETS_ASSET_PATH: &str = "icons/pawsh-snippets-code.svg";
 
-const ICON_SNIPPETS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>"##;
+const ICON_SNIPPETS_SVG: &[u8] = IconName::Code.svg_bytes();
 
 pub const CMD_TOGGLE_DRAWER: &str = "pawsh.snippets.toggle_drawer";
 pub const CMD_QUICK_RUN: &str = "pawsh.snippets.quick_run";
@@ -153,7 +153,7 @@ impl PawshPlugin for SnippetsPlugin {
             CommandSpec::new(CMD_TOGGLE_DRAWER, PLUGIN_ID, "Toggle Snippets Drawer")
                 .with_description("Show or hide the Command Snippets Library sidebar drawer")
                 .with_category("Terminal")
-                .with_icon(ICON_SNIPPETS_ASSET_PATH)
+                .with_icon(IconName::Code.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-shift-s", "ctrl-shift-s"))
                 .with_shortcut_hints("⌘⇧S", "Ctrl+Shift+S"),
         )?;
@@ -163,7 +163,7 @@ impl PawshPlugin for SnippetsPlugin {
                     "Fuzzy-search and insert, execute, or broadcast a command snippet",
                 )
                 .with_category("Terminal")
-                .with_icon(ICON_SNIPPETS_ASSET_PATH)
+                .with_icon(IconName::Code.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-k", "ctrl-alt-k"))
                 .with_shortcut_hints("⌘⌥K", "Ctrl+Alt+K"),
         )?;
@@ -171,7 +171,7 @@ impl PawshPlugin for SnippetsPlugin {
             CommandSpec::new(CMD_NEW_SNIPPET, PLUGIN_ID, "Snippets: New Command Snippet…")
                 .with_description("Create a new parameterized command snippet in your library")
                 .with_category("Terminal")
-                .with_icon(ICON_SNIPPETS_ASSET_PATH),
+                .with_icon(IconName::Code.asset_path()),
         )?;
         Ok(())
     }

@@ -155,7 +155,7 @@ pub fn render_toast_banner(
 ) -> Option<AnyElement> {
     let (message, is_error) = toast?;
     let (tone, icon) = if *is_error {
-        (Tone::Danger, IconName::ShieldAlert)
+        (Tone::Danger, IconName::AlertCircle)
     } else {
         (Tone::Accent, IconName::Check)
     };
@@ -326,7 +326,7 @@ pub fn render_themes_tab(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Copy)
+            .icon(IconName::FileOutput)
             .motion(motion)
             .on_click(dispatch_msg(sink, ThemesMessage::ExportActiveThemeToml)),
         )
@@ -338,7 +338,7 @@ pub fn render_themes_tab(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Copy)
+            .icon(IconName::FileOutput)
             .motion(motion)
             .on_click(dispatch_msg(sink, ThemesMessage::ExportActiveThemeJson)),
         )
@@ -454,7 +454,7 @@ fn render_community_import_section(
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
-            .icon(IconName::Folder)
+            .icon(IconName::FileInput)
             .motion(motion)
             .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromFileInput)),
         )
@@ -466,7 +466,7 @@ fn render_community_import_section(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::ClipboardPaste)
             .motion(motion)
             .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard)),
         );
@@ -498,7 +498,7 @@ fn render_community_import_section(
                     Tone::Success
                 })
                 .icon(if has_warnings {
-                    IconName::ShieldAlert
+                    IconName::AlertTriangle
                 } else {
                     IconName::Check
                 })
@@ -531,7 +531,7 @@ fn render_community_import_section(
             card = card.child(
                 Banner::new(format!("theme-import-warn-{w_idx}"), warn_text, ct)
                     .tone(Tone::Warning)
-                    .icon(IconName::ShieldAlert)
+                    .icon(IconName::AlertTriangle)
                     .motion(motion),
             );
         }
@@ -544,7 +544,7 @@ fn render_community_import_section(
         .gap(px(8.0))
         .child(
             SectionHeader::new(i18n.msg_shared(ThemesKey::SectionCommunityImport), ct)
-                .icon(IconName::Download)
+                .icon(IconName::FileInput)
                 .trailing(ui.import_format.extension_hint()),
         )
         .child(card)

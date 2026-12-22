@@ -8,7 +8,7 @@
 use crate::i18n::RecorderKey;
 use crate::replay::{RecordingFileEntry, ReplayMarker, ReplaySpeed, format_duration_mmss};
 use crate::state::{RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderState};
-use crate::{ICON_RECORDER_PATH, PLUGIN_ID};
+use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
@@ -242,7 +242,7 @@ pub fn render_replay_overlay(
                     )
                     .variant(ButtonVariant::Secondary)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Folder)
+                    .icon(IconName::FolderOpen)
                     .motion(motion)
                     .on_click(dispatch(sink, RecorderMessage::LoadReplayFromPathInput)),
                 ),
@@ -260,7 +260,7 @@ pub fn render_replay_overlay(
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Download)
+                    .icon(IconName::FileText)
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -275,7 +275,7 @@ pub fn render_replay_overlay(
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Download)
+                    .icon(IconName::Terminal)
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -290,7 +290,7 @@ pub fn render_replay_overlay(
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Download)
+                    .icon(IconName::FileCode)
                     .motion(motion)
                     .on_click(dispatch(
                         sink,
@@ -352,7 +352,7 @@ pub fn render_replay_overlay(
         .max_height(modal_max_h)
         .scrollable(true)
         .title(view.msg(RecorderKey::ReplayTitle))
-        .icon(ICON_RECORDER_PATH)
+        .icon(IconName::CircleDot)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(RecorderKey::ActionClose))
         .motion(motion)
@@ -634,6 +634,11 @@ fn render_replay_stage(
                     Button::new("recorder-replay-play-btn", play_label, ct)
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
+                        .icon(if snap.playing {
+                            IconName::Pause
+                        } else {
+                            IconName::Play
+                        })
                         .motion(motion)
                         .on_click(dispatch(sink, RecorderMessage::ReplayTogglePlay)),
                 )

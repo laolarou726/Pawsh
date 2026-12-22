@@ -100,7 +100,7 @@ impl PawshPlugin for BroadcastPlugin {
             CommandSpec::new(CMD_TOGGLE_BROADCAST, PLUGIN_ID, "Toggle Broadcast Mode")
                 .with_description("Open or close the multi-window command broadcast bar")
                 .with_category("Terminal")
-                .with_icon(IconName::Zap.asset_path())
+                .with_icon(IconName::Radio.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-shift-b", "ctrl-alt-b"))
                 .with_shortcut_hints("⌘⇧B", "Ctrl+Alt+B"),
         )?;
@@ -110,7 +110,7 @@ impl PawshPlugin for BroadcastPlugin {
                     "Select every open terminal pane across all windows as broadcast targets",
                 )
                 .with_category("Terminal")
-                .with_icon(IconName::Zap.asset_path()),
+                .with_icon(IconName::Radio.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -120,7 +120,7 @@ impl PawshPlugin for BroadcastPlugin {
             )
             .with_description("Select all terminal panes in the current window for broadcasting")
             .with_category("Terminal")
-            .with_icon(IconName::Zap.asset_path()),
+            .with_icon(IconName::CheckSquare.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(

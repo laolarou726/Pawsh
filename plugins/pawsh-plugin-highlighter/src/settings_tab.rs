@@ -157,7 +157,7 @@ pub fn render_highlighter_tab(
             Badge::new(err_badge, ct)
                 .tone(Tone::Danger)
                 .bordered(true)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .size(ControlSize::Sm),
         );
     }
@@ -221,7 +221,7 @@ pub fn render_highlighter_tab(
         .gap(px(8.0))
         .child(
             SectionHeader::new(view.msg(HighlighterKey::SectionPresets), ct)
-                .icon(IconName::Sparkles),
+                .icon(IconName::Highlighter),
         )
         .child(preset_row);
 
@@ -253,7 +253,7 @@ pub fn render_highlighter_tab(
         rules_list = rules_list.child(
             Card::new(ct).padding(4.0).motion(motion).child(
                 EmptyState::new(view.msg(HighlighterKey::RuleEmpty), ct)
-                    .icon(IconName::Sparkles)
+                    .icon(IconName::Highlighter)
                     .action(
                         view.msg(HighlighterKey::ActionAddRule),
                         dispatch_msg(sink, HighlighterMessage::AddRule),
@@ -900,7 +900,7 @@ fn render_rule_editor(
             NumericStepper::new(
                 SharedString::from(format!("hl-prio-stepper-{}", rule.id)),
                 rule.priority.to_string(),
-                IconName::Minimize,
+                IconName::Minus,
                 IconName::Plus,
                 ct,
             )
@@ -995,7 +995,7 @@ fn render_rule_editor(
         editor = editor.child(
             Banner::new("hl-pattern-error", banner_text, ct)
                 .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .motion(motion),
         );
     }

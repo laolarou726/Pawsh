@@ -79,7 +79,7 @@ pub fn render_team_vaults_section(
 
     if snap.team_vaults.is_empty() {
         root = root
-            .child(EmptyState::new(view.msg(CloudSyncKey::TeamEmpty), comp).icon(IconName::Layers));
+            .child(EmptyState::new(view.msg(CloudSyncKey::TeamEmpty), comp).icon(IconName::Users));
         return root.into_any_element();
     }
 
@@ -207,7 +207,7 @@ fn render_team_vault_card(
             Button::new(("team-push", idx), view.msg(CloudSyncKey::TeamPush), comp)
                 .variant(ButtonVariant::Primary)
                 .size(ControlSize::Xs)
-                .icon(IconName::ArrowUp)
+                .icon(IconName::Upload)
                 .disabled(busy || !is_unlocked || is_read_only)
                 .motion(motion)
                 .on_click(dispatch(
@@ -240,7 +240,7 @@ fn render_team_vault_card(
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
-            .icon(IconName::RotateCcw)
+            .icon(IconName::History)
             .disabled(busy)
             .motion(motion)
             .on_click(dispatch(
@@ -730,7 +730,7 @@ pub fn render_team_vault_editor_modal(
         .max_height(modal_max_h)
         .scrollable(true)
         .title(title)
-        .icon(IconName::Layers)
+        .icon(IconName::Users)
         .close_icon(IconName::Close)
         .motion(motion)
         .on_dismiss(dispatch(sink, CloudSyncMessage::CloseTeamVaultEditor))

@@ -727,7 +727,7 @@ fn render_channel_row(
     )
     .motion(motion);
 
-    let stepper = NumericStepper::new(stepper_id, readout, IconName::Minimize, IconName::Plus, ct)
+    let stepper = NumericStepper::new(stepper_id, readout, IconName::Minus, IconName::Plus, ct)
         .size(ControlSize::Xs)
         .min_value_width(38.0)
         .can_decrement(can_dec)

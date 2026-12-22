@@ -9,7 +9,7 @@ use crate::state::{
     collect_broadcast_session_ids,
 };
 use crate::template::{TemplateToken, extract_interactive_vars, parse_template};
-use crate::{ICON_SNIPPETS_ASSET_PATH, PLUGIN_ID};
+use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div, px, relative,
@@ -24,7 +24,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
-    WorkspaceRenderView, render_icon, render_icon_path,
+    WorkspaceRenderView, render_icon,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -152,7 +152,7 @@ pub fn render_titlebar_toggle(
         .child(
             IconButton::new(
                 "snippets-titlebar-toggle",
-                ICON_SNIPPETS_ASSET_PATH,
+                IconName::Code,
                 &theme.components,
             )
             .variant(ButtonVariant::Ghost)
@@ -221,8 +221,8 @@ pub fn render_snippets_drawer(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .child(render_icon_path(
-                    ICON_SNIPPETS_ASSET_PATH,
+                .child(render_icon(
+                    IconName::Code,
                     ICON_TOOLBAR,
                     theme.accent,
                 ))
@@ -249,7 +249,7 @@ pub fn render_snippets_drawer(
                 .gap(px(3.0))
                 .flex_shrink_0()
                 .child(
-                    IconButton::new("snippets-drawer-quick-run", IconName::Zap, ct)
+                    IconButton::new("snippets-drawer-quick-run", IconName::Play, ct)
                         .variant(ButtonVariant::Ghost)
                         .size(ControlSize::Sm)
                         .icon_size(ICON_SM)
@@ -369,7 +369,7 @@ pub fn render_snippets_drawer(
     if filtered.is_empty() {
         list = list.child(
             EmptyState::new(view.msg(SnippetsKey::DrawerEmptyTitle), ct)
-                .icon(ICON_SNIPPETS_ASSET_PATH)
+                .icon(IconName::Code)
                 .motion(motion),
         );
     } else {
@@ -454,7 +454,7 @@ fn render_folder_tree_section(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let add_folder_btn = IconButton::new("snippets-folder-add-btn", IconName::Plus, ct)
+    let add_folder_btn = IconButton::new("snippets-folder-add-btn", IconName::FolderPlus, ct)
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Xs)
         .icon_size(12.0)
@@ -708,7 +708,7 @@ fn render_root_folder_pill(
                     .items_center()
                     .gap(px(6.0))
                     .min_w(px(0.0))
-                    .child(render_icon(IconName::Layers, 13.0, fg))
+                    .child(render_icon(IconName::Code, 13.0, fg))
                     .child(
                         div()
                             .text_size(px(12.0))
@@ -1202,7 +1202,7 @@ pub fn render_snippet_card(
                     Button::new(("snip-exec", idx), view.msg(SnippetsKey::ActionExecute), ct)
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
-                        .icon(IconName::Terminal)
+                        .icon(IconName::Play)
                         .tooltip(view.msg(SnippetsKey::TooltipExecute))
                         .motion(motion)
                         .on_click(make_launch(ExecutionMode::Execute)),
@@ -1215,7 +1215,7 @@ pub fn render_snippet_card(
                     )
                     .variant(ButtonVariant::Secondary)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Type)
+                    .icon(IconName::CornerDownLeft)
                     .tooltip(view.msg(SnippetsKey::TooltipInsert))
                     .motion(motion)
                     .on_click(make_launch(ExecutionMode::Insert)),
@@ -1229,7 +1229,7 @@ pub fn render_snippet_card(
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .icon(IconName::Zap)
+            .icon(IconName::Radio)
             .tooltip(view.msg(SnippetsKey::TooltipBroadcast))
             .motion(motion)
             .on_click(make_launch(ExecutionMode::BroadcastExecute)),

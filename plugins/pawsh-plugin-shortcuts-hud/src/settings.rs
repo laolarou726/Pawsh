@@ -152,7 +152,7 @@ pub fn render_settings_tab(
                     )
                     .variant(ButtonVariant::Primary)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Command)
+                    .icon(IconName::Eye)
                     .motion(motion)
                     .on_click(dispatch_msg(sink, HudMessage::PreviewHud)),
                 )
@@ -189,12 +189,12 @@ pub fn render_settings_tab(
         .gap(px(10.0))
         .child(
             SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionHold), ct)
-                .icon(IconName::Command),
+                .icon(IconName::Keyboard),
         )
         .child(hold_group)
         .child(
             SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionDisplay), ct)
-                .icon(IconName::Sparkles),
+                .icon(IconName::AppWindow),
         )
         .child(
             SettingsGroup::new(ct).motion(motion).child(

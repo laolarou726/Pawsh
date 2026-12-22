@@ -214,7 +214,7 @@ impl PawshPlugin for StatusBarPlugin {
             CommandSpec::new(CMD_TOGGLE_STATUS_BAR, PLUGIN_ID, "Toggle Status Bar")
                 .with_description("Show or hide the bottom workspace status bar")
                 .with_category("View")
-                .with_icon(IconName::Layers.asset_path()),
+                .with_icon(IconName::PanelBottom.asset_path()),
         )?;
 
         Ok(())

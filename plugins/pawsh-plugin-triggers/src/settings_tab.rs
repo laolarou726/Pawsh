@@ -18,7 +18,7 @@ use crate::state::{
     TriggerAuditEntry, TriggerEditField, TriggerFireOutcome, TriggerRuleEditor, TriggersMessage,
     TriggersRuntime, TriggersSharedState,
 };
-use crate::{ICON_TRIGGERS_ASSET_PATH, PLUGIN_ID};
+use crate::PLUGIN_ID;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::RgbColor;
 use pawsh_plugin_api::{HostAction, NotificationUrgency};
@@ -152,7 +152,7 @@ pub fn render_triggers_tab(
             Badge::new(view.fmt(TriggersKey::status_errors_count(errors.len())), ct)
                 .tone(Tone::Danger)
                 .bordered(true)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .size(ControlSize::Sm),
         );
     }
@@ -445,7 +445,7 @@ fn render_rules_section(
     if guard.config.rules.is_empty() {
         body = body.child(
             EmptyState::new(view.msg(TriggersKey::RulesEmpty), ct)
-                .icon(ICON_TRIGGERS_ASSET_PATH)
+                .icon(IconName::Zap)
                 .motion(motion),
         );
     } else {
@@ -873,7 +873,7 @@ fn render_inline_editor(
                 ct,
             )
             .tone(Tone::Danger)
-            .icon(IconName::ShieldAlert)
+            .icon(IconName::AlertCircle)
             .motion(motion),
         );
     }
@@ -1157,7 +1157,7 @@ fn render_inline_editor(
                         NumericStepper::new(
                             SharedString::from(format!("trig-cool-{idx}")),
                             format!("{}ms", g.cooldown_ms),
-                            IconName::Minimize,
+                            IconName::Minus,
                             IconName::Plus,
                             ct,
                         )
@@ -1190,7 +1190,7 @@ fn render_inline_editor(
                         NumericStepper::new(
                             SharedString::from(format!("trig-rate-{idx}")),
                             format!("{}/m", g.max_per_minute),
-                            IconName::Minimize,
+                            IconName::Minus,
                             IconName::Plus,
                             ct,
                         )
@@ -1223,7 +1223,7 @@ fn render_inline_editor(
                         NumericStepper::new(
                             SharedString::from(format!("trig-consec-{idx}")),
                             g.max_consecutive_auto_sends.to_string(),
-                            IconName::Minimize,
+                            IconName::Minus,
                             IconName::Plus,
                             ct,
                         )

@@ -749,7 +749,7 @@ fn render_pane_header(
     if multi_pane && !is_zoomed {
         controls = controls.child(pane_micro_btn(
             ("pane-br", pane_key),
-            IconName::Restore,
+            IconName::ExternalLink,
             false,
             false,
             view.msg(SplitPanesCmdKey::BreakToTabTitle),
@@ -770,7 +770,7 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-zm", pane_key),
             if is_zoomed {
-                IconName::Minimize
+                IconName::Minimize2
             } else {
                 IconName::Maximize
             },

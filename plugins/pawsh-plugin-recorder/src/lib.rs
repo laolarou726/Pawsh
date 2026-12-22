@@ -64,7 +64,7 @@ use pawsh_plugin_api::{
 };
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{StatusDot, Tone};
-use pawsh_ui::{HostActionSink, TextEditOutcome, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, TextEditOutcome, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
@@ -87,7 +87,7 @@ pub const CMD_OPEN_SETTINGS: &str = "pawsh.recorder.open_settings";
 
 pub const ICON_RECORDER_PATH: &str = "icons/pawsh-recorder.svg";
 
-const ICON_RECORDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="#000000"/></svg>"##;
+const ICON_RECORDER_SVG: &[u8] = IconName::CircleDot.svg_bytes();
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
     .union(PluginCapabilities::KEYBINDINGS)
@@ -173,7 +173,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Start or stop recording the active terminal session as an asciinema v2 .cast file",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH)
+            .with_icon(IconName::CircleDot.asset_path())
             .with_keybinding(KeybindingSpec::new("cmd-alt-r", "ctrl-alt-r"))
             .with_shortcut_hints("⌘⌥R", "Ctrl+Alt+R"),
         )?;
@@ -187,7 +187,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Start recording the active terminal session as an asciinema v2 .cast file",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::CircleDot.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -199,7 +199,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Stop and save the active terminal session's asciinema v2 .cast recording",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::Square.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -211,7 +211,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Pause or resume the active asciinema v2 recording without dead-air gaps",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::Pause.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -223,7 +223,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Export active terminal scrollback/viewport as clean UTF-8 plain text",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::FileText.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -235,7 +235,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Export active terminal scrollback/viewport preserving ANSI colors and OSC 8 links",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::Terminal.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -247,7 +247,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Export active terminal scrollback/viewport as a self-contained styled HTML5 page",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::FileCode.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -259,7 +259,7 @@ impl PawshPlugin for RecorderPlugin {
                 "Open the built-in asciinema v2 (.cast) player with scrub bar and speed controls",
             )
             .with_category("Tools")
-            .with_icon(ICON_RECORDER_PATH)
+            .with_icon(IconName::Play.asset_path())
             .with_keybinding(KeybindingSpec::new("cmd-alt-shift-r", "ctrl-alt-shift-r"))
             .with_shortcut_hints("⌘⌥⇧R", "Ctrl+Alt+Shift+R"),
         )?;
@@ -271,7 +271,7 @@ impl PawshPlugin for RecorderPlugin {
             )
             .with_description("Configure export directory, filename templates, auto-log policies, and secret redaction")
             .with_category("Preferences")
-            .with_icon(ICON_RECORDER_PATH),
+            .with_icon(IconName::CircleDot.asset_path()),
         )?;
 
         Ok(())
@@ -1098,7 +1098,7 @@ impl UiPlugin for RecorderUiPlugin {
             id: TAB_RECORDER.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: RecorderKey::TabLabel.key().to_string(),
-            icon_path: Some(ICON_RECORDER_PATH.to_string()),
+            icon_path: Some(IconName::CircleDot.asset_path().to_string()),
             priority: 64,
         }]
     }

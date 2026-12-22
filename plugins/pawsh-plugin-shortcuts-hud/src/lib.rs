@@ -40,7 +40,7 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
     SettingsTabDescriptor,
 };
-use pawsh_ui::{HostActionSink, ModifierCancelReason, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, ModifierCancelReason, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
@@ -57,7 +57,7 @@ pub const CMD_OPEN_SETTINGS: &str = "shortcuts_hud.open_settings";
 
 pub const ICON_SHORTCUTS_HUD: &str = "icons/pawsh-shortcuts-hud.svg";
 
-const SVG_SHORTCUTS_HUD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001"/><path d="M10 8h.001"/><path d="M14 8h.001"/><path d="M18 8h.001"/><path d="M8 12h.001"/><path d="M12 12h.001"/><path d="M16 12h.001"/><path d="M7 16h10"/></svg>"##;
+const SVG_SHORTCUTS_HUD: &[u8] = IconName::Keyboard.svg_bytes();
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::OVERLAY_UI
     .union(PluginCapabilities::SETTINGS_UI)
@@ -112,7 +112,7 @@ impl PawshPlugin for ShortcutsHudPlugin {
                     "Open or close the pinned Keyboard Shortcuts quick reference overlay",
                 )
                 .with_category("Navigation")
-                .with_icon(ICON_SHORTCUTS_HUD)
+                .with_icon(IconName::Keyboard.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-/", "ctrl-alt-/"))
                 .with_shortcut_hints("⌘/", "Ctrl+Alt+/"),
         )?;
@@ -123,7 +123,7 @@ impl PawshPlugin for ShortcutsHudPlugin {
                     "Configure hold-to-peek trigger key, hold delay, and shortcut display options",
                 )
                 .with_category("Preferences")
-                .with_icon(ICON_SHORTCUTS_HUD),
+                .with_icon(IconName::Keyboard.asset_path()),
         )?;
 
         Ok(())
@@ -708,7 +708,7 @@ impl UiPlugin for ShortcutsHudUiPlugin {
             id: TAB_SHORTCUTS_HUD.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::ShortcutsHudKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(ICON_SHORTCUTS_HUD.to_string()),
+            icon_path: Some(IconName::Keyboard.asset_path().to_string()),
             priority: 46,
         }]
     }
@@ -781,6 +781,7 @@ mod tests {
                 system_tone: ThemeTone::Dark,
                 system_accent: None,
                 terminal_settings: &self.terminal_settings,
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
                 tabs: &[],
                 active_tab: self.active_tab,
                 active_pane: None,

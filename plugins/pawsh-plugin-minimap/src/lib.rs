@@ -93,7 +93,7 @@ impl PawshPlugin for MinimapPlugin {
             CommandSpec::new(CMD_TOGGLE, PLUGIN_ID, "Toggle Terminal Scrollbar Minimap")
                 .with_description("Switch terminal scrollbar between Standard and Minimap modes")
                 .with_category("Appearance")
-                .with_icon(IconName::Layers.asset_path()),
+                .with_icon(IconName::Map.asset_path()),
         )?;
 
         Ok(())
@@ -350,7 +350,7 @@ impl UiPlugin for MinimapUiPlugin {
             id: TAB_MINIMAP.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::MinimapKey::TabLabel.key().to_string(),
-            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            icon_path: Some(IconName::Map.asset_path().to_string()),
             priority: 44,
         }]
     }

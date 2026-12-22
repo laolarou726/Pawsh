@@ -66,7 +66,7 @@ use pawsh_plugin_api::{
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
 };
-use pawsh_ui::{HostActionSink, TextEditOutcome, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, TextEditOutcome, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -90,7 +90,7 @@ pub const CMD_OPEN_CONFLICT_DIFF: &str = "cloud_sync.open_conflict_diff";
 
 pub const ICON_CLOUD_SYNC_PATH: &str = "icons/pawsh-cloud-sync.svg";
 
-const ICON_CLOUD_SYNC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="M12 13v4"/><path d="m10 15 2-2 2 2"/></svg>"#;
+const ICON_CLOUD_SYNC_SVG: &[u8] = IconName::CloudSync.svg_bytes();
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::SETTINGS_UI
     .union(PluginCapabilities::OVERLAY_UI)
@@ -161,7 +161,7 @@ impl PawshPlugin for CloudSyncPlugin {
                     "Encrypt and upload Pawsh settings and opted-in vault scopes to the configured cloud sync provider",
                 )
                 .with_category("Tools")
-                .with_icon(ICON_CLOUD_SYNC_PATH),
+                .with_icon(IconName::Upload.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_PULL, PLUGIN_ID, "Cloud Sync: Pull Settings Now")
@@ -169,7 +169,7 @@ impl PawshPlugin for CloudSyncPlugin {
                     "Download, decrypt, and live-apply Pawsh settings and vault scopes from the cloud sync provider",
                 )
                 .with_category("Tools")
-                .with_icon(ICON_CLOUD_SYNC_PATH),
+                .with_icon(IconName::Download.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Cloud Sync Settings")
@@ -177,7 +177,7 @@ impl PawshPlugin for CloudSyncPlugin {
                     "Configure zero-knowledge encrypted settings sync, credential vault, revision history, and team vaults",
                 )
                 .with_category("Tools")
-                .with_icon(ICON_CLOUD_SYNC_PATH),
+                .with_icon(IconName::CloudSync.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -189,7 +189,7 @@ impl PawshPlugin for CloudSyncPlugin {
                 "Inspect bounded encrypted revision snapshots and perform one-click safe rollback",
             )
             .with_category("Tools")
-            .with_icon(ICON_CLOUD_SYNC_PATH),
+            .with_icon(IconName::History.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -201,7 +201,7 @@ impl PawshPlugin for CloudSyncPlugin {
                 "Open the interactive side-by-side field-level conflict resolution diff modal",
             )
             .with_category("Tools")
-            .with_icon(ICON_CLOUD_SYNC_PATH),
+            .with_icon(IconName::AlertTriangle.asset_path()),
         )?;
 
         Ok(())
@@ -1042,7 +1042,7 @@ impl UiPlugin for CloudSyncUiPlugin {
             id: TAB_CLOUD_SYNC.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::CloudSyncKey::TabLabel.key().to_string(),
-            icon_path: Some(ICON_CLOUD_SYNC_PATH.to_string()),
+            icon_path: Some(IconName::CloudSync.asset_path().to_string()),
             priority: 68,
         }]
     }

@@ -650,7 +650,7 @@ fn render_source_badge(
 ) -> AnyElement {
     let (icon, text, tone): (IconName, SharedString, Tone) = match source {
         TelemetrySource::Local => (
-            IconName::Terminal,
+            IconName::Cpu,
             view.msg(TelemetryKey::BadgeLocal),
             Tone::Neutral,
         ),

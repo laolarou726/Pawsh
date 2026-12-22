@@ -202,7 +202,7 @@ pub fn render_settings_tab(
 
     let root = div().w_full().flex().flex_col().gap(px(10.0)).child(
         SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionVisuals), ct)
-            .icon(IconName::Layers),
+            .icon(IconName::Palette),
     );
 
     let visuals_group = SettingsGroup::new(ct)

@@ -93,7 +93,7 @@ impl PawshPlugin for CommandBlocksPlugin {
             CommandSpec::new(CMD_TOGGLE_BLOCKS, PLUGIN_ID, "Toggle Command Blocks")
                 .with_description("Show or hide OSC 133 semantic command block decorations")
                 .with_category("Terminal")
-                .with_icon(IconName::Terminal.asset_path()),
+                .with_icon(IconName::SquareTerminal.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Command Blocks Settings")
@@ -101,7 +101,7 @@ impl PawshPlugin for CommandBlocksPlugin {
                     "Configure OSC 133 command block display and copy shell integration scripts",
                 )
                 .with_category("Terminal")
-                .with_icon(IconName::Terminal.asset_path()),
+                .with_icon(IconName::SquareTerminal.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -389,7 +389,7 @@ impl UiPlugin for CommandBlocksUiPlugin {
             id: TAB_COMMAND_BLOCKS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::CommandBlocksKey::TabTitle.key().to_string(),
-            icon_path: Some(IconName::Terminal.asset_path().to_string()),
+            icon_path: Some(IconName::SquareTerminal.asset_path().to_string()),
             priority: 65,
         }]
     }

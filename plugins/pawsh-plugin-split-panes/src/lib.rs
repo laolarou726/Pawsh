@@ -239,7 +239,7 @@ impl PawshPlugin for SplitPanesPlugin {
             CommandSpec::new(CMD_RESIZE_LEFT, PLUGIN_ID, "Resize Pane Left")
                 .with_description("Shift the focused pane's vertical divider to the left")
                 .with_category("Layout")
-                .with_icon(IconName::ChevronLeft.asset_path())
+                .with_icon(IconName::ArrowLeft.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-left", "alt-shift-left"))
                 .with_shortcut_hints("⌥⇧←", "Alt+Shift+←"),
         )?;
@@ -248,7 +248,7 @@ impl PawshPlugin for SplitPanesPlugin {
             CommandSpec::new(CMD_RESIZE_RIGHT, PLUGIN_ID, "Resize Pane Right")
                 .with_description("Shift the focused pane's vertical divider to the right")
                 .with_category("Layout")
-                .with_icon(IconName::ChevronRight.asset_path())
+                .with_icon(IconName::ArrowRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-right", "alt-shift-right"))
                 .with_shortcut_hints("⌥⇧→", "Alt+Shift+→"),
         )?;
@@ -260,7 +260,7 @@ impl PawshPlugin for SplitPanesPlugin {
                     "Distribute space evenly across all split panes in the active tab",
                 )
                 .with_category("Layout")
-                .with_icon(IconName::Sliders.asset_path())
+                .with_icon(IconName::LayoutGrid.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-=", "ctrl-alt-="))
                 .with_shortcut_hints("⌘⌥=", "Ctrl+Alt+="),
         )?;
@@ -271,7 +271,7 @@ impl PawshPlugin for SplitPanesPlugin {
                     "Swap the focused pane's position with the next pane in the active tab",
                 )
                 .with_category("Layout")
-                .with_icon(IconName::RefreshCw.asset_path())
+                .with_icon(IconName::ArrowLeftRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-s", "ctrl-alt-s"))
                 .with_shortcut_hints("⌘⌥S", "Ctrl+Alt+S"),
         )?;
@@ -301,7 +301,7 @@ impl PawshPlugin for SplitPanesPlugin {
             CommandSpec::new(CMD_SWAP_LEFT, PLUGIN_ID, "Swap Pane Left")
                 .with_description("Swap the focused pane with the adjacent pane to the left")
                 .with_category("Layout")
-                .with_icon(IconName::ChevronLeft.asset_path())
+                .with_icon(IconName::ArrowLeft.asset_path())
                 .with_keybinding(KeybindingSpec::new(
                     "cmd-alt-shift-left",
                     "ctrl-alt-shift-left",
@@ -313,7 +313,7 @@ impl PawshPlugin for SplitPanesPlugin {
             CommandSpec::new(CMD_SWAP_RIGHT, PLUGIN_ID, "Swap Pane Right")
                 .with_description("Swap the focused pane with the adjacent pane to the right")
                 .with_category("Layout")
-                .with_icon(IconName::ChevronRight.asset_path())
+                .with_icon(IconName::ArrowRight.asset_path())
                 .with_keybinding(KeybindingSpec::new(
                     "cmd-alt-shift-right",
                     "ctrl-alt-shift-right",
@@ -325,7 +325,7 @@ impl PawshPlugin for SplitPanesPlugin {
             CommandSpec::new(CMD_BREAK_TO_TAB, PLUGIN_ID, "Break Pane to Tab")
                 .with_description("Extract the focused split pane into its own top-level tab")
                 .with_category("Layout")
-                .with_icon(IconName::Restore.asset_path())
+                .with_icon(IconName::ExternalLink.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-shift-t", "ctrl-alt-shift-t"))
                 .with_shortcut_hints("⌘⌥⇧T", "Ctrl+Alt+Shift+T"),
         )?;

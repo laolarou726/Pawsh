@@ -241,7 +241,7 @@ pub fn render_settings_tab(
             TelemetrySource::Local => (
                 view.msg(TelemetryKey::BadgeLocal),
                 Tone::Neutral,
-                IconName::Terminal,
+                IconName::Cpu,
             ),
             TelemetrySource::Remote { host } => (
                 SharedString::from(format!("{} · {host}", view.msg(TelemetryKey::BadgeSsh))),
@@ -446,7 +446,7 @@ pub fn render_settings_tab(
         )
         .title(source_label)
         .tone(Tone::Neutral)
-        .icon(IconName::ShieldAlert)
+        .icon(IconName::AlertCircle)
         .motion(motion)
         .into_any_element(),
         TelemetryStatus::Unavailable(reason) => Banner::new(
@@ -456,7 +456,7 @@ pub fn render_settings_tab(
         )
         .title(source_label)
         .tone(Tone::Warning)
-        .icon(IconName::ShieldAlert)
+        .icon(IconName::AlertCircle)
         .motion(motion)
         .into_any_element(),
     };

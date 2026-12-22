@@ -53,12 +53,12 @@ impl ShortcutCategory {
 
     pub const fn icon(self) -> IconName {
         match self {
-            Self::Tabs => IconName::Layers,
+            Self::Tabs => IconName::PanelTop,
             Self::SplitPanes => IconName::SplitHorizontal,
             Self::TerminalClipboard => IconName::Terminal,
             Self::SearchNavigation => IconName::Search,
             Self::SshRemote => IconName::Server,
-            Self::AppearanceTools => IconName::Sparkles,
+            Self::AppearanceTools => IconName::Palette,
         }
     }
 
@@ -276,7 +276,7 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
                 description: i18n.msg(ShortcutsHudKey::EntryCtrlVPasteDesc).into_owned(),
                 keycaps: vec!["Ctrl".to_string(), "V".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
-                icon_path: Some(IconName::Copy.asset_path().to_string()),
+                icon_path: Some(IconName::ClipboardPaste.asset_path().to_string()),
                 is_customized: false,
                 is_unbound: false,
                 has_conflict: false,
@@ -301,7 +301,7 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
             description: i18n.msg(ShortcutsHudKey::EntryLegacyPasteDesc).into_owned(),
             keycaps: vec!["Shift".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,
-            icon_path: Some(IconName::Copy.asset_path().to_string()),
+            icon_path: Some(IconName::ClipboardPaste.asset_path().to_string()),
             is_customized: false,
             is_unbound: false,
             has_conflict: false,

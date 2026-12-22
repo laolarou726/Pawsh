@@ -159,7 +159,7 @@ impl PawshPlugin for TelemetryPlugin {
             )
             .with_description(TelemetryKey::CmdToggleDesc.resolve(Locale::En))
             .with_category("View")
-            .with_icon(IconName::Zap.asset_path()),
+            .with_icon(IconName::Activity.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -179,7 +179,7 @@ impl PawshPlugin for TelemetryPlugin {
             )
             .with_description(TelemetryKey::CmdCyclePositionDesc.resolve(Locale::En))
             .with_category("View")
-            .with_icon(IconName::Layers.asset_path()),
+            .with_icon(IconName::PanelTop.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -481,7 +481,7 @@ impl UiPlugin for TelemetryUiPlugin {
             id: TAB_TELEMETRY.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: TelemetryKey::TabTitle.key().to_string(),
-            icon_path: Some(IconName::Zap.asset_path().to_string()),
+            icon_path: Some(IconName::Activity.asset_path().to_string()),
             priority: 45,
         }]
     }

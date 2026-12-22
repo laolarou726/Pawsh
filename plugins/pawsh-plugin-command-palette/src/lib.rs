@@ -112,7 +112,7 @@ impl PawshPlugin for CommandPalettePlugin {
         )
         .with_description("Search active commands and quick-connect targets")
         .with_category("Navigation")
-        .with_icon(IconName::Search.asset_path())
+        .with_icon(IconName::Command.asset_path())
         .with_keybinding(KeybindingSpec::new("cmd-k", "ctrl-shift-k"))
         .with_keybinding(KeybindingSpec::new("cmd-shift-p", "ctrl-shift-p"))
         .with_shortcut_hints("⌘K", "^⇧K");

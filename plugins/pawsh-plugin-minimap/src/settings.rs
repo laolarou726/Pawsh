@@ -146,7 +146,7 @@ pub fn render_settings_tab(
                         NumericStepper::new(
                             "minimap-width-stepper",
                             format!("{:.0} px", config.width_px),
-                            IconName::Minimize,
+                            IconName::Minus,
                             IconName::Plus,
                             comp,
                         )

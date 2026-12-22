@@ -29,6 +29,7 @@ pub use state::{
 use gpui_kit::{AnyElement, App, Keystroke, SharedString, SystemNotification, Window};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
+use pawsh_ui::IconName;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
@@ -48,7 +49,7 @@ pub const CMD_TEST: &str = "notifications.test";
 pub const CMD_OPEN_SETTINGS: &str = "notifications.open_settings";
 pub const ICON_BELL_ASSET_PATH: &str = "icons/pawsh-notifications-bell.svg";
 
-const ICON_BELL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>"##;
+const ICON_BELL_SVG: &[u8] = IconName::Bell.svg_bytes();
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::SESSION_HOOKS
     .union(PluginCapabilities::SETTINGS_UI)
@@ -125,7 +126,7 @@ impl PawshPlugin for NotificationsPlugin {
                     "Enable or disable native OS notifications when terminal commands finish",
                 )
                 .with_category("Terminal")
-                .with_icon(ICON_BELL_ASSET_PATH),
+                .with_icon(IconName::Bell.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_TEST, PLUGIN_ID, "Send Test System Notification")
@@ -133,7 +134,7 @@ impl PawshPlugin for NotificationsPlugin {
                     "Dispatch a test OS notification to verify notification center delivery",
                 )
                 .with_category("Terminal")
-                .with_icon(ICON_BELL_ASSET_PATH),
+                .with_icon(IconName::Bell.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Notification Settings")
@@ -141,7 +142,7 @@ impl PawshPlugin for NotificationsPlugin {
                     "Configure command completion and OSC 9/99/777 notification rules, cooldown, and history",
                 )
                 .with_category("Preferences")
-                .with_icon(ICON_BELL_ASSET_PATH),
+                .with_icon(IconName::Bell.asset_path()),
         )?;
         Ok(())
     }
@@ -810,7 +811,7 @@ impl UiPlugin for NotificationsUiPlugin {
             id: TAB_NOTIFICATIONS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::NotificationsKey::TabTitle.key().to_string(),
-            icon_path: Some(ICON_BELL_ASSET_PATH.to_string()),
+            icon_path: Some(IconName::Bell.asset_path().to_string()),
             priority: 68,
         }]
     }

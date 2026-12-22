@@ -399,7 +399,7 @@ fn render_explain_failed_section(
                         Button::new("ai-btn-explain-failed", btn_label, ct)
                             .variant(ButtonVariant::Primary)
                             .size(ControlSize::Sm)
-                            .icon(IconName::Zap)
+                            .icon(IconName::Bug)
                             .disabled(snap.busy)
                             .motion(motion)
                             .on_click(dispatch(sink, AiMessage::SubmitExplainFailed)),
@@ -464,7 +464,7 @@ fn render_summarize_section(
             Button::new("ai-btn-summarize", btn_label, ct)
                 .variant(ButtonVariant::Primary)
                 .size(ControlSize::Md)
-                .icon(IconName::Sparkles)
+                .icon(IconName::FileText)
                 .disabled(snap.busy)
                 .motion(motion)
                 .on_click(dispatch(sink, AiMessage::SubmitSummarize)),
@@ -680,7 +680,7 @@ fn render_command_preview_card(
             Button::new("ai-btn-run-arm", view.msg(AiKey::ActionRunArm), ct)
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
-                .icon(IconName::Zap)
+                .icon(IconName::Bug)
                 .disabled(action_blocked)
                 .motion(motion)
                 .on_click(dispatch(sink, AiMessage::ArmRunConfirmation)),

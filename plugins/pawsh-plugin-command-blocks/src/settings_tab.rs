@@ -125,7 +125,7 @@ fn render_auto_configure_card(
         )
         .variant(ButtonVariant::Subtle)
         .size(ControlSize::Sm)
-        .icon(IconName::Zap)
+        .icon(IconName::Wand2)
         .motion(motion)
         .on_click(dispatch_msg(
             sink,
@@ -209,8 +209,8 @@ fn render_auto_configure_card(
     if let Some(ref fb) = state.last_feedback {
         let (tone, icon) = match fb.kind {
             AutoConfigFeedbackKind::Success => (Tone::Success, IconName::Check),
-            AutoConfigFeedbackKind::Info => (Tone::Accent, IconName::Check),
-            AutoConfigFeedbackKind::Error => (Tone::Danger, IconName::ShieldAlert),
+            AutoConfigFeedbackKind::Info => (Tone::Accent, IconName::Info),
+            AutoConfigFeedbackKind::Error => (Tone::Danger, IconName::AlertCircle),
         };
 
         let mut banner = Banner::new("cmd-blocks-feedback-banner", feedback_message(fb, view), ct)
@@ -318,7 +318,7 @@ pub fn render_settings_tab(
                 )
                 .variant(ButtonVariant::Subtle)
                 .size(ControlSize::Sm)
-                .icon(IconName::Zap)
+                .icon(IconName::Wand2)
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -530,7 +530,7 @@ pub fn render_settings_tab(
                 ct,
             )
             .tone(Tone::Accent)
-            .icon(IconName::Terminal)
+            .icon(IconName::SquareTerminal)
             .motion(motion),
         );
     }
@@ -567,7 +567,7 @@ pub fn render_settings_tab(
         .child(
             div().flex_1().min_w(px(0.0)).child(
                 SectionHeader::new(view.msg(CommandBlocksKey::SettingsSectionShell), ct)
-                    .icon(IconName::Command),
+                    .icon(IconName::Terminal),
             ),
         )
         .child(
@@ -592,7 +592,7 @@ pub fn render_settings_tab(
         .gap(px(10.0))
         .child(
             SectionHeader::new(view.msg(CommandBlocksKey::SettingsSectionGeneral), ct)
-                .icon(IconName::Terminal),
+                .icon(IconName::SquareTerminal),
         )
         .child(
             SettingsGroup::new(ct)

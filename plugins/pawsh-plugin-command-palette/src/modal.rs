@@ -578,7 +578,7 @@ fn render_snippet_row(
         );
 
     let row = ListRow::new(("cp-item", idx), snippet.title.clone(), &theme.components)
-        .icon(IconName::Terminal)
+        .icon(IconName::Code)
         .subtitle(subtitle)
         .selected(is_selected)
         .compact(true)

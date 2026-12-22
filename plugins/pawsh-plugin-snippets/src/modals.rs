@@ -11,7 +11,7 @@ use crate::state::{
     SnippetsRuntime, collect_broadcast_session_ids,
 };
 use crate::template::extract_interactive_vars;
-use crate::{ICON_SNIPPETS_ASSET_PATH, PLUGIN_ID};
+use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
@@ -145,7 +145,7 @@ pub fn render_quick_run_modal(
     if results.is_empty() {
         list = list.child(
             EmptyState::new(view.msg(SnippetsKey::QuickRunEmpty), ct)
-                .icon(ICON_SNIPPETS_ASSET_PATH)
+                .icon(IconName::Code)
                 .motion(motion),
         );
     } else {
@@ -166,7 +166,7 @@ pub fn render_quick_run_modal(
             .icon(if s.favorite {
                 IconName::Star
             } else {
-                IconName::Terminal
+                IconName::Code
             })
             .selected(selected)
             .motion(motion)
@@ -213,7 +213,7 @@ pub fn render_quick_run_modal(
         .scrollable(true)
         .title(view.msg(SnippetsKey::QuickRunTitle))
         .subtitle(view.msg(SnippetsKey::QuickRunSubtitle))
-        .icon(ICON_SNIPPETS_ASSET_PATH)
+        .icon(IconName::Code)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .motion(motion)
@@ -414,7 +414,7 @@ pub fn render_param_prompt_modal(
             view.msg(SnippetsKey::PromptTitle),
             prompt.snippet_title
         ))
-        .icon(ICON_SNIPPETS_ASSET_PATH)
+        .icon(IconName::Code)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .scrollable(true)
@@ -630,7 +630,7 @@ pub fn render_editor_modal(
         body = body.child(
             Banner::new("snippets-ed-err", view.tr_dyn(err_key), ct)
                 .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .motion(motion),
         );
     }
@@ -671,7 +671,7 @@ pub fn render_editor_modal(
     Modal::new("snippets-editor-modal", ct)
         .width(modal_w)
         .title(view.msg(title_key))
-        .icon(ICON_SNIPPETS_ASSET_PATH)
+        .icon(IconName::Code)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .scrollable(true)

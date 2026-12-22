@@ -177,7 +177,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Terminal)
+            .icon(IconName::Play)
             .motion(motion)
             .on_click(dispatch(sink, RecorderMessage::OpenReplayOverlay)),
         )
@@ -189,7 +189,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::FileText)
             .motion(motion)
             .on_click(dispatch(
                 sink,
@@ -204,7 +204,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::Terminal)
             .motion(motion)
             .on_click(dispatch(
                 sink,
@@ -219,7 +219,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::FileCode)
             .motion(motion)
             .on_click(dispatch(
                 sink,

@@ -93,7 +93,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Wifi)
+            .icon(IconName::Plug)
             .disabled(busy)
             .motion(motion)
             .on_click(move |window, cx| {
@@ -112,7 +112,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
-            .icon(IconName::ArrowUp)
+            .icon(IconName::Upload)
             .disabled(busy || !snap.unlocked || !cfg.scopes.any_selected())
             .motion(motion)
             .on_click(move |window, cx| {
@@ -229,7 +229,7 @@ pub fn render_settings_tab(
                     )
                     .variant(ButtonVariant::Primary)
                     .size(ControlSize::Xs)
-                    .icon(IconName::ShieldAlert)
+                    .icon(IconName::AlertTriangle)
                     .disabled(busy)
                     .motion(motion)
                     .on_click(move |window, cx| {
@@ -395,7 +395,7 @@ pub fn render_settings_tab(
                     )
                     .variant(ButtonVariant::Primary)
                     .size(ControlSize::Md)
-                    .icon(IconName::Key)
+                    .icon(IconName::Unlock)
                     .disabled(busy || snap.inputs.passphrase.is_empty())
                     .motion(motion)
                     .on_click(move |window, cx| {
@@ -830,7 +830,7 @@ pub fn render_settings_tab(
                     )
                     .variant(ButtonVariant::Secondary)
                     .size(ControlSize::Xs)
-                    .icon(IconName::RotateCcw)
+                    .icon(IconName::History)
                     .disabled(busy)
                     .motion(motion)
                     .on_click(move |w, cx| {

@@ -106,7 +106,7 @@ impl PawshPlugin for EnvIsolationPlugin {
             )
             .with_description("Show or hide subtle terminal environment watermarks")
             .with_category("Appearance")
-            .with_icon(IconName::ShieldAlert.asset_path()),
+            .with_icon(IconName::Stamp.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(

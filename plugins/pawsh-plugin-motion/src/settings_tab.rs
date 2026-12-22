@@ -454,7 +454,7 @@ fn render_preview_sandbox(
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Xs)
-            .icon(IconName::RefreshCw)
+            .icon(IconName::Play)
             .motion(policy)
             .on_click(dispatch_msg(sink, MotionMessage::PreviewReplay)),
         );
@@ -659,7 +659,7 @@ fn render_system_and_pacing_section(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    IconButton::new("motion-speed-dec", IconName::Minimize, ct)
+                    IconButton::new("motion-speed-dec", IconName::Minus, ct)
                         .variant(ButtonVariant::Secondary)
                         .box_size(22.0)
                         .icon_size(12.0)

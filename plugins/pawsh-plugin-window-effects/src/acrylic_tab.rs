@@ -243,7 +243,7 @@ pub fn render_acrylic_tab_with_inputs(
                 ct,
             )
             .tone(Tone::Warning)
-            .icon(IconName::ShieldAlert)
+            .icon(IconName::AlertCircle)
             .motion(motion),
         );
     }
@@ -298,7 +298,7 @@ fn render_wallpaper_section(
             ct,
         )
         .tone(Tone::Warning)
-        .icon(IconName::ShieldAlert)
+        .icon(IconName::AlertCircle)
         .size(ControlSize::Xs)
     };
 
@@ -528,7 +528,7 @@ fn render_wallpaper_section(
         .gap(px(8.0))
         .child(
             SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionWallpaper), ct)
-                .icon(IconName::Layers)
+                .icon(IconName::Image)
                 .trailing_element(status_badge),
         )
         .child(
@@ -779,7 +779,7 @@ fn render_shader_section(
         .gap(px(8.0))
         .child(
             SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionShaders), ct)
-                .icon(IconName::Sliders),
+                .icon(IconName::Wand2),
         )
         .child(card)
         .into_any_element()
@@ -894,7 +894,7 @@ fn render_terminal_padding_control(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    IconButton::new("term-pad-dec", IconName::Minimize, ct)
+                    IconButton::new("term-pad-dec", IconName::Minus, ct)
                         .variant(ButtonVariant::Secondary)
                         .box_size(22.0)
                         .icon_size(12.0)
@@ -1030,7 +1030,7 @@ fn render_blur_radius_control(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    IconButton::new("blur-radius-dec", IconName::Minimize, ct)
+                    IconButton::new("blur-radius-dec", IconName::Minus, ct)
                         .variant(ButtonVariant::Secondary)
                         .box_size(22.0)
                         .icon_size(12.0)
@@ -1182,7 +1182,7 @@ pub fn render_opacity_control(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    IconButton::new(format!("{id_prefix}-dec"), IconName::Minimize, ct)
+                    IconButton::new(format!("{id_prefix}-dec"), IconName::Minus, ct)
                         .variant(ButtonVariant::Secondary)
                         .box_size(22.0)
                         .icon_size(12.0)

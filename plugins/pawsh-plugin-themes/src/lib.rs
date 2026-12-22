@@ -200,7 +200,7 @@ impl PawshPlugin for ThemesPlugin {
             )
             .with_description("Automatically switch between Light and Dark themes with the OS")
             .with_category("Appearance")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::SunMoon.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -228,7 +228,7 @@ impl PawshPlugin for ThemesPlugin {
             )
             .with_description("Open the 32-slot Hex/RGB/HSL Live Color Studio")
             .with_category("Appearance")
-            .with_icon(IconName::Sliders.asset_path()),
+            .with_icon(IconName::Pipette.asset_path()),
         )?;
         Ok(())
     }
@@ -542,7 +542,7 @@ impl UiPlugin for ThemesUiPlugin {
                 id: TAB_COLORS.to_string(),
                 owner: PluginId::from(PLUGIN_ID),
                 label: ThemesKey::TabColors.key().to_string(),
-                icon_path: Some(IconName::Sliders.asset_path().to_string()),
+                icon_path: Some(IconName::Pipette.asset_path().to_string()),
                 priority: 20,
             },
         ]
@@ -1893,6 +1893,7 @@ mod tests {
                 system_tone: ThemeTone::Dark,
                 system_accent: Some(RgbColor::from_u32(0x0078D4)),
                 terminal_settings: &self.terminal_settings,
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
                 tabs: &[],
                 active_tab: self.tab_id,
                 active_pane: None,
@@ -2051,6 +2052,7 @@ mod tests {
             system_tone: ThemeTone::Dark,
             system_accent: None,
             terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
             tabs: &[],
             active_tab: tab_id,
             active_pane: None,

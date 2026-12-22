@@ -252,7 +252,7 @@ impl PawshPlugin for HighlighterPlugin {
             )
             .with_description("Enable or disable custom terminal output highlighting rules")
             .with_category("Appearance")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Highlighter.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -262,7 +262,7 @@ impl PawshPlugin for HighlighterPlugin {
             )
             .with_description("Configure keyword and regex highlighting rules and colors")
             .with_category("Appearance")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Highlighter.asset_path()),
         )?;
         ctx.logger().debug("output highlighter activated");
         Ok(())
@@ -650,7 +650,7 @@ impl UiPlugin for HighlighterUiPlugin {
             id: TAB_HIGHLIGHTER.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: HighlighterKey::TabTitle.key().to_string(),
-            icon_path: Some(IconName::Sparkles.asset_path().to_string()),
+            icon_path: Some(IconName::Highlighter.asset_path().to_string()),
             priority: 45,
         }]
     }

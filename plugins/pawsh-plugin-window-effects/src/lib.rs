@@ -148,7 +148,7 @@ impl PawshPlugin for WindowEffectsPlugin {
             CommandSpec::new(CMD_CYCLE_BACKDROP, PLUGIN_ID, "Cycle Backdrop Mode")
                 .with_description("Cycle window surface between Acrylic, Transparent, and Opaque")
                 .with_category("Appearance")
-                .with_icon(IconName::Layers.asset_path())
+                .with_icon(IconName::Blend.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-u", "ctrl-alt-u"))
                 .with_shortcut_hints("⌘⌥U", "Ctrl+Alt+U"),
         )?;
@@ -160,7 +160,7 @@ impl PawshPlugin for WindowEffectsPlugin {
             )
             .with_description("Open quick backdrop mode and window opacity controls")
             .with_category("Appearance")
-            .with_icon(IconName::Layers.asset_path()),
+            .with_icon(IconName::Blend.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -170,7 +170,7 @@ impl PawshPlugin for WindowEffectsPlugin {
             )
             .with_description("Open Preferences to the Acrylic, Wallpaper & Visual Shaders tab")
             .with_category("Appearance")
-            .with_icon(IconName::Layers.asset_path()),
+            .with_icon(IconName::Blend.asset_path()),
         )?;
         Ok(())
     }
@@ -388,7 +388,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
             id: TAB_ACRYLIC.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::WindowEffectsKey::TabAcrylic.key().to_string(),
-            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            icon_path: Some(IconName::Blend.asset_path().to_string()),
             priority: 30,
         }]
     }
@@ -504,7 +504,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
                                 cx,
                             );
                         })
-                        .child(render_icon(IconName::Layers, ICON_SM, cur_fg))
+                        .child(render_icon(IconName::Blend, ICON_SM, cur_fg))
                         .child(div().whitespace_nowrap().child(badge))
                 },
             )
@@ -1230,6 +1230,7 @@ terminal_padding = 99.0
                 system_tone: pawsh_core::ThemeTone::Dark,
                 system_accent: None,
                 terminal_settings: &self.terminal_settings,
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
                 tabs: &[],
                 active_tab: self.tab_id,
                 active_pane: None,

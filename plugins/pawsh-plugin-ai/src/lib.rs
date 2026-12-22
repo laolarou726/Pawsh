@@ -198,7 +198,7 @@ impl PawshPlugin for AiPlugin {
                 "Diagnose the last failed OSC 133 command block and suggest a preview-only fix command",
             )
             .with_category("Tools")
-            .with_icon(IconName::Zap.asset_path())
+            .with_icon(IconName::Bug.asset_path())
             .with_keybinding(KeybindingSpec::new("cmd-alt-shift-i", "ctrl-alt-shift-i"))
             .with_shortcut_hints("⌘⌥⇧I", "Ctrl+Alt+Shift+I"),
         )?;
@@ -212,7 +212,7 @@ impl PawshPlugin for AiPlugin {
                 "Summarize selected terminal text or recent output into root causes, metrics, and next steps",
             )
             .with_category("Tools")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::FileText.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(

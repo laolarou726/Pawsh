@@ -387,7 +387,7 @@ impl PawshPlugin for MotionPlugin {
                     "Cycle animation performance preset (Ultra -> Balanced -> Low-End -> Minimal -> Off)",
                 )
                 .with_category("Appearance")
-                .with_icon(IconName::Sparkles.asset_path()),
+                .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -399,7 +399,7 @@ impl PawshPlugin for MotionPlugin {
                 "Quickly switch between Low-End PC (30 FPS fade-only) and your previous preset",
             )
             .with_category("Appearance")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -411,13 +411,13 @@ impl PawshPlugin for MotionPlugin {
                 "Switch between smooth spring scrolling and instant step scrolling across the app",
             )
             .with_category("Appearance")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_REDUCE_MOTION, PLUGIN_ID, "Toggle Reduce Motion")
                 .with_description("Switch between smooth animations and instant 0ms transitions")
                 .with_category("Appearance")
-                .with_icon(IconName::Sparkles.asset_path()),
+                .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -427,7 +427,7 @@ impl PawshPlugin for MotionPlugin {
             )
             .with_description("Switch between smooth sine-breathing cursor and binary blink")
             .with_category("Appearance")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Motion Settings")
@@ -435,7 +435,7 @@ impl PawshPlugin for MotionPlugin {
                     "Open Preferences directly to the Motion & Low-End PC Performance tab",
                 )
                 .with_category("Appearance")
-                .with_icon(IconName::Sparkles.asset_path()),
+                .with_icon(IconName::Spline.asset_path()),
         )?;
         Ok(())
     }
@@ -522,7 +522,7 @@ impl UiPlugin for MotionUiPlugin {
             id: TAB_MOTION.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::MotionKey::TabTitle.key().to_string(),
-            icon_path: Some(IconName::Sparkles.asset_path().to_string()),
+            icon_path: Some(IconName::Spline.asset_path().to_string()),
             priority: 35,
         }]
     }
@@ -837,7 +837,7 @@ smooth_cursor_breathing = false
         assert_eq!(tabs[0].owner, id);
         assert_eq!(
             tabs[0].icon_path.as_deref(),
-            Some(IconName::Sparkles.asset_path())
+            Some(IconName::Spline.asset_path())
         );
         assert_eq!(ui.subscribed_events(), HookFlags::empty());
 

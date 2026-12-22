@@ -79,7 +79,7 @@ pub const CMD_TOGGLE_ENABLED: &str = "pawsh.triggers.toggle_enabled";
 /// Embedded SVG icon asset path registered during `TriggersPlugin::init`.
 pub const ICON_TRIGGERS_ASSET_PATH: &str = "icons/pawsh-triggers-bolt.svg";
 
-const ICON_TRIGGERS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>"##;
+const ICON_TRIGGERS_SVG: &[u8] = IconName::Zap.svg_bytes();
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::SESSION_HOOKS
     .union(PluginCapabilities::SETTINGS_UI)
@@ -166,7 +166,7 @@ impl PawshPlugin for TriggersPlugin {
                     "Create, test, reorder, and audit terminal output trigger rules and Expect automation",
                 )
                 .with_category("Terminal")
-                .with_icon(ICON_TRIGGERS_ASSET_PATH)
+                .with_icon(IconName::Zap.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-g", "ctrl-alt-g"))
                 .with_shortcut_hints("⌘⌥G", "Ctrl+Alt+G"),
         )?;
@@ -176,7 +176,7 @@ impl PawshPlugin for TriggersPlugin {
                     "Enable or pause all terminal output triggers and auto-response rules",
                 )
                 .with_category("Terminal")
-                .with_icon(ICON_TRIGGERS_ASSET_PATH),
+                .with_icon(IconName::Zap.asset_path()),
         )?;
         Ok(())
     }
@@ -757,7 +757,7 @@ impl UiPlugin for TriggersUiPlugin {
             id: TAB_TRIGGERS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: TriggersKey::TabTitle.key().to_string(),
-            icon_path: Some(ICON_TRIGGERS_ASSET_PATH.to_string()),
+            icon_path: Some(IconName::Zap.asset_path().to_string()),
             priority: 48,
         }]
     }

@@ -157,7 +157,7 @@ pub fn render_revision_history_modal(
     // Revision entries list
     if snap.store.entries.is_empty() {
         body = body.child(
-            EmptyState::new(view.msg(CloudSyncKey::HistoryEmpty), comp).icon(IconName::RotateCcw),
+            EmptyState::new(view.msg(CloudSyncKey::HistoryEmpty), comp).icon(IconName::History),
         );
     } else {
         let mut list = div().flex().flex_col().gap(px(8.0));
@@ -205,7 +205,7 @@ pub fn render_revision_history_modal(
         .scrollable(true)
         .title(view.msg(CloudSyncKey::HistoryModalTitle))
         .subtitle(subtitle)
-        .icon(IconName::RotateCcw)
+        .icon(IconName::History)
         .close_icon(IconName::Close)
         .motion(motion)
         .on_dismiss(dispatch(sink, CloudSyncMessage::CloseRevisionHistory))

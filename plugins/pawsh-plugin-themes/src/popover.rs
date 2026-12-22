@@ -209,7 +209,7 @@ pub fn render_theme_popover_with_scroll(
         i18n.msg_shared(ThemesKey::PopoverFollowSystem),
         ct,
     )
-    .icon(IconName::Layers)
+    .icon(IconName::SunMoon)
     .selected(follow_system)
     .compact(true)
     .trailing(follow_badge)
@@ -285,7 +285,7 @@ pub fn render_theme_popover_with_scroll(
     )
     .variant(ButtonVariant::Subtle)
     .size(ControlSize::Sm)
-    .icon(IconName::Sliders)
+    .icon(IconName::Pipette)
     .full_width()
     .motion(motion)
     .on_click(move |window, cx| {

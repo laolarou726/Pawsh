@@ -155,7 +155,7 @@ pub fn render_titlebar_toggle(
                 ButtonVariant::Subtle
             })
             .size(ControlSize::Sm)
-            .icon(IconName::Zap)
+            .icon(IconName::Radio)
             .tooltip(tooltip)
             .motion(motion)
             .on_click(move |window, cx| {
@@ -167,7 +167,7 @@ pub fn render_titlebar_toggle(
             })
             .into_any_element()
     } else {
-        IconButton::new("titlebar-broadcast-toggle", IconName::Zap, ct)
+        IconButton::new("titlebar-broadcast-toggle", IconName::Radio, ct)
             .variant(ButtonVariant::Ghost)
             .box_size(26.0)
             .icon_size(ICON_TOOLBAR)
@@ -584,7 +584,7 @@ fn build_broadcast_bar_div(
                     ButtonVariant::Primary
                 })
                 .size(ControlSize::Sm)
-                .icon(IconName::ArrowUp)
+                .icon(IconName::Send)
                 .disabled(!can_send)
                 .motion(motion)
                 .on_click(dispatch_msg(
@@ -842,7 +842,7 @@ pub fn render_pane_broadcast_overlay(
                     .tone(tone)
                     .bordered(true)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Zap),
+                    .icon(IconName::Radio),
             )
             .motion_enter(
                 ("broadcast-pane-badge", ctx.pane_id.as_u64()),

@@ -295,7 +295,7 @@ pub fn render_settings_tab(
         Button::new("ai-btn-test-conn", test_label, ct)
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Wifi)
+            .icon(IconName::Plug)
             .disabled(snap.testing_connection)
             .motion(motion)
             .on_click(dispatch(sink, AiMessage::TestConnection)),

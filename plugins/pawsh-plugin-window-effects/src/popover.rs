@@ -86,7 +86,7 @@ pub fn render_acrylic_popover(
     };
 
     let header = SectionHeader::new(i18n.msg_shared(WindowEffectsKey::PopoverTitle), ct)
-        .icon(IconName::Layers)
+        .icon(IconName::Blend)
         .trailing_element(
             IconButton::new("acrylic-popover-close", IconName::Close, ct)
                 .variant(ButtonVariant::Ghost)

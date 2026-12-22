@@ -150,7 +150,7 @@ pub fn render_progress_pill(
 
     match spec.state {
         TerminalProgressState::Error => {
-            pill = pill.child(Icon::new(IconSource::from(IconName::ShieldAlert), 11.0, fg));
+            pill = pill.child(Icon::new(IconSource::from(IconName::AlertCircle), 11.0, fg));
         }
         TerminalProgressState::Indeterminate => {
             pill = pill.child(

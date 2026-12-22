@@ -8,7 +8,7 @@ use crate::state::{
     NotificationsState, NotifyFocusScope, NotifyStatusFilter, OSC_COOLDOWN_PRESETS_MS,
     urgency_from_index, urgency_index,
 };
-use crate::{ICON_BELL_ASSET_PATH, PLUGIN_ID};
+use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
@@ -491,7 +491,7 @@ pub fn render_settings_tab(
         ct,
     )
     .tone(Tone::Accent)
-    .icon(IconName::Terminal)
+    .icon(IconName::SquareTerminal)
     .motion(motion)
     .action(
         view.msg(NotificationsKey::SettingsOpenCommandBlocks),
@@ -500,7 +500,7 @@ pub fn render_settings_tab(
 
     let mut general_header =
         SectionHeader::new(view.msg(NotificationsKey::SettingsSectionGeneral), ct)
-            .icon(ICON_BELL_ASSET_PATH);
+            .icon(IconName::Bell);
     if state.total_sent > 0 || state.test_sent_feedback {
         let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0));
         if state.total_sent > 0 {
@@ -527,7 +527,7 @@ pub fn render_settings_tab(
     // 6. In-app Notification History section
     let mut history_header =
         SectionHeader::new(view.msg(NotificationsKey::SettingsSectionHistory), ct)
-            .icon(ICON_BELL_ASSET_PATH);
+            .icon(IconName::History);
     if !state.history.is_empty() {
         history_header = history_header.trailing_element(
             div()
@@ -566,7 +566,7 @@ pub fn render_settings_tab(
             .motion(motion)
             .child(
                 EmptyState::new(view.msg(NotificationsKey::SettingsHistoryEmptyTitle), ct)
-                    .icon(ICON_BELL_ASSET_PATH)
+                    .icon(IconName::Bell)
                     .motion(motion),
             )
     } else {
@@ -599,7 +599,7 @@ pub fn render_settings_tab(
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
-            .icon(ICON_BELL_ASSET_PATH)
+            .icon(IconName::Bell)
             .motion(motion)
             .on_click(dispatch_msg(
                 sink,
@@ -704,7 +704,7 @@ pub fn render_settings_tab(
         )
         .child(
             SectionHeader::new(view.msg(NotificationsKey::SettingsSectionFilters), ct)
-                .icon(IconName::EyeOff),
+                .icon(IconName::Filter),
         )
         .child(ignored_input)
         .child(Divider::horizontal(ct))

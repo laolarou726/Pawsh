@@ -9,7 +9,7 @@
 use crate::catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog_with_overrides};
 use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, HudMode, ShortcutsHudShared};
-use crate::{CMD_TOGGLE_HUD, ICON_SHORTCUTS_HUD, OVERLAY_HUD, PLUGIN_ID};
+use crate::{CMD_TOGGLE_HUD, OVERLAY_HUD, PLUGIN_ID};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, div, point, px,
@@ -24,7 +24,7 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WhenExt,
-    WorkspaceRenderView, render_icon, render_icon_path,
+    WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -121,8 +121,8 @@ pub fn render_shortcuts_hud_overlay(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(render_icon_path(
-                    ICON_SHORTCUTS_HUD,
+                .child(render_icon(
+                    IconName::Keyboard,
                     ICON_TOOLBAR,
                     ct.accent,
                 )),
@@ -177,7 +177,7 @@ pub fn render_shortcuts_hud_overlay(
                 ct,
             )
             .tone(Tone::Warning)
-            .icon(IconName::ShieldAlert)
+            .icon(IconName::AlertTriangle)
             .size(ControlSize::Xs),
         );
     }
@@ -223,7 +223,7 @@ pub fn render_shortcuts_hud_overlay(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Xs)
-            .icon(IconName::Star)
+            .icon(IconName::Pin)
             .tooltip(view.msg(ShortcutsHudKey::HudPinTooltip))
             .motion(motion)
             .on_click(dispatch_msg(sink, HudMessage::PinHud)),
