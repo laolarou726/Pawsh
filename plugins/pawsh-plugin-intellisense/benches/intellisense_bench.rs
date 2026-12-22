@@ -1,12 +1,46 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use pawsh_plugin_intellisense::engine::{FuzzyMatcher, IntelliSenseConfig, IntelliSenseEngine};
+use pawsh_plugin_intellisense::env::builtins_for_dialect;
 use pawsh_plugin_intellisense::history::{HistoryEntry, HistoryStore};
-use pawsh_plugin_intellisense::specs::COMMAND_SPECS;
+use pawsh_plugin_intellisense::specs::all_specs;
+use pawsh_plugin_intellisense::types::{
+    LinuxDistro, PathExecutable, ProbeState, SessionEnvSnapshot, ShellDialect, TargetOs,
+};
+use std::collections::HashSet;
 use std::hint::black_box;
+use std::sync::Arc;
+
+fn bench_env() -> SessionEnvSnapshot {
+    let bins = [
+        "git", "docker", "kubectl", "cargo", "npm", "pnpm", "pacman", "rg", "tar", "ssh",
+    ];
+    let avail: HashSet<String> = bins.iter().map(|s| (*s).to_string()).collect();
+    let execs: Vec<PathExecutable> = bins
+        .iter()
+        .map(|s| PathExecutable {
+            name: Arc::from(*s),
+            full_path: Some(Arc::from(format!("/usr/bin/{s}").as_str())),
+        })
+        .collect();
+    SessionEnvSnapshot {
+        os: TargetOs::Linux,
+        distro: LinuxDistro::Arch,
+        shell: ShellDialect::Posix,
+        is_local: true,
+        is_remote_or_wsl: false,
+        probe_state: ProbeState::Ready,
+        has_probed_path: true,
+        available_commands: Arc::new(avail),
+        executables: Arc::from(execs),
+        builtins: builtins_for_dialect(ShellDialect::Posix),
+        env_vars: Arc::from([]),
+        revision: 1,
+    }
+}
 
 fn bench_fuzzy_rank_500_commands(c: &mut Criterion) {
     let matcher = FuzzyMatcher;
-    let mut commands: Vec<String> = COMMAND_SPECS.iter().map(|s| s.name.to_string()).collect();
+    let mut commands: Vec<String> = all_specs().iter().map(|s| s.name.to_string()).collect();
     let prefixes = [
         "git-", "docker-", "kubectl-", "cargo-", "systemd-", "aws-", "gcloud-", "az-", "kube-",
         "helm-",
@@ -69,8 +103,9 @@ fn bench_fuzzy_rank_5000_history(c: &mut Criterion) {
 }
 
 fn bench_prefix_subcommand_flags(c: &mut Criterion) {
-    let store = std::sync::Arc::new(parking_lot::RwLock::new(HistoryStore::new(64)));
+    let store = Arc::new(parking_lot::RwLock::new(HistoryStore::new(64)));
     let engine = IntelliSenseEngine::new(store);
+    let env = bench_env();
     let cfg = IntelliSenseConfig {
         enable_history: false,
         enable_paths: false,
@@ -79,9 +114,17 @@ fn bench_prefix_subcommand_flags(c: &mut Criterion) {
 
     c.bench_function("intellisense/prefix_subcommand_flags", |b| {
         b.iter(|| {
-            let r1 = engine.complete(black_box("git commit --a"), None, &cfg, false);
-            let r2 = engine.complete(black_box("docker compose u"), None, &cfg, false);
-            black_box((r1, r2))
+            let r1 = engine.complete_sync_v2(black_box("git commit --a"), None, None, &env, &cfg, false);
+            let r2 = engine.complete_sync_v2(black_box("docker compose u"), None, None, &env, &cfg, false);
+            let r3 = engine.complete_sync_v2(
+                black_box("kubectl get pods --output=ya"),
+                None,
+                None,
+                &env,
+                &cfg,
+                false,
+            );
+            black_box((r1, r2, r3))
         });
     });
 }

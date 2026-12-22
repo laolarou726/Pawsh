@@ -1,29 +1,36 @@
 //! VSCode-like Cursor-Anchored Terminal IntelliSense Plugin (`pawsh.intellisense`) for Pawsh.
 //!
-//! Provides fast fuzzy & prefix completion across built-in CLI command/subcommand/flag specs,
-//! multi-shell command history (`bash`, `zsh`, `PowerShell`, `fish`, plus live Pawsh learning),
-//! and bounded local filesystem path completion. Automatically hides inside alternate-screen
-//! TUIs (`vim`, `htop`, `less`, `tmux`) and empty prompts.
+//! Provides dialect-aware parsing, platform/distro/`$PATH` capability filtering, live local &
+//! remote filesystem and dynamic context completion (Git, SSH, Cargo, npm, Make, just, Docker
+//! Compose, Kubernetes, systemd, signals, environment variables), command signature & parameter
+//! hints, and strictly scoped secondary shell history. Automatically hides inside alternate-screen
+//! TUIs (`vim`, `htop`, `less`), terminal modes (e.g. tmux copy-mode), non-shell REPLs, and empty
+//! prompts.
 
 pub mod engine;
+pub mod env;
 pub mod history;
 pub mod i18n;
+pub mod parser;
 pub mod paths;
 pub mod popup;
 pub mod remote;
 pub mod settings_tab;
 pub mod specs;
+pub mod types;
 
 use engine::{
-    CompletionItem, IntelliSenseConfig, IntelliSenseEngine, compute_replacement_bytes,
+    CompletionRequest, CompletionResult, IntelliSenseConfig, IntelliSenseEngine,
     should_chain_after_accept,
 };
+use env::{SessionEnvRegistry, parse_remote_env_probe_output};
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px,
 };
 use history::HistoryStore;
 use i18n::IntellisenseKey;
 use parking_lot::{Mutex, RwLock};
+use parser::{ParsedCommandLine, compute_item_replacement_bytes, parse_command_line};
 use pawsh_core::{ConnectionState, Osc133Marker, PaneId, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
@@ -42,6 +49,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use types::ShellDialect;
 
 /// Maximum delay between a typing keystroke and PTY echo before auto-trigger disarms.
 const AUTO_TRIGGER_ARM_TTL: Duration = Duration::from_millis(5000);
@@ -71,6 +79,32 @@ pub(crate) enum IntelliSenseMsg {
     UpdateConfig(IntelliSenseConfig),
     ReloadHistory,
     ClearHistory,
+}
+
+/// Drop guard ensuring [`SessionEnvRegistry::record_remote_probe_failure`] runs automatically
+/// if an async remote environment probe fails or is cancelled before delivering stdout.
+struct RemoteProbeGuard {
+    env: Arc<SessionEnvRegistry>,
+    session_id: SessionId,
+    epoch: u64,
+    completed: bool,
+}
+
+impl RemoteProbeGuard {
+    fn finish(mut self, snapshot: types::SessionEnvSnapshot) {
+        self.env
+            .store_remote_probe(self.session_id, self.epoch, snapshot);
+        self.completed = true;
+    }
+}
+
+impl Drop for RemoteProbeGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.env
+                .record_remote_probe_failure(self.session_id, self.epoch);
+        }
+    }
 }
 
 /// Shared state coordinated between the zero-UI [`IntelliSensePlugin`] and GPUI [`IntelliSenseUiPlugin`].
@@ -112,6 +146,43 @@ impl SharedState {
         self.enabled.load(Ordering::Acquire)
     }
 
+    fn ensure_local_env_probed_async(&self) {
+        let rt = self.engine.remote().runtime_handle_if_synced();
+        self.engine
+            .env_registry()
+            .ensure_local_probed_async(rt.as_ref(), Some(Arc::clone(&self.bg_ready_notify)));
+    }
+
+    fn ensure_remote_env_probing(&self, session_id: SessionId) {
+        if !self.is_enabled() {
+            return;
+        }
+        let remote = self.engine.remote();
+        if !remote.has_remote_exec(session_id) {
+            return;
+        }
+        let epoch = remote.session_epoch(session_id).unwrap_or(1);
+        let env_reg = Arc::clone(self.engine.env_registry());
+        if !env_reg.begin_remote_probe(session_id, epoch) {
+            return;
+        }
+        let guard = RemoteProbeGuard {
+            env: env_reg,
+            session_id,
+            epoch,
+            completed: false,
+        };
+        let _scheduled = remote.schedule_remote_env_probe(
+            session_id,
+            None,
+            Some(Arc::clone(&self.bg_ready_notify)),
+            move |stdout| {
+                let snapshot = parse_remote_env_probe_output(&stdout, 0);
+                guard.finish(snapshot);
+            },
+        );
+    }
+
     fn ensure_history_loaded_async(&self) {
         let rt = self.engine.remote().runtime_handle_if_synced();
         if self.uses_global_history {
@@ -139,6 +210,26 @@ impl SharedState {
             rt.as_ref(),
             Some(Arc::clone(&self.bg_ready_notify)),
         );
+    }
+
+    fn handle_cwd_updated(&self, session_id: SessionId, cwd: &str) {
+        self.engine.mark_paths_stale();
+        let is_connected_ssh = self.engine.remote().has_connected_session(session_id);
+        // Never pollute remote SSH CWD tracking with Windows host drive paths; on POSIX hosts,
+        // `sync_popup_for_cursor` further restricts `remote().session_cwd` fallback strictly to
+        // `transport_id == "ssh"` so local sessions running nested `ssh`/`wsl`/`docker exec` can
+        // never leak an earlier local CWD.
+        if is_connected_ssh || !is_windows_local_cwd(cwd) {
+            self.engine.remote().update_session_cwd(session_id, cwd);
+        }
+        if self.is_enabled()
+            && self.config.read().enable_paths
+            && !is_connected_ssh
+            && is_plausible_local_cwd(cwd)
+        {
+            self.engine
+                .prefetch_local_dir(cwd, Some(&self.bg_ready_notify));
+        }
     }
 
     fn sync_services(&self, services: &ServiceRegistry) {
@@ -199,7 +290,7 @@ impl PawshPlugin for IntelliSensePlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "IntelliSense",
             version: env!("CARGO_PKG_VERSION"),
-            description: "VSCode-like cursor-anchored command, flag, history, and path completion popup",
+            description: "VSCode-like cursor-anchored command, flag, parameter, live context, history, and path completion popup",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -218,6 +309,7 @@ impl PawshPlugin for IntelliSensePlugin {
         let cfg = IntelliSenseConfig::from_toml(ctx.raw_config());
         self.shared.apply_config(cfg);
 
+        self.shared.ensure_local_env_probed_async();
         if cfg.enable_history {
             self.shared.ensure_history_loaded_async();
         }
@@ -228,7 +320,7 @@ impl PawshPlugin for IntelliSensePlugin {
                     "Open the cursor-anchored completion popup at the terminal cursor",
                 )
                 .with_category("Terminal")
-                .with_icon(IconName::Sparkles.asset_path())
+                .with_icon(IconName::Lightbulb.asset_path())
                 .with_keybinding(KeybindingSpec::new("ctrl-space", "ctrl-space"))
                 .with_shortcut_hints("^Space", "Ctrl+Space"),
         )?;
@@ -237,7 +329,7 @@ impl PawshPlugin for IntelliSensePlugin {
             CommandSpec::new(CMD_TOGGLE, PLUGIN_ID, "Toggle IntelliSense")
                 .with_description("Enable or disable terminal command IntelliSense")
                 .with_category("Terminal")
-                .with_icon(IconName::Sparkles.asset_path()),
+                .with_icon(IconName::Lightbulb.asset_path()),
         )?;
 
         ctx.register_command(
@@ -248,7 +340,7 @@ impl PawshPlugin for IntelliSensePlugin {
             )
             .with_description("Re-index bash, zsh, PowerShell, and fish command history files")
             .with_category("Terminal")
-            .with_icon(IconName::RotateCcw.asset_path()),
+            .with_icon(IconName::RefreshCw.asset_path()),
         )?;
 
         ctx.subscribe_hooks(
@@ -267,6 +359,7 @@ impl PawshPlugin for IntelliSensePlugin {
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         self.shared.engine.clear_path_cache();
+        self.shared.engine.env_registry().clear_all_remote();
         self.shared.engine.remote().clear_all();
         Ok(())
     }
@@ -279,40 +372,39 @@ impl PawshPlugin for IntelliSensePlugin {
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
         match event {
             HostEvent::SessionOpened { session_id, target } => {
-                if pawsh_ssh::is_ssh_target(target)
-                    && self.shared.config.read().enable_remote_history
-                {
-                    self.shared.engine.remote().ensure_remote_history_loading(
-                        *session_id,
-                        Some(Arc::clone(&self.shared.bg_ready_notify)),
-                    );
+                if pawsh_ssh::is_ssh_target(target) {
+                    self.shared.ensure_remote_env_probing(*session_id);
+                    if self.shared.config.read().enable_remote_history {
+                        self.shared.engine.remote().ensure_remote_history_loading(
+                            *session_id,
+                            Some(Arc::clone(&self.shared.bg_ready_notify)),
+                        );
+                    }
                 }
             }
             HostEvent::SessionStateChanged { session_id, state } => {
-                if matches!(state, ConnectionState::Connected)
-                    && self.shared.config.read().enable_remote_history
-                {
-                    self.shared.engine.remote().ensure_remote_history_loading(
-                        *session_id,
-                        Some(Arc::clone(&self.shared.bg_ready_notify)),
-                    );
+                if matches!(state, ConnectionState::Connected) {
+                    self.shared.ensure_remote_env_probing(*session_id);
+                    if self.shared.config.read().enable_remote_history {
+                        self.shared.engine.remote().ensure_remote_history_loading(
+                            *session_id,
+                            Some(Arc::clone(&self.shared.bg_ready_notify)),
+                        );
+                    }
                 }
             }
             HostEvent::SessionCwdUpdated(update) => {
-                self.shared.engine.mark_paths_stale();
                 self.shared
-                    .engine
-                    .remote()
-                    .update_session_cwd_from_event(update);
+                    .handle_cwd_updated(update.session_id, &update.cwd);
             }
             HostEvent::CwdChanged { session_id, cwd } => {
-                self.shared.engine.mark_paths_stale();
-                self.shared
-                    .engine
-                    .remote()
-                    .update_session_cwd(*session_id, cwd);
+                self.shared.handle_cwd_updated(*session_id, cwd);
             }
             HostEvent::SessionClosed { session_id } => {
+                self.shared
+                    .engine
+                    .env_registry()
+                    .clear_session(*session_id);
                 self.shared
                     .engine
                     .remote()
@@ -338,6 +430,95 @@ fn apply_replacement_bytes(line: &str, bytes: &[u8]) -> String {
     out
 }
 
+/// Returns `true` when `cwd` is a Windows drive or UNC path (`C:\...`, `C:/...`, `\\server\...`).
+fn is_windows_local_cwd(cwd: &str) -> bool {
+    let trimmed = cwd.trim();
+    let bytes = trimmed.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || trimmed.starts_with("\\\\")
+}
+
+/// Returns `true` when `cwd` looks like a local path for the current host OS (prevents
+/// prefetching remote POSIX paths like `/srv/app` on Windows).
+fn is_plausible_local_cwd(cwd: &str) -> bool {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        is_windows_local_cwd(trimmed)
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.starts_with('/') || trimmed == "~" || trimmed.starts_with("~/")
+    }
+}
+
+/// Returns `true` when `process` names a known interactive shell or shell-hosting wrapper
+/// (so normal prompts are never suppressed, while interactive REPLs like `python3`, `node`,
+/// `psql`, `irb` suppress auto-popup).
+fn is_known_shell_process(process: &str) -> bool {
+    let trimmed = process.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_start_matches('-');
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base)
+        .to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "mksh"
+            | "tcsh"
+            | "csh"
+            | "nu"
+            | "nushell"
+            | "elvish"
+            | "ion"
+            | "xonsh"
+            | "oil"
+            | "osh"
+            | "ysh"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+            | "wsl"
+            | "wslhost"
+            | "conhost"
+            | "openconsole"
+            | "git-bash"
+            | "mintty"
+            | "msys"
+            | "winpty"
+            | "login"
+            | "su"
+            | "sudo"
+            | "doas"
+            | "ssh"
+            | "mosh-client"
+            | "tmux"
+            | "screen"
+    )
+}
+
+#[inline]
+fn is_true_local_cursor(cur: &ActiveCursorContext) -> bool {
+    cur.is_local && !cur.is_remote_or_wsl_subshell && cur.transport_id.as_ref() == "local"
+}
+
 /// Memoization key preventing redundant completion re-evaluation (including empty results).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EvalKey {
@@ -346,16 +527,25 @@ struct EvalKey {
     line: String,
     cwd: Option<Arc<str>>,
     is_local: bool,
+    is_remote_or_wsl: bool,
+    transport_id: Arc<str>,
+    shell_dialect: ShellDialect,
+    filter_by_environment: bool,
+    enable_live_context: bool,
+    show_parameter_hints: bool,
     manual: bool,
     history_rev: u64,
     path_rev: u64,
+    dynamic_rev: u64,
+    env_rev: u64,
     remote_path_rev: u64,
     remote_history_rev: u64,
+    remote_git_rev: u64,
     config_rev: u64,
 }
 
 /// Interactive popup runtime state synchronized between keyboard input and pane overlay rendering.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct PopupState {
     visible: bool,
     open_epoch: u64,
@@ -373,11 +563,45 @@ struct PopupState {
     last_pane: Option<PaneId>,
     last_session: Option<SessionId>,
     last_is_local: bool,
+    last_is_true_local: bool,
+    last_dialect: ShellDialect,
     last_line: String,
+    last_parsed: Option<ParsedCommandLine>,
     selected: usize,
-    items: Vec<CompletionItem>,
+    result: CompletionResult,
     scroll_handle: ScrollHandle,
     scroll_pending: bool,
+}
+
+impl Default for PopupState {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            open_epoch: 0,
+            hidden_at: None,
+            manual_triggered: false,
+            user_navigated: false,
+            typing_armed: false,
+            armed_pane: None,
+            armed_at: None,
+            needs_hide_notify: false,
+            last_recorded_line: None,
+            dismissed_line: None,
+            pending_accept_source: None,
+            last_eval_key: None,
+            last_pane: None,
+            last_session: None,
+            last_is_local: true,
+            last_is_true_local: true,
+            last_dialect: ShellDialect::Posix,
+            last_line: String::new(),
+            last_parsed: None,
+            selected: 0,
+            result: CompletionResult::default(),
+            scroll_handle: ScrollHandle::default(),
+            scroll_pending: false,
+        }
+    }
 }
 
 impl PopupState {
@@ -391,7 +615,7 @@ impl PopupState {
         self.selected = 0;
         self.scroll_pending = false;
         self.last_eval_key = None;
-        self.items.clear();
+        self.result = CompletionResult::default();
     }
 
     /// Hides the popup on transient non-prompt states (e.g. ConPTY `\x1b[?25l` cursor redraws)
@@ -406,7 +630,7 @@ impl PopupState {
         self.selected = 0;
         self.scroll_pending = false;
         self.last_eval_key = None;
-        self.items.clear();
+        self.result = CompletionResult::default();
     }
 
     fn disarm_and_hide(&mut self) {
@@ -414,6 +638,13 @@ impl PopupState {
         self.typing_armed = false;
         self.armed_pane = None;
         self.armed_at = None;
+    }
+
+    fn sync_cursor_identity(&mut self, cur: &ActiveCursorContext) {
+        self.last_pane = Some(cur.pane_id);
+        self.last_session = Some(cur.session_id);
+        self.last_is_local = cur.is_local;
+        self.last_is_true_local = is_true_local_cursor(cur);
     }
 }
 
@@ -453,7 +684,7 @@ impl IntelliSenseUiPlugin {
         active.store(true, Ordering::Release);
         let sink_slot = Rc::clone(&self.sink_slot);
 
-        // Zero-polling event-driven wakeup for async history loading and background path reads.
+        // Zero-polling event-driven wakeup for async history, env probing, dynamic context, and path reads.
         self.wakeup_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
             loop {
                 notify.notified().await;
@@ -507,6 +738,7 @@ impl IntelliSenseUiPlugin {
                 popup.dismissed_line = None;
                 popup.pending_accept_source = None;
                 popup.last_line.clear();
+                popup.last_parsed = None;
             }
             TerminalInputKind::Navigation | TerminalInputKind::ControlOrPaste => {
                 popup.disarm_and_hide();
@@ -524,7 +756,14 @@ impl IntelliSenseUiPlugin {
         }
     }
 
-    fn record_history_dedup(&self, session_id: SessionId, is_local: bool, line: &str) {
+    fn record_history_dedup(
+        &self,
+        session_id: SessionId,
+        is_local: bool,
+        is_true_local: bool,
+        dialect: ShellDialect,
+        line: &str,
+    ) {
         if line.starts_with(' ') || line.trim().is_empty() {
             return;
         }
@@ -539,9 +778,13 @@ impl IntelliSenseUiPlugin {
             }
             popup.last_recorded_line = Some((session_id, line.to_string()));
         }
-        if is_local {
-            self.shared.engine.history().write().record(line);
-        } else {
+        if is_true_local {
+            self.shared
+                .engine
+                .history()
+                .write()
+                .record_with_dialect(line, Some(dialect));
+        } else if !is_local {
             self.shared
                 .engine
                 .remote()
@@ -555,11 +798,34 @@ impl IntelliSenseUiPlugin {
         }
     }
 
+    /// Pure input-ownership check usable from both GPUI [`UiPlugin::wants_input`] and unit tests.
+    ///
+    /// Returns `false` when disabled, blocked by an overlay/drawer, or inside alt-screen /
+    /// terminal mode (e.g. tmux copy-mode). Remains `true` during a signature-only Parameter Hint
+    /// Pill so `Esc` dismisses the pill cleanly (without leaking `\x1b` to PowerShell `RevertLine`)
+    /// and `Enter` records history before passing through, while `process_keystroke` guarantees
+    /// `Tab`, `Enter`, `Up`, `Down`, `Right`, `Home`, `End`, `PageUp`, and `PageDown` are NEVER
+    /// intercepted when `!popup.result.has_selectable_items()`.
+    pub fn wants_input_for_cursor(
+        &self,
+        cursor: Option<&ActiveCursorContext>,
+        overlay_or_settings_open: bool,
+    ) -> bool {
+        if !self.shared.is_enabled() || overlay_or_settings_open {
+            return false;
+        }
+        let Some(cur) = cursor else {
+            return false;
+        };
+        !(cur.in_alt_screen || cur.pane_in_mode)
+    }
+
     /// Synchronizes popup suggestions against the current [`ActiveCursorContext`].
     ///
-    /// Automatically hides when `in_alt_screen == true`, when the terminal is not waiting at a
-    /// verified prompt (preserving `typing_armed` across transient cursor-hide redraws), when the
-    /// prompt line is empty, when the user has not recently typed, or when the plugin is disabled.
+    /// Automatically hides when `in_alt_screen || pane_in_mode`, when the terminal is not waiting
+    /// at a verified prompt (preserving `typing_armed` across transient cursor-hide redraws), when
+    /// a non-shell local REPL owns the foreground, when the prompt line is empty, when the user
+    /// has not recently typed, or when the plugin is disabled.
     fn sync_popup_for_cursor(&self, cursor: Option<&ActiveCursorContext>, force_manual: bool) {
         let config = *self.shared.config.read();
         let config_rev = self.shared.config_rev.load(Ordering::Acquire);
@@ -570,15 +836,14 @@ impl IntelliSenseUiPlugin {
             return;
         };
 
-        // Never appear inside alternate-screen TUIs or when disabled.
-        if !config.enabled || cur.in_alt_screen {
+        // Never appear inside alternate-screen TUIs, tmux copy/scroll mode, or when disabled.
+        if !config.enabled || cur.in_alt_screen || cur.pane_in_mode {
             popup.disarm_and_hide();
             popup.dismissed_line = None;
             popup.pending_accept_source = None;
             popup.last_line.clear();
-            popup.last_pane = Some(cur.pane_id);
-            popup.last_session = Some(cur.session_id);
-            popup.last_is_local = cur.is_local;
+            popup.last_parsed = None;
+            popup.sync_cursor_identity(cur);
             return;
         }
 
@@ -586,9 +851,21 @@ impl IntelliSenseUiPlugin {
         // splits): hide visually WITHOUT clearing `typing_armed` so popup recovers once ready.
         if !cur.is_prompt_ready {
             popup.hide_transient();
-            popup.last_pane = Some(cur.pane_id);
-            popup.last_session = Some(cur.session_id);
-            popup.last_is_local = cur.is_local;
+            popup.sync_cursor_identity(cur);
+            return;
+        }
+
+        // Suppress auto-popup inside local interactive non-shell REPLs (e.g. `python3`, `node`,
+        // `psql`) while never suppressing normal shells (`bash`, `zsh`, `fish`, `pwsh.exe`, `cmd.exe`).
+        if !force_manual
+            && is_true_local_cursor(cur)
+            && cur
+                .foreground_process
+                .as_deref()
+                .is_some_and(|proc_name| !is_known_shell_process(proc_name))
+        {
+            popup.hide_transient();
+            popup.sync_cursor_identity(cur);
             return;
         }
 
@@ -597,9 +874,8 @@ impl IntelliSenseUiPlugin {
             popup.dismissed_line = None;
             popup.pending_accept_source = None;
             popup.last_line.clear();
-            popup.last_pane = Some(cur.pane_id);
-            popup.last_session = Some(cur.session_id);
-            popup.last_is_local = cur.is_local;
+            popup.last_parsed = None;
+            popup.sync_cursor_identity(cur);
             return;
         }
 
@@ -616,9 +892,7 @@ impl IntelliSenseUiPlugin {
             // Reached the post-acceptance (or Esc-dismissed) line: keep popup hidden until further edits.
             popup.pending_accept_source = None;
             popup.last_line.clone_from(&cur.line_before_cursor);
-            popup.last_pane = Some(cur.pane_id);
-            popup.last_session = Some(cur.session_id);
-            popup.last_is_local = cur.is_local;
+            popup.sync_cursor_identity(cur);
             popup.hide();
             return;
         } else if popup.pending_accept_source.as_deref() == Some(cur.line_before_cursor.as_str())
@@ -640,9 +914,7 @@ impl IntelliSenseUiPlugin {
             {
                 popup.hide();
                 popup.last_line.clone_from(&cur.line_before_cursor);
-                popup.last_pane = Some(cur.pane_id);
-                popup.last_session = Some(cur.session_id);
-                popup.last_is_local = cur.is_local;
+                popup.sync_cursor_identity(cur);
                 return;
             }
             if !popup.visible
@@ -652,19 +924,34 @@ impl IntelliSenseUiPlugin {
             {
                 popup.disarm_and_hide();
                 popup.last_line.clone_from(&cur.line_before_cursor);
-                popup.last_pane = Some(cur.pane_id);
-                popup.last_session = Some(cur.session_id);
-                popup.last_is_local = cur.is_local;
+                popup.sync_cursor_identity(cur);
                 return;
             }
         }
 
-        let effective_cwd: Option<Arc<str>> = if cur.is_local {
+        // Kick off one-shot background remote capability probe for SSH sessions if needed.
+        if cur.transport_id.as_ref() == "ssh" || !cur.is_local {
+            self.shared.ensure_remote_env_probing(cur.session_id);
+        }
+
+        let env = self.shared.engine.env_registry().snapshot_for_session(
+            Some(cur.session_id),
+            cur.is_local,
+            cur.is_remote_or_wsl_subshell,
+            &cur.transport_id,
+            cur.shell_program.as_deref(),
+        );
+
+        let effective_cwd: Option<Arc<str>> = if is_true_local_cursor(cur) {
             cur.cwd.clone()
-        } else {
+        } else if cur.transport_id.as_ref() == "ssh" {
             cur.cwd
                 .clone()
                 .or_else(|| self.shared.engine.remote().session_cwd(cur.session_id))
+        } else {
+            // Non-SSH remote/WSL/container transport or local nested subshell: never pull back a
+            // cached SSH/local CWD from `remote().session_cwd`.
+            cur.cwd.clone()
         };
         let effective_manual = popup.manual_triggered || force_manual;
         let eval_key = EvalKey {
@@ -673,11 +960,20 @@ impl IntelliSenseUiPlugin {
             line: cur.line_before_cursor.clone(),
             cwd: effective_cwd.clone(),
             is_local: cur.is_local,
+            is_remote_or_wsl: cur.is_remote_or_wsl_subshell,
+            transport_id: Arc::clone(&cur.transport_id),
+            shell_dialect: env.shell,
+            filter_by_environment: config.filter_by_environment,
+            enable_live_context: config.enable_live_context,
+            show_parameter_hints: config.show_parameter_hints,
             manual: effective_manual,
             history_rev: self.shared.engine.history().read().revision(),
             path_rev: self.shared.engine.path_cache_revision(),
+            dynamic_rev: self.shared.engine.dynamic_cache_revision(),
+            env_rev: self.shared.engine.env_revision(),
             remote_path_rev: self.shared.engine.remote_path_cache_revision(),
             remote_history_rev: self.shared.engine.remote_history_revision(),
+            remote_git_rev: self.shared.engine.remote_git_cache_revision(),
             config_rev,
         };
         // Memoize both non-empty AND empty results so repeated renders do zero redundant work.
@@ -685,40 +981,38 @@ impl IntelliSenseUiPlugin {
             return;
         }
 
-        let items = if self.wakeup_active.load(Ordering::Acquire) {
-            self.shared.engine.complete_interactive_for_session(
-                &cur.line_before_cursor,
-                Some(cur.session_id),
-                effective_cwd.as_deref(),
-                cur.is_local,
-                &config,
-                effective_manual,
-                Some(&self.shared.bg_ready_notify),
-            )
-        } else {
-            self.shared.engine.complete_for_session(
-                &cur.line_before_cursor,
-                Some(cur.session_id),
-                effective_cwd.as_deref(),
-                cur.is_local,
-                &config,
-                effective_manual,
-            )
-        };
+        let interactive = self.wakeup_active.load(Ordering::Acquire);
+        let result = self.shared.engine.complete_result(&CompletionRequest {
+            line_before_cursor: &cur.line_before_cursor,
+            session_id: Some(cur.session_id),
+            cwd: effective_cwd.as_deref(),
+            transport_id: Some(&cur.transport_id),
+            env: &env,
+            config: &config,
+            manual_trigger: effective_manual,
+            allow_sync_fs: !interactive,
+            allow_fast_sync_fallback: true,
+            allow_remote_bg_fetch: interactive,
+            bg_ready_notify: interactive.then_some(&self.shared.bg_ready_notify),
+        });
 
+        let parsed_line = parse_command_line(&cur.line_before_cursor, env.shell);
         let was_visible = popup.visible;
         let reopen_is_transient = !pane_changed
             && popup
                 .hidden_at
                 .is_some_and(|t| t.elapsed() < TRANSIENT_REOPEN_GRACE);
+        let should_show = !result.is_empty()
+            && (!result.is_signature_only() || config.show_parameter_hints);
+
         popup.last_line.clone_from(&cur.line_before_cursor);
-        popup.last_pane = Some(cur.pane_id);
-        popup.last_session = Some(cur.session_id);
-        popup.last_is_local = cur.is_local;
+        popup.last_dialect = env.shell;
+        popup.last_parsed = Some(parsed_line);
+        popup.sync_cursor_identity(cur);
         popup.selected = 0;
         popup.scroll_pending = true;
         popup.user_navigated = false;
-        popup.visible = !items.is_empty();
+        popup.visible = should_show;
         if !was_visible && popup.visible && !reopen_is_transient {
             popup.open_epoch = popup.open_epoch.wrapping_add(1);
         }
@@ -726,37 +1020,52 @@ impl IntelliSenseUiPlugin {
             popup.hidden_at = None;
         }
         popup.last_eval_key = Some(eval_key);
-        popup.items = items;
+        popup.result = result;
     }
 
     /// Accepts the item at `idx` (or current selection) and emits `HostAction::SendSessionInput`.
+    ///
+    /// Uses stored `last_line`, `last_dialect`, and `last_parsed` when `cursor` is `None` (mouse
+    /// click via [`IntelliSenseMsg::AcceptIndex`]) so sub-token spans (`--flag=val`, `$VAR`, open
+    /// quotes, Windows backslashes) are replaced accurately.
     fn accept_item_at(
         &self,
         idx: Option<usize>,
         cursor: Option<&ActiveCursorContext>,
     ) -> Vec<HostAction> {
         let mut popup = self.popup.lock();
-        if !popup.visible || popup.items.is_empty() {
+        if !popup.visible || !popup.result.has_selectable_items() {
             return Vec::new();
         }
-        let target_idx = idx.unwrap_or(popup.selected).min(popup.items.len() - 1);
-        let item = popup.items[target_idx].clone();
+        let target_idx = idx
+            .unwrap_or(popup.selected)
+            .min(popup.result.items.len() - 1);
+        let item = popup.result.items[target_idx].clone();
         let line = cursor.map_or_else(|| popup.last_line.clone(), |c| c.line_before_cursor.clone());
+        let dialect = popup.last_dialect;
+        let parsed = if cursor.is_none_or(|c| c.line_before_cursor == popup.last_line) {
+            popup
+                .last_parsed
+                .clone()
+                .unwrap_or_else(|| parse_command_line(&line, dialect))
+        } else {
+            parse_command_line(&line, dialect)
+        };
         let Some(session_id) = cursor.map(|c| c.session_id).or(popup.last_session) else {
             popup.disarm_and_hide();
             return Vec::new();
         };
 
-        let bytes = compute_replacement_bytes(&line, &item);
-        let chain = should_chain_after_accept(&line, &item);
+        let bytes = compute_item_replacement_bytes(&line, &parsed, &item);
+        let chain = should_chain_after_accept(&item);
         // Prevent immediately re-opening before PTY echo arrives (`pending_accept_source`).
         popup.pending_accept_source = Some(line.clone());
         popup.last_eval_key = None;
         popup.last_line = line;
 
         if chain {
-            // Directory or parent command/subcommand: keep auto-trigger armed so the next level
-            // opens seamlessly once the PTY echoes the accepted prefix.
+            // Directory, parent command/subcommand, or value-taking flag: keep auto-trigger armed
+            // so the next completion level opens seamlessly once the PTY echoes the accepted prefix.
             let pane_id = cursor.map(|c| c.pane_id).or(popup.last_pane);
             popup.dismissed_line = None;
             popup.hide();
@@ -786,8 +1095,16 @@ impl IntelliSenseUiPlugin {
         cursor: Option<&ActiveCursorContext>,
         overlay_or_settings_open: bool,
     ) -> Option<Vec<HostAction>> {
-        // Yield completely while modal overlays or Preferences drawer own keyboard focus.
-        if overlay_or_settings_open {
+        // Yield completely while disabled, modal overlays/Preferences own focus, or terminal is in
+        // alt-screen / tmux copy-mode.
+        if overlay_or_settings_open || !self.shared.is_enabled() {
+            return None;
+        }
+        if cursor.is_some_and(|c| c.in_alt_screen || c.pane_in_mode) {
+            let mut popup = self.popup.lock();
+            if popup.visible {
+                popup.disarm_and_hide();
+            }
             return None;
         }
 
@@ -802,36 +1119,79 @@ impl IntelliSenseUiPlugin {
 
         let no_primary_mods = !mods.alt && !mods.platform && !mods.control;
 
-        // Enter: NEVER run completion synchronously. Accept only if already visible AND user
-        // explicitly navigated or manually triggered; otherwise dismiss and record history.
+        // Enter: NEVER run completion synchronously. Accept only if selectable items are already
+        // visible AND user explicitly navigated or manually triggered; otherwise dismiss and
+        // record history (never leaking remote/WSL lines into local history).
         if key == "enter" && no_primary_mods && !mods.shift {
-            let (is_visible, can_enter_accept) = {
+            let (has_items, is_any_visible, can_enter_accept, last_dialect) = {
                 let popup = self.popup.lock();
                 (
-                    popup.visible && !popup.items.is_empty(),
+                    popup.visible && popup.result.has_selectable_items(),
+                    popup.visible && !popup.result.is_empty(),
                     popup.user_navigated || popup.manual_triggered,
+                    popup.last_dialect,
                 )
             };
-            if is_visible && can_enter_accept {
+            if has_items && can_enter_accept {
                 return Some(self.accept_item_at(None, cursor));
             }
-            if is_visible {
+            if is_any_visible {
                 let mut popup = self.popup.lock();
                 popup.disarm_and_hide();
                 popup.needs_hide_notify = true;
             }
             if let Some(cur) = cursor
                 && !cur.in_alt_screen
+                && !cur.pane_in_mode
                 && cur.is_prompt_ready
                 && !cur.line_before_cursor.starts_with(' ')
                 && !cur.line_before_cursor.trim().is_empty()
             {
-                self.record_history_dedup(cur.session_id, cur.is_local, &cur.line_before_cursor);
+                let dialect = if cur.shell_program.is_some() {
+                    self.shared
+                        .engine
+                        .env_registry()
+                        .snapshot_for_session(
+                            Some(cur.session_id),
+                            cur.is_local,
+                            cur.is_remote_or_wsl_subshell,
+                            &cur.transport_id,
+                            cur.shell_program.as_deref(),
+                        )
+                        .shell
+                } else {
+                    last_dialect
+                };
+                self.record_history_dedup(
+                    cur.session_id,
+                    cur.is_local,
+                    is_true_local_cursor(cur),
+                    dialect,
+                    &cur.line_before_cursor,
+                );
             }
             return None;
         }
 
+        // Shift+Tab: move selection backward (wraps around) when selectable items are visible.
+        if key == "tab" && no_primary_mods && mods.shift {
+            let mut popup = self.popup.lock();
+            if !popup.visible || !popup.result.has_selectable_items() {
+                return None;
+            }
+            let len = popup.result.items.len();
+            popup.selected = if popup.selected == 0 {
+                len - 1
+            } else {
+                popup.selected - 1
+            };
+            popup.scroll_pending = true;
+            popup.user_navigated = true;
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
         // Tab: sync on demand only when fast-typing armed or cursor line moved ahead of popup.
+        // Never intercepts Tab when displaying a passive signature-only pill.
         if key == "tab" && no_primary_mods && !mods.shift {
             let needs_sync = {
                 let popup = self.popup.lock();
@@ -842,11 +1202,24 @@ impl IntelliSenseUiPlugin {
             if needs_sync {
                 self.sync_popup_for_cursor(cursor, false);
             }
-            let is_visible = {
+            let has_items = {
                 let popup = self.popup.lock();
-                popup.visible && !popup.items.is_empty()
+                popup.visible && popup.result.has_selectable_items()
             };
-            if is_visible {
+            if has_items {
+                return Some(self.accept_item_at(None, cursor));
+            }
+            return None;
+        }
+
+        // Right arrow: accept ONLY when at end-of-line (`line_after_cursor.is_empty()`) and
+        // selectable items are visible (never steals cursor motion mid-line!).
+        if key == "right" && no_primary_mods && !mods.shift {
+            let can_accept = cursor.is_some_and(|c| c.line_after_cursor.is_empty()) && {
+                let popup = self.popup.lock();
+                popup.visible && popup.result.has_selectable_items()
+            };
+            if can_accept {
                 return Some(self.accept_item_at(None, cursor));
             }
             return None;
@@ -854,12 +1227,12 @@ impl IntelliSenseUiPlugin {
 
         // Navigation & dismissal operate ONLY on an already-visible popup (zero wasted syncs).
         match key {
-            "up" if no_primary_mods => {
+            "up" if no_primary_mods && !mods.shift => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || !popup.result.has_selectable_items() {
                     return None;
                 }
-                let len = popup.items.len();
+                let len = popup.result.items.len();
                 popup.selected = if popup.selected == 0 {
                     len - 1
                 } else {
@@ -869,12 +1242,12 @@ impl IntelliSenseUiPlugin {
                 popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
-            "down" if no_primary_mods => {
+            "down" if no_primary_mods && !mods.shift => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || !popup.result.has_selectable_items() {
                     return None;
                 }
-                let len = popup.items.len();
+                let len = popup.result.items.len();
                 popup.selected = (popup.selected + 1) % len;
                 popup.scroll_pending = true;
                 popup.user_navigated = true;
@@ -882,10 +1255,10 @@ impl IntelliSenseUiPlugin {
             }
             "p" if mods.control && !mods.alt && !mods.platform => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || !popup.result.has_selectable_items() {
                     return None;
                 }
-                let len = popup.items.len();
+                let len = popup.result.items.len();
                 popup.selected = if popup.selected == 0 {
                     len - 1
                 } else {
@@ -897,18 +1270,18 @@ impl IntelliSenseUiPlugin {
             }
             "n" if mods.control && !mods.alt && !mods.platform => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || !popup.result.has_selectable_items() {
                     return None;
                 }
-                let len = popup.items.len();
+                let len = popup.result.items.len();
                 popup.selected = (popup.selected + 1) % len;
                 popup.scroll_pending = true;
                 popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
-            "pageup" if no_primary_mods => {
+            "home" | "pageup" if no_primary_mods && !mods.shift => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || !popup.result.has_selectable_items() {
                     return None;
                 }
                 popup.selected = 0;
@@ -916,19 +1289,19 @@ impl IntelliSenseUiPlugin {
                 popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
-            "pagedown" if no_primary_mods => {
+            "end" | "pagedown" if no_primary_mods && !mods.shift => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || !popup.result.has_selectable_items() {
                     return None;
                 }
-                popup.selected = popup.items.len() - 1;
+                popup.selected = popup.result.items.len() - 1;
                 popup.scroll_pending = true;
                 popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "escape" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                if !popup.visible || popup.items.is_empty() {
+                if !popup.visible || popup.result.is_empty() {
                     return None;
                 }
                 let dismissed = cursor
@@ -957,8 +1330,13 @@ impl IntelliSenseUiPlugin {
     }
 
     #[cfg(test)]
-    fn visible_items(&self) -> Vec<CompletionItem> {
-        self.popup.lock().items.clone()
+    fn visible_items(&self) -> Vec<engine::CompletionItem> {
+        self.popup.lock().result.items.clone()
+    }
+
+    #[cfg(test)]
+    fn visible_result(&self) -> CompletionResult {
+        self.popup.lock().result.clone()
     }
 }
 
@@ -985,6 +1363,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         let cfg = IntelliSenseConfig::from_toml(config);
         self.shared.apply_config(cfg);
         self.ensure_wakeup_task(window, cx);
+        self.shared.ensure_local_env_probed_async();
         if cfg.enable_history {
             self.shared.ensure_history_loaded_async();
         }
@@ -997,6 +1376,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         self.sink_slot.borrow_mut().take();
         self.popup.lock().disarm_and_hide();
         self.shared.engine.clear_path_cache();
+        self.shared.engine.env_registry().clear_all_remote();
         self.shared.engine.remote().clear_all();
         Vec::new()
     }
@@ -1088,14 +1468,9 @@ impl UiPlugin for IntelliSenseUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        if !self.shared.is_enabled()
-            || view.settings_open
-            || view.active_overlay.is_some()
-            || view.active_popover.is_some()
-        {
-            return false;
-        }
-        view.active_cursor.is_some_and(|c| !c.in_alt_screen)
+        let blocked =
+            view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some();
+        self.wants_input_for_cursor(view.active_cursor, blocked)
     }
 
     fn handle_event(
@@ -1115,6 +1490,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
             HostEvent::SessionOpened { session_id, target } => {
                 if pawsh_ssh::is_ssh_target(target) {
                     self.shared.engine.remote().invalidate_services_sync();
+                    self.shared.ensure_remote_env_probing(*session_id);
                     if self.shared.config.read().enable_remote_history {
                         self.shared.engine.remote().ensure_remote_history_loading(
                             *session_id,
@@ -1125,31 +1501,25 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 Vec::new()
             }
             HostEvent::SessionStateChanged { session_id, state } => {
-                if matches!(state, ConnectionState::Connected)
-                    && self.shared.config.read().enable_remote_history
-                {
-                    self.shared.engine.remote().ensure_remote_history_loading(
-                        *session_id,
-                        Some(Arc::clone(&self.shared.bg_ready_notify)),
-                    );
+                if matches!(state, ConnectionState::Connected) {
+                    self.shared.ensure_remote_env_probing(*session_id);
+                    if self.shared.config.read().enable_remote_history {
+                        self.shared.engine.remote().ensure_remote_history_loading(
+                            *session_id,
+                            Some(Arc::clone(&self.shared.bg_ready_notify)),
+                        );
+                    }
                 }
                 Vec::new()
             }
             HostEvent::SessionCwdUpdated(update) => {
-                self.shared.engine.mark_paths_stale();
                 self.shared
-                    .engine
-                    .remote()
-                    .update_session_cwd_from_event(update);
+                    .handle_cwd_updated(update.session_id, &update.cwd);
                 self.popup.lock().last_eval_key = None;
                 Vec::new()
             }
             HostEvent::CwdChanged { session_id, cwd } => {
-                self.shared.engine.mark_paths_stale();
-                self.shared
-                    .engine
-                    .remote()
-                    .update_session_cwd(*session_id, cwd);
+                self.shared.handle_cwd_updated(*session_id, cwd);
                 self.popup.lock().last_eval_key = None;
                 Vec::new()
             }
@@ -1159,22 +1529,31 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 match marker {
                     // When a shell command starts executing (OSC 133 C), learn the last typed prompt line.
                     Osc133Marker::CommandExecuted => {
-                        let (was_visible, is_local, line) = {
+                        let (was_visible, is_local, is_true_local, dialect, line) = {
                             let mut popup = self.popup.lock();
                             let was_visible = popup.visible;
                             let is_local = popup.last_is_local;
+                            let is_true_local = popup.last_is_true_local;
+                            let dialect = popup.last_dialect;
                             let line = if popup.last_session == Some(*session_id) {
                                 let line = popup.last_line.clone();
                                 popup.disarm_and_hide();
                                 popup.last_line.clear();
+                                popup.last_parsed = None;
                                 line
                             } else {
                                 String::new()
                             };
-                            (was_visible, is_local, line)
+                            (was_visible, is_local, is_true_local, dialect, line)
                         };
                         if !line.starts_with(' ') && !line.trim().is_empty() {
-                            self.record_history_dedup(*session_id, is_local, &line);
+                            self.record_history_dedup(
+                                *session_id,
+                                is_local,
+                                is_true_local,
+                                dialect,
+                                &line,
+                            );
                         }
                         if was_visible {
                             return vec![HostAction::NotifyPluginUi];
@@ -1211,6 +1590,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 Vec::new()
             }
             HostEvent::SessionClosed { session_id } => {
+                self.shared
+                    .engine
+                    .env_registry()
+                    .clear_session(*session_id);
                 self.shared
                     .engine
                     .remote()
@@ -1337,12 +1720,18 @@ impl UiPlugin for IntelliSenseUiPlugin {
         }
         self.sync_popup_for_cursor(Some(active_cursor), false);
 
-        let show_descriptions = self.shared.config.read().show_descriptions;
+        let (show_descriptions, show_parameter_hints) = {
+            let cfg = self.shared.config.read();
+            (cfg.show_descriptions, cfg.show_parameter_hints)
+        };
         let mut popup = self.popup.lock();
-        if !popup.visible || popup.items.is_empty() {
+        if !popup.visible || popup.result.is_empty() {
             return Vec::new();
         }
-        if popup.scroll_pending {
+        if popup.result.is_signature_only() && !show_parameter_hints {
+            return Vec::new();
+        }
+        if popup.scroll_pending && popup.result.has_selectable_items() {
             popup.scroll_pending = false;
             if popup.selected == 0 {
                 popup.scroll_handle.set_offset(point(px(0.0), px(0.0)));
@@ -1353,17 +1742,21 @@ impl UiPlugin for IntelliSenseUiPlugin {
         }
         let enter_accepts = popup.user_navigated || popup.manual_triggered;
 
-        vec![popup::render_completion_popup(
-            &popup.items,
+        popup::render_pane_completion_popup_v2(
+            &popup.result,
             popup.selected,
+            0,
             popup.open_epoch,
             show_descriptions,
+            show_parameter_hints,
             enter_accepts,
             &popup.scroll_handle,
             ctx,
             view,
             sink,
-        )]
+        )
+        .into_iter()
+        .collect()
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
@@ -1371,7 +1764,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
             id: TAB_INTELLISENSE.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: IntellisenseKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(IconName::Sparkles.asset_path().to_string()),
+            icon_path: Some(IconName::Lightbulb.asset_path().to_string()),
             priority: 45,
         }]
     }
@@ -1388,11 +1781,20 @@ impl UiPlugin for IntelliSenseUiPlugin {
         let config = *self.shared.config.read();
         let history_count = self.shared.engine.history().read().len()
             + self.shared.engine.remote().total_remote_history_count();
-        Some(settings_tab::render_intellisense_settings_tab(
+        let update_sink = Rc::clone(sink);
+        let on_update: settings_tab::SettingsUpdateCallback = Rc::new(move |updated, window, cx| {
+            update_sink(
+                HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated)),
+                window,
+                cx,
+            );
+        });
+        Some(settings_tab::render_intellisense_settings_tab_v2(
             &config,
             history_count,
             view,
             sink,
+            &on_update,
         ))
     }
 }
@@ -1401,16 +1803,29 @@ impl UiPlugin for IntelliSenseUiPlugin {
 mod tests {
     use super::*;
     use crate::engine::CompletionKind;
+    use crate::types::{LinuxDistro, ProbeState, SessionEnvSnapshot, TargetOs};
     use gpui_kit::{Bounds, Modifiers, point, px, size};
     use pawsh_config::PluginsConfig;
     use pawsh_core::Locale;
     use pawsh_plugin_api::PluginHost;
+    use std::collections::HashSet;
     use std::path::PathBuf;
 
     fn make_keystroke(key: &str, control: bool) -> Keystroke {
         Keystroke {
             modifiers: Modifiers {
                 control,
+                ..Modifiers::default()
+            },
+            key: key.to_string(),
+            key_char: None,
+        }
+    }
+
+    fn make_shift_keystroke(key: &str) -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers {
+                shift: true,
                 ..Modifiers::default()
             },
             key: key.to_string(),
@@ -1430,10 +1845,16 @@ mod tests {
             pane_bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))),
             cursor_rect: Bounds::new(point(px(48.0), px(36.0)), size(px(9.0), px(18.0))),
             line_before_cursor: line.to_string(),
+            line_after_cursor: String::new(),
             cwd: None,
             in_alt_screen,
             is_local: true,
             is_prompt_ready: !in_alt_screen,
+            transport_id: Arc::from("local"),
+            shell_program: None,
+            is_remote_or_wsl_subshell: false,
+            pane_in_mode: false,
+            foreground_process: None,
         }
     }
 
@@ -1441,7 +1862,7 @@ mod tests {
     fn plugin_host_registers_translations_commands_hooks_and_purges_on_deactivate() {
         let mut host = PluginHost::new();
         let (domain, _ui) = create_plugin();
-        let id = host.register(domain).unwrap();
+        let id = host.register(domain).expect("register plugin");
 
         // EN and zh-CN translations live immediately after init
         assert_eq!(host.i18n().t("intellisense.plugin.name"), "IntelliSense");
@@ -1450,7 +1871,7 @@ mod tests {
 
         let cfg = PluginsConfig::default();
         host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
-            .unwrap();
+            .expect("activate plugin");
         assert!(host.is_active(&id));
         assert!(host.commands().get(&CommandId::from(CMD_TRIGGER)).is_some());
         assert!(host.hook_mask().is_active(HookFlags::ON_INTELLISENSE));
@@ -1461,7 +1882,7 @@ mod tests {
         assert!(host.hook_mask().is_active(HookFlags::ON_STATE_CHANGED));
         assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
 
-        host.deactivate_plugin(&id).unwrap();
+        host.deactivate_plugin(&id).expect("deactivate plugin");
         assert!(!host.is_active(&id));
         assert!(host.commands().get(&CommandId::from(CMD_TRIGGER)).is_none());
         assert!(host.hook_mask().is_empty());
@@ -1472,19 +1893,36 @@ mod tests {
     }
 
     #[test]
-    fn alt_screen_and_empty_line_always_suppress_popup() {
+    fn alt_screen_pane_in_mode_and_empty_line_always_suppress_popup() {
         let ui = IntelliSenseUiPlugin::default();
         let pane = PaneId::new();
         let sess = SessionId::new();
 
-        // Alt-screen suppresses both auto and manual Ctrl+Space triggers
+        // Alt-screen suppresses both auto and manual Ctrl+Space triggers and yields input
         let alt_cur = make_cursor(pane, sess, "git st", true);
-        let _ = ui.process_keystroke(&make_keystroke("space", true), Some(&alt_cur), false);
+        assert!(!ui.wants_input_for_cursor(Some(&alt_cur), false));
+        assert!(
+            ui.process_keystroke(&make_keystroke("space", true), Some(&alt_cur), false)
+                .is_none()
+        );
         assert!(!ui.is_popup_visible());
         assert!(
             ui.process_keystroke(&make_keystroke("down", false), Some(&alt_cur), false)
                 .is_none()
         );
+
+        // Terminal pane_in_mode (e.g. tmux copy-mode) suppresses popup and yields input
+        let mut mode_cur = make_cursor(pane, sess, "git ch", false);
+        mode_cur.pane_in_mode = true;
+        assert!(!ui.wants_input_for_cursor(Some(&mode_cur), false));
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&mode_cur), false);
+        assert!(!ui.is_popup_visible());
+        assert!(
+            ui.process_keystroke(&make_keystroke("space", true), Some(&mode_cur), false)
+                .is_none()
+        );
+        assert!(!ui.is_popup_visible());
 
         // Empty prompt suppresses popup
         let empty_cur = make_cursor(pane, sess, "   ", false);
@@ -1493,7 +1931,33 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_navigation_accept_dismiss_and_manual_trigger_work_end_to_end() {
+    fn non_shell_foreground_process_suppresses_auto_popup_while_shells_work() {
+        let ui = IntelliSenseUiPlugin::default();
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+
+        // Python REPL foreground process suppresses auto-popup
+        let mut py_cur = make_cursor(pane, sess, "git ch", false);
+        py_cur.foreground_process = Some(Arc::from("python3"));
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&py_cur), false);
+        assert!(!ui.is_popup_visible());
+
+        // Normal shells (`pwsh.exe`, `/bin/zsh`, `-bash`) NEVER suppress popup
+        for shell in ["pwsh.exe", "/bin/zsh", "-bash", "C:\\Windows\\System32\\cmd.exe"] {
+            let mut shell_cur = make_cursor(pane, sess, "git ch", false);
+            shell_cur.foreground_process = Some(Arc::from(shell));
+            let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+            ui.sync_popup_for_cursor(Some(&shell_cur), false);
+            assert!(
+                ui.is_popup_visible(),
+                "shell {shell} must not suppress auto-popup"
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_navigation_shift_tab_home_end_right_arrow_and_manual_trigger_work_end_to_end() {
         let ui = IntelliSenseUiPlugin::default();
         let pane = PaneId::new();
         let sess = SessionId::new();
@@ -1508,19 +1972,61 @@ mod tests {
         assert_eq!(items[0].label, "checkout");
         assert_eq!(ui.selected_index(), 0);
 
-        // Down moves to index 1; Up wraps back to index 0
+        // Down moves to index 1; Shift+Tab cycles backward to 0 and wraps to last item!
         assert!(
             ui.process_keystroke(&make_keystroke("down", false), Some(&cur), false)
                 .is_some()
         );
         assert_eq!(ui.selected_index(), 1);
         assert!(
-            ui.process_keystroke(&make_keystroke("up", false), Some(&cur), false)
+            ui.process_keystroke(&make_shift_keystroke("tab"), Some(&cur), false)
                 .is_some()
         );
         assert_eq!(ui.selected_index(), 0);
+        assert!(
+            ui.process_keystroke(&make_shift_keystroke("tab"), Some(&cur), false)
+                .is_some()
+        );
+        assert_eq!(ui.selected_index(), items.len() - 1);
 
-        // Escape dismisses and stays dismissed for the same line
+        // Home jumps to 0; End jumps to len - 1
+        assert!(
+            ui.process_keystroke(&make_keystroke("home", false), Some(&cur), false)
+                .is_some()
+        );
+        assert_eq!(ui.selected_index(), 0);
+        assert!(
+            ui.process_keystroke(&make_keystroke("end", false), Some(&cur), false)
+                .is_some()
+        );
+        assert_eq!(ui.selected_index(), items.len() - 1);
+        assert!(
+            ui.process_keystroke(&make_keystroke("home", false), Some(&cur), false)
+                .is_some()
+        );
+
+        // Right arrow mid-line (`line_after_cursor` non-empty) MUST NOT be intercepted!
+        let mut mid_line_cur = cur.clone();
+        mid_line_cur.line_after_cursor = " main".to_string();
+        assert!(
+            ui.process_keystroke(&make_keystroke("right", false), Some(&mid_line_cur), false)
+                .is_none()
+        );
+        assert!(ui.is_popup_visible());
+
+        // Right arrow at end-of-line (`line_after_cursor` empty) accepts selected item!
+        let right_actions = ui
+            .process_keystroke(&make_keystroke("right", false), Some(&cur), false)
+            .expect("Right at end-of-line accepts completion");
+        assert!(!ui.is_popup_visible());
+        assert!(right_actions.iter().any(
+            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"eckout ")
+        ));
+
+        // Escape dismisses and stays dismissed for the same line; Ctrl+Space re-opens manually
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
         assert!(
             ui.process_keystroke(&make_keystroke("escape", false), Some(&cur), false)
                 .is_some()
@@ -1530,8 +2036,6 @@ mod tests {
             ui.process_keystroke(&make_keystroke("down", false), Some(&cur), false)
                 .is_none()
         );
-
-        // Ctrl+Space re-opens manually on the same line
         assert!(
             ui.process_keystroke(&make_keystroke("space", true), Some(&cur), false)
                 .is_some()
@@ -1553,17 +2057,138 @@ mod tests {
     }
 
     #[test]
+    fn signature_only_parameter_pill_never_steals_keyboard_input() {
+        let ui = IntelliSenseUiPlugin::default();
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+        let cur = make_cursor(pane, sess, "git commit -m ", false);
+
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+
+        let result = ui.visible_result();
+        assert!(result.is_signature_only());
+        assert!(!result.has_selectable_items());
+        let sig = result.signature.as_ref().expect("signature present");
+        let active_param = sig.active_param.as_ref().expect("active param hint");
+        assert_eq!(active_param.name, "message");
+        assert!(
+            active_param
+                .flag_label
+                .as_deref()
+                .is_some_and(|f| f.contains("-m"))
+        );
+
+        // `wants_input` stays true so `Esc` dismisses cleanly (preventing `\x1b` from leaking to
+        // PowerShell `RevertLine`) and `Enter` records history before passing through, while
+        // Tab/Up/Down/Right/Shift+Tab/Home/End/PageUp/PageDown are NEVER intercepted!
+        assert!(ui.wants_input_for_cursor(Some(&cur), false));
+        for key in ["tab", "up", "down", "right", "home", "end", "pageup", "pagedown"] {
+            assert!(
+                ui.process_keystroke(&make_keystroke(key, false), Some(&cur), false)
+                    .is_none(),
+                "signature-only pill must NOT intercept {key}"
+            );
+        }
+        assert!(
+            ui.process_keystroke(&make_shift_keystroke("tab"), Some(&cur), false)
+                .is_none()
+        );
+        // Escape dismisses the pill cleanly and consumes Esc.
+        assert!(
+            ui.process_keystroke(&make_keystroke("escape", false), Some(&cur), false)
+                .is_some()
+        );
+        assert!(!ui.is_popup_visible());
+
+        // Re-open on `git commit -m "fix"`: Enter passes through (`None`), hides pill, AND records history!
+        let commit_done = make_cursor(pane, sess, "git commit -m \"fix\"", false);
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&commit_done), false);
+        assert!(ui.is_popup_visible());
+        assert!(
+            ui.process_keystroke(&make_keystroke("enter", false), Some(&commit_done), false)
+                .is_none()
+        );
+        assert!(!ui.is_popup_visible());
+        assert!(
+            ui.shared
+                .engine
+                .history()
+                .read()
+                .entries()
+                .iter()
+                .any(|e| e.command == "git commit -m \"fix\"")
+        );
+    }
+
+    #[test]
+    fn mouse_click_accept_index_replaces_exact_subtoken_span_for_flag_values_and_env_vars() {
+        let ui = IntelliSenseUiPlugin::default();
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+
+        // 1. `--output=ya` -> mouse click replaces ONLY `ya` with `yaml ` -> emits `ml `!
+        let cur = make_cursor(pane, sess, "kubectl get pods --output=ya", false);
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        let yaml_idx = ui
+            .visible_items()
+            .iter()
+            .position(|i| i.label == "yaml")
+            .expect("yaml enum item present");
+        let actions = ui.accept_item_at(Some(yaml_idx), None);
+        let sent = actions
+            .iter()
+            .find_map(|a| match a {
+                HostAction::SendSessionInput { bytes, .. } => Some(bytes.clone()),
+                _ => None,
+            })
+            .expect("mouse click sends replacement bytes");
+        assert_eq!(
+            apply_replacement_bytes("kubectl get pods --output=ya", &sent),
+            "kubectl get pods --output=yaml "
+        );
+        assert_eq!(sent, b"ml ".to_vec());
+
+        // 2. Chaining on `kubectl get pods -o ` stays armed so enum values pop up immediately!
+        let flag_cur = make_cursor(pane, sess, "kubectl get pods -", false);
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&flag_cur), false);
+        let out_idx = ui
+            .visible_items()
+            .iter()
+            .position(|i| i.insert_text == "-o" || i.insert_text == "--output")
+            .expect("-o flag present");
+        let flag_actions = ui.accept_item_at(Some(out_idx), None);
+        assert!(!flag_actions.is_empty());
+        assert!(
+            ui.popup.lock().typing_armed,
+            "accepting value-taking -o flag must stay armed for chaining"
+        );
+        let after_o = make_cursor(pane, sess, "kubectl get pods -o ", false);
+        ui.sync_popup_for_cursor(Some(&after_o), false);
+        assert!(ui.is_popup_visible());
+        assert!(ui.visible_items().iter().any(|i| i.label == "yaml"));
+    }
+
+    #[test]
     fn config_roundtrips_through_toml_and_clamps_bounds() {
-        // Default config: remote paths ON, remote history explicitly opt-in OFF
+        // Default config: v2 toggles ON, remote paths ON, remote history explicitly opt-in OFF
         let defaults = IntelliSenseConfig::default();
         assert!(defaults.enable_remote_paths);
         assert!(!defaults.enable_remote_history);
+        assert!(defaults.filter_by_environment);
+        assert!(defaults.enable_live_context);
+        assert!(defaults.show_parameter_hints);
         assert_eq!(
             defaults.remote_path_cache_ttl_secs,
             IntelliSenseConfig::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS
         );
 
-        // Backwards-compatible legacy TOML without remote keys inherits safe defaults
+        // Backwards-compatible legacy TOML without remote or v2 keys inherits safe defaults
         let raw: toml::Value = toml::from_str(
             r"
             enabled = true
@@ -1573,7 +2198,7 @@ mod tests {
             min_prefix_chars = 0
             ",
         )
-        .unwrap();
+        .expect("parse legacy toml");
         let cfg = IntelliSenseConfig::from_toml(Some(&raw));
         assert!(cfg.enabled);
         assert!(!cfg.auto_trigger);
@@ -1581,6 +2206,9 @@ mod tests {
         assert!(!cfg.enable_paths);
         assert!(cfg.enable_remote_paths);
         assert!(!cfg.enable_remote_history);
+        assert!(cfg.filter_by_environment);
+        assert!(cfg.enable_live_context);
+        assert!(cfg.show_parameter_hints);
         assert_eq!(
             cfg.remote_path_cache_ttl_secs,
             IntelliSenseConfig::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS
@@ -1590,18 +2218,24 @@ mod tests {
         let rt = IntelliSenseConfig::from_toml(Some(&cfg.to_toml_value()));
         assert_eq!(rt, cfg);
 
-        // Explicit remote fields round-trip and clamp TTL bounds
+        // Explicit remote + v2 fields round-trip and clamp TTL bounds
         let remote_raw: toml::Value = toml::from_str(
             r"
             enable_remote_paths = false
             enable_remote_history = true
             remote_path_cache_ttl_secs = 999
+            filter_by_environment = false
+            enable_live_context = false
+            show_parameter_hints = false
             ",
         )
-        .unwrap();
+        .expect("parse v2 toml");
         let remote_cfg = IntelliSenseConfig::from_toml(Some(&remote_raw));
         assert!(!remote_cfg.enable_remote_paths);
         assert!(remote_cfg.enable_remote_history);
+        assert!(!remote_cfg.filter_by_environment);
+        assert!(!remote_cfg.enable_live_context);
+        assert!(!remote_cfg.show_parameter_hints);
         assert_eq!(
             remote_cfg.remote_path_cache_ttl_secs,
             IntelliSenseConfig::MAX_REMOTE_PATH_CACHE_TTL_SECS
@@ -1613,40 +2247,42 @@ mod tests {
     }
 
     #[test]
-    fn accepting_prefix_or_fuzzy_completion_does_not_reopen_before_or_after_pty_echo() {
+    fn accepting_prefix_or_fuzzy_completion_respects_echo_suppression_and_chaining() {
         let ui = IntelliSenseUiPlugin::default();
         let pane = PaneId::new();
         let sess = SessionId::new();
 
-        // 1. Exact prefix acceptance (`git ch` -> `git checkout `)
-        let cur_before = make_cursor(pane, sess, "git ch", false);
+        // 1. Non-chaining boolean flag acceptance (`git commit --am` -> `git commit --amend `)
+        let cur_before = make_cursor(pane, sess, "git commit --am", false);
         let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
         ui.sync_popup_for_cursor(Some(&cur_before), false);
         assert!(ui.is_popup_visible());
+        assert_eq!(ui.visible_items()[0].insert_text, "--amend");
         let actions = ui
             .process_keystroke(&make_keystroke("tab", false), Some(&cur_before), false)
             .expect("tab accepts prefix suggestion");
         assert!(!ui.is_popup_visible());
         assert!(actions.iter().any(
-            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"eckout ")
+            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"end ")
         ));
 
-        // Re-sync BEFORE PTY echoes: still on `git ch` -> MUST stay hidden!
+        // Re-sync BEFORE PTY echoes: still on `git commit --am` -> MUST stay hidden!
         ui.sync_popup_for_cursor(Some(&cur_before), false);
         assert!(!ui.is_popup_visible());
 
-        // Re-sync AFTER PTY echoes `git checkout ` -> MUST stay hidden!
-        let cur_after = make_cursor(pane, sess, "git checkout ", false);
+        // Re-sync AFTER PTY echoes `git commit --amend ` -> non-chaining flag stays hidden!
+        let cur_after = make_cursor(pane, sess, "git commit --amend ", false);
         ui.sync_popup_for_cursor(Some(&cur_after), false);
         assert!(!ui.is_popup_visible());
 
-        // Further typing (`git checkout -`) -> re-opens cleanly for flags!
+        // Further typing (`git commit --amend -`) -> re-opens cleanly for flags!
         let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
-        let cur_next = make_cursor(pane, sess, "git checkout -", false);
+        let cur_next = make_cursor(pane, sess, "git commit --amend -", false);
         ui.sync_popup_for_cursor(Some(&cur_next), false);
         assert!(ui.is_popup_visible());
 
         // 2. Fuzzy acceptance emitting 0x7f DEL bytes (`git cko` -> `\x7f\x7fheckout `)
+        //    `git checkout` chains into branch/flag suggestions once PTY echoes `git checkout `!
         let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
         let cur_fuzzy = make_cursor(pane, sess, "git cko", false);
         ui.sync_popup_for_cursor(Some(&cur_fuzzy), false);
@@ -1669,9 +2305,14 @@ mod tests {
             "git checkout "
         );
 
-        // Once PTY echoes the resolved `git checkout ` line -> MUST stay hidden!
-        ui.sync_popup_for_cursor(Some(&cur_after), false);
+        // Before PTY echo -> stays hidden (no flicker).
+        ui.sync_popup_for_cursor(Some(&cur_fuzzy), false);
         assert!(!ui.is_popup_visible());
+        // Chaining stays armed so once PTY echoes `git checkout `, next suggestions open!
+        assert!(ui.popup.lock().typing_armed);
+        let cur_checkout_space = make_cursor(pane, sess, "git checkout ", false);
+        ui.sync_popup_for_cursor(Some(&cur_checkout_space), false);
+        assert!(ui.is_popup_visible());
     }
 
     #[test]
@@ -1722,28 +2363,41 @@ mod tests {
             "pawsh_remote_path_suppress_{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+                .map_or(0, |d| d.as_nanos())
         );
         let root = std::env::temp_dir().join(uniq);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("pawsh.exe"), b"bin").unwrap();
-        std::fs::write(root.join("LICENSE"), b"mit").unwrap();
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        std::fs::write(root.join("pawsh.exe"), b"bin").expect("write file 1");
+        std::fs::write(root.join("LICENSE"), b"mit").expect("write file 2");
 
         let engine = IntelliSenseEngine::default();
         let cfg = IntelliSenseConfig::default();
+        let local_env = engine
+            .env_registry()
+            .snapshot_for_session(None, true, false, "local", None);
+        let remote_env = engine
+            .env_registry()
+            .snapshot_for_session(None, false, true, "ssh", None);
 
-        // Local session with known CWD suggests paths.
-        let local_items = engine.complete_with_options("cd ", root.to_str(), true, &cfg, false);
-        assert!(!local_items.iter().any(|i| i.kind == CompletionKind::Path)); // dirs_only!
-        let local_cat = engine.complete_with_options("cat ", root.to_str(), true, &cfg, false);
+        // Local session with known CWD suggests paths (`cd ` dirs-only -> excludes files, `cat ` includes files).
+        let local_cd = engine
+            .complete_sync_v2("cd ", None, root.to_str(), &local_env, &cfg, false)
+            .items;
+        assert!(!local_cd.iter().any(|i| i.kind == CompletionKind::File));
+        let local_cat = engine
+            .complete_sync_v2("cat ", None, root.to_str(), &local_env, &cfg, false)
+            .items;
         assert!(local_cat.iter().any(|i| i.label == "pawsh.exe"));
 
-        // Remote SSH session (`is_local = false`) NEVER suggests local filesystem paths.
-        let remote_cat = engine.complete_with_options("cat ", root.to_str(), false, &cfg, false);
-        assert!(!remote_cat.iter().any(|i| i.kind == CompletionKind::Path));
-        let remote_slash = engine.complete_with_options("cat ./", root.to_str(), false, &cfg, true);
-        assert!(!remote_slash.iter().any(|i| i.kind == CompletionKind::Path));
+        // Remote SSH session NEVER suggests local filesystem paths.
+        let remote_cat = engine
+            .complete_sync_v2("cat ", None, root.to_str(), &remote_env, &cfg, false)
+            .items;
+        assert!(!remote_cat.iter().any(|i| i.kind.is_path()));
+        let remote_slash = engine
+            .complete_sync_v2("cat ./", None, root.to_str(), &remote_env, &cfg, true)
+            .items;
+        assert!(!remote_slash.iter().any(|i| i.kind.is_path()));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1821,13 +2475,32 @@ mod tests {
         }
         let engine = IntelliSenseEngine::new(store);
         let cfg = IntelliSenseConfig::default();
+        let env = SessionEnvSnapshot {
+            os: TargetOs::Linux,
+            distro: LinuxDistro::NixOs,
+            shell: ShellDialect::Posix,
+            is_local: true,
+            is_remote_or_wsl: false,
+            probe_state: ProbeState::Ready,
+            has_probed_path: true,
+            available_commands: Arc::new(HashSet::from(["whoami".to_string()])),
+            executables: Arc::from([]),
+            builtins: env::POSIX_BUILTINS,
+            env_vars: Arc::from([]),
+            revision: 1,
+        };
         assert_eq!(
-            engine.complete_with_options("whoami", None, true, &cfg, false),
+            engine
+                .complete_sync_v2("whoami", None, None, &env, &cfg, false)
+                .items,
             []
         );
-        assert_eq!(
-            engine.complete_with_options("whoami", None, true, &cfg, true),
-            []
+        assert!(
+            !engine
+                .complete_sync_v2("whoami", None, None, &env, &cfg, true)
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::History)
         );
     }
 
@@ -1954,6 +2627,7 @@ mod tests {
 
         let mut remote_cur = make_cursor(pane, sess, "cd re", false);
         remote_cur.is_local = false;
+        remote_cur.transport_id = Arc::from("ssh");
         remote_cur.cwd = None; // Must resolve via tracked `SessionCwdUpdated`!
 
         let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
@@ -1962,6 +2636,7 @@ mod tests {
         let items = ui.visible_items();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "releases/");
+        assert_eq!(items[0].kind, CompletionKind::Directory);
         assert!(!items[0].append_space);
 
         // Accepting remote directory keeps `typing_armed = true` so next level chains seamlessly
@@ -1976,14 +2651,45 @@ mod tests {
         // Enter on remote session NEVER leaks command into local HistoryStore
         let mut exec_cur = make_cursor(pane, sess, "deploy-remote-only --prod", false);
         exec_cur.is_local = false;
+        exec_cur.transport_id = Arc::from("ssh");
         let _ = ui.process_keystroke(&make_keystroke("enter", false), Some(&exec_cur), false);
         assert!(shared.engine.history().read().is_empty());
 
-        // Closing session cleans up tracked remote CWD, path cache, and remote history
+        // Enter inside a local WSL subshell ALSO never leaks into local host HistoryStore
+        let mut wsl_cur = make_cursor(pane, sess, "pacman -Syu", false);
+        wsl_cur.is_local = true;
+        wsl_cur.is_remote_or_wsl_subshell = true;
+        let _ = ui.process_keystroke(&make_keystroke("enter", false), Some(&wsl_cur), false);
+        assert!(shared.engine.history().read().is_empty());
+
+        // Closing session cleans up tracked remote CWD, path cache, remote env, and remote history
+        shared.engine.env_registry().store_remote_probe(
+            sess,
+            1,
+            SessionEnvSnapshot {
+                os: TargetOs::Linux,
+                distro: LinuxDistro::Arch,
+                shell: ShellDialect::Posix,
+                is_local: false,
+                is_remote_or_wsl: true,
+                probe_state: ProbeState::Ready,
+                has_probed_path: false,
+                available_commands: Arc::new(HashSet::new()),
+                executables: Arc::from([]),
+                builtins: env::POSIX_BUILTINS,
+                env_vars: Arc::from([]),
+                revision: 1,
+            },
+        );
         let _ = plugin.on_host_event(&HostEvent::SessionClosed { session_id: sess });
         assert_eq!(shared.engine.remote().session_cwd(sess), None);
         assert!(shared.engine.remote().path_cache().is_empty());
         assert_eq!(shared.engine.remote().session_history_len(sess), 0);
+        let after_close_env = shared
+            .engine
+            .env_registry()
+            .snapshot_for_session(Some(sess), false, true, "ssh", None);
+        assert_eq!(after_close_env.distro, LinuxDistro::Unknown);
     }
 
     #[test]
@@ -2000,6 +2706,7 @@ mod tests {
         let sess = SessionId::new();
         let mut cur = make_cursor(pane, sess, "cat /etc/ho", false);
         cur.is_local = false;
+        cur.transport_id = Arc::from("ssh");
 
         // First sync with empty remote cache -> memoized empty result
         let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);

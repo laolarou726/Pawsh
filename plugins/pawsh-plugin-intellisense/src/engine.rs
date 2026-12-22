@@ -1,12 +1,28 @@
-//! High-performance terminal command tokenizer, zero-alloc fuzzy ranker, replacement
-//! math, and unified IntelliSense completion engine.
+//! Unified v2 terminal IntelliSense engine: dialect-aware parsing, non-inverted contextual
+//! ranking, platform/distro/`$PATH` capability filtering, live filesystem & dynamic providers,
+//! and strict local/remote isolation.
 
-use crate::history::{HistoryEntry, HistoryStore};
-use crate::i18n::IntellisenseKey;
-use crate::paths::{PathProvider, escape_path_if_needed};
-use crate::remote::{RemoteIntelliSenseProvider, should_suggest_remote_paths};
+use crate::env::{SessionEnvRegistry, is_command_compatible_with_env};
+use crate::history::{HistoryEntry, HistoryStore, is_history_entry_compatible};
+use crate::parser::{
+    ActiveTokenKind, EnvVarStyle, ParsedCommandLine, QuoteState, compute_item_replacement_bytes,
+    escape_for_shell, parse_command_line,
+};
+use crate::paths::{
+    DynamicProviderRegistry, PathCompleteOptions, PathProvider, complete_env_vars,
+};
+use crate::remote::{
+    RemoteIntelliSenseProvider, should_suggest_remote_paths_in_context,
+};
 use crate::specs::{
-    COMMAND_SPECS, FlagSpec, SubcommandSpec, lookup_command, resolve_subcommand_chain,
+    ResolvedCommandContext, all_specs, lookup_spec, resolve_command_context, specs_for_env,
+};
+pub use crate::types::{
+    ActiveParamHint, CommandSignature, CompletionItem, CompletionKind, CompletionResult,
+};
+use crate::types::{
+    CommandSpec, DynamicProviderKind, EnumValue, FlagSpec, LinuxDistro, ProbeState,
+    SessionEnvSnapshot, ShellDialect, SubcommandSpec, TargetOs, ValueSource,
 };
 use memchr::memmem;
 use parking_lot::{Mutex, RwLock};
@@ -17,30 +33,77 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Precomputed `((f as f32).ln_1p() * 14.0) as i32` for `f = 0..=64` (eliminates `ln_1p` in hot loops).
+// ---------------------------------------------------------------------------
+// Non-Inverted Contextual Priority Tier Constants
+// ---------------------------------------------------------------------------
+
+/// Active subcommand in subcommand slot (always beats history).
+const TIER_SUBCOMMAND: i32 = 600;
+/// Active typed argument value: Enum, Git ref, SSH host, task target, env var, or typed flag.
+const TIER_LIVE_VALUE: i32 = 580;
+/// Actively typed flag (`-...` / `/...` / `+...`).
+const TIER_ACTIVE_FLAG: i32 = 580;
+/// Live directory in a path-expecting or explicit path slot.
+const TIER_DIRECTORY: i32 = 560;
+/// Live file in a path-expecting or explicit path slot.
+const TIER_FILE: i32 = 540;
+/// Installed spec command or active shell builtin in command position.
+const TIER_COMMAND_SPEC: i32 = 520;
+/// Proactive `common: true` flag surfaced after a trailing space.
+const TIER_PROACTIVE_FLAG: i32 = 460;
+/// Installed `$PATH` executable (without a static spec) in command position.
+const TIER_PATH_EXECUTABLE: i32 = 440;
+/// Secondary non-common flags surfaced on manual `Ctrl+Space`.
+const TIER_MANUAL_FLAG: i32 = 420;
+/// Shell history base (strictly secondary: capped in `200..=360` so it NEVER outranks live state).
+const TIER_HISTORY_BASE: i32 = 200;
+const HISTORY_MAX_TOTAL_SCORE: i32 = 360;
+/// Maximum history items included when live contextual/spec suggestions are already present.
+const MAX_SECONDARY_HISTORY_ITEMS: usize = 2;
+
+/// Precomputed `((f as f32).ln_1p() * 9.0) as i32` for `f = 0..=64` (bounded in `0..=37`).
 const FREQ_BONUS_TABLE: [i32; 65] = [
-    0, 9, 15, 19, 22, 25, 27, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 41, 42, 43, 43, 44,
-    45, 45, 46, 46, 47, 47, 48, 48, 48, 49, 49, 50, 50, 50, 51, 51, 51, 52, 52, 52, 53, 53, 53, 54,
-    54, 54, 55, 55, 55, 55, 56, 56, 56, 56, 57, 57, 57, 57, 58, 58, 58,
+    0, 6, 9, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 27, 28,
+    28, 28, 29, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 31, 32, 32, 32, 32, 32, 33, 33, 33, 33, 33,
+    33, 34, 34, 34, 34, 34, 34, 34, 35, 35, 35, 35, 35, 35, 35, 35, 36,
 ];
 
+/// Bounded history frequency + recency bonus strictly in `0..=60`.
 #[inline]
 fn history_meta_bonus(frequency: u32, last_used_seq: u64, latest_seq: u64) -> i32 {
     let freq_bonus = FREQ_BONUS_TABLE[frequency.min(64) as usize];
     let age = latest_seq.saturating_sub(last_used_seq);
     let recency_bonus = if age == 0 {
-        32
-    } else if age < 32 {
         24
+    } else if age < 32 {
+        18
     } else if age < 256 {
-        14
+        11
     } else if age < 1024 {
-        6
+        5
     } else {
         0
     };
-    freq_bonus + recency_bonus
+    (freq_bonus + recency_bonus).min(60)
 }
+
+/// Scales raw `FuzzyMatcher::score_fast` output into a bounded `0..=250` contribution so fuzzy
+/// matching refines ordering within a tier without breaking tier invariants.
+#[inline]
+fn scale_fuzzy_score(raw: i32) -> i32 {
+    (raw.clamp(0, 400) * 250) / 400
+}
+
+/// Scales raw history match quality (`20..=1100`) into `0..=100` so total history score stays
+/// strictly within `200..=360`.
+#[inline]
+fn scale_history_match(raw: i32) -> i32 {
+    (raw.clamp(0, 600) * 100) / 600
+}
+
+// ---------------------------------------------------------------------------
+// Persisted Configuration
+// ---------------------------------------------------------------------------
 
 /// Persisted configuration stored under `[plugins.settings."pawsh.intellisense"]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,14 +115,20 @@ pub struct IntelliSenseConfig {
     pub enable_specs: bool,
     pub enable_history: bool,
     pub enable_paths: bool,
-    /// Enable debounced, TTL-cached remote POSIX path completion over SFTP on SSH sessions.
+    /// Enable debounced, TTL-cached remote POSIX path completion over SFTP/exec on SSH sessions.
     pub enable_remote_paths: bool,
     /// Opt-in lazy read-only remote shell history ingestion over SFTP per SSH session.
     pub enable_remote_history: bool,
-    /// Cache TTL (seconds) for remote SFTP directory listings.
+    /// Cache TTL (seconds) for remote SFTP/exec directory listings.
     pub remote_path_cache_ttl_secs: u64,
     pub show_descriptions: bool,
     pub min_prefix_chars: usize,
+    /// Filter commands & history by active OS, Linux distro, shell dialect, and `$PATH`.
+    pub filter_by_environment: bool,
+    /// Enable live contextual providers (CWD folders, Git, SSH, Cargo/npm/Make targets, `$ENV`).
+    pub enable_live_context: bool,
+    /// Show top command signature bar and standalone cursor-anchored parameter hint pill.
+    pub show_parameter_hints: bool,
 }
 
 impl Default for IntelliSenseConfig {
@@ -76,6 +145,9 @@ impl Default for IntelliSenseConfig {
             remote_path_cache_ttl_secs: Self::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS,
             show_descriptions: true,
             min_prefix_chars: 2,
+            filter_by_environment: true,
+            enable_live_context: true,
+            show_parameter_hints: true,
         }
     }
 }
@@ -87,6 +159,7 @@ impl IntelliSenseConfig {
     pub const MAX_REMOTE_PATH_CACHE_TTL_SECS: u64 = 60;
     pub const DEFAULT_REMOTE_PATH_CACHE_TTL_SECS: u64 = 8;
 
+    #[must_use]
     pub fn clamped(mut self) -> Self {
         self.max_visible_items = self
             .max_visible_items
@@ -100,6 +173,7 @@ impl IntelliSenseConfig {
     }
 
     #[inline]
+    #[must_use]
     pub fn remote_path_ttl(self) -> Duration {
         Duration::from_secs(self.remote_path_cache_ttl_secs.clamp(
             Self::MIN_REMOTE_PATH_CACHE_TTL_SECS,
@@ -107,6 +181,7 @@ impl IntelliSenseConfig {
         ))
     }
 
+    #[must_use]
     pub fn from_toml(value: Option<&toml::Value>) -> Self {
         value
             .and_then(|v| v.clone().try_into::<Self>().ok())
@@ -114,374 +189,11 @@ impl IntelliSenseConfig {
             .clamped()
     }
 
+    #[must_use]
     pub fn to_toml_value(self) -> toml::Value {
         toml::Value::try_from(self.clamped())
             .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
     }
-}
-
-/// Semantic category of a completion suggestion (drives badge styling and priority).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CompletionKind {
-    Command,
-    Subcommand,
-    Flag,
-    History,
-    Path,
-}
-
-impl CompletionKind {
-    /// Localized translation key for this kind's compact badge label.
-    #[inline]
-    pub const fn badge_i18n_key(self) -> &'static str {
-        self.badge_msg_key().key()
-    }
-
-    /// Compile-time typed translation key for this kind's compact badge label.
-    #[inline]
-    pub const fn badge_msg_key(self) -> IntellisenseKey {
-        match self {
-            Self::Command => IntellisenseKey::KindCmd,
-            Self::Subcommand => IntellisenseKey::KindSub,
-            Self::Flag => IntellisenseKey::KindFlag,
-            Self::History => IntellisenseKey::KindHist,
-            Self::Path => IntellisenseKey::KindPath,
-        }
-    }
-}
-
-/// A ranked completion item displayed in the cursor-anchored popup.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompletionItem {
-    /// Primary text shown in the popup row.
-    pub label: String,
-    /// Text inserted when accepted.
-    pub insert_text: String,
-    pub kind: CompletionKind,
-    /// Optional argument hint (e.g. `<branch>`, `<path>`).
-    pub detail: Option<String>,
-    /// Short human-readable explanation shown on the right column.
-    pub description: String,
-    /// Combined fuzzy + contextual priority score (higher is better).
-    pub score: i32,
-    /// Character indices inside `label` that matched the active query (for bold/accent styling).
-    pub match_indices: Vec<usize>,
-    /// Whether to append a trailing space after inserting `insert_text`.
-    pub append_space: bool,
-    /// When `true`, replaces the entire active command segment (e.g. full history entry);
-    /// when `false`, replaces only the active token.
-    pub replace_segment: bool,
-}
-
-/// Parsed view of the active simple command segment ending at the cursor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommandContext {
-    /// Byte offset where the active simple command segment begins in the input line.
-    pub segment_start_byte: usize,
-    /// Exact trimmed-start slice of the active command segment up to the cursor.
-    pub segment_raw: String,
-    /// Byte offset where the active token starts in the input line.
-    pub token_start_byte: usize,
-    /// Exact raw slice of the active token (empty when cursor follows trailing whitespace).
-    pub token_raw: String,
-    /// Unquoted active token used for completion matching.
-    pub token_unquoted: String,
-    /// `true` when the cursor sits after whitespace starting a new argument token.
-    pub trailing_space: bool,
-    /// Resolved executable name when the cursor is past the first command token.
-    pub command_name: Option<String>,
-    /// Non-wrapper arguments appearing strictly before the active token.
-    pub prev_args: Vec<String>,
-    /// `true` if `token_unquoted` starts with `-`.
-    pub in_flag_position: bool,
-    /// `true` if the active token has an unclosed single or double quote.
-    pub in_open_quote: bool,
-    /// `true` if the active command segment starts with `#` (shell comment).
-    pub is_comment: bool,
-}
-
-const COMMAND_WRAPPERS: &[&str] = &["sudo", "env", "time", "nohup", "nice", "watch", "command"];
-
-/// Tokenizes `line_before_cursor` into the active simple command context.
-///
-/// Properly handles:
-/// - Single/double quotes and backslash escapes
-/// - Pipes (`|`), logical chains (`&&`, `||`), statement separators (`;`), subshells (`(`, `$(`, `` ` ``)
-/// - Leading `KEY=VALUE` environment variable assignments
-/// - Common command wrappers (`sudo`, `env`, `time`, `nohup`, `nice`, `watch`)
-pub fn tokenize_command_line(line: &str) -> CommandContext {
-    let seg_start = find_active_segment_start(line);
-    let seg_slice = &line[seg_start..];
-    let leading_ws = seg_slice.len() - seg_slice.trim_start().len();
-    let effective_seg_start = seg_start + leading_ws;
-    let segment_raw = line[effective_seg_start..].to_string();
-
-    let tokens = scan_shell_tokens(line, effective_seg_start);
-    let last_unclosed = tokens.last().is_some_and(|t| t.unclosed_quote);
-    let trailing_space = !last_unclosed && line.chars().last().is_some_and(char::is_whitespace);
-
-    // Determine which token is currently being typed vs completed prior tokens.
-    let (completed_tokens, active_token): (&[ScannedToken], Option<&ScannedToken>) =
-        if trailing_space || tokens.is_empty() {
-            (&tokens[..], None)
-        } else {
-            let split = tokens.len() - 1;
-            (&tokens[..split], Some(&tokens[split]))
-        };
-
-    // Skip leading ENV=VALUE assignments and command wrappers (sudo, time, env, ...).
-    let mut cmd_idx = 0usize;
-    while cmd_idx < completed_tokens.len() {
-        let tok = &completed_tokens[cmd_idx].unquoted;
-        if is_env_assignment(tok) {
-            cmd_idx += 1;
-            continue;
-        }
-        if COMMAND_WRAPPERS.contains(&tok.as_str()) {
-            cmd_idx += 1;
-            // Skip wrapper's own short flags (e.g. `sudo -u root ...` or `sudo -E ...`)
-            while cmd_idx < completed_tokens.len()
-                && completed_tokens[cmd_idx].unquoted.starts_with('-')
-            {
-                let flag = &completed_tokens[cmd_idx].unquoted;
-                cmd_idx += 1;
-                if matches!(flag.as_str(), "-u" | "-g" | "-C" | "-n")
-                    && cmd_idx < completed_tokens.len()
-                {
-                    cmd_idx += 1;
-                }
-            }
-            continue;
-        }
-        break;
-    }
-
-    let (command_name, prev_args) = if cmd_idx < completed_tokens.len() {
-        let name = completed_tokens[cmd_idx].unquoted.clone();
-        let args = completed_tokens[cmd_idx + 1..]
-            .iter()
-            .map(|t| t.unquoted.clone())
-            .collect();
-        (Some(name), args)
-    } else {
-        (None, Vec::new())
-    };
-
-    let (token_start_byte, token_raw, token_unquoted) = match active_token {
-        Some(tok) => (
-            tok.start_byte,
-            line[tok.start_byte..tok.end_byte].to_string(),
-            tok.unquoted.clone(),
-        ),
-        None => (line.len(), String::new(), String::new()),
-    };
-
-    let in_flag_position = token_unquoted.starts_with('-');
-    let in_open_quote = last_unclosed;
-    let is_comment = segment_raw.starts_with('#');
-
-    CommandContext {
-        segment_start_byte: effective_seg_start,
-        segment_raw,
-        token_start_byte,
-        token_raw,
-        token_unquoted,
-        trailing_space,
-        command_name,
-        prev_args,
-        in_flag_position,
-        in_open_quote,
-        is_comment,
-    }
-}
-
-#[derive(Clone, Debug)]
-struct ScannedToken {
-    start_byte: usize,
-    end_byte: usize,
-    unquoted: String,
-    unclosed_quote: bool,
-}
-
-fn find_active_segment_start(line: &str) -> usize {
-    let bytes = line.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut seg_start = 0usize;
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if escaped {
-            escaped = false;
-            i += 1;
-            continue;
-        }
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_double = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        match b {
-            b'\\' => escaped = true,
-            b'\'' => in_single = true,
-            b'"' => in_double = true,
-            b';' | b'|' | b'&' | b'(' | b'`' => {
-                // Handle `&&` and `||` as a single separator.
-                if (b == b'|' || b == b'&') && i + 1 < bytes.len() && bytes[i + 1] == b {
-                    i += 2;
-                    seg_start = i;
-                    continue;
-                }
-                seg_start = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    seg_start
-}
-
-fn scan_shell_tokens(line: &str, start_offset: usize) -> Vec<ScannedToken> {
-    let mut out = Vec::new();
-    let mut chars = line[start_offset..].char_indices().peekable();
-
-    while let Some(&(rel_idx, ch)) = chars.peek() {
-        if ch.is_whitespace() {
-            chars.next();
-            continue;
-        }
-        let tok_start = start_offset + rel_idx;
-        let mut tok_end = tok_start;
-        let mut unquoted = String::new();
-        let mut in_single = false;
-        let mut in_double = false;
-
-        while let Some(&(r_idx, c)) = chars.peek() {
-            if !in_single && !in_double && c.is_whitespace() {
-                break;
-            }
-            chars.next();
-            tok_end = start_offset + r_idx + c.len_utf8();
-
-            if in_single {
-                if c == '\'' {
-                    in_single = false;
-                } else {
-                    unquoted.push(c);
-                }
-            } else if in_double {
-                if c == '"' {
-                    in_double = false;
-                } else if c == '\\' {
-                    if let Some(&(next_r, next_c)) = chars.peek() {
-                        if matches!(next_c, '"' | '\\' | '$' | '`') {
-                            chars.next();
-                            tok_end = start_offset + next_r + next_c.len_utf8();
-                            unquoted.push(next_c);
-                        } else {
-                            unquoted.push(c);
-                        }
-                    } else {
-                        unquoted.push(c);
-                    }
-                } else {
-                    unquoted.push(c);
-                }
-            } else {
-                match c {
-                    '\'' => in_single = true,
-                    '"' => in_double = true,
-                    '\\' => {
-                        if let Some(&(next_r, next_c)) = chars.peek() {
-                            chars.next();
-                            tok_end = start_offset + next_r + next_c.len_utf8();
-                            unquoted.push(next_c);
-                        }
-                    }
-                    _ => unquoted.push(c),
-                }
-            }
-        }
-
-        out.push(ScannedToken {
-            start_byte: tok_start,
-            end_byte: tok_end,
-            unquoted,
-            unclosed_quote: in_single || in_double,
-        });
-    }
-
-    out
-}
-
-fn is_env_assignment(token: &str) -> bool {
-    let Some((key, _)) = token.split_once('=') else {
-        return false;
-    };
-    !key.is_empty()
-        && key
-            .bytes()
-            .enumerate()
-            .all(|(i, b)| (b.is_ascii_alphabetic() || b == b'_') || (i > 0 && b.is_ascii_digit()))
-}
-
-/// Computes the exact minimal terminal input bytes required to accept `item` at the cursor.
-///
-/// - When `insert_text` shares an exact leading prefix with the existing token (or segment),
-///   emits **only the remaining suffix** with zero backspaces.
-/// - Otherwise emits the minimal number of ASCII DEL (`0x7f`) bytes to replace only the
-///   diverging suffix before writing the replacement text.
-pub fn compute_replacement_bytes(line_before_cursor: &str, item: &CompletionItem) -> Vec<u8> {
-    let ctx = tokenize_command_line(line_before_cursor);
-    let existing = if item.replace_segment {
-        ctx.segment_raw.as_str()
-    } else {
-        ctx.token_raw.as_str()
-    };
-
-    let target = if item.append_space && !item.insert_text.ends_with(' ') {
-        let mut s = String::with_capacity(item.insert_text.len() + 1);
-        s.push_str(&item.insert_text);
-        s.push(' ');
-        s
-    } else {
-        item.insert_text.clone()
-    };
-
-    // Longest exact character prefix shared by `existing` and `target`.
-    let mut common_chars = 0usize;
-    let mut target_byte_offset = 0usize;
-    for (ec, tc) in existing.chars().zip(target.chars()) {
-        if ec == tc {
-            common_chars += 1;
-            target_byte_offset += tc.len_utf8();
-        } else {
-            break;
-        }
-    }
-
-    let erase_chars = existing.chars().count().saturating_sub(common_chars);
-    let suffix = &target[target_byte_offset..];
-
-    let mut bytes = Vec::with_capacity(erase_chars + suffix.len());
-    bytes.resize(erase_chars, 0x7f);
-    bytes.extend_from_slice(suffix.as_bytes());
-    bytes
 }
 
 // ---------------------------------------------------------------------------
@@ -492,11 +204,11 @@ pub fn compute_replacement_bytes(line_before_cursor: &str, item: &CompletionItem
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FuzzyMatcher;
 
-#[allow(clippy::trivially_copy_pass_by_ref, clippy::unused_self)] // Zero-sized matcher kept method-styled for future configuration
+#[allow(clippy::trivially_copy_pass_by_ref, clippy::unused_self)]
 impl FuzzyMatcher {
     /// Scores `candidate` against `query_lower` (pre-lowercased query bytes) with zero allocations.
     ///
-    /// Returns `None` when `query` is not a subsequence of `candidate`.
+    /// Returns `None` when `query` is not a quality-gated subsequence of `candidate`.
     #[inline]
     pub fn score_fast(&self, query_lower: &[u8], query_raw: &str, candidate: &str) -> Option<i32> {
         if query_lower.is_empty() {
@@ -632,7 +344,6 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
         return None;
     }
 
-    // Ultra-fast prefix check (most common case while typing commands/flags!).
     let mut is_prefix = true;
     let mut exact_case_prefix = true;
     for i in 0..qlen {
@@ -649,22 +360,19 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
     if is_prefix {
         let mut score = 220 + (qlen as i32) * 18;
         if clen == qlen {
-            score += 120; // exact match
+            score += 120;
         }
         if exact_case_prefix {
             score += 16;
         }
-        // Prefer concise matches on prefix ties
         score -= (clen.saturating_sub(qlen).min(80) as i32) * 2;
         return Some(score);
     }
 
-    // Single-character queries match prefixes only (avoid matching every command containing 'g').
     if qlen == 1 {
         return None;
     }
 
-    // Quality-gated single-pass boundary-aware subsequence matcher.
     let mut qi = 0usize;
     let mut score = 0i32;
     let mut consecutive = 0i32;
@@ -681,8 +389,6 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
         }
 
         let mut char_score = 12i32;
-
-        // Exact case bonus
         if cb == query_raw[qi] {
             char_score += 2;
         }
@@ -706,7 +412,6 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
             boundary_hits += 1;
         }
 
-        // Consecutive match streak vs gap penalty
         if let Some(prev_pos) = prev_match_pos {
             if ci == prev_pos + 1 {
                 consecutive += 1;
@@ -722,7 +427,6 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
         } else {
             first_pos = ci;
             first_is_boundary = is_boundary;
-            // Leading distance penalty
             char_score -= (ci.min(24) as i32) * 2;
         }
 
@@ -741,7 +445,6 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
             if span > qlen * 4 + 6 && boundary_hits < 2 {
                 return None;
             }
-            // Favor shorter candidates among equal-quality fuzzy matches
             score -= (clen.saturating_sub(qlen).min(80)) as i32;
             return (score > 0).then_some(score);
         }
@@ -793,19 +496,16 @@ fn collect_match_indices_ascii(query_raw: &[u8], cand: &[u8], out: &mut Vec<usiz
     if qlen == 0 || qlen > cand.len() {
         return;
     }
-    // 1. Prefix fast path
     if cand[..qlen].eq_ignore_ascii_case(query_raw) {
         out.extend(0..qlen);
         return;
     }
-    // 2. Contiguous case-insensitive substring match (preferring word/camelCase boundary)
     if let Some(pos) = find_ascii_ci_boundary_substring(cand, query_raw)
         .or_else(|| find_ascii_ci_substring(cand, query_raw))
     {
         out.extend(pos..pos + qlen);
         return;
     }
-    // 3. Fallback subsequence indices
     let mut qi = 0usize;
     let mut target = query_raw[0].to_ascii_lowercase();
     for (ci, &cb) in cand.iter().enumerate() {
@@ -820,6 +520,38 @@ fn collect_match_indices_ascii(query_raw: &[u8], cand: &[u8], out: &mut Vec<usiz
     }
 }
 
+/// Computes highlight indices specifically for flag labels such as `"--message, -m"` so querying
+/// `"-m"` highlights the exact `"-m"` suffix rather than letters inside `"--message"`.
+fn collect_flag_match_indices(
+    matcher: FuzzyMatcher,
+    query: &str,
+    label: &str,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    if query.is_empty() || label.is_empty() {
+        return;
+    }
+    if let Some((first, second)) = label.split_once(", ") {
+        let prefer_second = query.starts_with('-')
+            && !query.starts_with("--")
+            && starts_with_ci(second, query)
+            && !starts_with_ci(first, query);
+        if prefer_second {
+            let mut sub = Vec::new();
+            matcher.collect_match_indices(query, second, &mut sub);
+            let offset = first.chars().count() + 2;
+            out.extend(sub.into_iter().map(|i| i + offset));
+            return;
+        }
+        if starts_with_ci(first, query) {
+            matcher.collect_match_indices(query, first, out);
+            return;
+        }
+    }
+    matcher.collect_match_indices(query, label, out);
+}
+
 fn score_unicode(query_raw: &str, candidate: &str) -> Option<i32> {
     let q_lower: Vec<char> = query_raw.chars().flat_map(char::to_lowercase).collect();
     let qlen = q_lower.len();
@@ -832,7 +564,6 @@ fn score_unicode(query_raw: &str, candidate: &str) -> Option<i32> {
         return None;
     }
 
-    // Prefix fast path
     let mut is_prefix = true;
     for i in 0..qlen {
         if c_chars[i].to_lowercase().next() != Some(q_lower[i]) {
@@ -924,8 +655,6 @@ fn score_unicode(query_raw: &str, candidate: &str) -> Option<i32> {
     }
 }
 
-/// Finds the byte offset of the first case-insensitive contiguous occurrence of `needle`
-/// inside `haystack` starting at or after `from_byte`.
 fn find_ci_substring_from(
     haystack: &str,
     needle: &str,
@@ -955,8 +684,6 @@ fn find_ci_substring_from(
     Some((start_byte, end_byte))
 }
 
-/// Finds the byte span of the first case-insensitive contiguous occurrence of `needle`
-/// inside `haystack` starting at or after `from_byte` that begins on a word boundary.
 fn find_ci_boundary_substring_from(
     haystack: &str,
     needle: &str,
@@ -989,8 +716,6 @@ fn starts_with_ci(candidate: &str, prefix: &str) -> bool {
     }
 }
 
-/// Query parsed and lowercased once per completion request to avoid repeating parsing &
-/// allocations across thousands of history entries.
 struct PreParsedHistoryQuery {
     raw_trimmed: String,
     lower_trimmed: String,
@@ -998,7 +723,6 @@ struct PreParsedHistoryQuery {
     lower_extra_tokens: Vec<String>,
     trailing_space: bool,
     has_ws: bool,
-    is_ascii: bool,
     char_count: usize,
     first_char_lower: String,
 }
@@ -1036,15 +760,12 @@ impl PreParsedHistoryQuery {
             lower_extra_tokens,
             trailing_space,
             has_ws,
-            is_ascii,
             char_count,
             first_char_lower,
         })
     }
 }
 
-/// Fast zero-allocation scorer operating directly on a pre-lowercased candidate string from
-/// `HistoryStore::entries_lower`.
 fn score_history_indexed(
     parsed: &PreParsedHistoryQuery,
     cand_lower: &str,
@@ -1057,7 +778,6 @@ fn score_history_indexed(
     }
     let c_cmd_lower = &cand_lower[..cand_cmd_end.min(cand_lower.len())];
 
-    // Trailing space (e.g. `"git "`): require exact command-token match so `"git-lfs ..."` never matches.
     if parsed.trailing_space && !parsed.has_ws {
         if c_cmd_lower != parsed.lower_q_cmd || cand_lower.len() <= parsed.lower_q_cmd.len() {
             return None;
@@ -1070,7 +790,6 @@ fn score_history_indexed(
         return Some(320 + qlen * 16 - extra);
     }
 
-    // Tier 1: Prefix match.
     if cand_lower.starts_with(&parsed.lower_trimmed) {
         let qlen = parsed.lower_trimmed.len().min(48) as i32;
         let extra = cand_lower
@@ -1080,7 +799,6 @@ fn score_history_indexed(
         return Some(320 + qlen * 16 - extra);
     }
 
-    // Tier 2: Multi-token ordered command match.
     if parsed.has_ws {
         let mut score = if c_cmd_lower.starts_with(&parsed.lower_q_cmd) {
             let exact_bonus = if c_cmd_lower.len() == parsed.lower_q_cmd.len() {
@@ -1132,7 +850,6 @@ fn score_history_indexed(
         return Some(score - extra / 2);
     }
 
-    // Tier 3: Single-token query without whitespace -> manual trigger only, contiguous word-boundary.
     if strict_auto || parsed.char_count < 3 {
         return None;
     }
@@ -1200,120 +917,23 @@ fn score_history_entry_parsed(
     if candidate.is_empty() {
         return None;
     }
-    if parsed.is_ascii && candidate.is_ascii() {
-        let query_trimmed = parsed.raw_trimmed.as_str();
-        let c_cmd_end = candidate
-            .find(char::is_whitespace)
-            .unwrap_or(candidate.len());
-        let c_cmd = &candidate[..c_cmd_end];
-
-        if parsed.trailing_space && !parsed.has_ws {
-            if !c_cmd.eq_ignore_ascii_case(&parsed.lower_q_cmd)
-                || candidate.len() <= parsed.lower_q_cmd.len()
-            {
-                return None;
-            }
-            let qlen = query_trimmed.len().min(48) as i32;
-            let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
-            return Some(320 + qlen * 16 - extra);
-        }
-
-        if candidate.len() >= query_trimmed.len()
-            && candidate.as_bytes()[..query_trimmed.len()]
-                .eq_ignore_ascii_case(query_trimmed.as_bytes())
-        {
-            let qlen = query_trimmed.len().min(48) as i32;
-            let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
-            return Some(320 + qlen * 16 - extra);
-        }
-
-        if parsed.has_ws {
-            let mut score = if c_cmd.len() >= parsed.lower_q_cmd.len()
-                && c_cmd.as_bytes()[..parsed.lower_q_cmd.len()]
-                    .eq_ignore_ascii_case(parsed.lower_q_cmd.as_bytes())
-            {
-                let exact_bonus = if c_cmd.len() == parsed.lower_q_cmd.len() {
-                    40
-                } else {
-                    0
-                };
-                180 + exact_bonus + (parsed.lower_q_cmd.len().min(16) as i32) * 8
-            } else if !strict_auto
-                && parsed.lower_q_cmd.len() >= 2
-                && candidate.as_bytes()[0].eq_ignore_ascii_case(&parsed.lower_q_cmd.as_bytes()[0])
-            {
-                let slice_end = candidate.len().min(32);
-                let fuzzy_score = FuzzyMatcher.score_fast(
-                    parsed.lower_q_cmd.as_bytes(),
-                    &parsed.lower_q_cmd,
-                    &candidate[..slice_end],
-                )?;
-                90 + fuzzy_score.min(100)
-            } else {
-                return None;
-            };
-
-            let mut search_from = if c_cmd.len() >= parsed.lower_q_cmd.len()
-                && c_cmd.as_bytes()[..parsed.lower_q_cmd.len()]
-                    .eq_ignore_ascii_case(parsed.lower_q_cmd.as_bytes())
-            {
-                c_cmd_end
-            } else {
-                0
-            };
-
-            if parsed.lower_extra_tokens.is_empty() {
-                return None;
-            }
-            for tok in &parsed.lower_extra_tokens {
-                let (_, end_b) = find_ci_boundary_substring_from(candidate, tok, search_from)?;
-                score += 58 + (tok.len().min(16) as i32) * 6;
-                search_from = end_b;
-            }
-            let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
-            return Some(score - extra / 2);
-        }
-
-        if strict_auto || parsed.char_count < 3 {
-            return None;
-        }
-        let mut search_from = 0usize;
-        while let Some((start_b, end_b)) =
-            find_ci_substring_from(candidate, query_trimmed, search_from)
-        {
-            let at_boundary = start_b == 0 || is_boundary_byte(candidate.as_bytes()[start_b - 1]);
-            if at_boundary {
-                let qlen = query_trimmed.len().min(32) as i32;
-                let lead_penalty = (start_b.min(48) as i32) * 2;
-                return Some((140 + qlen * 8 - lead_penalty).max(20));
-            }
-            search_from = end_b;
-        }
-        return None;
-    }
-
-    let cand_lower = candidate.to_lowercase();
+    let cand_lower = if candidate.is_ascii() {
+        candidate.to_ascii_lowercase()
+    } else {
+        candidate.to_lowercase()
+    };
     let c_cmd_end = cand_lower
         .find(char::is_whitespace)
         .unwrap_or(cand_lower.len());
     score_history_indexed(parsed, &cand_lower, c_cmd_end, strict_auto, None)
 }
 
-/// Dedicated history command scorer preventing scattered subsequence noise (like `whoami`
-/// matching `ls /nix/store/...w...ho...m...i`).
-///
-/// - Tier 1: Case-insensitive prefix match (always enabled).
-/// - Tier 2: Multi-token ordered command match (command token prefix, or compact command-start
-///   fuzzy match on manual trigger, followed by every subsequent query token occurring in order
-///   as a contiguous case-insensitive substring).
-/// - Tier 3 (manual trigger only, single token >= 3 chars): contiguous word-boundary substring.
+/// Quality-gated history entry scorer preventing scattered subsequence noise.
 pub fn score_history_entry(query_trimmed: &str, candidate: &str, strict_auto: bool) -> Option<i32> {
     let parsed = PreParsedHistoryQuery::parse(query_trimmed)?;
     score_history_entry_parsed(&parsed, candidate, strict_auto)
 }
 
-/// Collects highlight character indices inside a history command string, highlighting either
-/// the exact prefix or each matched contiguous token span cleanly.
 fn collect_history_match_indices(query: &str, candidate: &str, out: &mut Vec<usize>) {
     out.clear();
     let q_trimmed = query.trim();
@@ -1348,14 +968,33 @@ fn collect_history_match_indices(query: &str, candidate: &str, out: &mut Vec<usi
 }
 
 // ---------------------------------------------------------------------------
-// Unified Completion Engine
+// Unified v2 Completion Engine
 // ---------------------------------------------------------------------------
 
-/// Coordinates built-in CLI specs, local/remote shell history, and local/remote filesystem paths
-/// into ranked [`CompletionItem`] lists.
+/// Input parameters for a single v2 completion evaluation.
+#[derive(Clone, Debug)]
+pub struct CompletionRequest<'a> {
+    pub line_before_cursor: &'a str,
+    pub session_id: Option<SessionId>,
+    pub cwd: Option<&'a str>,
+    pub transport_id: Option<&'a str>,
+    pub env: &'a SessionEnvSnapshot,
+    pub config: &'a IntelliSenseConfig,
+    pub manual_trigger: bool,
+    pub allow_sync_fs: bool,
+    pub allow_fast_sync_fallback: bool,
+    pub allow_remote_bg_fetch: bool,
+    pub bg_ready_notify: Option<&'a Arc<tokio::sync::Notify>>,
+}
+
+/// Coordinates platform-filtered CLI specs, `$PATH`/builtins, live local & remote filesystems,
+/// dynamic context providers (Git/SSH/Cargo/npm/Make/just/Compose/Kube/systemd/signals/env),
+/// and strictly scoped secondary shell history into ranked [`CompletionResult`]s.
 pub struct IntelliSenseEngine {
     history: Arc<RwLock<HistoryStore>>,
     paths: Mutex<PathProvider>,
+    dynamic: Mutex<DynamicProviderRegistry>,
+    env: Arc<SessionEnvRegistry>,
     remote: Arc<RemoteIntelliSenseProvider>,
     matcher: FuzzyMatcher,
 }
@@ -1368,17 +1007,32 @@ impl Default for IntelliSenseEngine {
 
 impl IntelliSenseEngine {
     pub fn new(history: Arc<RwLock<HistoryStore>>) -> Self {
-        Self::with_remote(history, Arc::new(RemoteIntelliSenseProvider::new()))
+        Self::with_components(
+            history,
+            Arc::new(SessionEnvRegistry::new()),
+            Arc::new(RemoteIntelliSenseProvider::new()),
+        )
     }
 
-    /// Creates an engine backed by an explicit [`RemoteIntelliSenseProvider`] (ideal for tests).
+    /// Creates an engine with an explicit [`RemoteIntelliSenseProvider`] (ideal for tests).
     pub fn with_remote(
         history: Arc<RwLock<HistoryStore>>,
+        remote: Arc<RemoteIntelliSenseProvider>,
+    ) -> Self {
+        Self::with_components(history, Arc::new(SessionEnvRegistry::new()), remote)
+    }
+
+    /// Creates an engine with explicit history, environment registry, and remote provider.
+    pub fn with_components(
+        history: Arc<RwLock<HistoryStore>>,
+        env: Arc<SessionEnvRegistry>,
         remote: Arc<RemoteIntelliSenseProvider>,
     ) -> Self {
         Self {
             history,
             paths: Mutex::new(PathProvider::new()),
+            dynamic: Mutex::new(DynamicProviderRegistry::new()),
+            env,
             remote,
             matcher: FuzzyMatcher,
         }
@@ -1387,6 +1041,11 @@ impl IntelliSenseEngine {
     #[inline]
     pub fn history(&self) -> &Arc<RwLock<HistoryStore>> {
         &self.history
+    }
+
+    #[inline]
+    pub fn env_registry(&self) -> &Arc<SessionEnvRegistry> {
+        &self.env
     }
 
     #[inline]
@@ -1401,15 +1060,29 @@ impl IntelliSenseEngine {
 
     pub fn clear_path_cache(&self) {
         self.paths.lock().clear_cache();
+        self.dynamic.lock().clear_cache();
         self.remote.clear_path_cache();
     }
 
     pub fn mark_paths_stale(&self) {
         self.paths.lock().mark_all_stale();
+        self.dynamic.lock().mark_all_stale();
+    }
+
+    pub fn prefetch_local_dir(&self, dir: &str, notify: Option<&Arc<tokio::sync::Notify>>) {
+        self.paths.lock().prefetch_dir(dir, notify);
     }
 
     pub fn path_cache_revision(&self) -> u64 {
         self.paths.lock().revision()
+    }
+
+    pub fn dynamic_cache_revision(&self) -> u64 {
+        self.dynamic.lock().revision()
+    }
+
+    pub fn env_revision(&self) -> u64 {
+        self.env.revision()
     }
 
     pub fn remote_path_cache_revision(&self) -> u64 {
@@ -1420,7 +1093,64 @@ impl IntelliSenseEngine {
         self.remote.history_revision()
     }
 
-    /// Generates up to `config.max_visible_items` ranked completions for `line_before_cursor`.
+    pub fn remote_git_cache_revision(&self) -> u64 {
+        self.remote.git_cache_revision()
+    }
+
+    /// Interactive non-blocking v2 completion entry point used by live GPUI overlays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_interactive_v2(
+        &self,
+        line_before_cursor: &str,
+        session_id: Option<SessionId>,
+        cwd: Option<&str>,
+        env: &SessionEnvSnapshot,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+    ) -> CompletionResult {
+        self.complete_result(&CompletionRequest {
+            line_before_cursor,
+            session_id,
+            cwd,
+            transport_id: None,
+            env,
+            config,
+            manual_trigger,
+            allow_sync_fs: false,
+            allow_fast_sync_fallback: true,
+            allow_remote_bg_fetch: true,
+            bg_ready_notify,
+        })
+    }
+
+    /// Synchronous deterministic v2 completion entry point (ideal for unit tests & benchmarks).
+    pub fn complete_sync_v2(
+        &self,
+        line_before_cursor: &str,
+        session_id: Option<SessionId>,
+        cwd: Option<&str>,
+        env: &SessionEnvSnapshot,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+    ) -> CompletionResult {
+        self.complete_result(&CompletionRequest {
+            line_before_cursor,
+            session_id,
+            cwd,
+            transport_id: None,
+            env,
+            config,
+            manual_trigger,
+            allow_sync_fs: true,
+            allow_fast_sync_fallback: true,
+            allow_remote_bg_fetch: false,
+            bg_ready_notify: None,
+        })
+    }
+
+    /// Convenience helper returning ranked items for a local session using the registry's default
+    /// local environment snapshot.
     pub fn complete(
         &self,
         line_before_cursor: &str,
@@ -1428,473 +1158,709 @@ impl IntelliSenseEngine {
         config: &IntelliSenseConfig,
         manual_trigger: bool,
     ) -> Vec<CompletionItem> {
-        self.complete_with_options(line_before_cursor, cwd, true, config, manual_trigger)
+        let env = self.env.snapshot_for_session(None, true, false, "local", None);
+        self.complete_sync_v2(line_before_cursor, None, cwd, &env, config, manual_trigger)
+            .items
     }
 
-    /// Generates up to `config.max_visible_items` ranked completions with explicit session
-    /// locality (when `is_local == false`, local filesystem paths are never read; use
-    /// [`Self::complete_for_session`] to supply the remote [`SessionId`]).
-    pub fn complete_with_options(
-        &self,
-        line_before_cursor: &str,
-        cwd: Option<&str>,
-        is_local: bool,
-        config: &IntelliSenseConfig,
-        manual_trigger: bool,
-    ) -> Vec<CompletionItem> {
-        self.complete_for_session(
-            line_before_cursor,
-            None,
-            cwd,
-            is_local,
-            config,
-            manual_trigger,
-        )
-    }
-
-    /// Session-aware completion supporting both local sessions and SFTP-cached remote SSH sessions.
-    pub fn complete_for_session(
-        &self,
-        line_before_cursor: &str,
-        session_id: Option<SessionId>,
-        cwd: Option<&str>,
-        is_local: bool,
-        config: &IntelliSenseConfig,
-        manual_trigger: bool,
-    ) -> Vec<CompletionItem> {
-        self.complete_impl(
-            line_before_cursor,
-            session_id,
-            cwd,
-            is_local,
-            config,
-            manual_trigger,
-            true,
-            false,
-            None,
-        )
-    }
-
-    /// Non-blocking interactive completion variant used by live GPUI overlays.
-    /// Dispatches directory reads on a lazy background thread and signals `path_ready_notify`.
-    pub fn complete_interactive(
-        &self,
-        line_before_cursor: &str,
-        cwd: Option<&str>,
-        is_local: bool,
-        config: &IntelliSenseConfig,
-        manual_trigger: bool,
-        path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
-    ) -> Vec<CompletionItem> {
-        self.complete_interactive_for_session(
-            line_before_cursor,
-            None,
-            cwd,
-            is_local,
-            config,
-            manual_trigger,
-            path_ready_notify,
-        )
-    }
-
-    /// Session-aware non-blocking interactive completion used by live GPUI overlays.
-    /// Dispatches local FS reads and debounced remote SFTP fetches asynchronously and notifies
-    /// `bg_ready_notify` upon completion.
-    #[allow(clippy::too_many_arguments)]
-    pub fn complete_interactive_for_session(
-        &self,
-        line_before_cursor: &str,
-        session_id: Option<SessionId>,
-        cwd: Option<&str>,
-        is_local: bool,
-        config: &IntelliSenseConfig,
-        manual_trigger: bool,
-        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
-    ) -> Vec<CompletionItem> {
-        self.complete_impl(
-            line_before_cursor,
-            session_id,
-            cwd,
-            is_local,
-            config,
-            manual_trigger,
-            false,
-            true,
-            bg_ready_notify,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn complete_impl(
-        &self,
-        line_before_cursor: &str,
-        session_id: Option<SessionId>,
-        cwd: Option<&str>,
-        is_local: bool,
-        config: &IntelliSenseConfig,
-        manual_trigger: bool,
-        allow_sync_fs: bool,
-        allow_remote_bg_fetch: bool,
-        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
-    ) -> Vec<CompletionItem> {
-        if !config.enabled {
-            return Vec::new();
+    /// Primary unified completion pipeline returning ranked items, command signature / active
+    /// parameter hint, and background loading status.
+    pub fn complete_result(&self, req: &CompletionRequest<'_>) -> CompletionResult {
+        let config = req.config;
+        if !config.enabled || req.line_before_cursor.trim().is_empty() {
+            return CompletionResult::default();
         }
-        if line_before_cursor.trim().is_empty() {
-            return Vec::new();
-        }
-        if !manual_trigger && !config.auto_trigger {
-            return Vec::new();
+        if !req.manual_trigger && !config.auto_trigger {
+            return CompletionResult::default();
         }
 
-        let ctx = tokenize_command_line(line_before_cursor);
-        if ctx.is_comment {
-            return Vec::new();
+        let env = req.env;
+        let parsed = parse_command_line(req.line_before_cursor, env.shell);
+        if parsed.is_comment {
+            return CompletionResult::default();
         }
-        if !manual_trigger && ctx.command_name.is_none() && ctx.token_unquoted.is_empty() {
-            return Vec::new();
+        if !req.manual_trigger && parsed.command_name.is_none() && parsed.token_unquoted.is_empty()
+        {
+            return CompletionResult::default();
         }
-        // A bare single `"/"` in command position is frequently a terminal spinner frame
-        // (`|`, `/`, `-`, `\`) rather than an intentional root-directory executable path;
-        // require at least one more character (e.g. `"/u"`, `"./"`) or explicit manual trigger,
-        // while keeping argument-position `"cd /"` / `"ls /"` auto-triggered.
-        if !manual_trigger && ctx.command_name.is_none() && ctx.token_unquoted == "/" {
-            return Vec::new();
+        if !req.manual_trigger
+            && parsed.command_name.is_none()
+            && parsed.token_unquoted == "/"
+        {
+            return CompletionResult::default();
         }
 
         let limit = config.max_visible_items.clamp(
             IntelliSenseConfig::MIN_VISIBLE_ITEMS,
             IntelliSenseConfig::MAX_VISIBLE_ITEMS,
         );
-
-        let token_query = ctx.token_unquoted.as_str();
-        let token_lower = token_query.to_ascii_lowercase();
-        let token_lower_bytes = token_lower.as_bytes();
-        let explicit_path = if is_local {
-            PathProvider::should_suggest_paths(token_query, false)
+        let is_local_fs = env.is_local && !env.is_remote_or_wsl;
+        let token_query = parsed.token_unquoted.as_str();
+        let explicit_path = if is_local_fs {
+            PathProvider::should_suggest_paths_in_context(
+                token_query,
+                false,
+                parsed.after_double_dash,
+            )
         } else {
-            should_suggest_remote_paths(token_query, false)
+            should_suggest_remote_paths_in_context(
+                token_query,
+                false,
+                parsed.after_double_dash,
+            )
         };
-        let want_remote_hist = !is_local && config.enable_remote_history && session_id.is_some();
-        let want_any_hist = config.enable_history || want_remote_hist;
 
-        // Enforce min_prefix_chars for auto-trigger on the first command token (never block
-        // subcommands/flags after a space or explicit path prefixes!).
-        if !manual_trigger
-            && ctx.command_name.is_none()
-            && !ctx.trailing_space
-            && token_query.chars().count() < config.min_prefix_chars
+        // Enforce `min_prefix_chars` strictly on the first command token (never block
+        // subcommands/flags/args after space, env vars, redirections, or explicit paths).
+        if !req.manual_trigger
+            && matches!(parsed.active_kind, ActiveTokenKind::Command)
+            && !parsed.trailing_space
             && !explicit_path
+            && token_query.chars().count() < config.min_prefix_chars
         {
-            return Vec::new();
+            return CompletionResult::default();
         }
 
         let mut items: Vec<CompletionItem> = Vec::with_capacity(limit * 4);
-        let mut seen_labels: HashSet<String> = HashSet::with_capacity(limit * 4);
+        let mut seen: HashSet<String> = HashSet::with_capacity(limit * 4);
+        let mut loading = false;
+        let mut signature: Option<CommandSignature> = None;
+        let mut highlight_query = token_query.to_string();
 
-        let freeform_value_pos =
-            prev_flag_expects_freeform_value(&ctx.prev_args) && !ctx.in_flag_position;
-
-        match ctx.command_name.as_deref() {
-            None => {
-                if !manual_trigger && ctx.in_open_quote {
-                    if explicit_path {
-                        self.collect_paths_for_locality(
-                            is_local,
-                            session_id,
-                            token_query,
-                            cwd,
-                            false,
-                            false,
-                            limit,
-                            config,
-                            manual_trigger,
-                            allow_sync_fs,
-                            allow_remote_bg_fetch,
-                            bg_ready_notify,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
-                } else {
-                    // Command position (first token of active simple command segment)
-                    if config.enable_specs && !explicit_path {
-                        self.collect_top_level_commands(
-                            token_query,
-                            token_lower_bytes,
-                            manual_trigger,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
-                    if explicit_path {
-                        self.collect_paths_for_locality(
-                            is_local,
-                            session_id,
-                            token_query,
-                            cwd,
-                            false,
-                            false,
-                            limit,
-                            config,
-                            manual_trigger,
-                            allow_sync_fs,
-                            allow_remote_bg_fetch,
-                            bg_ready_notify,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
-                    let seg_query = ctx.segment_raw.trim_start();
-                    if want_any_hist && (manual_trigger || seg_query.chars().count() >= 2) {
-                        let non_hist_count = items.len();
-                        let hist_limit = if non_hist_count > 0 {
-                            (limit / 2).max(2)
-                        } else {
-                            limit
-                        };
-                        self.collect_all_history_completions(
-                            is_local,
-                            session_id,
-                            seg_query,
-                            hist_limit,
-                            config,
-                            !manual_trigger,
-                            allow_remote_bg_fetch,
-                            bg_ready_notify,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
-                }
-            }
-            Some(cmd_name) => {
-                let spec = if config.enable_specs {
-                    lookup_command(cmd_name)
-                } else {
-                    None
-                };
-                let dirs_only = cmd_name.eq_ignore_ascii_case("cd")
-                    || cmd_name.eq_ignore_ascii_case("pushd")
-                    || cmd_name.eq_ignore_ascii_case("rmdir")
-                    || cmd_name.eq_ignore_ascii_case("chdir")
-                    || cmd_name.eq_ignore_ascii_case("sl")
-                    || cmd_name.eq_ignore_ascii_case("set-location");
-                let prev_expects_path = prev_token_expects_path(&ctx.prev_args);
-
-                if !manual_trigger && ctx.in_open_quote {
-                    let expect_path = prev_expects_path
-                        || spec.is_some_and(|s| s.expects_path)
-                        || spec.is_some_and(|s| {
-                            resolve_subcommand_chain(s, &ctx.prev_args)
-                                .0
-                                .is_some_and(|sub| sub.expects_path)
-                        });
-                    self.collect_paths_for_locality(
-                        is_local,
-                        session_id,
-                        token_query,
-                        cwd,
-                        expect_path,
-                        dirs_only,
-                        limit,
-                        config,
-                        manual_trigger,
-                        allow_sync_fs,
-                        allow_remote_bg_fetch,
-                        bg_ready_notify,
-                        &mut seen_labels,
+        // Dispatch special structural tokens first (`EnvVar`, `RedirTarget`).
+        match &parsed.active_kind {
+            ActiveTokenKind::EnvVar {
+                sigil_start_byte,
+                style,
+                prefix,
+            } => {
+                if config.enable_live_context {
+                    self.collect_env_var_completions(
+                        env,
+                        *style,
+                        prefix,
+                        *sigil_start_byte,
+                        &mut seen,
                         &mut items,
                     );
-                } else {
-                    if let Some(cmd_spec) = spec {
-                        let (matched_sub, active_subs, active_flags) =
-                            resolve_subcommand_chain(cmd_spec, &ctx.prev_args);
+                    highlight_query.clone_from(prefix);
+                }
+                if config.show_parameter_hints
+                    && let Some(resolved) = Self::resolve_spec(&parsed, env, config)
+                {
+                    signature = Some(resolved.build_signature(format_context_label(
+                        req.cwd,
+                        env,
+                        req.transport_id,
+                        resolved.expects_path(),
+                    )));
+                }
+                return self.finalize_result(
+                    &parsed,
+                    &highlight_query,
+                    limit,
+                    items,
+                    signature,
+                    loading,
+                    false,
+                    config.show_parameter_hints,
+                );
+            }
+            ActiveTokenKind::RedirTarget {
+                path_prefix,
+                path_start_byte,
+                ..
+            } => {
+                if config.enable_live_context {
+                    loading |= self.collect_paths_for_env(
+                        req,
+                        &parsed,
+                        path_prefix,
+                        true,
+                        false,
+                        &[],
+                        Some(*path_start_byte),
+                        limit,
+                        &mut seen,
+                        &mut items,
+                    );
+                    highlight_query.clone_from(path_prefix);
+                }
+                return self.finalize_result(
+                    &parsed,
+                    &highlight_query,
+                    limit,
+                    items,
+                    None,
+                    loading,
+                    false,
+                    config.show_parameter_hints,
+                );
+            }
+            _ => {}
+        }
 
-                        if !freeform_value_pos || manual_trigger {
-                            // 1. Subcommands (when not explicitly typing a `-flag`)
-                            if !ctx.in_flag_position && !active_subs.is_empty() {
-                                self.collect_subcommands(
-                                    active_subs,
-                                    token_query,
-                                    token_lower_bytes,
-                                    manual_trigger,
-                                    &mut seen_labels,
-                                    &mut items,
-                                );
-                            }
-
-                            // 2. Flags (only when user typed `-` or triggered manually)
-                            if ctx.in_flag_position || manual_trigger {
-                                self.collect_flags(
-                                    active_flags,
-                                    &ctx.prev_args,
-                                    token_query,
-                                    token_lower_bytes,
-                                    40,
-                                    manual_trigger,
-                                    &mut seen_labels,
-                                    &mut items,
-                                );
-                                if matched_sub.is_some() && !cmd_spec.flags.is_empty() {
-                                    self.collect_flags(
-                                        cmd_spec.flags,
-                                        &ctx.prev_args,
-                                        token_query,
-                                        token_lower_bytes,
-                                        10,
-                                        manual_trigger,
-                                        &mut seen_labels,
-                                        &mut items,
-                                    );
-                                }
-                            }
-
-                            // 3. Path completions when token looks like a path OR command/subcommand expects paths
-                            let expect_path = cmd_spec.expects_path
-                                || matched_sub.is_some_and(|s| s.expects_path)
-                                || prev_expects_path;
-                            self.collect_paths_for_locality(
-                                is_local,
-                                session_id,
-                                token_query,
-                                cwd,
-                                expect_path,
-                                dirs_only,
-                                limit,
-                                config,
-                                manual_trigger,
-                                allow_sync_fs,
-                                allow_remote_bg_fetch,
-                                bg_ready_notify,
-                                &mut seen_labels,
-                                &mut items,
-                            );
-                        }
-                    } else if !freeform_value_pos || manual_trigger {
-                        self.collect_paths_for_locality(
-                            is_local,
-                            session_id,
-                            token_query,
-                            cwd,
-                            prev_expects_path || manual_trigger,
-                            dirs_only,
-                            limit,
-                            config,
-                            manual_trigger,
-                            allow_sync_fs,
-                            allow_remote_bg_fetch,
-                            bg_ready_notify,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
-
-                    // 4. Contextual full-line history matches (also allows fallback in flag
-                    //    position when no spec matched or zero spec flags matched).
-                    let allow_hist_for_flags =
-                        !ctx.in_flag_position || spec.is_none() || items.is_empty();
-                    if want_any_hist
-                        && allow_hist_for_flags
-                        && (!freeform_value_pos || manual_trigger)
-                    {
-                        let non_hist_count = items.len();
-                        let hist_limit = if non_hist_count > 0 {
-                            (limit / 2).max(2)
-                        } else {
-                            limit
-                        };
-                        self.collect_all_history_completions(
-                            is_local,
-                            session_id,
-                            ctx.segment_raw.trim_start(),
-                            hist_limit,
-                            config,
-                            !manual_trigger,
-                            allow_remote_bg_fetch,
-                            bg_ready_notify,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
+        // Command position vs argument/subcommand/flag position.
+        if parsed.command_name.is_none() {
+            if !req.manual_trigger && parsed.in_open_quote {
+                if explicit_path {
+                    loading |= self.collect_paths_for_env(
+                        req,
+                        &parsed,
+                        token_query,
+                        false,
+                        false,
+                        &[],
+                        None,
+                        limit,
+                        &mut seen,
+                        &mut items,
+                    );
+                }
+            } else {
+                if !explicit_path {
+                    self.collect_command_position(
+                        token_query,
+                        env,
+                        config,
+                        req.manual_trigger,
+                        &mut seen,
+                        &mut items,
+                    );
+                }
+                if explicit_path {
+                    loading |= self.collect_paths_for_env(
+                        req,
+                        &parsed,
+                        token_query,
+                        false,
+                        false,
+                        &[],
+                        None,
+                        limit,
+                        &mut seen,
+                        &mut items,
+                    );
+                }
+                let seg_query = parsed.segment_raw.trim_start();
+                if req.manual_trigger || seg_query.chars().count() >= 2 {
+                    let hist_limit = if items.is_empty() {
+                        limit
+                    } else {
+                        MAX_SECONDARY_HISTORY_ITEMS
+                    };
+                    self.collect_scoped_history(
+                        req,
+                        seg_query,
+                        hist_limit,
+                        &mut seen,
+                        &mut items,
+                    );
                 }
             }
+            return self.finalize_result(
+                &parsed,
+                &highlight_query,
+                limit,
+                items,
+                None,
+                loading,
+                false,
+                config.show_parameter_hints,
+            );
         }
 
-        // Partial top-K selection & deterministic ordering.
-        let cmp = |a: &CompletionItem, b: &CompletionItem| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| kind_tiebreak_rank(a.kind).cmp(&kind_tiebreak_rank(b.kind)))
-                .then_with(|| a.label.len().cmp(&b.label.len()))
-                .then_with(|| a.label.cmp(&b.label))
-        };
-        if items.len() > limit {
-            items.select_nth_unstable_by(limit, cmp);
-            items.truncate(limit);
-        }
-        items.sort_unstable_by(cmp);
+        // Past the command token: resolve spec context.
+        let cmd_name = parsed.command_name.as_deref().unwrap_or("");
+        let resolved = Self::resolve_spec(&parsed, env, config);
+        let mut keep_signature_when_empty = false;
 
-        // Compute match highlight indices ONLY for the top-K final winners!
-        let seg_query = ctx.segment_raw.trim_start();
-        for item in &mut items {
-            if item.replace_segment {
-                collect_history_match_indices(seg_query, &item.label, &mut item.match_indices);
-            } else {
-                let match_q = if item.kind == CompletionKind::Path {
-                    token_query
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or(token_query)
-                } else {
-                    token_query
-                };
-                self.matcher
-                    .collect_match_indices(match_q, &item.label, &mut item.match_indices);
+        if config.show_parameter_hints
+            && let Some(ref r) = resolved
+        {
+            let ctx_label =
+                format_context_label(req.cwd, env, req.transport_id, r.expects_path());
+            signature = Some(r.build_signature(ctx_label));
+        }
+
+        // Case A: Filling a value-taking flag (`-o `, `--output=ya`, `-xzf `, `git commit -m `, `git checkout -b `).
+        if let Some(ref r) = resolved
+            && let Some(pending_flag) = r.pending_flag
+            && let Some(arg_spec) = pending_flag.value.as_ref()
+        {
+            let (val_query, val_replace_start) = match &parsed.active_kind {
+                ActiveTokenKind::FlagValue {
+                    value_prefix,
+                    value_start_byte,
+                    ..
+                } => (value_prefix.as_str(), Some(*value_start_byte)),
+                _ => (token_query, Some(parsed.replace_start_byte)),
+            };
+            highlight_query = val_query.to_string();
+
+            if arg_spec.source.is_freeform() {
+                // Freeform flag value (e.g. `git commit -m `, `git checkout -b `):
+                // emit a clean 1-line Parameter Hint Pill with ZERO path/history noise!
+                keep_signature_when_empty = true;
+                return self.finalize_result(
+                    &parsed,
+                    &highlight_query,
+                    limit,
+                    Vec::new(),
+                    signature,
+                    false,
+                    keep_signature_when_empty,
+                    config.show_parameter_hints,
+                );
             }
+
+            loading |= self.collect_value_source(
+                req,
+                &parsed,
+                arg_spec.source,
+                val_query,
+                val_replace_start,
+                limit,
+                &mut seen,
+                &mut items,
+            );
+            keep_signature_when_empty = items.is_empty();
+            return self.finalize_result(
+                &parsed,
+                &highlight_query,
+                limit,
+                items,
+                signature,
+                loading,
+                keep_signature_when_empty,
+                config.show_parameter_hints,
+            );
         }
 
-        items
+        // Case B: Actively typing a flag (`-...`, Windows `/...` matching spec, `dig +...`).
+        let is_spec_non_dash_flag = resolved.as_ref().is_some_and(|r| {
+            !r.after_double_dash
+                && !token_query.is_empty()
+                && (token_query.starts_with('/') || token_query.starts_with('+'))
+                && r.all_applicable_flags().iter().any(|f| {
+                    f.short.is_some_and(|s| starts_with_ci(s, token_query))
+                        || f.long.is_some_and(|l| starts_with_ci(l, token_query))
+                })
+        });
+        let in_flag_slot =
+            (parsed.is_flag_position() && !parsed.after_double_dash) || is_spec_non_dash_flag;
+
+        if in_flag_slot {
+            if let Some(ref r) = resolved {
+                let exact_value_flag = self.collect_spec_flags(
+                    r,
+                    token_query,
+                    TIER_ACTIVE_FLAG,
+                    req.manual_trigger,
+                    false,
+                    &mut seen,
+                    &mut items,
+                );
+                // If user typed an exact short value flag (`git commit -m`), surface its parameter
+                // hint in the signature strip as well!
+                if let Some(flag) = exact_value_flag
+                    && config.show_parameter_hints
+                    && let Some(arg) = flag.value.as_ref()
+                    && let Some(ref mut sig) = signature
+                {
+                    sig.active_param = Some(ActiveParamHint {
+                        name: arg.name.to_string(),
+                        description: if arg.description.is_empty() {
+                            flag.description.to_string()
+                        } else {
+                            arg.description.to_string()
+                        },
+                        required: arg.required,
+                        flag_label: Some(
+                            ResolvedCommandContext::format_flag_aliases(flag)
+                                .unwrap_or_else(|| flag.primary_token().to_string()),
+                        ),
+                    });
+                    keep_signature_when_empty = true;
+                }
+            } else if config.enable_live_context && is_local_fs {
+                // Unknown local command without static spec: try read-only Fish completion flags!
+                // Never consult local host Fish completions for remote SSH / WSL sessions.
+                self.collect_external_fish_flags(
+                    cmd_name,
+                    token_query,
+                    req.manual_trigger,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+
+            // History fallback in flag slot ONLY when no spec/external flags matched.
+            if items.is_empty() {
+                self.collect_scoped_history(
+                    req,
+                    parsed.segment_raw.trim_start(),
+                    limit,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+            return self.finalize_result(
+                &parsed,
+                &highlight_query,
+                limit,
+                items,
+                signature,
+                loading,
+                keep_signature_when_empty,
+                config.show_parameter_hints,
+            );
+        }
+
+        // Case C: Subcommand, positional argument, trailing space, or after `--`.
+        if !req.manual_trigger && parsed.in_open_quote {
+            let expect_path = resolved
+                .as_ref()
+                .is_some_and(ResolvedCommandContext::expects_path);
+            let dirs_only = resolved
+                .as_ref()
+                .is_some_and(ResolvedCommandContext::dirs_only);
+            if expect_path || explicit_path {
+                loading |= self.collect_paths_for_env(
+                    req,
+                    &parsed,
+                    token_query,
+                    expect_path,
+                    dirs_only,
+                    &[],
+                    None,
+                    limit,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+            return self.finalize_result(
+                &parsed,
+                &highlight_query,
+                limit,
+                items,
+                signature,
+                loading,
+                false,
+                config.show_parameter_hints,
+            );
+        }
+
+        let mut allow_history = true;
+        if let Some(ref r) = resolved {
+            // 1. Subcommands (Tier 600).
+            if !r.after_double_dash && !r.active_subcommands.is_empty() {
+                self.collect_subcommands(
+                    r.active_subcommands,
+                    token_query,
+                    req.manual_trigger,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+
+            // 2. Active positional `ArgSpec` (Tier 540..580).
+            if let Some(arg_spec) = r.active_arg_spec() {
+                if arg_spec.source.is_freeform() {
+                    if explicit_path {
+                        loading |= self.collect_paths_for_env(
+                            req,
+                            &parsed,
+                            token_query,
+                            false,
+                            false,
+                            &[],
+                            None,
+                            limit,
+                            &mut seen,
+                            &mut items,
+                        );
+                    }
+                    // Show signature pill on trailing space when a command has a named required
+                    // positional parameter and no selectable completions were found.
+                    if parsed.trailing_space && arg_spec.required {
+                        keep_signature_when_empty = true;
+                    }
+                } else {
+                    loading |= self.collect_value_source(
+                        req,
+                        &parsed,
+                        arg_spec.source,
+                        token_query,
+                        None,
+                        limit,
+                        &mut seen,
+                        &mut items,
+                    );
+                }
+            } else if explicit_path {
+                loading |= self.collect_paths_for_env(
+                    req,
+                    &parsed,
+                    token_query,
+                    false,
+                    false,
+                    &[],
+                    None,
+                    limit,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+
+            // If user typed an explicit path prefix (e.g. `./foo`) even when `ArgSpec` wasn't a path:
+            if explicit_path && !r.expects_path() {
+                loading |= self.collect_paths_for_env(
+                    req,
+                    &parsed,
+                    token_query,
+                    false,
+                    false,
+                    &[],
+                    None,
+                    limit,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+
+            // 3. Proactive common flags after trailing space (Tier 460), or full flags on manual trigger.
+            let should_show_proactive_flags = !r.after_double_dash
+                && r.active_subcommands.is_empty()
+                && (parsed.trailing_space || req.manual_trigger);
+            if should_show_proactive_flags {
+                let common_only = !req.manual_trigger;
+                let base_tier = if common_only {
+                    TIER_PROACTIVE_FLAG
+                } else {
+                    TIER_MANUAL_FLAG
+                };
+                let _ = self.collect_spec_flags(
+                    r,
+                    if parsed.trailing_space { "" } else { token_query },
+                    base_tier,
+                    req.manual_trigger,
+                    common_only,
+                    &mut seen,
+                    &mut items,
+                );
+            }
+
+            // Do not pollute explicit path or exact-matched freeform commands with unrelated noise.
+            if r.active_arg_spec()
+                .is_some_and(|a| a.source.is_freeform())
+                && !parsed.trailing_space
+                && items.is_empty()
+                && !req.manual_trigger
+                && token_query.len() < 2
+            {
+                allow_history = false;
+            }
+        } else if explicit_path || (req.manual_trigger && parsed.trailing_space) {
+            loading |= self.collect_paths_for_env(
+                req,
+                &parsed,
+                token_query,
+                req.manual_trigger,
+                false,
+                &[],
+                None,
+                limit,
+                &mut seen,
+                &mut items,
+            );
+        }
+
+        // 4. Secondary scoped history (Tier 200..360 — NEVER outranks live state!).
+        if allow_history {
+            let hist_limit = if items.is_empty() {
+                limit
+            } else {
+                MAX_SECONDARY_HISTORY_ITEMS
+            };
+            self.collect_scoped_history(
+                req,
+                parsed.segment_raw.trim_start(),
+                hist_limit,
+                &mut seen,
+                &mut items,
+            );
+        }
+
+        self.finalize_result(
+            &parsed,
+            &highlight_query,
+            limit,
+            items,
+            signature,
+            loading,
+            keep_signature_when_empty,
+            config.show_parameter_hints,
+        )
     }
 
-    fn collect_top_level_commands(
+    // -----------------------------------------------------------------------
+    // Internal Collectors
+    // -----------------------------------------------------------------------
+
+    fn resolve_spec(
+        parsed: &ParsedCommandLine,
+        env: &SessionEnvSnapshot,
+        config: &IntelliSenseConfig,
+    ) -> Option<ResolvedCommandContext<'static>> {
+        if !config.enable_specs {
+            return None;
+        }
+        if config.filter_by_environment {
+            resolve_command_context(parsed, env)
+        } else {
+            // Unfiltered fallback: resolve against current env first, else synthesize a permissive
+            // snapshot so disabled env-filtering still provides specs for any catalog command.
+            resolve_command_context(parsed, env).or_else(|| {
+                let cmd_name = parsed.command_name.as_deref()?;
+                let matched = all_specs().iter().find(|s| s.matches_token(cmd_name))?;
+                let synthetic = permissive_env_for_spec(matched, env);
+                resolve_command_context(parsed, &synthetic)
+            })
+        }
+    }
+
+    fn collect_command_position(
         &self,
         query: &str,
-        query_lower: &[u8],
+        env: &SessionEnvSnapshot,
+        config: &IntelliSenseConfig,
         manual_trigger: bool,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
     ) {
-        let prefix_only = !manual_trigger
-            && (query.chars().count() <= 2
-                || COMMAND_SPECS.iter().any(|s| {
-                    s.name.eq_ignore_ascii_case(query)
-                        || s.aliases.iter().any(|a| a.eq_ignore_ascii_case(query))
-                }));
-        for spec in COMMAND_SPECS {
-            if !manual_trigger && spec.name.eq_ignore_ascii_case(query) {
+        let query_lower = query.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+        let case_insensitive = env.os.is_case_insensitive_commands() || env.shell.is_windows_shell();
+
+        let exact_known = !manual_trigger
+            && (env.is_builtin(query)
+                || (config.enable_specs && lookup_spec(query, env).is_some())
+                || (env.has_probed_path && env.is_command_available(query)));
+        let prefix_only = !manual_trigger && (query.chars().count() <= 2 || exact_known);
+
+        // 1. Platform- and PATH-filtered CLI specs & builtins (Tier 520).
+        if config.enable_specs {
+            let specs_iter: Vec<&'static CommandSpec> = if config.filter_by_environment {
+                specs_for_env(env).collect()
+            } else {
+                all_specs().iter().collect()
+            };
+
+            for spec in specs_iter {
+                if !manual_trigger && spec.name.eq_ignore_ascii_case(query) {
+                    continue;
+                }
+                if prefix_only && !starts_with_ci(spec.name, query) {
+                    continue;
+                }
+                let Some(raw_score) = self.matcher.score_fast(q_bytes, query, spec.name) else {
+                    continue;
+                };
+                let dedup_key = if case_insensitive {
+                    spec.name.to_ascii_lowercase()
+                } else {
+                    spec.name.to_string()
+                };
+                if !seen.insert(dedup_key) {
+                    continue;
+                }
+                let kind = if spec.is_builtin {
+                    CompletionKind::Builtin
+                } else {
+                    CompletionKind::Command
+                };
+                let prefix_bonus = if starts_with_ci(spec.name, query) { 20 } else { 0 };
+                let chains_next = !spec.subcommands.is_empty()
+                    || !spec.args.is_empty()
+                    || spec.flags.iter().any(|f| f.common);
+                out.push(
+                    CompletionItem::new(spec.name, spec.name, kind)
+                        .with_description(spec.description)
+                        .with_score(TIER_COMMAND_SPEC + scale_fuzzy_score(raw_score) + prefix_bonus)
+                        .with_source_tag(if spec.is_builtin { "Builtin" } else { "Spec" })
+                        .with_append_space(true)
+                        .with_chains_next(chains_next),
+                );
+            }
+        }
+
+        // 2. Shell builtins not already emitted from specs (Tier 515).
+        for &builtin in env.builtins {
+            if !manual_trigger && builtin.eq_ignore_ascii_case(query) {
                 continue;
             }
-            if prefix_only && !starts_with_ci(spec.name, query) {
+            if prefix_only && !starts_with_ci(builtin, query) {
                 continue;
             }
-            let Some(score) = self.matcher.score_fast(query_lower, query, spec.name) else {
+            let Some(raw_score) = self.matcher.score_fast(q_bytes, query, builtin) else {
                 continue;
             };
-            if !seen.insert(spec.name.to_string()) {
+            let dedup_key = if case_insensitive {
+                builtin.to_ascii_lowercase()
+            } else {
+                builtin.to_string()
+            };
+            if !seen.insert(dedup_key) {
                 continue;
             }
-            out.push(CompletionItem {
-                label: spec.name.to_string(),
-                insert_text: spec.name.to_string(),
-                kind: CompletionKind::Command,
-                detail: None,
-                description: spec.description.to_string(),
-                score: score + 65,
-                match_indices: Vec::new(),
-                append_space: true,
-                replace_segment: false,
-            });
+            out.push(
+                CompletionItem::new(builtin, builtin, CompletionKind::Builtin)
+                    .with_description("Shell builtin")
+                    .with_score(TIER_COMMAND_SPEC - 5 + scale_fuzzy_score(raw_score))
+                    .with_source_tag("Builtin")
+                    .with_append_space(true)
+                    .with_chains_next(false),
+            );
+        }
+
+        // 3. Installed `$PATH` executables not covered by static specs (Tier 440).
+        if config.enable_live_context {
+            for exec in env.executables.iter() {
+                let name = exec.name.as_ref();
+                if !manual_trigger && name.eq_ignore_ascii_case(query) {
+                    continue;
+                }
+                if prefix_only && !starts_with_ci(name, query) {
+                    continue;
+                }
+                if config.filter_by_environment && !is_command_compatible_with_env(name, env) {
+                    continue;
+                }
+                let Some(raw_score) = self.matcher.score_fast(q_bytes, query, name) else {
+                    continue;
+                };
+                let dedup_key = if case_insensitive {
+                    name.to_ascii_lowercase()
+                } else {
+                    name.to_string()
+                };
+                if !seen.insert(dedup_key) {
+                    continue;
+                }
+                let desc = exec
+                    .full_path
+                    .as_deref()
+                    .unwrap_or("Installed executable");
+                out.push(
+                    CompletionItem::new(name, name, CompletionKind::Command)
+                        .with_description(desc)
+                        .with_score(TIER_PATH_EXECUTABLE + scale_fuzzy_score(raw_score))
+                        .with_source_tag("PATH")
+                        .with_append_space(true)
+                        .with_chains_next(false),
+                );
+            }
         }
     }
 
@@ -1902,17 +1868,19 @@ impl IntelliSenseEngine {
         &self,
         subcommands: &[SubcommandSpec],
         query: &str,
-        query_lower: &[u8],
         manual_trigger: bool,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
     ) {
+        let query_lower = query.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
         let prefix_only = !manual_trigger
             && ((!query.is_empty() && query.chars().count() <= 2)
                 || subcommands.iter().any(|s| {
                     s.name.eq_ignore_ascii_case(query)
                         || s.aliases.iter().any(|a| a.eq_ignore_ascii_case(query))
                 }));
+
         for (order_idx, sub) in subcommands.iter().enumerate() {
             if !manual_trigger && sub.name.eq_ignore_ascii_case(query) {
                 continue;
@@ -1920,104 +1888,95 @@ impl IntelliSenseEngine {
             if prefix_only && !starts_with_ci(sub.name, query) {
                 continue;
             }
-            let Some(base_score) = self.matcher.score_fast(query_lower, query, sub.name) else {
+            let Some(raw_score) = self.matcher.score_fast(q_bytes, query, sub.name) else {
                 continue;
             };
-            if !seen.insert(sub.name.to_string()) {
+            if !seen.insert(format!("sub:{}", sub.name)) {
                 continue;
             }
-            // Slight ordering bonus for most-used subcommands listed first when query is empty
             let order_bonus = if query.is_empty() {
-                (subcommands.len().saturating_sub(order_idx)).min(32) as i32
+                subcommands.len().saturating_sub(order_idx).min(32) as i32
             } else {
                 0
             };
-            out.push(CompletionItem {
-                label: sub.name.to_string(),
-                insert_text: sub.name.to_string(),
-                kind: CompletionKind::Subcommand,
-                detail: None,
-                description: sub.description.to_string(),
-                score: base_score + 85 + order_bonus,
-                match_indices: Vec::new(),
-                append_space: true,
-                replace_segment: false,
-            });
+            let chains_next = !sub.subcommands.is_empty()
+                || !sub.args.is_empty()
+                || sub.flags.iter().any(|f| f.common);
+            out.push(
+                CompletionItem::new(sub.name, sub.name, CompletionKind::Subcommand)
+                    .with_description(sub.description)
+                    .with_score(TIER_SUBCOMMAND + scale_fuzzy_score(raw_score) + order_bonus)
+                    .with_source_tag("Spec")
+                    .with_append_space(true)
+                    .with_chains_next(chains_next),
+            );
         }
     }
 
+    /// Collects non-excluded spec flags; returns any exact-matched value-taking flag so the caller
+    /// can enrich the signature strip with its active parameter hint.
     #[allow(clippy::too_many_arguments)]
-    fn collect_flags(
+    fn collect_spec_flags<'a>(
         &self,
-        flags: &[FlagSpec],
-        prev_args: &[String],
+        resolved: &ResolvedCommandContext<'a>,
         query: &str,
-        query_lower: &[u8],
-        tier_bonus: i32,
+        base_tier: i32,
         manual_trigger: bool,
+        common_only: bool,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
-    ) {
+    ) -> Option<&'a FlagSpec> {
+        let flags = resolved.all_applicable_flags();
+        let query_lower = query.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+        let mut exact_value_flag: Option<&'a FlagSpec> = None;
+
         let exact_exists = !manual_trigger
+            && !query.is_empty()
             && flags
                 .iter()
                 .any(|f| f.short == Some(query) || f.long == Some(query));
-        for flag in flags {
-            if !manual_trigger && (flag.short == Some(query) || flag.long == Some(query)) {
+
+        for (order_idx, flag) in flags.iter().enumerate() {
+            if common_only && !flag.common {
+                continue;
+            }
+            if resolved.is_flag_excluded(flag) {
+                continue;
+            }
+
+            let is_exact = !query.is_empty()
+                && (flag.short == Some(query) || flag.long == Some(query));
+            if is_exact && flag.takes_value() {
+                exact_value_flag = Some(flag);
+            }
+            if !manual_trigger && is_exact && !flag.takes_value() {
                 continue;
             }
             if exact_exists
+                && !is_exact
                 && !flag.long.is_some_and(|l| starts_with_ci(l, query))
                 && !flag.short.is_some_and(|s| starts_with_ci(s, query))
             {
                 continue;
             }
-            // Skip flags already passed earlier on the command line (unless repeatable like -e/-v/-H/-p/-L)
-            let repeatable = matches!(
-                flag.short,
-                Some("-e" | "-v" | "-H" | "-p" | "-L" | "-R" | "-o" | "-g" | "-t")
-            );
-            if !repeatable
-                && prev_args.iter().any(|a| {
-                    flag.short.is_some_and(|s| a == s) || flag.long.is_some_and(|l| a == l)
-                })
-            {
-                continue;
-            }
 
-            // Pick best matching form (`--long` vs `-s`).
-            let candidate_token = match (flag.long, flag.short) {
-                (Some(long), Some(short)) => {
-                    if query.starts_with("--") {
-                        long
-                    } else if query.starts_with('-') && query.len() <= 2 {
-                        // Match short if exact short prefix, else prefer long
-                        if short.starts_with(query) {
-                            short
-                        } else {
-                            long
-                        }
-                    } else {
-                        long
-                    }
+            let best_score = if query.is_empty() {
+                Some(0)
+            } else {
+                let s_long = flag
+                    .long
+                    .and_then(|l| self.matcher.score_fast(q_bytes, query, l));
+                let s_short = flag
+                    .short
+                    .and_then(|s| self.matcher.score_fast(q_bytes, query, s));
+                match (s_long, s_short) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
                 }
-                (Some(long), None) => long,
-                (None, Some(short)) => short,
-                (None, None) => continue,
             };
-
-            let score = self
-                .matcher
-                .score_fast(query_lower, query, candidate_token)
-                .or_else(|| {
-                    flag.short
-                        .and_then(|s| self.matcher.score_fast(query_lower, query, s))
-                })
-                .or_else(|| {
-                    flag.long
-                        .and_then(|l| self.matcher.score_fast(query_lower, query, l))
-                });
-            let Some(base_score) = score else {
+            let Some(raw_score) = best_score else {
                 continue;
             };
 
@@ -2027,210 +1986,582 @@ impl IntelliSenseEngine {
                 (Some(s), None) => s.to_string(),
                 (None, None) => continue,
             };
-            if !seen.insert(label.clone()) {
+            if !seen.insert(format!("flag:{label}")) {
                 continue;
             }
 
             let insert_text = if query.starts_with('-')
                 && !query.starts_with("--")
                 && let Some(s) = flag.short
-                && s.starts_with(query)
+                && starts_with_ci(s, query)
             {
                 s.to_string()
             } else {
                 flag.primary_token().to_string()
             };
 
-            out.push(CompletionItem {
-                label,
-                insert_text,
-                kind: CompletionKind::Flag,
-                detail: flag.arg_hint.map(ToString::to_string),
-                description: flag.description.to_string(),
-                score: base_score + 60 + tier_bonus,
-                match_indices: Vec::new(),
-                append_space: true,
-                replace_segment: false,
-            });
+            let detail = flag
+                .value
+                .as_ref()
+                .map(|arg| format!("<{}>", arg.name));
+            let common_bonus = if flag.common { 20 } else { 0 };
+            let order_bonus = if query.is_empty() {
+                flags.len().saturating_sub(order_idx).min(16) as i32
+            } else {
+                0
+            };
+
+            let mut item = CompletionItem::new(label, insert_text, CompletionKind::Flag)
+                .with_optional_detail(detail)
+                .with_description(flag.description)
+                .with_score(base_tier + common_bonus + order_bonus + scale_fuzzy_score(raw_score))
+                .with_source_tag("Spec")
+                .with_append_space(true)
+                .with_common(flag.common)
+                .with_chains_next(flag.takes_value());
+            if let Some(aliases) = ResolvedCommandContext::format_flag_aliases(flag) {
+                item = item.with_flag_aliases(aliases);
+            }
+            out.push(item);
+        }
+
+        exact_value_flag
+    }
+
+    fn collect_external_fish_flags(
+        &self,
+        cmd_name: &str,
+        query: &str,
+        manual_trigger: bool,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) {
+        let hints = self.dynamic.lock().lookup_external_flags(cmd_name);
+        if hints.is_empty() {
+            return;
+        }
+        let query_lower = query.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+
+        for hint in hints.iter() {
+            let short = hint.short.as_deref();
+            let long = hint.long.as_deref();
+            if !manual_trigger && (short == Some(query) || long == Some(query)) {
+                continue;
+            }
+            let score = match (
+                long.and_then(|l| self.matcher.score_fast(q_bytes, query, l)),
+                short.and_then(|s| self.matcher.score_fast(q_bytes, query, s)),
+            ) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            };
+            let Some(raw_score) = score else {
+                continue;
+            };
+            let label = match (short, long) {
+                (Some(s), Some(l)) => format!("{l}, {s}"),
+                (None, Some(l)) => l.to_string(),
+                (Some(s), None) => s.to_string(),
+                (None, None) => continue,
+            };
+            if !seen.insert(format!("flag:{label}")) {
+                continue;
+            }
+            let insert_text = if query.starts_with('-')
+                && !query.starts_with("--")
+                && let Some(s) = short
+                && starts_with_ci(s, query)
+            {
+                s.to_string()
+            } else {
+                long.or(short).unwrap_or("").to_string()
+            };
+            let mut item = CompletionItem::new(label, insert_text, CompletionKind::Flag)
+                .with_description(&hint.description)
+                .with_score(TIER_ACTIVE_FLAG - 20 + scale_fuzzy_score(raw_score))
+                .with_source_tag("fish")
+                .with_append_space(true)
+                .with_chains_next(hint.takes_value);
+            if let (Some(s), Some(l)) = (short, long) {
+                item = item.with_flag_aliases(format!("{s}, {l}"));
+            }
+            out.push(item);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_all_history_completions(
+    fn collect_value_source(
         &self,
-        is_local: bool,
-        session_id: Option<SessionId>,
-        segment_query: &str,
+        req: &CompletionRequest<'_>,
+        parsed: &ParsedCommandLine,
+        source: ValueSource,
+        query: &str,
+        replace_start_byte: Option<usize>,
         limit: usize,
-        config: &IntelliSenseConfig,
-        strict_auto: bool,
-        allow_remote_bg_fetch: bool,
-        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
-    ) {
-        if segment_query.is_empty() || limit == 0 {
-            return;
-        }
-        let Some(parsed) = PreParsedHistoryQuery::parse(segment_query) else {
-            return;
-        };
-        let mut seen_normalized: HashSet<String> = HashSet::with_capacity(limit * 2);
-        let mut prefix_bucket_counts: HashMap<String, usize> = HashMap::with_capacity(limit * 2);
-
-        // 1. Per-session isolated remote SSH history (opt-in only, never consulted on local sessions).
-        if !is_local
-            && config.enable_remote_history
-            && let Some(sid) = session_id
-        {
-            if allow_remote_bg_fetch {
-                self.remote
-                    .ensure_remote_history_loading(sid, bg_ready_notify.cloned());
-            }
-            self.remote.with_session_history(sid, |remote_store| {
-                collect_history_from_store(
-                    remote_store,
-                    &parsed,
-                    limit,
-                    strict_auto,
-                    45,
-                    Some("SSH"),
-                    &mut seen_normalized,
-                    &mut prefix_bucket_counts,
+    ) -> bool {
+        match source {
+            ValueSource::Freeform => false,
+            ValueSource::Enum(values) => {
+                self.collect_enum_values(
+                    values,
+                    query,
+                    req.env.shell,
+                    parsed.quote_state,
+                    replace_start_byte,
                     seen,
                     out,
                 );
-            });
-        }
-
-        // 2. Local shell history (deduplicated against any matching remote session commands).
-        if config.enable_history {
-            let guard = self.history.read();
-            collect_history_from_store(
-                &guard,
-                &parsed,
+                false
+            }
+            ValueSource::Path {
+                dirs_only,
+                extensions,
+            } => self.collect_paths_for_env(
+                req,
+                parsed,
+                query,
+                true,
+                dirs_only,
+                extensions,
+                replace_start_byte,
                 limit,
-                strict_auto,
-                35,
-                None,
-                &mut seen_normalized,
-                &mut prefix_bucket_counts,
                 seen,
                 out,
+            ),
+            ValueSource::Dynamic(kind) => {
+                if !req.config.enable_live_context {
+                    return false;
+                }
+                self.collect_dynamic_provider(
+                    req,
+                    parsed,
+                    kind,
+                    query,
+                    replace_start_byte,
+                    seen,
+                    out,
+                )
+            }
+            ValueSource::AnyOf(sources) => {
+                let mut any_loading = false;
+                for &sub_src in sources {
+                    any_loading |= self.collect_value_source(
+                        req,
+                        parsed,
+                        sub_src,
+                        query,
+                        replace_start_byte,
+                        limit,
+                        seen,
+                        out,
+                    );
+                }
+                any_loading
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_enum_values(
+        &self,
+        values: &[EnumValue],
+        query: &str,
+        dialect: ShellDialect,
+        quote_state: QuoteState,
+        replace_start_byte: Option<usize>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) {
+        let query_lower = query.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+
+        for (order_idx, ev) in values.iter().enumerate() {
+            let Some(raw_score) = self.matcher.score_fast(q_bytes, query, ev.value) else {
+                continue;
+            };
+            if !seen.insert(format!("val:{}", ev.value)) {
+                continue;
+            }
+            let order_bonus = if query.is_empty() {
+                values.len().saturating_sub(order_idx).min(24) as i32
+            } else {
+                0
+            };
+            let append_space = !ev.value.ends_with('=');
+            let insert_text = if quote_state == QuoteState::None {
+                ev.value.to_string()
+            } else {
+                escape_for_shell(ev.value, dialect, quote_state, false)
+            };
+            out.push(
+                CompletionItem::new(ev.value, insert_text, CompletionKind::ArgValue)
+                    .with_description(ev.description)
+                    .with_score(TIER_LIVE_VALUE + scale_fuzzy_score(raw_score) + order_bonus)
+                    .with_source_tag("Spec")
+                    .with_append_space(append_space)
+                    .with_replace_start_byte(replace_start_byte)
+                    .with_chains_next(false),
             );
         }
     }
 
-    /// Routes path completion strictly by session locality so remote SSH sessions NEVER leak
-    /// local filesystem entries while serving debounced, TTL-cached remote SFTP listings.
     #[allow(clippy::too_many_arguments)]
-    fn collect_paths_for_locality(
+    fn collect_dynamic_provider(
         &self,
-        is_local: bool,
-        session_id: Option<SessionId>,
-        token: &str,
-        cwd: Option<&str>,
-        expect_path: bool,
-        dirs_only: bool,
-        limit: usize,
-        config: &IntelliSenseConfig,
-        manual_trigger: bool,
-        allow_sync_fs: bool,
-        allow_remote_bg_fetch: bool,
-        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+        req: &CompletionRequest<'_>,
+        parsed: &ParsedCommandLine,
+        kind: DynamicProviderKind,
+        query: &str,
+        replace_start_byte: Option<usize>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) -> bool {
+        let query_lower = query.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+        let is_local_fs = req.env.is_local && !req.env.is_remote_or_wsl;
+
+        // Remote SSH Git branch/tag probe via `RemoteCommandRunner`.
+        if !is_local_fs
+            && matches!(
+                kind,
+                DynamicProviderKind::GitBranches
+                    | DynamicProviderKind::GitTags
+                    | DynamicProviderKind::GitRefs
+            )
+            && let Some(sid) = req.session_id
+        {
+            let (refs, loading) = self.remote.lookup_remote_git_refs(
+                sid,
+                req.cwd,
+                req.allow_remote_bg_fetch,
+                req.bg_ready_notify,
+            );
+            for (idx, r) in refs.iter().enumerate() {
+                let wanted = match kind {
+                    DynamicProviderKind::GitBranches => !r.is_tag,
+                    DynamicProviderKind::GitTags => r.is_tag,
+                    DynamicProviderKind::GitRefs => true,
+                    _ => false,
+                };
+                if !wanted {
+                    continue;
+                }
+                let Some(raw_score) = self.matcher.score_fast(q_bytes, query, &r.name) else {
+                    continue;
+                };
+                if !seen.insert(format!("git:{}", r.name)) {
+                    continue;
+                }
+                let primary_bonus = if r.is_head { 20 } else { 0 };
+                let order_bonus = if query.is_empty() {
+                    refs.len().saturating_sub(idx).min(16) as i32
+                } else {
+                    0
+                };
+                let desc = if r.is_tag {
+                    "Remote git tag"
+                } else if r.is_head {
+                    "Current remote branch"
+                } else {
+                    "Remote git branch"
+                };
+                let mut item = CompletionItem::new(&r.name, &r.name, CompletionKind::GitRef)
+                    .with_description(desc)
+                    .with_score(
+                        TIER_LIVE_VALUE + primary_bonus + order_bonus + scale_fuzzy_score(raw_score),
+                    )
+                    .with_source_tag("SSH • git")
+                    .with_append_space(true)
+                    .with_replace_start_byte(replace_start_byte)
+                    .with_common(r.is_head);
+                if r.is_head {
+                    item = item.with_detail("HEAD");
+                }
+                out.push(item);
+            }
+            return loading;
+        }
+
+        let dyn_res = self.dynamic.lock().query(
+            kind,
+            req.cwd,
+            req.env,
+            req.allow_sync_fs || req.allow_fast_sync_fallback,
+            req.bg_ready_notify,
+        );
+
+        for (idx, cand) in dyn_res.candidates.iter().enumerate() {
+            let Some(raw_score) = self.matcher.score_fast(q_bytes, query, &cand.label) else {
+                continue;
+            };
+            let insert_text = if cand.kind.is_path() || parsed.quote_state != QuoteState::None {
+                escape_for_shell(
+                    &cand.insert_text,
+                    req.env.shell,
+                    parsed.quote_state,
+                    cand.kind == CompletionKind::Directory,
+                )
+            } else {
+                cand.insert_text.clone()
+            };
+            let dedup_key = if cand.kind.is_path() {
+                format!("path:{insert_text}")
+            } else {
+                format!("dyn:{:?}:{insert_text}", cand.kind)
+            };
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+            let primary_bonus = if cand.is_primary { 20 } else { 0 };
+            let order_bonus = if query.is_empty() {
+                dyn_res.candidates.len().saturating_sub(idx).min(16) as i32
+            } else {
+                0
+            };
+            let score =
+                TIER_LIVE_VALUE + primary_bonus + order_bonus + scale_fuzzy_score(raw_score);
+            let mut item = cand
+                .clone()
+                .into_completion_item(score)
+                .with_replace_start_byte(replace_start_byte);
+            item.insert_text = insert_text;
+            out.push(item);
+        }
+
+        dyn_res.loading
+    }
+
+    fn collect_env_var_completions(
+        &self,
+        env: &SessionEnvSnapshot,
+        style: EnvVarStyle,
+        prefix: &str,
+        sigil_start_byte: usize,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
     ) {
-        if is_local {
-            if config.enable_paths && PathProvider::should_suggest_paths(token, expect_path) {
-                self.collect_path_completions(
-                    token,
-                    cwd,
-                    dirs_only,
-                    limit,
-                    manual_trigger,
-                    allow_sync_fs,
-                    bg_ready_notify,
-                    seen,
-                    out,
-                );
-            }
-            return;
-        }
+        let candidates = complete_env_vars(env, style);
+        let prefix_lower = prefix.to_ascii_lowercase();
+        let p_bytes = prefix_lower.as_bytes();
 
-        // Remote SSH session: NEVER consult local `PathProvider`.
-        if !config.enable_remote_paths {
-            return;
+        for (idx, cand) in candidates.into_iter().enumerate() {
+            let raw_name = extract_env_var_name(&cand.label, style);
+            let Some(raw_score) = self.matcher.score_fast(p_bytes, prefix, raw_name) else {
+                continue;
+            };
+            if !seen.insert(format!("env:{}", cand.insert_text)) {
+                continue;
+            }
+            let order_bonus = if prefix.is_empty() {
+                16i32.saturating_sub(idx.min(16) as i32)
+            } else {
+                0
+            };
+            let score = TIER_LIVE_VALUE + order_bonus + scale_fuzzy_score(raw_score);
+            out.push(
+                cand.into_completion_item(score)
+                    .with_replace_start_byte(Some(sigil_start_byte))
+                    .with_append_space(false),
+            );
         }
-        let Some(sid) = session_id else {
-            return;
-        };
-        if !should_suggest_remote_paths(token, expect_path) {
-            return;
-        }
-        self.collect_remote_path_completions(
-            sid,
-            token,
-            cwd,
-            dirs_only,
-            limit,
-            config.remote_path_ttl(),
-            manual_trigger,
-            allow_remote_bg_fetch,
-            bg_ready_notify,
-            seen,
-            out,
-        );
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_remote_path_completions(
+    fn collect_paths_for_env(
         &self,
-        session_id: SessionId,
+        req: &CompletionRequest<'_>,
+        parsed: &ParsedCommandLine,
         token: &str,
-        cwd: Option<&str>,
+        expect_path: bool,
         dirs_only: bool,
+        extensions: &[&str],
+        replace_start_byte: Option<usize>,
         limit: usize,
-        ttl: Duration,
-        manual_trigger: bool,
-        allow_bg_fetch: bool,
-        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
-    ) {
+    ) -> bool {
+        let is_local_fs = req.env.is_local && !req.env.is_remote_or_wsl;
+        if is_local_fs {
+            if !req.config.enable_paths
+                || !PathProvider::should_suggest_paths_in_context(
+                    token,
+                    expect_path,
+                    parsed.after_double_dash,
+                )
+            {
+                return false;
+            }
+            return self.collect_local_paths_v2(
+                req,
+                parsed,
+                token,
+                dirs_only,
+                extensions,
+                replace_start_byte,
+                limit,
+                seen,
+                out,
+            );
+        }
+
+        // Remote SSH / WSL session: NEVER consult local `PathProvider`.
+        if !req.config.enable_remote_paths {
+            return false;
+        }
+        let Some(sid) = req.session_id else {
+            return false;
+        };
+        if !should_suggest_remote_paths_in_context(token, expect_path, parsed.after_double_dash) {
+            return false;
+        }
+        self.collect_remote_paths_v2(
+            req,
+            parsed,
+            sid,
+            token,
+            dirs_only,
+            extensions,
+            replace_start_byte,
+            limit,
+            seen,
+            out,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_local_paths_v2(
+        &self,
+        req: &CompletionRequest<'_>,
+        parsed: &ParsedCommandLine,
+        token: &str,
+        dirs_only: bool,
+        extensions: &[&str],
+        replace_start_byte: Option<usize>,
+        limit: usize,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) -> bool {
+        let opts = PathCompleteOptions {
+            dirs_only,
+            extensions,
+            dialect: req.env.shell,
+            quote_state: parsed.quote_state,
+            allow_sync_fs: req.allow_sync_fs,
+            allow_fast_sync_fallback: req.allow_fast_sync_fallback,
+            include_dot_navigation: true,
+        };
+        let Some(res) =
+            self.paths
+                .lock()
+                .complete_paths_v2(token, req.cwd, &opts, req.bg_ready_notify)
+        else {
+            return false;
+        };
+
+        let query_lower = res.query_segment.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(res.items.len());
+
+        for (idx, item) in res.items.iter().enumerate() {
+            let stem = item.label.trim_end_matches(['/', '\\']);
+            let is_dot_nav = stem == "." || stem == "..";
+            let raw_score = if is_dot_nav && (token == "." || token == "..") {
+                360
+            } else if let Some(s) = self.matcher.score_fast(q_bytes, &res.query_segment, stem) {
+                s
+            } else {
+                continue;
+            };
+            let is_dir = item.kind == CompletionKind::Directory;
+            let base = if is_dir {
+                TIER_DIRECTORY + if dirs_only { 20 } else { 0 }
+            } else {
+                TIER_FILE
+            };
+            let order_bonus = if res.query_segment.is_empty() {
+                res.items.len().saturating_sub(idx).min(32) as i32
+            } else {
+                0
+            };
+            scored.push((base + scale_fuzzy_score(raw_score) + order_bonus, idx));
+        }
+
+        partial_top_k(&mut scored, limit.saturating_mul(2));
+        for (score, idx) in scored {
+            let mut item = res.items[idx].clone();
+            if !req.manual_trigger
+                && item.kind == CompletionKind::File
+                && item.insert_text == token
+            {
+                continue;
+            }
+            if !seen.insert(format!("path:{}", item.insert_text)) {
+                continue;
+            }
+            item.score = score;
+            if let Some(start) = replace_start_byte {
+                item.replace_start_byte = Some(start);
+            }
+            out.push(item);
+        }
+
+        res.loading
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_remote_paths_v2(
+        &self,
+        req: &CompletionRequest<'_>,
+        parsed: &ParsedCommandLine,
+        session_id: SessionId,
+        token: &str,
+        dirs_only: bool,
+        extensions: &[&str],
+        replace_start_byte: Option<usize>,
+        limit: usize,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) -> bool {
+        let ttl = req.config.remote_path_ttl();
         let Some(lookup) = self.remote.lookup_dir_entries(
             session_id,
             token,
-            cwd,
+            req.cwd,
             ttl,
-            allow_bg_fetch,
-            bg_ready_notify,
+            req.allow_remote_bg_fetch,
+            req.bg_ready_notify,
         ) else {
-            return;
+            return false;
         };
 
-        // Guide bare `.` / `..` into `./` or `../` only when remote listing data or an active
-        // SSH session is available (safe empty fallback when SFTP is unavailable/disconnected).
+        let is_loading = self.remote.in_flight_dir(session_id).is_some();
+
         if (token == "." || token == "..")
-            && (!lookup.entries.is_empty() || self.remote.has_connected_session(session_id))
-            && seen.insert(format!("{token}/"))
+            && (!lookup.entries.is_empty()
+                || self.remote.has_connected_session(session_id)
+                || self.remote.has_remote_exec(session_id))
+            && seen.insert(format!("path:{token}/"))
         {
             let label = format!("{token}/");
-            out.push(CompletionItem {
-                label: label.clone(),
-                insert_text: label,
-                kind: CompletionKind::Path,
-                detail: Some("SSH".to_string()),
-                description: "Remote directory".to_string(),
-                score: 360,
-                match_indices: Vec::new(),
-                append_space: false,
-                replace_segment: false,
-            });
+            let insert_text = escape_for_shell(&label, req.env.shell, parsed.quote_state, true);
+            out.push(
+                CompletionItem::new(label, insert_text, CompletionKind::Directory)
+                    .with_detail("SSH")
+                    .with_description("Remote directory")
+                    .with_score(TIER_DIRECTORY + 180)
+                    .with_source_tag("SSH")
+                    .with_append_space(false)
+                    .with_replace_start_byte(replace_start_byte)
+                    .with_chains_next(true),
+            );
         }
 
         if lookup.entries.is_empty() {
-            return;
+            return is_loading;
         }
 
         let show_hidden = lookup.query_segment.starts_with('.');
@@ -2245,12 +2576,25 @@ impl IntelliSenseEngine {
             if !show_hidden && entry.is_hidden {
                 continue;
             }
-            if let Some(base) = self
-                .matcher
-                .score_fast(q_bytes, &lookup.query_segment, &entry.name)
+            if !entry.is_dir && !extensions.is_empty() && !matches_extensions(&entry.name, extensions)
             {
-                let dir_bonus = if entry.is_dir { 12 } else { 0 };
-                scored.push((base + 55 + dir_bonus, idx));
+                continue;
+            }
+            if let Some(raw_score) =
+                self.matcher
+                    .score_fast(q_bytes, &lookup.query_segment, &entry.name)
+            {
+                let base = if entry.is_dir {
+                    TIER_DIRECTORY + if dirs_only { 20 } else { 0 }
+                } else {
+                    TIER_FILE
+                };
+                let order_bonus = if lookup.query_segment.is_empty() {
+                    lookup.entries.len().saturating_sub(idx).min(32) as i32
+                } else {
+                    0
+                };
+                scored.push((base + scale_fuzzy_score(raw_score) + order_bonus, idx));
             }
         }
         partial_top_k(&mut scored, limit.saturating_mul(2));
@@ -2263,140 +2607,191 @@ impl IntelliSenseEngine {
                 entry.name.clone()
             };
             let raw_joined = format!("{}{}", lookup.display_prefix, display_name);
-            let insert_text = escape_path_if_needed(&raw_joined);
-            if !manual_trigger && !entry.is_dir && insert_text == token {
+            let insert_text =
+                escape_for_shell(&raw_joined, req.env.shell, parsed.quote_state, entry.is_dir);
+            if !req.manual_trigger && !entry.is_dir && insert_text == token {
                 continue;
             }
-            if !seen.insert(insert_text.clone()) {
+            if !seen.insert(format!("path:{insert_text}")) {
                 continue;
             }
+            let kind = if entry.is_dir {
+                CompletionKind::Directory
+            } else {
+                CompletionKind::File
+            };
             let description = if entry.is_dir {
-                "Remote directory"
+                if entry.is_symlink {
+                    "Remote symlink directory"
+                } else {
+                    "Remote directory"
+                }
             } else if entry.is_symlink {
                 "Remote symlink"
             } else {
                 "Remote file"
             };
-            out.push(CompletionItem {
-                label: display_name,
-                insert_text,
-                kind: CompletionKind::Path,
-                detail: Some("SSH".to_string()),
-                description: description.to_string(),
-                score,
-                match_indices: Vec::new(),
-                // Directories omit trailing space so directory acceptance chains seamlessly.
-                append_space: !entry.is_dir,
-                replace_segment: false,
+            out.push(
+                CompletionItem::new(display_name, insert_text, kind)
+                    .with_detail(if entry.is_symlink { "symlink" } else { "SSH" })
+                    .with_description(description)
+                    .with_score(score)
+                    .with_source_tag("SSH")
+                    .with_append_space(!entry.is_dir)
+                    .with_replace_start_byte(replace_start_byte)
+                    .with_chains_next(entry.is_dir),
+            );
+        }
+
+        is_loading
+    }
+
+    /// Collects strictly scoped, environment-filtered secondary history (`200..=360`).
+    ///
+    /// **Zero SSH/WSL Local History Leak**: when `!env.is_local || env.is_remote_or_wsl`, NEVER
+    /// consults the local [`HistoryStore`]! Only queries that session's isolated remote history.
+    fn collect_scoped_history(
+        &self,
+        req: &CompletionRequest<'_>,
+        segment_query: &str,
+        limit: usize,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) {
+        if segment_query.is_empty() || limit == 0 {
+            return;
+        }
+        let Some(parsed_q) = PreParsedHistoryQuery::parse(segment_query) else {
+            return;
+        };
+
+        let is_true_local = req.env.is_local && !req.env.is_remote_or_wsl;
+        let strict_auto = !req.manual_trigger;
+        let mut seen_normalized: HashSet<String> = HashSet::with_capacity(limit * 2);
+        let mut prefix_bucket_counts: HashMap<String, usize> = HashMap::with_capacity(limit * 2);
+
+        if is_true_local {
+            if !req.config.enable_history {
+                return;
+            }
+            let guard = self.history.read();
+            collect_history_from_store(
+                &guard,
+                &parsed_q,
+                limit,
+                strict_auto,
+                req.env,
+                req.config.filter_by_environment,
+                0,
+                None,
+                &mut seen_normalized,
+                &mut prefix_bucket_counts,
+                seen,
+                out,
+            );
+        } else if req.config.enable_remote_history
+            && let Some(sid) = req.session_id
+        {
+            if req.allow_remote_bg_fetch {
+                self.remote
+                    .ensure_remote_history_loading(sid, req.bg_ready_notify.cloned());
+            }
+            self.remote.with_session_history(sid, |remote_store| {
+                collect_history_from_store(
+                    remote_store,
+                    &parsed_q,
+                    limit,
+                    strict_auto,
+                    req.env,
+                    req.config.filter_by_environment,
+                    10,
+                    Some("SSH"),
+                    &mut seen_normalized,
+                    &mut prefix_bucket_counts,
+                    seen,
+                    out,
+                );
             });
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_path_completions(
+    fn finalize_result(
         &self,
-        token: &str,
-        cwd: Option<&str>,
-        dirs_only: bool,
+        parsed: &ParsedCommandLine,
+        highlight_query: &str,
         limit: usize,
-        manual_trigger: bool,
-        allow_sync_fs: bool,
-        path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
-        seen: &mut HashSet<String>,
-        out: &mut Vec<CompletionItem>,
-    ) {
-        // Guide bare `.` / `..` directly into `./` or `../` so descending feels effortless.
-        if (token == "." || token == "..") && seen.insert(format!("{token}/")) {
-            let label = format!("{token}/");
-            out.push(CompletionItem {
-                label: label.clone(),
-                insert_text: label,
-                kind: CompletionKind::Path,
-                detail: None,
-                description: "Directory".to_string(),
-                score: 360,
-                match_indices: Vec::new(),
-                append_space: false,
-                replace_segment: false,
-            });
-        }
-
-        let Some(lookup) =
-            self.paths
-                .lock()
-                .lookup_dir_entries(token, cwd, allow_sync_fs, path_ready_notify)
-        else {
-            return;
+        mut items: Vec<CompletionItem>,
+        signature: Option<CommandSignature>,
+        loading: bool,
+        keep_signature_when_empty: bool,
+        show_parameter_hints: bool,
+    ) -> CompletionResult {
+        let cmp = |a: &CompletionItem, b: &CompletionItem| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| kind_tiebreak_rank(a.kind).cmp(&kind_tiebreak_rank(b.kind)))
+                .then_with(|| a.label.len().cmp(&b.label.len()))
+                .then_with(|| a.label.cmp(&b.label))
         };
-        if lookup.entries.is_empty() {
-            return;
+        if items.len() > limit {
+            items.select_nth_unstable_by(limit, cmp);
+            items.truncate(limit);
         }
-        let show_hidden = lookup.query_segment.starts_with('.');
-        let query_lower = lookup.query_segment.to_ascii_lowercase();
-        let q_bytes = query_lower.as_bytes();
-        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(lookup.entries.len());
+        items.sort_unstable_by(cmp);
 
-        for (idx, entry) in lookup.entries.iter().enumerate() {
-            if dirs_only && !entry.is_dir {
-                continue;
-            }
-            if !show_hidden && entry.name.starts_with('.') {
-                continue;
-            }
-            if let Some(base) = self
-                .matcher
-                .score_fast(q_bytes, &lookup.query_segment, &entry.name)
-            {
-                let dir_bonus = if entry.is_dir { 12 } else { 0 };
-                scored.push((base + 55 + dir_bonus, idx));
-            }
-        }
-        partial_top_k(&mut scored, limit.saturating_mul(2));
-
-        // Format display_name / insert_text ONLY for top-K winning entries (zero wasted allocations).
-        for (score, idx) in scored {
-            let entry = &lookup.entries[idx];
-            let display_name = if entry.is_dir {
-                format!("{}{}", entry.name, lookup.sep)
+        let seg_query = parsed.segment_raw.trim_start();
+        for item in &mut items {
+            if item.replace_segment {
+                collect_history_match_indices(seg_query, &item.label, &mut item.match_indices);
+            } else if item.kind == CompletionKind::Flag {
+                collect_flag_match_indices(
+                    self.matcher,
+                    highlight_query,
+                    &item.label,
+                    &mut item.match_indices,
+                );
+            } else if item.kind.is_path() {
+                let base_q = highlight_query
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(highlight_query);
+                self.matcher
+                    .collect_match_indices(base_q, &item.label, &mut item.match_indices);
             } else {
-                entry.name.clone()
-            };
-            let raw_joined = format!("{}{}", lookup.display_prefix, display_name);
-            let insert_text = escape_path_if_needed(&raw_joined);
-            if !manual_trigger && !entry.is_dir && insert_text == token {
-                continue;
+                self.matcher.collect_match_indices(
+                    highlight_query,
+                    &item.label,
+                    &mut item.match_indices,
+                );
             }
-            if !seen.insert(insert_text.clone()) {
-                continue;
-            }
-            out.push(CompletionItem {
-                label: display_name,
-                insert_text,
-                kind: CompletionKind::Path,
-                detail: None,
-                description: if entry.is_dir {
-                    "Directory".to_string()
-                } else {
-                    "File".to_string()
-                },
-                score,
-                match_indices: Vec::new(),
-                // Directories do NOT append a trailing space so the user can keep descending.
-                append_space: !entry.is_dir,
-                replace_segment: false,
-            });
+        }
+
+        let final_signature = if !show_parameter_hints {
+            None
+        } else if !items.is_empty() || keep_signature_when_empty {
+            signature
+        } else {
+            None
+        };
+
+        CompletionResult {
+            items,
+            signature: final_signature,
+            loading,
         }
     }
 }
 
-/// Shared indexed history scorer & deduplicator used by both local and per-session remote stores.
 #[allow(clippy::too_many_arguments)]
 fn collect_history_from_store(
     store: &HistoryStore,
     parsed: &PreParsedHistoryQuery,
     limit: usize,
     strict_auto: bool,
-    score_bonus: i32,
+    env: &SessionEnvSnapshot,
+    filter_by_env: bool,
+    remote_tiebreak: i32,
     detail_prefix: Option<&str>,
     seen_normalized: &mut HashSet<String>,
     prefix_bucket_counts: &mut HashMap<String, usize>,
@@ -2409,7 +2804,7 @@ fn collect_history_from_store(
 
     let entries = store.entries();
     let latest_seq = store.latest_seq();
-    let target_k = limit.saturating_mul(4);
+    let target_k = limit.saturating_mul(6).max(16);
     let mut scored: Vec<(i32, usize)> = Vec::with_capacity(target_k.min(256));
 
     let score_idx = |idx: usize,
@@ -2417,13 +2812,20 @@ fn collect_history_from_store(
                      out_v: &mut Vec<(i32, usize)>| {
         let cand_lower = store.entry_lower(idx);
         let cmd_end = store.first_cmd_end(idx);
-        if let Some(base) = score_history_indexed(parsed, cand_lower, cmd_end, strict_auto, finder)
+        if let Some(raw_match) = score_history_indexed(parsed, cand_lower, cmd_end, strict_auto, finder)
         {
             let entry = &entries[idx];
-            out_v.push((
-                base + history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq),
-                idx,
-            ));
+            if filter_by_env && !is_history_entry_compatible(&entry.command, store.entry_dialect(idx), env)
+            {
+                return;
+            }
+            let meta = history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq);
+            let total = (TIER_HISTORY_BASE
+                + scale_history_match(raw_match)
+                + meta
+                + remote_tiebreak)
+                .min(HISTORY_MAX_TOTAL_SCORE);
+            out_v.push((total, idx));
         }
     };
 
@@ -2480,7 +2882,6 @@ fn collect_history_from_store(
             break;
         }
         let entry = &entries[idx];
-        // Don't suggest the exact command already typed completely.
         if entry.command.trim() == query_trimmed {
             continue;
         }
@@ -2492,13 +2893,12 @@ fn collect_history_from_store(
         if !seen_normalized.insert(normalized) {
             continue;
         }
-        // Cap near-identical long history commands sharing the same 44-char prefix to 2.
         let bucket: String = entry.command.chars().take(44).collect();
         let count = prefix_bucket_counts.entry(bucket).or_insert(0);
         if *count >= 2 {
             continue;
         }
-        if !seen.insert(entry.command.clone()) {
+        if !seen.insert(format!("hist:{}", entry.command)) {
             continue;
         }
         *count += 1;
@@ -2510,89 +2910,229 @@ fn collect_history_from_store(
             (None, true) => Some(format!("×{}", entry.frequency)),
             (None, false) => None,
         };
-        out.push(CompletionItem {
-            label: entry.command.clone(),
-            insert_text: entry.command.clone(),
-            kind: CompletionKind::History,
-            detail,
-            description: String::new(),
-            score: score + score_bonus,
-            match_indices: Vec::new(),
-            append_space: false,
-            replace_segment: true,
-        });
+        let source_tag = if detail_prefix.is_some() {
+            "SSH • History"
+        } else {
+            "History"
+        };
+        out.push(
+            CompletionItem::new(&entry.command, &entry.command, CompletionKind::History)
+                .with_optional_detail(detail)
+                .with_score(score)
+                .with_source_tag(source_tag)
+                .with_append_space(false)
+                .with_replace_segment(true)
+                .with_chains_next(false),
+        );
     }
 }
 
-/// Returns `true` when accepting `item` on `line_before_cursor` should keep auto-trigger armed
-/// so the next completion level (directory contents, subcommands, path arguments) opens smoothly.
-pub fn should_chain_after_accept(line_before_cursor: &str, item: &CompletionItem) -> bool {
-    match item.kind {
-        CompletionKind::Path => !item.append_space,
-        CompletionKind::Command => lookup_command(&item.insert_text)
-            .is_some_and(|spec| !spec.subcommands.is_empty() || spec.expects_path),
-        CompletionKind::Subcommand => {
-            let ctx = tokenize_command_line(line_before_cursor);
-            let Some(cmd_name) = ctx.command_name.as_deref() else {
-                return false;
-            };
-            let Some(spec) = lookup_command(cmd_name) else {
-                return false;
-            };
-            let mut next_args = ctx.prev_args;
-            next_args.push(item.insert_text.clone());
-            let (_, next_subs, _) = resolve_subcommand_chain(spec, &next_args);
-            !next_subs.is_empty()
-        }
-        CompletionKind::Flag | CompletionKind::History => false,
-    }
+// ---------------------------------------------------------------------------
+// Acceptance & Helper Utilities
+// ---------------------------------------------------------------------------
+
+/// Computes minimal terminal input bytes required to accept `item` against `line_before_cursor`
+/// under `dialect`.
+pub fn compute_replacement_bytes(
+    line_before_cursor: &str,
+    dialect: ShellDialect,
+    item: &CompletionItem,
+) -> Vec<u8> {
+    let parsed = parse_command_line(line_before_cursor, dialect);
+    compute_item_replacement_bytes(line_before_cursor, &parsed, item)
 }
 
-fn prev_token_expects_path(prev_args: &[String]) -> bool {
-    let Some(last) = prev_args.last() else {
-        return false;
-    };
-    matches!(
-        last.as_str(),
-        "-f" | "--file"
-            | "--filename"
-            | "-i"
-            | "-F"
-            | "-C"
-            | "--directory"
-            | "-o"
-            | "--output"
-            | "-b"
-            | "-in"
-            | "--values"
-            | "--kubeconfig"
-            | ">"
-            | ">>"
-            | "<"
-            | "2>"
-            | "2>>"
-            | "&>"
-    )
-}
-
-fn prev_flag_expects_freeform_value(prev_args: &[String]) -> bool {
-    let Some(last) = prev_args.last() else {
-        return false;
-    };
-    matches!(
-        last.as_str(),
-        "-m" | "--message" | "-e" | "--eval" | "--author" | "--format" | "--grep" | "--filter"
-    )
+/// Returns `true` when accepting `item` should keep auto-trigger armed so the next completion
+/// level (nested folders, subcommands, flag values, or argument values) opens seamlessly.
+#[inline]
+pub const fn should_chain_after_accept(item: &CompletionItem) -> bool {
+    item.chains_next
 }
 
 #[inline]
 const fn kind_tiebreak_rank(kind: CompletionKind) -> u8 {
     match kind {
         CompletionKind::Subcommand => 0,
-        CompletionKind::Flag => 1,
-        CompletionKind::Command => 2,
-        CompletionKind::Path => 3,
-        CompletionKind::History => 4,
+        CompletionKind::ArgValue => 1,
+        CompletionKind::GitRef => 2,
+        CompletionKind::Host => 3,
+        CompletionKind::Target => 4,
+        CompletionKind::EnvVar => 5,
+        CompletionKind::Directory => 6,
+        CompletionKind::File => 7,
+        CompletionKind::Flag => 8,
+        CompletionKind::Builtin => 9,
+        CompletionKind::Command => 10,
+        CompletionKind::History => 11,
+    }
+}
+
+fn matches_extensions(file_name: &str, extensions: &[&str]) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    extensions.iter().any(|ext| {
+        let trimmed = ext.trim_start_matches('.');
+        !trimmed.is_empty()
+            && lower
+                .strip_suffix(&trimmed.to_ascii_lowercase())
+                .is_some_and(|stem| stem.ends_with('.'))
+    })
+}
+
+fn extract_env_var_name(label: &str, style: EnvVarStyle) -> &str {
+    match style {
+        EnvVarStyle::Dollar => label.strip_prefix('$').unwrap_or(label),
+        EnvVarStyle::DollarBrace => label
+            .strip_prefix("${")
+            .unwrap_or(label)
+            .strip_suffix('}')
+            .unwrap_or(label),
+        EnvVarStyle::PowerShellEnv => label
+            .strip_prefix("$env:")
+            .or_else(|| label.strip_prefix("$ENV:"))
+            .unwrap_or(label),
+        EnvVarStyle::CmdPercent => label
+            .strip_prefix('%')
+            .unwrap_or(label)
+            .strip_suffix('%')
+            .unwrap_or(label),
+    }
+}
+
+fn remote_transport_badge(transport_id: Option<&str>, env: &SessionEnvSnapshot) -> &'static str {
+    match transport_id.map(str::trim) {
+        Some("ssh") => "SSH",
+        Some("docker" | "container" | "podman") => "Docker",
+        Some("k8s" | "kubernetes" | "kubectl") => "K8s",
+        Some("mosh") => "Mosh",
+        Some("serial") => "Serial",
+        Some("telnet") => "Telnet",
+        Some("local") if env.is_remote_or_wsl => {
+            if cfg!(windows) {
+                "WSL"
+            } else {
+                "Remote"
+            }
+        }
+        _ if !env.is_local => "SSH",
+        _ => "Remote",
+    }
+}
+
+fn format_context_label(
+    cwd: Option<&str>,
+    env: &SessionEnvSnapshot,
+    transport_id: Option<&str>,
+    expects_path: bool,
+) -> Option<String> {
+    let is_true_local = env.is_local && !env.is_remote_or_wsl;
+    if expects_path && let Some(raw_cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
+        let compact = compact_cwd_display(raw_cwd, is_true_local);
+        return Some(if is_true_local {
+            compact
+        } else {
+            let badge = remote_transport_badge(transport_id, env);
+            format!("{badge} • {compact}")
+        });
+    }
+    if !is_true_local {
+        let mut parts = vec![remote_transport_badge(transport_id, env)];
+        if env.distro != LinuxDistro::Unknown && env.distro != LinuxDistro::Other {
+            parts.push(env.distro.as_str());
+        } else if env.os != TargetOs::Unknown {
+            parts.push(env.os.as_str());
+        }
+        return Some(parts.join(" • "));
+    }
+    if let Some(raw_cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
+        return Some(compact_cwd_display(raw_cwd, true));
+    }
+    None
+}
+
+fn compact_cwd_display(cwd: &str, abbreviate_home: bool) -> String {
+    let mut display = cwd.to_string();
+    if abbreviate_home
+        && let Some(home) = dirs::home_dir()
+        && let Some(home_str) = home.to_str()
+        && !home_str.is_empty()
+        && let Some(rest) = display.strip_prefix(home_str)
+    {
+        display = if rest.is_empty() {
+            "~".to_string()
+        } else {
+            format!("~{rest}")
+        };
+    }
+    if display.chars().count() <= 28 {
+        return display;
+    }
+    let sep = if display.contains('\\') && !display.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let parts: Vec<&str> = display.split(sep).filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        format!("…{sep}{}{sep}{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        display
+    }
+}
+
+fn permissive_env_for_spec(spec: &CommandSpec, base: &SessionEnvSnapshot) -> SessionEnvSnapshot {
+    let os = if spec.platform.os.contains(base.os) {
+        base.os
+    } else if spec.platform.os.contains(TargetOs::Linux) {
+        TargetOs::Linux
+    } else if spec.platform.os.contains(TargetOs::MacOs) {
+        TargetOs::MacOs
+    } else if spec.platform.os.contains(TargetOs::Windows) {
+        TargetOs::Windows
+    } else {
+        TargetOs::Bsd
+    };
+    let distro = if spec.platform.distro.contains(base.distro) {
+        base.distro
+    } else {
+        [
+            LinuxDistro::Ubuntu,
+            LinuxDistro::Arch,
+            LinuxDistro::Fedora,
+            LinuxDistro::Alpine,
+            LinuxDistro::OpenSuse,
+            LinuxDistro::NixOs,
+            LinuxDistro::Gentoo,
+        ]
+        .into_iter()
+        .find(|&d| spec.platform.distro.contains(d))
+        .unwrap_or(LinuxDistro::Unknown)
+    };
+    let shell = if spec.platform.shell.contains(base.shell) {
+        base.shell
+    } else {
+        [
+            ShellDialect::Posix,
+            ShellDialect::Fish,
+            ShellDialect::PowerShell,
+            ShellDialect::Cmd,
+        ]
+        .into_iter()
+        .find(|&s| spec.platform.shell.contains(s))
+        .unwrap_or(base.shell)
+    };
+    SessionEnvSnapshot {
+        os,
+        distro,
+        shell,
+        is_local: base.is_local,
+        is_remote_or_wsl: base.is_remote_or_wsl,
+        probe_state: ProbeState::Fallback,
+        has_probed_path: false,
+        available_commands: Arc::clone(&base.available_commands),
+        executables: Arc::clone(&base.executables),
+        builtins: base.builtins,
+        env_vars: Arc::clone(&base.env_vars),
+        revision: base.revision,
     }
 }
 
@@ -2604,697 +3144,629 @@ pub fn score_order(a: i32, b: i32) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::{builtins_for_dialect, parse_remote_env_probe_output};
+    use crate::types::{EnvVarEntry, PathExecutable};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-    #[test]
-    fn tokenizer_handles_pipes_chains_quotes_env_and_wrappers() {
-        let ctx = tokenize_command_line("RUST_LOG=debug sudo git stash p");
-        assert_eq!(ctx.command_name.as_deref(), Some("git"));
-        assert_eq!(ctx.prev_args, vec!["stash"]);
-        assert_eq!(ctx.token_raw, "p");
-        assert_eq!(ctx.token_unquoted, "p");
-        assert!(!ctx.trailing_space);
+    struct TempDirGuard(PathBuf);
 
-        let chained = tokenize_command_line("echo \"a && b\" && cargo clippy --all");
-        assert_eq!(chained.command_name.as_deref(), Some("cargo"));
-        assert_eq!(chained.prev_args, vec!["clippy"]);
-        assert_eq!(chained.token_raw, "--all");
-        assert!(chained.in_flag_position);
-        assert_eq!(chained.segment_raw, "cargo clippy --all");
-
-        let piped = tokenize_command_line("ps aux | rg -i ");
-        assert_eq!(piped.command_name.as_deref(), Some("rg"));
-        assert_eq!(piped.prev_args, vec!["-i"]);
-        assert!(piped.trailing_space);
-        assert_eq!(piped.token_raw, "");
-    }
-
-    #[test]
-    fn subcommand_and_flag_resolution_ranks_exact_prefix_first() {
-        let engine = IntelliSenseEngine::default();
-        let cfg = IntelliSenseConfig::default();
-
-        let git_subs = engine.complete("git ch", None, &cfg, false);
-        assert_ne!(git_subs, []);
-        assert_eq!(git_subs[0].label, "checkout");
-        assert_eq!(git_subs[0].kind, CompletionKind::Subcommand);
-        assert_eq!(git_subs[0].match_indices, vec![0, 1]);
-
-        let git_flags = engine.complete("git commit --am", None, &cfg, false);
-        assert_ne!(git_flags, []);
-        assert_eq!(git_flags[0].insert_text, "--amend");
-        assert_eq!(git_flags[0].kind, CompletionKind::Flag);
-
-        let nested = engine.complete("docker compose u", None, &cfg, false);
-        assert!(
-            nested
-                .iter()
-                .any(|i| i.label == "up" && i.kind == CompletionKind::Subcommand)
-        );
-    }
-
-    #[test]
-    fn fuzzy_ranker_prefers_prefix_and_word_boundaries_over_loose_subsequence() {
-        let matcher = FuzzyMatcher;
-        let candidates = ["foobaz", "fobz", "fast_build", "fb", "fileBrowser"];
-        let ranked = matcher.rank_str_slice("fb", &candidates, 5);
-        assert_eq!(candidates[ranked[0].0], "fb");
-        // Word-boundary `fast_build` (`_b`) and camelCase `fileBrowser` (`B`) beat non-boundary `foobaz`
-        let fb_pos = ranked
-            .iter()
-            .position(|&(i, _)| candidates[i] == "fast_build")
-            .unwrap();
-        let camel_pos = ranked
-            .iter()
-            .position(|&(i, _)| candidates[i] == "fileBrowser")
-            .unwrap();
-        let loose_pos = ranked
-            .iter()
-            .position(|&(i, _)| candidates[i] == "foobaz")
-            .unwrap();
-        assert!(fb_pos < loose_pos);
-        assert!(camel_pos < loose_pos);
-    }
-
-    #[test]
-    fn replacement_bytes_emits_only_suffix_on_prefix_and_minimal_del_on_fuzzy() {
-        // Exact prefix match -> zero DEL bytes!
-        let item_prefix = CompletionItem {
-            label: "checkout".into(),
-            insert_text: "checkout".into(),
-            kind: CompletionKind::Subcommand,
-            detail: None,
-            description: String::new(),
-            score: 100,
-            match_indices: vec![0, 1],
-            append_space: true,
-            replace_segment: false,
-        };
-        assert_eq!(
-            compute_replacement_bytes("git ch", &item_prefix),
-            b"eckout ".to_vec()
-        );
-
-        // Fuzzy match (`cko` -> `checkout `) -> shares `'c'`, erases `ko` (2 DEL), writes `heckout `
-        assert_eq!(
-            compute_replacement_bytes("git cko", &item_prefix),
-            b"\x7f\x7fheckout ".to_vec()
-        );
-
-        // History full-segment completion after `&&`
-        let hist = CompletionItem {
-            label: "cargo test -p pawsh-core".into(),
-            insert_text: "cargo test -p pawsh-core".into(),
-            kind: CompletionKind::History,
-            detail: None,
-            description: String::new(),
-            score: 90,
-            match_indices: vec![],
-            append_space: false,
-            replace_segment: true,
-        };
-        assert_eq!(
-            compute_replacement_bytes("git status && cargo te", &hist),
-            b"st -p pawsh-core".to_vec()
-        );
-    }
-
-    #[test]
-    fn empty_line_and_disabled_config_return_no_suggestions() {
-        let engine = IntelliSenseEngine::default();
-        let mut cfg = IntelliSenseConfig::default();
-        assert_eq!(engine.complete("", None, &cfg, false), []);
-        assert_eq!(engine.complete("   ", None, &cfg, true), []);
-
-        cfg.enabled = false;
-        assert_eq!(engine.complete("git st", None, &cfg, true), []);
-    }
-
-    #[test]
-    fn history_frequency_and_recency_boost_ranking() {
-        let store = Arc::new(RwLock::new(HistoryStore::default()));
-        {
-            let mut g = store.write();
-            g.record("kubectl get pods -n staging");
-            g.record("kubectl get pods -n prod");
-            g.record("kubectl get pods -n prod");
-            g.record("kubectl get pods -n prod");
-        }
-        let engine = IntelliSenseEngine::new(store);
-        let cfg = IntelliSenseConfig::default();
-        let items = engine.complete("kubectl get p", None, &cfg, false);
-        let hist_items: Vec<&CompletionItem> = items
-            .iter()
-            .filter(|i| i.kind == CompletionKind::History)
-            .collect();
-        assert!(hist_items.len() >= 2);
-        assert_eq!(hist_items[0].label, "kubectl get pods -n prod");
-    }
-
-    #[test]
-    fn contextual_noise_guards_suppress_comments_flags_freeform_values_and_dupes() {
-        let store = Arc::new(RwLock::new(HistoryStore::default()));
-        {
-            let mut g = store.write();
-            g.record("ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-cli-a");
-            g.record("ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-cli-b");
-            g.record("ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-cli-c");
-            g.record("ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-cli-d");
-            g.record("echo   hello   world");
-            g.record("echo hello world");
-        }
-        let engine = IntelliSenseEngine::new(store);
-        let cfg = IntelliSenseConfig::default();
-
-        // Comment line -> silent.
-        assert_eq!(engine.complete("# git st", None, &cfg, false), []);
-
-        // Right after pipe/chain operator with empty token -> silent on auto-trigger.
-        assert_eq!(engine.complete("ls | ", None, &cfg, false), []);
-
-        // Free-form value flag `-m` -> silent on auto-trigger.
-        assert_eq!(engine.complete("git commit -m fi", None, &cfg, false), []);
-
-        // Uninvited flags after `git status ` -> no Flag items unless `-` typed.
-        let status_space = engine.complete("git status ", None, &cfg, false);
-        assert!(!status_space.iter().any(|i| i.kind == CompletionKind::Flag));
-        let status_dash = engine.complete("git status -", None, &cfg, false);
-        assert!(status_dash.iter().any(|i| i.kind == CompletionKind::Flag));
-
-        // Open quote on non-path command -> silent on auto-trigger.
-        assert_eq!(engine.complete("echo \"git st", None, &cfg, false), []);
-
-        // Exact command match suppressed on auto-trigger.
-        assert!(
-            !engine
-                .complete("git", None, &cfg, false)
-                .iter()
-                .any(|i| i.kind == CompletionKind::Command && i.label == "git")
-        );
-
-        // History diversity: 44-char bucket caps near-identical long commands at 2.
-        let nix_hist = engine.complete("ls /nix/store", None, &cfg, false);
-        assert_eq!(nix_hist.len(), 2);
-
-        // Normalized whitespace deduplication collapses duplicate `echo hello world`.
-        let echo_hist = engine.complete("echo hel", None, &cfg, false);
-        assert_eq!(echo_hist.len(), 1);
-    }
-
-    #[test]
-    fn min_prefix_chars_defaults_to_two_and_unknown_cmd_does_not_dump_paths() {
-        let cfg = IntelliSenseConfig::default();
-        assert_eq!(cfg.min_prefix_chars, 2);
-        let engine = IntelliSenseEngine::default();
-        assert_eq!(engine.complete("g", None, &cfg, false), []);
-        assert_ne!(engine.complete("gi", None, &cfg, false), []);
-
-        let uniq = format!(
-            "pawsh_unknown_cmd_path_test_{}",
-            std::time::SystemTime::now()
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+            let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(uniq);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("secret.txt"), b"x").unwrap();
-        assert_eq!(
-            engine.complete_with_options("myunknowncmd ", root.to_str(), true, &cfg, false),
-            []
-        );
-        let _ = std::fs::remove_dir_all(&root);
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!("pawsh_engine_v2_{tag}_{ts}_{n}"));
+            fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn str_path(&self) -> &str {
+            self.0.to_str().expect("utf8 temp dir")
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_env(
+        os: TargetOs,
+        distro: LinuxDistro,
+        shell: ShellDialect,
+        bins: &[&str],
+    ) -> SessionEnvSnapshot {
+        let ci = os.is_case_insensitive_commands();
+        let mut avail = HashSet::new();
+        let mut execs = Vec::new();
+        for &b in bins {
+            let key = if ci {
+                b.to_ascii_lowercase()
+            } else {
+                b.to_string()
+            };
+            avail.insert(key);
+            execs.push(PathExecutable {
+                name: Arc::from(b),
+                full_path: Some(Arc::from(format!("/usr/bin/{b}").as_str())),
+            });
+        }
+        SessionEnvSnapshot {
+            os,
+            distro,
+            shell,
+            is_local: true,
+            is_remote_or_wsl: false,
+            probe_state: ProbeState::Ready,
+            has_probed_path: !bins.is_empty(),
+            available_commands: Arc::new(avail),
+            executables: Arc::from(execs),
+            builtins: builtins_for_dialect(shell),
+            env_vars: Arc::from([
+                EnvVarEntry {
+                    name: Arc::from("HOME"),
+                    preview: Some(Arc::from("/home/alice")),
+                },
+                EnvVarEntry {
+                    name: Arc::from("HOSTNAME"),
+                    preview: Some(Arc::from("archbox")),
+                },
+                EnvVarEntry {
+                    name: Arc::from("API_TOKEN"),
+                    preview: None,
+                },
+            ]),
+            revision: 1,
+        }
     }
 
     #[test]
-    fn exact_full_commands_and_subcommands_never_suggest_irrelevant_matches() {
+    fn cd_space_always_ranks_live_cwd_folders_and_symlinks_ahead_of_heavy_history() {
+        let temp = TempDirGuard::new("cd_live");
+        fs::create_dir_all(temp.0.join("alpha_folder")).expect("mkdir alpha");
+        fs::create_dir_all(temp.0.join("src")).expect("mkdir src");
+        fs::write(temp.0.join("README.md"), b"readme").expect("write readme");
+
+        // Optional symlink-to-directory when OS permits symlink creation.
+        let target_dir = temp.0.join("real_target");
+        fs::create_dir_all(&target_dir).expect("mkdir target");
+        let link_path = temp.0.join("linked_dir");
+        #[cfg(unix)]
+        let symlink_created = std::os::unix::fs::symlink(&target_dir, &link_path).is_ok();
+        #[cfg(windows)]
+        let symlink_created = std::os::windows::fs::symlink_dir(&target_dir, &link_path).is_ok();
+
         let store = Arc::new(RwLock::new(HistoryStore::default()));
         {
             let mut g = store.write();
-            for _ in 0..5 {
-                g.record("whoami");
+            for _ in 0..20 {
+                g.record("cd /var/log/old-history-1");
+                g.record("cd /opt/stale-project-2");
+                g.record("cd /srv/archived-app-3");
+                g.record("cd /tmp/old-build-4");
             }
-            g.record(
-                "ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-mihomo-manager-cli",
+        }
+        let engine = IntelliSenseEngine::new(store);
+        let env = make_env(
+            TargetOs::Linux,
+            LinuxDistro::Arch,
+            ShellDialect::Posix,
+            &["git", "pacman"],
+        );
+        let cfg = IntelliSenseConfig::default();
+
+        let res = engine.complete_sync_v2("cd ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(
+            !res.items.is_empty(),
+            "cd <space> must suggest live directories"
+        );
+        // Live directories MUST sit at the top, strictly ahead of every history item!
+        assert_eq!(res.items[0].kind, CompletionKind::Directory);
+        assert_eq!(res.items[1].kind, CompletionKind::Directory);
+        assert!(res.items.iter().any(|i| i.label == "src/" && i.kind == CompletionKind::Directory));
+        assert!(
+            res.items
+                .iter()
+                .any(|i| i.label == "alpha_folder/" && i.kind == CompletionKind::Directory)
+        );
+        assert!(
+            !res.items.iter().any(|i| i.label == "README.md"),
+            "cd must be dirs_only"
+        );
+        if symlink_created {
+            assert!(
+                res.items
+                    .iter()
+                    .any(|i| i.label == "linked_dir/" && i.kind == CompletionKind::Directory)
             );
-            g.record("free -h; swapon --show; cat /proc/meminfo | grep -iE \"Comm\"");
-            g.record("mihomo-manager with to-overseas curl www.baidu.com");
-            g.record("cargo test -p pawsh-core");
+        }
+
+        // Every live Directory must strictly outscore every History item.
+        let min_dir_score = res
+            .items
+            .iter()
+            .filter(|i| i.kind == CompletionKind::Directory)
+            .map(|i| i.score)
+            .min()
+            .expect("at least one dir");
+        for hist in res.items.iter().filter(|i| i.kind == CompletionKind::History) {
+            assert!(
+                min_dir_score > hist.score,
+                "live dir score ({min_dir_score}) must beat history ({})",
+                hist.score
+            );
+        }
+        assert!(
+            res.items
+                .iter()
+                .filter(|i| i.kind == CompletionKind::History)
+                .count()
+                <= MAX_SECONDARY_HISTORY_ITEMS
+        );
+
+        // Signature header includes `cd` syntax + CWD context label.
+        let sig = res.signature.expect("cd signature header");
+        assert_eq!(sig.command_path, "cd");
+        assert!(sig.context_label.is_some());
+    }
+
+    #[test]
+    fn arch_debian_macos_windows_and_remote_ssh_environments_are_strictly_isolated() {
+        let store = Arc::new(RwLock::new(HistoryStore::default()));
+        {
+            let mut g = store.write();
+            g.record_with_dialect("apt install neovim", Some(ShellDialect::Posix));
+            g.record_with_dialect("pacman -Syu", Some(ShellDialect::Posix));
+            g.record_with_dialect("winget install ripgrep", Some(ShellDialect::PowerShell));
+            g.record_with_dialect("brew install fd", Some(ShellDialect::Posix));
+            g.record_with_dialect("git status", Some(ShellDialect::Posix));
         }
         let engine = IntelliSenseEngine::new(store);
         let cfg = IntelliSenseConfig::default();
 
-        // Partial `whoam` returns ONLY `whoami` (no scattered noise!).
-        let partial = engine.complete("whoam", None, &cfg, false);
-        assert_eq!(
-            partial.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
-            vec!["whoami"]
+        // 1. Arch Linux: `ap` NEVER suggests `apt`/`apt-get`/`dpkg` (specs OR history!); `pac` suggests `pacman`.
+        let arch = make_env(
+            TargetOs::Linux,
+            LinuxDistro::Arch,
+            ShellDialect::Posix,
+            &["pacman", "git", "rg", "systemctl", "custom-arch-tool"],
+        );
+        let arch_ap = engine.complete_sync_v2("ap", None, None, &arch, &cfg, false);
+        assert!(
+            !arch_ap
+                .items
+                .iter()
+                .any(|i| i.label.starts_with("apt") || i.label.starts_with("dpkg")),
+            "Arch must never suggest apt/dpkg: {:?}",
+            arch_ap.items
+        );
+        let arch_pac = engine.complete_sync_v2("pac", None, None, &arch, &cfg, false);
+        assert!(
+            arch_pac
+                .items
+                .iter()
+                .any(|i| i.label == "pacman" && i.kind == CompletionKind::Command)
+        );
+        let arch_pac_space = engine.complete_sync_v2("pacman ", None, None, &arch, &cfg, false);
+        assert!(
+            arch_pac_space
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Flag && i.insert_text.starts_with("-S"))
+        );
+        // Installed `$PATH` binary without static spec (`custom-arch-tool`) appears too!
+        let arch_custom = engine.complete_sync_v2("custom-a", None, None, &arch, &cfg, false);
+        assert!(
+            arch_custom
+                .items
+                .iter()
+                .any(|i| i.label == "custom-arch-tool" && i.source_tag.as_deref() == Some("PATH"))
         );
 
-        // Exact full `whoami` returns nothing so popup closes cleanly!
-        assert_eq!(engine.complete("whoami", None, &cfg, false), []);
+        // 2. Debian/Ubuntu: `ap` suggests `apt` + subcommands, `pac` NEVER suggests `pacman`.
+        let ubuntu = make_env(
+            TargetOs::Linux,
+            LinuxDistro::Ubuntu,
+            ShellDialect::Posix,
+            &["apt", "apt-get", "dpkg", "git"],
+        );
+        let ub_ap = engine.complete_sync_v2("ap", None, None, &ubuntu, &cfg, false);
+        assert!(ub_ap.items.iter().any(|i| i.label == "apt"));
+        let ub_apt_space = engine.complete_sync_v2("apt ", None, None, &ubuntu, &cfg, false);
+        assert!(
+            ub_apt_space
+                .items
+                .iter()
+                .any(|i| i.label == "install" && i.kind == CompletionKind::Subcommand)
+        );
+        let ub_pac = engine.complete_sync_v2("pac", None, None, &ubuntu, &cfg, false);
+        assert!(!ub_pac.items.iter().any(|i| i.label.starts_with("pacman")));
 
-        // `ls a` must NOT match mid-hash `'a'` inside `/nix/store/...9a1w7...`.
-        assert!(
-            !engine
-                .complete("ls a", None, &cfg, false)
-                .iter()
-                .any(|i| i.kind == CompletionKind::History)
-        );
-
-        // Full built-in commands & subcommands never suggest unrelated mid-word matches.
-        assert!(
-            !engine
-                .complete("go", None, &cfg, false)
-                .iter()
-                .any(|i| i.label == "cargo")
+        // 3. Windows PowerShell: no `apt`/`pacman`/`brew`; `Set-Location`/`winget` work; `cd .\src` preserves backslashes!
+        let win_temp = TempDirGuard::new("win_ps");
+        fs::create_dir_all(win_temp.0.join("src").join("nested")).expect("mkdir src/nested");
+        let win = make_env(
+            TargetOs::Windows,
+            LinuxDistro::Unknown,
+            ShellDialect::PowerShell,
+            &["winget", "git", "wsl"],
         );
         assert!(
             !engine
-                .complete("cp", None, &cfg, false)
+                .complete_sync_v2("ap", None, None, &win, &cfg, false)
+                .items
                 .iter()
-                .any(|i| i.label == "scp")
+                .any(|i| i.label.starts_with("apt"))
         );
-        assert!(
-            !engine
-                .complete("top", None, &cfg, false)
-                .iter()
-                .any(|i| i.label == "htop")
-        );
-        assert!(
-            !engine
-                .complete("sh", None, &cfg, false)
-                .iter()
-                .any(|i| i.label == "ssh")
-        );
-        assert!(
-            !engine
-                .complete("git log", None, &cfg, false)
-                .iter()
-                .any(|i| i.label == "reflog")
-        );
-        assert!(
-            !engine
-                .complete("docker run", None, &cfg, false)
-                .iter()
-                .any(|i| i.label == "prune")
-        );
-
-        // Multi-token word-boundary history still works.
         assert!(
             engine
-                .complete("cargo test core", None, &cfg, false)
+                .complete_sync_v2("wing", None, None, &win, &cfg, false)
+                .items
                 .iter()
-                .any(|i| i.label == "cargo test -p pawsh-core")
+                .any(|i| i.label == "winget")
         );
-    }
+        assert!(
+            engine
+                .complete_sync_v2("Set-Lo", None, None, &win, &cfg, false)
+                .items
+                .iter()
+                .any(|i| i.label == "Set-Location" && i.kind == CompletionKind::Builtin)
+        );
+        let win_cd = engine.complete_sync_v2(
+            r"cd .\sr",
+            None,
+            Some(win_temp.str_path()),
+            &win,
+            &cfg,
+            false,
+        );
+        assert!(
+            win_cd
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Directory && i.insert_text == r".\src\"),
+            "Windows PowerShell backslash path failed: {:?}",
+            win_cd.items
+        );
 
-    #[test]
-    fn spinner_and_pipe_fragments_never_dump_top_level_commands() {
-        let store = Arc::new(RwLock::new(HistoryStore::new(100)));
-        let engine = IntelliSenseEngine::new(store);
-        let cfg = IntelliSenseConfig::default();
-
-        for line in ["  |", "  | ", "  \\", "  -", "  /", "ls | ", "echo hi && "] {
-            assert_eq!(
-                engine.complete(line, None, &cfg, false),
-                [],
-                "expected no auto-triggered completions for {line:?}"
+        // 4. macOS: `brew` works; `apt`/`pacman`/`winget`/`systemctl` do NOT!
+        let macos = make_env(
+            TargetOs::MacOs,
+            LinuxDistro::Unknown,
+            ShellDialect::Posix,
+            &["brew", "open", "git"],
+        );
+        assert!(
+            engine
+                .complete_sync_v2("br", None, None, &macos, &cfg, false)
+                .items
+                .iter()
+                .any(|i| i.label == "brew")
+        );
+        for forbidden in ["ap", "pac", "wing", "systemc"] {
+            let items = engine.complete_sync_v2(forbidden, None, None, &macos, &cfg, false);
+            assert!(
+                !items.items.iter().any(|i| {
+                    matches!(
+                        i.label.as_str(),
+                        "apt" | "pacman" | "winget" | "systemctl"
+                    )
+                }),
+                "macOS leaked forbidden tool on {forbidden}: {:?}",
+                items.items
             );
         }
-    }
 
-    #[test]
-    fn trailing_space_history_value_flags_subcommand_paths_and_flag_history_fallback() {
-        let store = Arc::new(RwLock::new(HistoryStore::default()));
-        {
-            let mut g = store.write();
-            g.record("git status");
-            g.record("git-lfs pull");
-            g.record("mytool --verbose --output out.json");
-            g.record("echo 你好世界");
-        }
-        let engine = IntelliSenseEngine::new(store);
-        let cfg = IntelliSenseConfig::default();
-
-        // Trailing space `"git "` matches `"git status"`, NOT `"git-lfs pull"`.
-        let git_space = engine.complete("git ", None, &cfg, false);
-        assert!(git_space.iter().any(|i| i.label == "git status"));
-        assert!(!git_space.iter().any(|i| i.label == "git-lfs pull"));
-
-        // Value-taking flag `-f compose.yml` must NOT break nested subcommand completion.
-        let compose = engine.complete("docker compose -f compose.yml u", None, &cfg, false);
-        assert!(
-            compose
-                .iter()
-                .any(|i| i.label == "up" && i.kind == CompletionKind::Subcommand)
-        );
-
-        // Case-insensitive command lookup works for Windows (`Git st`, `CD `).
-        let cap_git = engine.complete("Git st", None, &cfg, false);
-        assert!(cap_git.iter().any(|i| i.label == "status"));
-
-        // Unknown command in flag position falls back to history (`mytool --ve`).
-        let flag_hist = engine.complete("mytool --ve", None, &cfg, false);
-        assert!(
-            flag_hist
-                .iter()
-                .any(|i| i.kind == CompletionKind::History && i.label.contains("--verbose"))
-        );
-
-        // Unicode (Chinese) history matching works via indexed lowercased store.
-        let unicode_hist = engine.complete("echo 你好", None, &cfg, false);
-        assert!(
-            unicode_hist
-                .iter()
-                .any(|i| i.kind == CompletionKind::History && i.label == "echo 你好世界")
-        );
-
-        // `git add ` suggests local files via `SubcommandSpec::expects_path`.
-        let uniq = format!(
-            "pawsh_sub_path_test_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(uniq);
-        std::fs::create_dir_all(root.join("subdir")).unwrap();
-        std::fs::write(root.join("main.rs"), b"fn main() {}").unwrap();
-        let git_add = engine.complete_with_options("git add ", root.to_str(), true, &cfg, false);
-        assert!(git_add.iter().any(|i| i.label == "main.rs"));
-        assert!(git_add.iter().any(|i| i.label == "subdir/"));
-
-        // Bare `..` guides directly to `../`.
-        let cd_dots = engine.complete_with_options("cd ..", root.to_str(), true, &cfg, false);
-        assert!(cd_dots.iter().any(|i| i.label == "../" && !i.append_space));
-        let _ = std::fs::remove_dir_all(&root);
-
-        // Chain-trigger helper returns true for dirs, parent commands, and parent subcommands only.
-        let cmd_git = CompletionItem {
-            label: "git".into(),
-            insert_text: "git".into(),
-            kind: CompletionKind::Command,
-            detail: None,
-            description: String::new(),
-            score: 100,
-            match_indices: vec![],
-            append_space: true,
-            replace_segment: false,
-        };
-        assert!(should_chain_after_accept("gi", &cmd_git));
-        let sub_compose = CompletionItem {
-            label: "compose".into(),
-            insert_text: "compose".into(),
-            kind: CompletionKind::Subcommand,
-            detail: None,
-            description: String::new(),
-            score: 100,
-            match_indices: vec![],
-            append_space: true,
-            replace_segment: false,
-        };
-        assert!(should_chain_after_accept("docker co", &sub_compose));
-        let sub_checkout = CompletionItem {
-            label: "checkout".into(),
-            insert_text: "checkout".into(),
-            kind: CompletionKind::Subcommand,
-            detail: None,
-            description: String::new(),
-            score: 100,
-            match_indices: vec![],
-            append_space: true,
-            replace_segment: false,
-        };
-        assert!(!should_chain_after_accept("git ch", &sub_checkout));
-    }
-
-    #[test]
-    fn remote_paths_resolve_relative_absolute_tilde_dirs_only_hidden_and_chaining() {
-        use pawsh_ssh::RemoteCompletionEntry;
-
-        let make_entry = |name: &str, full_path: &str, is_dir: bool| RemoteCompletionEntry {
-            name: name.to_string(),
-            full_path: full_path.to_string(),
-            is_dir,
-            is_symlink: false,
-            is_hidden: name.starts_with('.'),
-            size: 0,
-            permissions: if is_dir { 0o755 } else { 0o644 },
-        };
-
-        let engine = IntelliSenseEngine::default();
+        // 5. Remote SSH Arch session from Windows host: NEVER leaks local Windows history (`winget`)!
         let sid = SessionId::new();
-        let cfg = IntelliSenseConfig::default();
-        let ttl = cfg.remote_path_ttl();
-
-        // Seed cached listings for `/srv/app`, `/etc`, and `~`
+        let remote_arch = parse_remote_env_probe_output(
+            "Linux\nID=arch\n__PAWSH_SHELL__=/bin/zsh\n__PAWSH_HOME__=/home/ops\n__PAWSH_BINS__\npacman\ngit\n",
+            0,
+        );
         engine.remote().seed_dir_entries(
             sid,
             "/srv/app",
-            vec![
-                make_entry("releases", "/srv/app/releases", true),
-                make_entry("config.toml", "/srv/app/config.toml", false),
-                make_entry(".env.prod", "/srv/app/.env.prod", false),
-            ],
-            ttl,
+            vec![pawsh_ssh::RemoteCompletionEntry {
+                name: "releases".to_string(),
+                full_path: "/srv/app/releases".to_string(),
+                is_dir: true,
+                is_symlink: false,
+                is_hidden: false,
+                size: 0,
+                permissions: 0o755,
+            }],
+            Duration::from_secs(8),
         );
-        engine.remote().seed_dir_entries(
+        engine.remote().seed_remote_git_refs(
             sid,
-            "/etc",
-            vec![
-                make_entry("nginx", "/etc/nginx", true),
-                make_entry("hosts", "/etc/hosts", false),
-            ],
-            ttl,
-        );
-        engine.remote().seed_dir_entries(
-            sid,
-            "~",
-            vec![
-                make_entry("scripts", "/home/ops/scripts", true),
-                make_entry("notes.md", "/home/ops/notes.md", false),
-            ],
-            ttl,
-        );
-        engine.remote().update_session_cwd(sid, "/srv/app");
-
-        // 1. Relative path against tracked remote CWD (`cat ./`) hides dotfiles by default
-        let rel = engine.complete_for_session("cat ./", Some(sid), None, false, &cfg, false);
-        assert!(rel.iter().any(|i| {
-            i.kind == CompletionKind::Path
-                && i.label == "releases/"
-                && i.insert_text == "./releases/"
-                && !i.append_space
-                && should_chain_after_accept("cat ./", i)
-        }));
-        assert!(rel.iter().any(|i| {
-            i.kind == CompletionKind::Path
-                && i.label == "config.toml"
-                && i.insert_text == "./config.toml"
-                && i.append_space
-        }));
-        assert!(!rel.iter().any(|i| i.label == ".env.prod"));
-
-        // 2. Hidden dot-prefix matching (`cat ./.`) surfaces dotfiles
-        let hidden = engine.complete_for_session("cat ./.", Some(sid), None, false, &cfg, false);
-        assert!(hidden.iter().any(|i| {
-            i.kind == CompletionKind::Path
-                && i.label == ".env.prod"
-                && i.insert_text == "./.env.prod"
-        }));
-
-        // 3. `cd ` enforces dirs_only (excludes files, includes directories with trailing `/`)
-        let cd_items = engine.complete_for_session("cd ", Some(sid), None, false, &cfg, false);
-        assert!(cd_items.iter().any(|i| {
-            i.kind == CompletionKind::Path
-                && i.label == "releases/"
-                && !i.append_space
-                && should_chain_after_accept("cd ", i)
-        }));
-        assert!(!cd_items.iter().any(|i| i.label == "config.toml"));
-
-        // 4. Absolute POSIX path (`/etc/ng`) works even without CWD
-        let abs = engine.complete_for_session("ls /etc/ng", Some(sid), None, false, &cfg, false);
-        assert!(abs.iter().any(|i| {
-            i.kind == CompletionKind::Path
-                && i.label == "nginx/"
-                && i.insert_text == "/etc/nginx/"
-                && !i.append_space
-        }));
-
-        // 5. Home-relative path (`cd ~/sc` and `cd ~`)
-        let tilde = engine.complete_for_session("cd ~/sc", Some(sid), None, false, &cfg, false);
-        assert!(tilde.iter().any(|i| {
-            i.kind == CompletionKind::Path
-                && i.label == "scripts/"
-                && i.insert_text == "~/scripts/"
-                && !i.append_space
-        }));
-        let bare_tilde = engine.complete_for_session("ls ~", Some(sid), None, false, &cfg, false);
-        assert!(bare_tilde.iter().any(|i| i.insert_text == "~/scripts/"));
-
-        // 6. Disabling `enable_remote_paths` suppresses all remote path completions
-        let disabled_cfg = IntelliSenseConfig {
-            enable_remote_paths: false,
-            ..cfg
-        };
-        let off =
-            engine.complete_for_session("cat ./", Some(sid), None, false, &disabled_cfg, true);
-        assert!(!off.iter().any(|i| i.kind == CompletionKind::Path));
-    }
-
-    #[test]
-    fn remote_session_never_leaks_local_fs_even_with_session_id_and_matching_local_temp_cwd() {
-        let uniq = format!(
-            "pawsh_remote_engine_isolation_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(uniq);
-        std::fs::create_dir_all(root.join("local_only_dir")).unwrap();
-        std::fs::write(root.join("local_secret.txt"), b"secret").unwrap();
-
-        let engine = IntelliSenseEngine::default();
-        let sid = SessionId::new();
-        let cfg = IntelliSenseConfig::default();
-
-        // Local session sees the temp dir entries
-        let local_items =
-            engine.complete_for_session("cat ", Some(sid), root.to_str(), true, &cfg, false);
-        assert!(local_items.iter().any(|i| i.label == "local_secret.txt"));
-
-        // Remote session with the EXACT SAME `cwd` and `SessionId` must NEVER return local files
-        let remote_items =
-            engine.complete_for_session("cat ", Some(sid), root.to_str(), false, &cfg, true);
-        assert!(!remote_items.iter().any(|i| i.kind == CompletionKind::Path));
-        let remote_dot =
-            engine.complete_for_session("cat ./", Some(sid), root.to_str(), false, &cfg, true);
-        assert!(!remote_dot.iter().any(|i| i.kind == CompletionKind::Path));
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn remote_history_is_opt_in_isolated_per_session_and_deduplicated_with_local_history() {
-        use pawsh_ssh::{RemoteHistoryEntry, RemoteShellKind};
-
-        let local_store = Arc::new(RwLock::new(HistoryStore::default()));
-        {
-            let mut g = local_store.write();
-            g.record("systemctl status nginx");
-            g.record("local-only-tool --check");
-        }
-        let engine = IntelliSenseEngine::new(local_store);
-        let host_a = SessionId::new();
-        let host_b = SessionId::new();
-
-        engine.remote().ingest_remote_history_entries(
-            host_a,
-            &[
-                RemoteHistoryEntry {
-                    command: "systemctl status nginx".to_string(),
-                    timestamp: Some(1_700_000_500),
-                    shell: RemoteShellKind::Zsh,
-                },
-                RemoteHistoryEntry {
-                    command: "systemctl reload haproxy-edge".to_string(),
-                    timestamp: Some(1_700_000_400),
-                    shell: RemoteShellKind::Zsh,
-                },
-            ],
-        );
-        engine.remote().ingest_remote_history_entries(
-            host_b,
-            &[RemoteHistoryEntry {
-                command: "systemctl restart postgres-db".to_string(),
-                timestamp: Some(1_700_000_600),
-                shell: RemoteShellKind::Bash,
+            "/srv/app",
+            vec![crate::remote::RemoteGitRef {
+                name: "release/v2".to_string(),
+                is_tag: false,
+                is_head: true,
             }],
         );
-
-        // 1. Default config (`enable_remote_history = false`) NEVER surfaces remote history
-        let default_cfg = IntelliSenseConfig::default();
-        assert!(!default_cfg.enable_remote_history);
-        let default_a = engine.complete_for_session(
-            "systemctl ",
-            Some(host_a),
-            None,
-            false,
-            &default_cfg,
-            false,
-        );
+        let rem_wing = engine.complete_sync_v2("wing", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
         assert!(
-            !default_a
-                .iter()
-                .any(|i| i.label == "systemctl reload haproxy-edge")
+            rem_wing.items.is_empty(),
+            "remote SSH must never leak local Windows history/tools: {:?}",
+            rem_wing.items
         );
-
-        // 2. Opt-in `enable_remote_history = true` surfaces host A's history on host A ONLY,
-        //    deduplicates `systemctl status nginx` (favoring SSH badge), and isolates from host B & local
-        let opt_in_cfg = IntelliSenseConfig {
-            enable_remote_history: true,
-            ..default_cfg
-        };
-        let items_a = engine.complete_for_session(
-            "systemctl ",
-            Some(host_a),
-            None,
-            false,
-            &opt_in_cfg,
-            false,
-        );
-        assert!(items_a.iter().any(|i| {
-            i.kind == CompletionKind::History
-                && i.label == "systemctl reload haproxy-edge"
-                && i.detail.as_deref() == Some("SSH")
-        }));
+        let rem_pac = engine.complete_sync_v2("pac", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
+        assert!(rem_pac.items.iter().any(|i| i.label == "pacman"));
+        let rem_cd = engine.complete_sync_v2("cd ", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
         assert!(
-            !items_a
+            rem_cd
+                .items
                 .iter()
-                .any(|i| i.label == "systemctl restart postgres-db")
+                .any(|i| i.label == "releases/" && i.kind == CompletionKind::Directory)
         );
-        // Deduplication: `systemctl status nginx` appears ONCE (from SSH remote history)
-        let nginx_matches: Vec<&CompletionItem> = items_a
+        let rem_git = engine.complete_sync_v2("git checkout ", Some(sid), Some("/srv/app"), &remote_arch, &cfg, false);
+        assert!(
+            rem_git
+                .items
+                .iter()
+                .any(|i| i.label == "release/v2" && i.kind == CompletionKind::GitRef)
+        );
+    }
+
+    #[test]
+    fn flags_parameters_arguments_and_dynamic_live_providers_work_end_to_end() {
+        let temp = TempDirGuard::new("flags_live");
+        // Build synthetic git repo, Cargo.toml, package.json, Makefile, and files!
+        fs::create_dir_all(temp.0.join(".git/refs/heads")).expect("mkdir git heads");
+        fs::create_dir_all(temp.0.join(".git/refs/tags")).expect("mkdir git tags");
+        fs::write(temp.0.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        fs::write(temp.0.join(".git/refs/heads/main"), "1111\n").expect("write main");
+        fs::write(temp.0.join(".git/refs/heads/feature-auth"), "2222\n").expect("write feat");
+        fs::write(temp.0.join(".git/refs/tags/v1.0.0"), "3333\n").expect("write tag");
+        fs::write(
+            temp.0.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n[[bin]]\nname = \"demo-cli\"\n",
+        )
+        .expect("write Cargo.toml");
+        fs::write(
+            temp.0.join("package.json"),
+            r#"{"scripts":{"dev":"vite","test":"vitest"}}"#,
+        )
+        .expect("write package.json");
+        fs::write(temp.0.join("Makefile"), "build:\n\tcargo build\ndeploy:\n\techo ok\n")
+            .expect("write Makefile");
+        fs::write(temp.0.join("archive.tar.gz"), b"tar").expect("write archive");
+        fs::write(temp.0.join("notes.txt"), b"txt").expect("write notes");
+
+        let engine = IntelliSenseEngine::default();
+        let env = make_env(
+            TargetOs::Linux,
+            LinuxDistro::Arch,
+            ShellDialect::Posix,
+            &["git", "rm", "kubectl", "tar", "cargo", "npm", "make", "echo"],
+        );
+        let cfg = IntelliSenseConfig::default();
+
+        // 1. `git commit ` proactively shows common flags (`-m, --message`, `--amend`, `-a`) + signature.
+        let commit_space = engine.complete_sync_v2("git commit ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(commit_space.items.iter().any(|i| i.kind == CompletionKind::Flag && i.label.contains("--message")));
+        assert!(commit_space.items.iter().any(|i| i.kind == CompletionKind::Flag && i.label.contains("--amend")));
+        assert!(commit_space.signature.is_some());
+
+        // 2. `git commit -m ` returns `is_signature_only() == true` with ActiveParamHint!
+        let commit_m = engine.complete_sync_v2("git commit -m ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(commit_m.is_signature_only(), "expected signature-only pill: {commit_m:?}");
+        let param = commit_m
+            .signature
+            .as_ref()
+            .and_then(|s| s.active_param.as_ref())
+            .expect("active_param for -m");
+        assert!(param.flag_label.as_deref().is_some_and(|l| l.contains("-m")));
+
+        // 3. `git checkout ` shows live git branches/tags + common `-b` flag.
+        let checkout_space = engine.complete_sync_v2("git checkout ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(checkout_space.items.iter().any(|i| i.label == "main" && i.kind == CompletionKind::GitRef));
+        assert!(checkout_space.items.iter().any(|i| i.label == "feature-auth" && i.kind == CompletionKind::GitRef));
+        assert!(checkout_space.items.iter().any(|i| i.kind == CompletionKind::Flag && i.insert_text == "-b"));
+
+        // 4. `git checkout -b ` shows freeform param hint pill (NEVER file paths!).
+        let checkout_b = engine.complete_sync_v2("git checkout -b ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(checkout_b.is_signature_only());
+        assert!(!checkout_b.items.iter().any(|i| i.kind.is_path()));
+
+        // 5. `rm -f ` recognizes `-f` is boolean and suggests files/dirs!
+        let rm_f = engine.complete_sync_v2("rm -f ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(rm_f.items.iter().any(|i| i.label == "notes.txt" && i.kind == CompletionKind::File));
+
+        // 6. `kubectl get pods -o ` & `kubectl get pods --output=ya` suggest enum values with exact `--output=` replacement!
+        let kube_o = engine.complete_sync_v2("kubectl get pods -o ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(kube_o.items.iter().any(|i| i.label == "yaml" && i.kind == CompletionKind::ArgValue));
+        assert!(kube_o.items.iter().any(|i| i.label == "wide" && i.kind == CompletionKind::ArgValue));
+        assert!(kube_o.items.iter().any(|i| i.label == "json" && i.kind == CompletionKind::ArgValue));
+
+        let kube_eq = engine.complete_sync_v2("kubectl get pods --output=ya", None, Some(temp.str_path()), &env, &cfg, false);
+        let yaml_item = kube_eq
+            .items
             .iter()
-            .filter(|i| i.label == "systemctl status nginx")
-            .collect();
-        assert_eq!(nginx_matches.len(), 1);
-        assert_eq!(nginx_matches[0].detail.as_deref(), Some("SSH"));
+            .find(|i| i.label == "yaml")
+            .expect("yaml enum match");
+        assert_eq!(
+            compute_replacement_bytes("kubectl get pods --output=ya", ShellDialect::Posix, yaml_item),
+            b"ml ".to_vec()
+        );
 
-        // Host B sees host B's history and NOT host A's
-        let items_b = engine.complete_for_session(
-            "systemctl ",
-            Some(host_b),
+        // 7. `tar -xzf ` recognizes combined short cluster ending in `-f` and suggests archive path!
+        let tar_xzf = engine.complete_sync_v2("tar -xzf ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(tar_xzf.items.iter().any(|i| i.label == "archive.tar.gz" && i.kind == CompletionKind::File));
+
+        // 8. `git checkout -- -file` treats everything after `--` as positional, NOT flags!
+        let after_dd = engine.complete_sync_v2("git checkout -- -", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(!after_dd.items.iter().any(|i| i.kind == CompletionKind::Flag));
+
+        // 9. Dynamic project/env providers (`cargo run --bin `, `npm run `, `make `, `echo $HO`)!
+        let cargo_bin = engine.complete_sync_v2("cargo run --bin ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(cargo_bin.items.iter().any(|i| i.label == "demo-cli" && i.kind == CompletionKind::Target));
+
+        let npm_run = engine.complete_sync_v2("npm run ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(npm_run.items.iter().any(|i| i.label == "dev" && i.kind == CompletionKind::Target));
+
+        let make_t = engine.complete_sync_v2("make ", None, Some(temp.str_path()), &env, &cfg, false);
+        assert!(make_t.items.iter().any(|i| i.label == "deploy" && i.kind == CompletionKind::Target));
+
+        let env_ho = engine.complete_sync_v2("echo $HO", None, Some(temp.str_path()), &env, &cfg, false);
+        let home_item = env_ho
+            .items
+            .iter()
+            .find(|i| i.label == "$HOME" && i.kind == CompletionKind::EnvVar)
+            .expect("$HOME env var");
+        assert_eq!(
+            compute_replacement_bytes("echo $HO", ShellDialect::Posix, home_item),
+            b"ME".to_vec()
+        );
+
+        // 10. Highlight index fix: typing `git commit -m` highlights `-m` at tail of `--message, -m`!
+        let commit_flag = engine.complete_sync_v2("git commit -m", None, Some(temp.str_path()), &env, &cfg, false);
+        let m_item = commit_flag
+            .items
+            .iter()
+            .find(|i| i.label == "--message, -m")
+            .expect("--message, -m flag");
+        assert_eq!(m_item.match_indices, vec![11, 12]);
+        assert!(should_chain_after_accept(m_item));
+
+        // 11. Quoted inline flag value (`--output="ya`) preserves open quote and replaces only value!
+        let kube_quoted = engine.complete_sync_v2(
+            "kubectl get pods --output=\"ya",
             None,
-            false,
-            &opt_in_cfg,
+            Some(temp.str_path()),
+            &env,
+            &cfg,
             false,
         );
-        assert!(
-            items_b
-                .iter()
-                .any(|i| i.label == "systemctl restart postgres-db")
-        );
-        assert!(
-            !items_b
-                .iter()
-                .any(|i| i.label == "systemctl reload haproxy-edge")
+        let q_yaml = kube_quoted
+            .items
+            .iter()
+            .find(|i| i.label == "yaml")
+            .expect("quoted yaml enum match");
+        assert_eq!(
+            compute_replacement_bytes(
+                "kubectl get pods --output=\"ya",
+                ShellDialect::Posix,
+                q_yaml
+            ),
+            b"ml\" ".to_vec()
         );
 
-        // Local session NEVER sees remote history from either host even when opt-in is enabled
-        let items_local =
-            engine.complete_for_session("systemctl ", Some(host_a), None, true, &opt_in_cfg, false);
+        // 12. Post-`--` dash-prefixed filenames work for BOTH `rm -- -weird` and `git checkout -- -weird`!
+        fs::write(temp.0.join("-weird.txt"), b"x").expect("write -weird.txt");
+        engine.clear_path_cache();
+        let rm_dash = engine.complete_sync_v2("rm -- -wei", None, Some(temp.str_path()), &env, &cfg, false);
         assert!(
-            !items_local
+            rm_dash
+                .items
                 .iter()
-                .any(|i| i.label == "systemctl reload haproxy-edge")
+                .any(|i| i.label == "-weird.txt" && i.kind == CompletionKind::File),
+            "rm -- -wei must suggest -weird.txt: {:?}",
+            rm_dash.items
         );
+        let co_dash = engine.complete_sync_v2("git checkout -- -wei", None, Some(temp.str_path()), &env, &cfg, false);
         assert!(
-            !items_local
+            co_dash
+                .items
                 .iter()
-                .any(|i| i.label == "systemctl restart postgres-db")
+                .any(|i| i.label == "-weird.txt" && i.kind == CompletionKind::File),
+            "git checkout -- -wei must suggest -weird.txt (not branches): {:?}",
+            co_dash.items
         );
+
+        // 13. PowerShell `mkdir`, `md`, `pushd`, `Push-Location` resolve dirs_only cleanly!
+        let ps_env = make_env(
+            TargetOs::Windows,
+            LinuxDistro::Unknown,
+            ShellDialect::PowerShell,
+            &["git"],
+        );
+        fs::create_dir_all(temp.0.join("ps_dir")).expect("mkdir ps_dir");
+        engine.clear_path_cache();
+        for ps_cmd in ["mkdir ", "md ", "pushd ", "Push-Location "] {
+            let res = engine.complete_sync_v2(ps_cmd, None, Some(temp.str_path()), &ps_env, &cfg, false);
+            assert!(
+                res.items
+                    .iter()
+                    .any(|i| i.kind == CompletionKind::Directory && i.label.starts_with("ps_dir")),
+                "PowerShell `{ps_cmd}` must suggest live directories: {:?}",
+                res.items
+            );
+        }
+
+        // 14. Non-SSH transport badges label Docker / K8s honestly (never hardcoded as "SSH")!
+        let docker_env = SessionEnvSnapshot {
+            os: TargetOs::Linux,
+            distro: LinuxDistro::Alpine,
+            shell: ShellDialect::Posix,
+            is_local: false,
+            is_remote_or_wsl: true,
+            probe_state: ProbeState::Ready,
+            has_probed_path: false,
+            available_commands: Arc::new(HashSet::new()),
+            executables: Arc::from([]),
+            builtins: crate::env::POSIX_BUILTINS,
+            env_vars: Arc::from([]),
+            revision: 1,
+        };
+        let docker_res = engine.complete_result(&CompletionRequest {
+            line_before_cursor: "git commit ",
+            session_id: None,
+            cwd: Some("/app"),
+            transport_id: Some("docker"),
+            env: &docker_env,
+            config: &cfg,
+            manual_trigger: false,
+            allow_sync_fs: true,
+            allow_fast_sync_fallback: true,
+            allow_remote_bg_fetch: false,
+            bg_ready_notify: None,
+        });
+        let ctx_label = docker_res
+            .signature
+            .and_then(|s| s.context_label)
+            .expect("docker context label");
+        assert!(
+            ctx_label.starts_with("Docker"),
+            "expected Docker badge, got {ctx_label:?}"
+        );
+    }
+
+    #[test]
+    fn spinner_comments_empty_lines_and_exact_unknown_commands_stay_silent() {
+        let store = Arc::new(RwLock::new(HistoryStore::default()));
+        {
+            let mut g = store.write();
+            g.record("whoami");
+            g.record("ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-cli");
+        }
+        let engine = IntelliSenseEngine::new(store);
+        let env = make_env(TargetOs::Linux, LinuxDistro::Arch, ShellDialect::Posix, &["ls"]);
+        let cfg = IntelliSenseConfig::default();
+
+        for silent in [
+            "",
+            "   ",
+            "# git st",
+            "  |",
+            "  | ",
+            "  /",
+            "ls | ",
+            "echo hi && ",
+            "whoami",
+        ] {
+            let res = engine.complete_sync_v2(silent, None, None, &env, &cfg, false);
+            assert!(
+                res.is_empty(),
+                "expected silent auto-trigger for {silent:?}, got {res:?}"
+            );
+        }
     }
 }

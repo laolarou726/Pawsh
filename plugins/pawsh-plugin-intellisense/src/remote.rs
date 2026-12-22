@@ -11,8 +11,10 @@
 
 use crate::history::HistoryStore;
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::SessionId;
-use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry, SessionCwdUpdate};
+use pawsh_core::{SessionId, TransportError};
+use pawsh_plugin_api::{
+    AsyncRuntimeService, RemoteCommandRunner, ServiceRegistry, SessionCwdUpdate,
+};
 use pawsh_ssh::{
     DEFAULT_COMPLETION_MAX_ENTRIES, RemoteCompletionEntry, RemoteDirListOptions, RemoteDirListing,
     RemoteHistoryEntry, RemoteHistoryOptions, SftpClient, SftpError, SshSessionRegistry,
@@ -32,6 +34,28 @@ pub const DEFAULT_REMOTE_PATH_TTL: Duration = Duration::from_secs(8);
 
 /// Default debounce delay coalescing rapid keystrokes before firing an SFTP directory listing.
 pub const DEFAULT_REMOTE_FETCH_DEBOUNCE: Duration = Duration::from_millis(75);
+
+/// Default TTL for cached remote git branch/tag probes executed over [`RemoteCommandRunner`].
+pub const DEFAULT_REMOTE_GIT_TTL: Duration = Duration::from_secs(10);
+
+/// Default timeout for one-shot read-only [`RemoteCommandRunner::exec`] probes.
+pub const DEFAULT_REMOTE_EXEC_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Compact, read-only POSIX `sh` one-shot remote environment probe executed over
+/// [`RemoteCommandRunner::exec`] (zero PTY pollution).
+///
+/// Output format matches `crate::env::parse_remote_env_probe_output`:
+/// - Line 1: `uname -s`
+/// - Optional `/etc/os-release` lines
+/// - `__PAWSH_SHELL__=...`, `__PAWSH_HOME__=...`, `__PAWSH_PATH__=...`
+/// - `__PAWSH_BINS__` followed by up to 4096 newline-separated `$PATH` binary names
+pub const REMOTE_ENV_PROBE_SCRIPT: &str = r#"sh -c 'uname -s; [ -r /etc/os-release ] && cat /etc/os-release; printf "\n__PAWSH_SHELL__=%s\n__PAWSH_HOME__=%s\n__PAWSH_PATH__=%s\n__PAWSH_BINS__\n" "${SHELL:-}" "${HOME:-}" "${PATH:-}"; IFS=:; for d in $PATH; do [ -d "$d" ] && ls -1 "$d" 2>/dev/null; done | head -n 4096'"#;
+
+/// Maximum cached `(SessionId, remote_cwd)` remote git ref entries retained in memory.
+const DEFAULT_REMOTE_GIT_CACHE_MAX_ENTRIES: usize = 64;
+
+/// Cooldown after a failed remote exec environment probe for a session.
+const REMOTE_PROBE_ERROR_BACKOFF: Duration = Duration::from_secs(15);
 
 /// Maximum per-session remote history entries retained in memory.
 const DEFAULT_MAX_REMOTE_HISTORY_PER_SESSION: usize = 1_000;
@@ -307,6 +331,7 @@ fn sort_remote_entries(entries: &mut [RemoteCachedEntry]) {
     entries.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
+            .then_with(|| a.is_hidden.cmp(&b.is_hidden))
             .then_with(|| {
                 a.name
                     .to_ascii_lowercase()
@@ -317,14 +342,225 @@ fn sort_remote_entries(entries: &mut [RemoteCachedEntry]) {
 }
 
 // ---------------------------------------------------------------------------
+// Remote Exec Escaping, Probing & Output Parsers (Zero PTY Pollution)
+// ---------------------------------------------------------------------------
+
+/// A single remote git branch or tag returned by [`probe_remote_git_refs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteGitRef {
+    pub name: String,
+    pub is_tag: bool,
+    pub is_head: bool,
+}
+
+#[derive(Debug)]
+struct CachedRemoteGitRefs {
+    fetched_at: Instant,
+    last_access: AtomicU64,
+    refs: Arc<[RemoteGitRef]>,
+}
+
+/// Strictly single-quote escapes `arg` for POSIX `sh` so arbitrary characters (`$()`, backticks,
+/// `;`, `|`, `&`, newlines, quotes, spaces) are interpreted literally with zero command injection.
+pub fn escape_posix_single_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Builds a safe POSIX `sh` path expression preserving tilde expansion (`~` -> `"$HOME"`,
+/// `~/sub` -> `"$HOME"/'sub'`) while strictly single-quoting every literal path component.
+pub fn build_posix_path_expr(path: &str) -> String {
+    if path == "~" {
+        return "\"$HOME\"".to_string();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        if rest.is_empty() {
+            return "\"$HOME\"".to_string();
+        }
+        return format!("\"$HOME\"/{}", escape_posix_single_quote(rest));
+    }
+    escape_posix_single_quote(path)
+}
+
+/// Builds a read-only POSIX `ls` directory listing command following symlinks (`-L`) and marking
+/// directories with trailing `/` (`-p`), safely quoting `dir` against command injection.
+pub fn build_remote_ls_command(dir: &str) -> String {
+    format!(
+        "ls -1ApL -- {} 2>/dev/null | head -n 1024",
+        build_posix_path_expr(dir)
+    )
+}
+
+/// Builds a read-only remote `git for-each-ref` command for `cwd` (bounded to 128 refs).
+pub fn build_remote_git_refs_command(cwd: &str) -> String {
+    format!(
+        "git -C {} for-each-ref --format='%(refname)\t%(refname:short)\t%(HEAD)' refs/heads refs/tags 2>/dev/null | head -n 128",
+        build_posix_path_expr(cwd)
+    )
+}
+
+/// Parses `ls -1ApL` output into sorted [`RemoteCachedEntry`] entries.
+pub fn parse_remote_ls_output(stdout: &str) -> Vec<RemoteCachedEntry> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let (name, is_dir) = match line.strip_suffix('/') {
+            Some(dir_name) => (dir_name, true),
+            None => (line, false),
+        };
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        entries.push(RemoteCachedEntry {
+            is_hidden: name.starts_with('.'),
+            name: name.to_string(),
+            is_dir,
+            is_symlink: false,
+        });
+    }
+    sort_remote_entries(&mut entries);
+    entries
+}
+
+/// Parses output from [`build_remote_git_refs_command`] (supporting both tab-delimited
+/// `%(refname)\t%(refname:short)\t%(HEAD)` and plain `%(refname:short)` lines).
+pub fn parse_remote_git_refs_output(stdout: &str) -> Vec<RemoteGitRef> {
+    let mut refs = Vec::new();
+    let mut seen: HashSet<(String, bool)> = HashSet::new();
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim_end_matches('\r').trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parsed = if line.contains('\t') {
+            let mut cols = line.split('\t');
+            let full_ref = cols.next().unwrap_or("").trim();
+            let short_raw = cols.next().unwrap_or("").trim();
+            let head_marker = cols.next().unwrap_or("").trim();
+
+            let is_tag = full_ref.starts_with("refs/tags/");
+            let name = if !short_raw.is_empty() {
+                short_raw.to_string()
+            } else if let Some(s) = full_ref.strip_prefix("refs/heads/") {
+                s.to_string()
+            } else if let Some(s) = full_ref.strip_prefix("refs/tags/") {
+                s.to_string()
+            } else {
+                full_ref.to_string()
+            };
+            let is_head = !is_tag && head_marker == "*";
+            RemoteGitRef {
+                name,
+                is_tag,
+                is_head,
+            }
+        } else {
+            RemoteGitRef {
+                name: line.to_string(),
+                is_tag: false,
+                is_head: false,
+            }
+        };
+
+        if !parsed.name.is_empty() && seen.insert((parsed.name.clone(), parsed.is_tag)) {
+            refs.push(parsed);
+        }
+    }
+
+    refs.sort_by(|a, b| {
+        b.is_head
+            .cmp(&a.is_head)
+            .then_with(|| a.is_tag.cmp(&b.is_tag))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    refs
+}
+
+/// Extracts `__PAWSH_HOME__=/...` from [`REMOTE_ENV_PROBE_SCRIPT`] stdout if present.
+pub fn parse_remote_env_home(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        if let Some(val) = line.trim().strip_prefix("__PAWSH_HOME__=") {
+            let trimmed = val.trim();
+            if trimmed.starts_with('/') {
+                return Some(normalize_absolute_posix(trimmed));
+            }
+        }
+    }
+    None
+}
+
+/// Runs [`REMOTE_ENV_PROBE_SCRIPT`] on an independent exec channel (zero PTY impact).
+pub async fn probe_remote_env(
+    runner: &dyn RemoteCommandRunner,
+    session_id: SessionId,
+    timeout: Duration,
+) -> Result<String, TransportError> {
+    runner
+        .exec(session_id, REMOTE_ENV_PROBE_SCRIPT, timeout)
+        .await
+}
+
+/// Lists a remote directory via [`RemoteCommandRunner::exec`] (`ls -1ApL`), serving as a fast
+/// symlink-aware fallback when SFTP is unavailable.
+pub async fn list_remote_dir_via_exec(
+    runner: &dyn RemoteCommandRunner,
+    session_id: SessionId,
+    dir: &str,
+    timeout: Duration,
+) -> Result<Vec<RemoteCachedEntry>, TransportError> {
+    let cmd = build_remote_ls_command(dir);
+    let stdout = runner.exec(session_id, &cmd, timeout).await?;
+    Ok(parse_remote_ls_output(&stdout))
+}
+
+/// Probes remote git branches and tags in `cwd` via [`RemoteCommandRunner::exec`].
+pub async fn probe_remote_git_refs(
+    runner: &dyn RemoteCommandRunner,
+    session_id: SessionId,
+    cwd: &str,
+    timeout: Duration,
+) -> Result<Vec<RemoteGitRef>, TransportError> {
+    let cmd = build_remote_git_refs_command(cwd);
+    let stdout = runner.exec(session_id, &cmd, timeout).await?;
+    Ok(parse_remote_git_refs_output(&stdout))
+}
+
+// ---------------------------------------------------------------------------
 // Remote POSIX Path Helpers
 // ---------------------------------------------------------------------------
 
 /// Returns `true` when `token` looks like a remote POSIX path (or `expect_path_arg` is set).
 ///
-/// Rejects CLI flags, URLs, `user@host:path` SSH specs, prompt brackets, and Windows drive paths.
+/// Rejects CLI flags (unless `after_double_dash == true`), URLs, `user@host:path` SSH specs,
+/// prompt brackets, and Windows drive paths.
 pub fn should_suggest_remote_paths(token: &str, expect_path_arg: bool) -> bool {
-    if token.starts_with('-')
+    should_suggest_remote_paths_in_context(token, expect_path_arg, false)
+}
+
+/// Variant of [`should_suggest_remote_paths`] allowing dash-prefixed filenames after `--`.
+pub fn should_suggest_remote_paths_in_context(
+    token: &str,
+    expect_path_arg: bool,
+    after_double_dash: bool,
+) -> bool {
+    if (!after_double_dash && token.starts_with('-'))
         || token.contains("://")
         || (token.contains('@') && token.contains(':'))
         || token.starts_with('[')
@@ -556,6 +792,18 @@ pub struct RemoteIntelliSenseProvider {
     /// Per-session remote shell history load lifecycle state.
     history_states: Mutex<HashMap<SessionId, RemoteHistoryLoadState>>,
     remote_history_rev: AtomicU64,
+    /// Optional `RemoteCommandRunner` resolved from [`ServiceRegistry`] for zero-PTY exec probes.
+    command_runner: RwLock<Option<Arc<dyn RemoteCommandRunner>>>,
+    /// Bounded LRU + TTL cache for remote git branches/tags probed over exec channels.
+    remote_git_cache: RwLock<HashMap<RemoteCacheKey, CachedRemoteGitRefs>>,
+    remote_git_access_clock: AtomicU64,
+    remote_git_rev: AtomicU64,
+    /// Deduplication set for currently executing remote git ref probes.
+    in_flight_git: Mutex<HashSet<RemoteCacheKey>>,
+    /// Deduplication set for currently executing remote environment probes.
+    in_flight_env_probes: Mutex<HashSet<SessionId>>,
+    /// Backoff timestamps after failed remote environment probes.
+    env_probe_backoff: Mutex<HashMap<SessionId, Instant>>,
 }
 
 impl Default for RemoteIntelliSenseProvider {
@@ -601,11 +849,18 @@ impl RemoteIntelliSenseProvider {
             remote_histories: RwLock::new(HashMap::new()),
             history_states: Mutex::new(HashMap::new()),
             remote_history_rev: AtomicU64::new(0),
+            command_runner: RwLock::new(None),
+            remote_git_cache: RwLock::new(HashMap::new()),
+            remote_git_access_clock: AtomicU64::new(0),
+            remote_git_rev: AtomicU64::new(0),
+            in_flight_git: Mutex::new(HashSet::new()),
+            in_flight_env_probes: Mutex::new(HashSet::new()),
+            env_probe_backoff: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Syncs Core's shared `AsyncRuntimeService` and `pawsh.ssh`'s `SshSessionRegistry` from
-    /// [`ServiceRegistry`].
+    /// Syncs Core's shared `AsyncRuntimeService`, `pawsh.ssh`'s `SshSessionRegistry`, and
+    /// `RemoteCommandRunner` from [`ServiceRegistry`].
     pub fn sync_services(&self, services: &ServiceRegistry) {
         if self.runtime_handle.read().is_none()
             && let Some(async_svc) = services.get::<AsyncRuntimeService>()
@@ -618,7 +873,33 @@ impl RemoteIntelliSenseProvider {
                 *self.session_registry.write() = reg;
             }
         }
+        if let Some(runner) = services.get::<Arc<dyn RemoteCommandRunner>>() {
+            *self.command_runner.write() = Some(Arc::clone(&*runner));
+        }
         self.services_synced.store(true, Ordering::Release);
+    }
+
+    /// Explicitly injects a [`RemoteCommandRunner`] (useful for unit tests and decoupled wiring).
+    pub fn set_command_runner(&self, runner: Arc<dyn RemoteCommandRunner>) {
+        *self.command_runner.write() = Some(runner);
+    }
+
+    /// Returns the currently synced [`RemoteCommandRunner`], if registered.
+    pub fn command_runner(&self) -> Option<Arc<dyn RemoteCommandRunner>> {
+        self.command_runner.read().clone()
+    }
+
+    /// Returns `true` when `RemoteCommandRunner` is available and supports `session_id`.
+    pub fn has_remote_exec(&self, session_id: SessionId) -> bool {
+        self.command_runner
+            .read()
+            .as_ref()
+            .is_some_and(|r| r.supports_session(session_id))
+    }
+
+    #[inline]
+    pub fn git_cache_revision(&self) -> u64 {
+        self.remote_git_rev.load(Ordering::Acquire)
     }
 
     /// Lock-free fast-path wrapper around [`Self::sync_services`] for hot render & input hooks.
@@ -688,6 +969,14 @@ impl RemoteIntelliSenseProvider {
     pub fn has_connected_session(&self, session_id: SessionId) -> bool {
         let reg = self.session_registry.read();
         reg.get(session_id).is_some_and(|live| live.is_connected())
+    }
+
+    /// Returns the current reconnect epoch of a live connected SSH session, if available.
+    pub fn session_epoch(&self, session_id: SessionId) -> Option<u64> {
+        let reg = self.session_registry.read();
+        reg.get(session_id)
+            .filter(pawsh_ssh::LiveSshSession::is_connected)
+            .map(|live| live.epoch())
     }
 
     /// Returns all currently connected live SSH session IDs from the synced [`SshSessionRegistry`].
@@ -906,7 +1195,8 @@ impl RemoteIntelliSenseProvider {
             .map(|req| req.dir_path.clone())
     }
 
-    /// Schedules a debounced, cancellable remote directory listing using a live SFTP client.
+    /// Schedules a debounced, cancellable remote directory listing using a live SFTP client,
+    /// falling back cleanly to [`RemoteCommandRunner::exec`] (`ls -1ApL`) when SFTP is unavailable.
     fn schedule_sftp_dir_fetch(
         self: &Arc<Self>,
         session_id: SessionId,
@@ -914,7 +1204,8 @@ impl RemoteIntelliSenseProvider {
         ttl: Duration,
         notify: Option<Arc<tokio::sync::Notify>>,
     ) {
-        if !self.has_connected_session(session_id) {
+        let has_exec = self.has_remote_exec(session_id);
+        if !self.has_connected_session(session_id) && !has_exec {
             return;
         }
         let provider = Arc::clone(self);
@@ -926,44 +1217,399 @@ impl RemoteIntelliSenseProvider {
             move |dir, cancel| {
                 let provider = Arc::clone(&provider);
                 async move {
-                    let Some((epoch, sftp)) = provider.get_or_open_sftp(session_id).await else {
-                        return Err(SftpError::Closed);
-                    };
-                    let opts = RemoteDirListOptions {
-                        max_entries: DEFAULT_COMPLETION_MAX_ENTRIES,
-                        include_hidden: true,
-                        prefix_filter: None,
-                    };
-                    match tokio::time::timeout(
-                        SFTP_LIST_TIMEOUT,
-                        list_remote_dir_entries(&sftp, &dir, &opts, &cancel),
-                    )
-                    .await
-                    {
-                        Ok(Ok(listing)) => Ok(listing),
-                        Ok(Err(err)) => {
-                            if matches!(
-                                err,
-                                SftpError::Closed
-                                    | SftpError::Transport(_)
-                                    | SftpError::Protocol(_)
-                            ) {
-                                provider.invalidate_sftp_client(session_id, epoch).await;
+                    if let Some((epoch, sftp)) = provider.get_or_open_sftp(session_id).await {
+                        let opts = RemoteDirListOptions {
+                            max_entries: DEFAULT_COMPLETION_MAX_ENTRIES,
+                            include_hidden: true,
+                            prefix_filter: None,
+                        };
+                        match tokio::time::timeout(
+                            SFTP_LIST_TIMEOUT,
+                            list_remote_dir_entries(&sftp, &dir, &opts, &cancel),
+                        )
+                        .await
+                        {
+                            Ok(Ok(listing)) => return Ok(listing),
+                            Ok(Err(err))
+                                if err.is_not_found()
+                                    || err.is_permission_denied()
+                                    || matches!(err, SftpError::Cancelled) =>
+                            {
+                                return Err(err);
                             }
-                            Err(err)
-                        }
-                        Err(_) => {
-                            tracing::debug!(
-                                session = session_id.as_u64(),
-                                dir = %dir,
-                                "remote IntelliSense SFTP directory listing timed out"
-                            );
-                            Err(SftpError::Cancelled)
+                            Ok(Err(err)) => {
+                                if matches!(
+                                    err,
+                                    SftpError::Closed
+                                        | SftpError::Transport(_)
+                                        | SftpError::Protocol(_)
+                                ) {
+                                    provider.invalidate_sftp_client(session_id, epoch).await;
+                                }
+                                tracing::debug!(
+                                    session = session_id.as_u64(),
+                                    dir = %dir,
+                                    %err,
+                                    "SFTP dir listing failed; trying RemoteCommandRunner fallback"
+                                );
+                            }
+                            Err(_) => {
+                                tracing::debug!(
+                                    session = session_id.as_u64(),
+                                    dir = %dir,
+                                    "remote IntelliSense SFTP directory listing timed out"
+                                );
+                            }
                         }
                     }
+
+                    // Fallback: read-only `ls -1ApL` over `RemoteCommandRunner::exec`.
+                    if !cancel.is_cancelled()
+                        && let Some(runner) = provider.command_runner()
+                        && runner.supports_session(session_id)
+                        && let Ok(entries) = list_remote_dir_via_exec(
+                            runner.as_ref(),
+                            session_id,
+                            &dir,
+                            DEFAULT_REMOTE_EXEC_TIMEOUT,
+                        )
+                        .await
+                    {
+                        let comp_entries = entries
+                            .into_iter()
+                            .map(|e| {
+                                let full_path = if dir == "/" {
+                                    format!("/{}", e.name)
+                                } else {
+                                    format!("{dir}/{}", e.name)
+                                };
+                                RemoteCompletionEntry {
+                                    name: e.name,
+                                    full_path,
+                                    is_dir: e.is_dir,
+                                    is_symlink: e.is_symlink,
+                                    is_hidden: e.is_hidden,
+                                    size: 0,
+                                    permissions: if e.is_dir { 0o755 } else { 0o644 },
+                                }
+                            })
+                            .collect();
+                        return Ok(RemoteDirListing {
+                            dir_path: dir,
+                            entries: comp_entries,
+                            truncated: false,
+                        });
+                    }
+
+                    Err(SftpError::Closed)
                 }
             },
         );
+    }
+
+    /// Schedules an explicit [`RemoteCommandRunner::exec`]-backed debounced directory listing for
+    /// `session_id` and populates [`RemotePathCache`] on completion.
+    pub fn schedule_exec_dir_fetch(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        dir_path: String,
+        ttl: Duration,
+        runner: Option<Arc<dyn RemoteCommandRunner>>,
+        notify: Option<Arc<tokio::sync::Notify>>,
+    ) -> bool {
+        let Some(active_runner) = runner.or_else(|| self.command_runner()) else {
+            return false;
+        };
+        if !active_runner.supports_session(session_id) {
+            return false;
+        }
+        self.schedule_dir_fetch_with_loader(
+            session_id,
+            dir_path,
+            ttl,
+            notify,
+            move |dir, cancel| async move {
+                if cancel.is_cancelled() {
+                    return Err(SftpError::Cancelled);
+                }
+                match list_remote_dir_via_exec(
+                    active_runner.as_ref(),
+                    session_id,
+                    &dir,
+                    DEFAULT_REMOTE_EXEC_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(entries) => {
+                        let comp_entries = entries
+                            .into_iter()
+                            .map(|e| {
+                                let full_path = if dir == "/" {
+                                    format!("/{}", e.name)
+                                } else {
+                                    format!("{dir}/{}", e.name)
+                                };
+                                RemoteCompletionEntry {
+                                    name: e.name,
+                                    full_path,
+                                    is_dir: e.is_dir,
+                                    is_symlink: e.is_symlink,
+                                    is_hidden: e.is_hidden,
+                                    size: 0,
+                                    permissions: if e.is_dir { 0o755 } else { 0o644 },
+                                }
+                            })
+                            .collect();
+                        Ok(RemoteDirListing {
+                            dir_path: dir,
+                            entries: comp_entries,
+                            truncated: false,
+                        })
+                    }
+                    Err(_) => Err(SftpError::Closed),
+                }
+            },
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Remote Environment & Git Ref Probing via RemoteCommandRunner
+    // -----------------------------------------------------------------------
+
+    /// Schedules a non-blocking, deduplicated one-shot [`REMOTE_ENV_PROBE_SCRIPT`] probe over
+    /// [`RemoteCommandRunner::exec`] (zero PTY pollution).
+    ///
+    /// Automatically updates `session_home` from `__PAWSH_HOME__`, delivers raw probe stdout to
+    /// `on_output`, and signals `notify` when complete.
+    pub fn schedule_remote_env_probe<F>(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        runner: Option<Arc<dyn RemoteCommandRunner>>,
+        notify: Option<Arc<tokio::sync::Notify>>,
+        on_output: F,
+    ) -> bool
+    where
+        F: FnOnce(String) + Send + 'static,
+    {
+        let Some(active_runner) = runner.or_else(|| self.command_runner()) else {
+            return false;
+        };
+        if !active_runner.supports_session(session_id) {
+            return false;
+        }
+        if let Some(failed_at) = self.env_probe_backoff.lock().get(&session_id)
+            && failed_at.elapsed() < REMOTE_PROBE_ERROR_BACKOFF
+        {
+            return false;
+        }
+        if !self.in_flight_env_probes.lock().insert(session_id) {
+            return false;
+        }
+
+        let provider = Arc::clone(self);
+        let handle = self.tokio_handle();
+        handle.spawn(async move {
+            let res = probe_remote_env(
+                active_runner.as_ref(),
+                session_id,
+                DEFAULT_REMOTE_EXEC_TIMEOUT,
+            )
+            .await;
+            provider.in_flight_env_probes.lock().remove(&session_id);
+
+            match res {
+                Ok(stdout) => {
+                    provider.env_probe_backoff.lock().remove(&session_id);
+                    if let Some(home) = parse_remote_env_home(&stdout) {
+                        provider.set_session_home(session_id, &home);
+                    }
+                    on_output(stdout);
+                    if let Some(n) = notify {
+                        n.notify_one();
+                    }
+                }
+                Err(err) => {
+                    provider
+                        .env_probe_backoff
+                        .lock()
+                        .insert(session_id, Instant::now());
+                    tracing::debug!(
+                        session = session_id.as_u64(),
+                        %err,
+                        "remote IntelliSense environment probe failed"
+                    );
+                }
+            }
+        });
+        true
+    }
+
+    /// Seeds cached remote git refs directly for `(session_id, cwd)` (ideal for tests).
+    pub fn seed_remote_git_refs(
+        &self,
+        session_id: SessionId,
+        cwd: &str,
+        refs: Vec<RemoteGitRef>,
+    ) {
+        let home = self.session_home(session_id);
+        let normalized = normalize_remote_dir(cwd, home.as_deref())
+            .unwrap_or_else(|| cwd.trim().to_string());
+        self.insert_remote_git_refs(session_id, normalized, refs, Instant::now());
+    }
+
+    /// Non-blocking TTL-cached lookup of remote git branches & tags for `(session_id, cwd)`.
+    ///
+    /// Serves cached entries within [`DEFAULT_REMOTE_GIT_TTL`] (10s) immediately and dispatches
+    /// a coalesced background [`probe_remote_git_refs`] call via [`RemoteCommandRunner`] on miss.
+    pub fn lookup_remote_git_refs(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        cursor_cwd: Option<&str>,
+        allow_bg_fetch: bool,
+        notify: Option<&Arc<tokio::sync::Notify>>,
+    ) -> (Arc<[RemoteGitRef]>, bool) {
+        let tracked_cwd = self.session_cwd(session_id);
+        let raw_cwd = cursor_cwd
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .or(tracked_cwd.as_deref());
+        let Some(raw_cwd) = raw_cwd else {
+            return (Arc::from([]), false);
+        };
+        let home = self.session_home(session_id);
+        let Some(remote_cwd) = normalize_remote_dir(raw_cwd, home.as_deref()) else {
+            return (Arc::from([]), false);
+        };
+        let key = RemoteCacheKey {
+            session_id,
+            dir_path: remote_cwd.clone(),
+        };
+
+        let now = Instant::now();
+        let stale_window = DEFAULT_REMOTE_GIT_TTL.saturating_mul(3);
+        let (cached_refs, needs_fetch) = {
+            let guard = self.remote_git_cache.read();
+            if let Some(entry) = guard.get(&key) {
+                let tick = self.remote_git_access_clock.fetch_add(1, Ordering::Relaxed) + 1;
+                entry.last_access.store(tick, Ordering::Relaxed);
+                let age = now.duration_since(entry.fetched_at);
+                if age <= DEFAULT_REMOTE_GIT_TTL {
+                    return (Arc::clone(&entry.refs), false);
+                }
+                if age <= stale_window {
+                    (Arc::clone(&entry.refs), true)
+                } else {
+                    (Arc::from([]), true)
+                }
+            } else {
+                (Arc::from([]), true)
+            }
+        };
+
+        if needs_fetch && allow_bg_fetch {
+            let scheduled = self.schedule_remote_git_probe(
+                session_id,
+                remote_cwd,
+                None,
+                notify.cloned(),
+            );
+            return (cached_refs, scheduled);
+        }
+
+        (cached_refs, false)
+    }
+
+    /// Schedules a background remote git branch/tag probe over [`RemoteCommandRunner::exec`].
+    pub fn schedule_remote_git_probe(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        remote_cwd: String,
+        runner: Option<Arc<dyn RemoteCommandRunner>>,
+        notify: Option<Arc<tokio::sync::Notify>>,
+    ) -> bool {
+        let Some(active_runner) = runner.or_else(|| self.command_runner()) else {
+            return false;
+        };
+        if !active_runner.supports_session(session_id) {
+            return false;
+        }
+        let key = RemoteCacheKey {
+            session_id,
+            dir_path: remote_cwd.clone(),
+        };
+        if !self.in_flight_git.lock().insert(key.clone()) {
+            return true;
+        }
+
+        let provider = Arc::clone(self);
+        let handle = self.tokio_handle();
+        handle.spawn(async move {
+            let res = probe_remote_git_refs(
+                active_runner.as_ref(),
+                session_id,
+                &remote_cwd,
+                DEFAULT_REMOTE_EXEC_TIMEOUT,
+            )
+            .await;
+            provider.in_flight_git.lock().remove(&key);
+
+            match res {
+                Ok(refs) => {
+                    provider.insert_remote_git_refs(session_id, remote_cwd, refs, Instant::now());
+                    if let Some(n) = notify {
+                        n.notify_one();
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        session = session_id.as_u64(),
+                        cwd = %remote_cwd,
+                        %err,
+                        "remote IntelliSense git ref probe failed"
+                    );
+                }
+            }
+        });
+        true
+    }
+
+    fn insert_remote_git_refs(
+        &self,
+        session_id: SessionId,
+        remote_cwd: String,
+        refs: Vec<RemoteGitRef>,
+        now: Instant,
+    ) {
+        let key = RemoteCacheKey {
+            session_id,
+            dir_path: remote_cwd,
+        };
+        let arc_refs: Arc<[RemoteGitRef]> = Arc::from(refs);
+        let tick = self.remote_git_access_clock.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut guard = self.remote_git_cache.write();
+        if !guard.contains_key(&key) && guard.len() >= DEFAULT_REMOTE_GIT_CACHE_MAX_ENTRIES {
+            let oldest = guard
+                .iter()
+                .min_by_key(|(_, v)| v.last_access.load(Ordering::Relaxed))
+                .map(|(k, _)| k.clone());
+            if let Some(evict) = oldest {
+                guard.remove(&evict);
+            }
+        }
+        let unchanged = guard
+            .get(&key)
+            .is_some_and(|prev| prev.refs == arc_refs);
+        guard.insert(
+            key,
+            CachedRemoteGitRefs {
+                fetched_at: now,
+                last_access: AtomicU64::new(tick),
+                refs: arc_refs,
+            },
+        );
+        if !unchanged {
+            self.remote_git_rev.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Schedules a debounced, deduplicated, cooperatively cancellable async directory fetch
@@ -1423,6 +2069,19 @@ impl RemoteIntelliSenseProvider {
         self.session_cwds.write().remove(&session_id);
         self.session_homes.write().remove(&session_id);
         self.cd_seen_without_cwd.lock().remove(&session_id);
+        self.in_flight_env_probes.lock().remove(&session_id);
+        self.env_probe_backoff.lock().remove(&session_id);
+        self.in_flight_git
+            .lock()
+            .retain(|k| k.session_id != session_id);
+        {
+            let mut git_guard = self.remote_git_cache.write();
+            let before = git_guard.len();
+            git_guard.retain(|k, _| k.session_id != session_id);
+            if git_guard.len() != before {
+                self.remote_git_rev.fetch_add(1, Ordering::Release);
+            }
+        }
         if self.remote_histories.write().remove(&session_id).is_some() {
             self.remote_history_rev.fetch_add(1, Ordering::Release);
         }
@@ -1437,6 +2096,14 @@ impl RemoteIntelliSenseProvider {
         self.session_cwds.write().clear();
         self.session_homes.write().clear();
         self.cd_seen_without_cwd.lock().clear();
+        self.in_flight_env_probes.lock().clear();
+        self.env_probe_backoff.lock().clear();
+        self.in_flight_git.lock().clear();
+        let mut git_guard = self.remote_git_cache.write();
+        if !git_guard.is_empty() {
+            git_guard.clear();
+            self.remote_git_rev.fetch_add(1, Ordering::Release);
+        }
     }
 }
 
@@ -1937,5 +2604,236 @@ mod tests {
         assert!(provider.cd_seen_without_cwd.lock().contains(&sid));
         provider.update_session_cwd(sid, "/var/log");
         assert!(!provider.cd_seen_without_cwd.lock().contains(&sid));
+    }
+
+    struct MockRemoteRunner {
+        supported: SessionId,
+        last_cmd: Mutex<Option<String>>,
+        response: Mutex<String>,
+    }
+
+    impl MockRemoteRunner {
+        fn new(supported: SessionId, response: &str) -> Self {
+            Self {
+                supported,
+                last_cmd: Mutex::new(None),
+                response: Mutex::new(response.to_string()),
+            }
+        }
+
+        fn last_command(&self) -> Option<String> {
+            self.last_cmd.lock().clone()
+        }
+    }
+
+    impl RemoteCommandRunner for MockRemoteRunner {
+        fn supports_session(&self, session_id: SessionId) -> bool {
+            session_id == self.supported
+        }
+
+        fn exec<'a>(
+            &'a self,
+            session_id: SessionId,
+            command: &'a str,
+            _timeout: Duration,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                if session_id != self.supported {
+                    return Err(TransportError::Unsupported("session unsupported".to_string()));
+                }
+                *self.last_cmd.lock() = Some(command.to_string());
+                Ok(self.response.lock().clone())
+            })
+        }
+    }
+
+    #[test]
+    fn remote_probe_quoting_and_output_parsers_prevent_injection_and_parse_cleanly() {
+        // Strict single-quote escaping neutralizes all shell metacharacters.
+        assert_eq!(escape_posix_single_quote("/srv/app"), "'/srv/app'");
+        assert_eq!(
+            escape_posix_single_quote("/tmp/it's $(rm -rf /); `id`"),
+            "'/tmp/it'\\''s $(rm -rf /); `id`'"
+        );
+
+        // Tilde expressions safely expand `$HOME` without allowing injection in the suffix.
+        assert_eq!(build_posix_path_expr("~"), "\"$HOME\"");
+        assert_eq!(
+            build_posix_path_expr("~/my 'dir'/$(whoami)"),
+            "\"$HOME\"/'my '\\''dir'\\''/$(whoami)'"
+        );
+
+        // Remote ls command uses `--` option terminator and quotes paths.
+        let ls_cmd = build_remote_ls_command("/srv/-weird/a'b");
+        assert!(ls_cmd.starts_with("ls -1ApL -- '/srv/-weird/a'\\''b' "));
+
+        // Remote ls parser classifies dirs/files/hidden and sorts dirs first, non-hidden first.
+        let parsed_ls = parse_remote_ls_output(".git/\n.env\nREADME.md\nsrc/\nbin/\n.\n..\n");
+        let names: Vec<(&str, bool, bool)> = parsed_ls
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir, e.is_hidden))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("bin", true, false),
+                ("src", true, false),
+                (".git", true, true),
+                ("README.md", false, false),
+                (".env", false, true),
+            ]
+        );
+
+        // Remote git refs parser supports full tab-delimited format and plain short format.
+        let git_out = "\
+refs/heads/main\tmain\t \n\
+refs/heads/feat/ssh\tfeat/ssh\t*\n\
+refs/tags/v2.0.0\tv2.0.0\t \n";
+        let refs = parse_remote_git_refs_output(git_out);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(
+            refs[0],
+            RemoteGitRef {
+                name: "feat/ssh".to_string(),
+                is_tag: false,
+                is_head: true,
+            }
+        );
+        assert_eq!(
+            refs[1],
+            RemoteGitRef {
+                name: "main".to_string(),
+                is_tag: false,
+                is_head: false,
+            }
+        );
+        assert_eq!(
+            refs[2],
+            RemoteGitRef {
+                name: "v2.0.0".to_string(),
+                is_tag: true,
+                is_head: false,
+            }
+        );
+
+        let plain_refs = parse_remote_git_refs_output("main\ndev\n");
+        assert_eq!(plain_refs.len(), 2);
+        assert_eq!(plain_refs[0].name, "dev");
+        assert_eq!(plain_refs[1].name, "main");
+
+        // Env probe script runs inside POSIX `sh -c '...'` with zero inner single quotes
+        // (so remote zsh, fish, and csh/tcsh login shells all parse and split `$PATH` cleanly).
+        assert!(REMOTE_ENV_PROBE_SCRIPT.starts_with("sh -c '"));
+        assert!(REMOTE_ENV_PROBE_SCRIPT.ends_with('\''));
+        let inner = &REMOTE_ENV_PROBE_SCRIPT["sh -c '".len()..REMOTE_ENV_PROBE_SCRIPT.len() - 1];
+        assert!(
+            !inner.contains('\''),
+            "REMOTE_ENV_PROBE_SCRIPT must contain zero inner single quotes"
+        );
+        assert!(REMOTE_ENV_PROBE_SCRIPT.contains("__PAWSH_SHELL__="));
+        assert!(REMOTE_ENV_PROBE_SCRIPT.contains("__PAWSH_HOME__="));
+        assert!(REMOTE_ENV_PROBE_SCRIPT.contains("__PAWSH_PATH__="));
+        assert!(REMOTE_ENV_PROBE_SCRIPT.contains("__PAWSH_BINS__"));
+        assert_eq!(
+            parse_remote_env_home("Linux\n__PAWSH_HOME__=/home/ops/\n__PAWSH_BINS__\n"),
+            Some("/home/ops".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_command_runner_exec_probes_populate_env_home_dirs_and_git_cache() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let provider = Arc::new(RemoteIntelliSenseProvider::with_options(
+            reg,
+            16,
+            Duration::from_millis(5),
+        ));
+        provider.set_runtime_handle(tokio::runtime::Handle::current());
+
+        let sid = SessionId::new();
+
+        // 1. Env probe delivers raw stdout and updates `session_home`.
+        let env_runner = Arc::new(MockRemoteRunner::new(
+            sid,
+            "Linux\nID=arch\n__PAWSH_SHELL__=/usr/bin/zsh\n__PAWSH_HOME__=/home/archops\n__PAWSH_PATH__=/usr/bin\n__PAWSH_BINS__\npacman\ngit\n",
+        ));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let captured = Arc::new(Mutex::new(String::new()));
+        let captured_c = Arc::clone(&captured);
+        assert!(provider.schedule_remote_env_probe(
+            sid,
+            Some(env_runner.clone()),
+            Some(Arc::clone(&notify)),
+            move |stdout| {
+                *captured_c.lock() = stdout;
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(2), notify.notified())
+            .await
+            .expect("env probe notified");
+        assert_eq!(provider.session_home(sid).as_deref(), Some("/home/archops"));
+        assert!(captured.lock().contains("ID=arch"));
+        assert_eq!(
+            env_runner.last_command().as_deref(),
+            Some(REMOTE_ENV_PROBE_SCRIPT)
+        );
+
+        // 2. Exec dir listing populates RemotePathCache without SFTP.
+        let ls_runner = Arc::new(MockRemoteRunner::new(sid, "etc/\nvar/\nhosts\n"));
+        let ttl = Duration::from_secs(8);
+        assert!(provider.schedule_exec_dir_fetch(
+            sid,
+            "/srv/it's".to_string(),
+            ttl,
+            Some(ls_runner.clone()),
+            Some(Arc::clone(&notify)),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), notify.notified())
+            .await
+            .expect("exec ls notified");
+        assert!(
+            ls_runner
+                .last_command()
+                .is_some_and(|c| c.contains("'/srv/it'\\''s'"))
+        );
+        match provider.path_cache().lookup(sid, "/srv/it's", ttl) {
+            CacheLookup::Fresh(entries) => {
+                assert_eq!(entries.len(), 3);
+                assert_eq!(entries[0].name, "etc");
+                assert!(entries[0].is_dir);
+                assert_eq!(entries[2].name, "hosts");
+                assert!(!entries[2].is_dir);
+            }
+            other => panic!("expected Fresh exec dir listing, got {other:?}"),
+        }
+
+        // 3. Remote git refs probe populates 10s TTL cache and cleans up on session close.
+        let git_runner = Arc::new(MockRemoteRunner::new(
+            sid,
+            "refs/heads/main\tmain\t*\nrefs/tags/v1.0\tv1.0\t \n",
+        ));
+        provider.set_command_runner(git_runner);
+        let (initial, loading) =
+            provider.lookup_remote_git_refs(sid, Some("/srv/app"), true, Some(&notify));
+        assert!(initial.is_empty());
+        assert!(loading);
+        tokio::time::timeout(Duration::from_secs(2), notify.notified())
+            .await
+            .expect("git probe notified");
+
+        let (cached_refs, loading2) =
+            provider.lookup_remote_git_refs(sid, Some("/srv/app"), true, None);
+        assert!(!loading2);
+        assert_eq!(cached_refs.len(), 2);
+        assert_eq!(cached_refs[0].name, "main");
+        assert!(cached_refs[0].is_head);
+        assert_eq!(cached_refs[1].name, "v1.0");
+        assert!(cached_refs[1].is_tag);
+
+        provider.handle_session_closed(sid);
+        let (after_close, _) =
+            provider.lookup_remote_git_refs(sid, Some("/srv/app"), false, None);
+        assert!(after_close.is_empty());
     }
 }

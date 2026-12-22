@@ -1,5 +1,6 @@
 //! English (`en`) and Simplified Chinese (`zh-CN`) typed translation catalogs for `pawsh.intellisense`.
 
+use crate::types::CompletionKind;
 use pawsh_core::TranslationBundle;
 
 pawsh_core::define_catalog! {
@@ -61,9 +62,33 @@ pawsh_core::define_catalog! {
             en: "Show Descriptions",
             zh_cn: "显示说明文本",
         },
+        SettingsShowParamHintsLabel => "settings.show_parameter_hints.label" {
+            en: "Show Parameter & Signature Hints",
+            zh_cn: "显示命令签名与参数提示",
+        },
+        SettingsShowParamHintsDesc => "settings.show_parameter_hints.desc" {
+            en: "Display active command syntax and flag parameter hints in the popup",
+            zh_cn: "在弹窗顶部或光标旁显示当前命令语法与参数用法提示",
+        },
         SettingsSpecsLabel => "settings.specs.label" {
             en: "Built-in CLI Command Specs",
             zh_cn: "内置 CLI 命令规格库",
+        },
+        SettingsFilterByEnvLabel => "settings.filter_by_environment.label" {
+            en: "Filter by OS, Distro & PATH",
+            zh_cn: "按系统环境与 PATH 过滤",
+        },
+        SettingsFilterByEnvDesc => "settings.filter_by_environment.desc" {
+            en: "Only suggest commands compatible with the active OS, Linux distro, shell, and installed binaries",
+            zh_cn: "仅建议与当前操作系统、发行版、Shell 及已安装命令兼容的补全项",
+        },
+        SettingsLiveContextLabel => "settings.enable_live_context.label" {
+            en: "Live Context Suggestions",
+            zh_cn: "实时上下文智能感知",
+        },
+        SettingsLiveContextDesc => "settings.enable_live_context.desc" {
+            en: "Suggest live folders, Git refs, SSH hosts, Cargo/npm/Make targets, and environment variables",
+            zh_cn: "自动感知当前目录、Git 分支标签、SSH 主机、Cargo/npm/Make 目标与环境变量",
         },
         SettingsHistoryLabel => "settings.history.label" {
             en: "Shell History Suggestions",
@@ -137,6 +162,10 @@ pawsh_core::define_catalog! {
             en: "CMD",
             zh_cn: "命令",
         },
+        KindBuiltin => "kind.builtin" {
+            en: "SH",
+            zh_cn: "内置",
+        },
         KindSub => "kind.sub" {
             en: "SUB",
             zh_cn: "子命令",
@@ -144,6 +173,34 @@ pawsh_core::define_catalog! {
         KindFlag => "kind.flag" {
             en: "FLAG",
             zh_cn: "参数",
+        },
+        KindArgValue => "kind.arg_value" {
+            en: "VAL",
+            zh_cn: "取值",
+        },
+        KindDir => "kind.dir" {
+            en: "DIR",
+            zh_cn: "目录",
+        },
+        KindFile => "kind.file" {
+            en: "FILE",
+            zh_cn: "文件",
+        },
+        KindGit => "kind.git" {
+            en: "GIT",
+            zh_cn: "Git",
+        },
+        KindTarget => "kind.target" {
+            en: "TASK",
+            zh_cn: "任务",
+        },
+        KindHost => "kind.host" {
+            en: "HOST",
+            zh_cn: "主机",
+        },
+        KindEnv => "kind.env" {
+            en: "ENV",
+            zh_cn: "变量",
         },
         KindHist => "kind.hist" {
             en: "HIST",
@@ -157,6 +214,10 @@ pawsh_core::define_catalog! {
             en: "Navigate",
             zh_cn: "选择",
         },
+        PopupHintPrev => "popup.hint.prev" {
+            en: "Prev",
+            zh_cn: "上一项",
+        },
         PopupHintAccept => "popup.hint.accept" {
             en: "Accept",
             zh_cn: "确认",
@@ -168,6 +229,26 @@ pawsh_core::define_catalog! {
         PopupEmpty => "popup.empty" {
             en: "No suggestions",
             zh_cn: "暂无补全建议",
+        },
+        PopupParamRequired => "popup.param.required" {
+            en: "required",
+            zh_cn: "必填",
+        },
+        PopupParamOptional => "popup.param.optional" {
+            en: "optional",
+            zh_cn: "可选",
+        },
+        PopupParamHintBadge => "popup.param.hint_badge" {
+            en: "PARAM",
+            zh_cn: "参数",
+        },
+        PopupLoading => "popup.loading" {
+            en: "Updating…",
+            zh_cn: "加载中…",
+        },
+        PopupUsageLabel => "popup.usage.label" {
+            en: "Usage",
+            zh_cn: "用法",
         },
     }
 }
@@ -199,6 +280,26 @@ pawsh_core::define_catalog! {
             en: "Re-index shell history files from bash, zsh, PowerShell, and fish",
             zh_cn: "重新解析 bash、zsh、PowerShell 和 fish 的历史记录文件",
         },
+    }
+}
+
+/// Maps every v2 [`CompletionKind`] to its localized compact badge key in [`IntellisenseKey`].
+#[inline]
+#[must_use]
+pub const fn kind_badge_key(kind: CompletionKind) -> IntellisenseKey {
+    match kind {
+        CompletionKind::Command => IntellisenseKey::KindCmd,
+        CompletionKind::Builtin => IntellisenseKey::KindBuiltin,
+        CompletionKind::Subcommand => IntellisenseKey::KindSub,
+        CompletionKind::Flag => IntellisenseKey::KindFlag,
+        CompletionKind::ArgValue => IntellisenseKey::KindArgValue,
+        CompletionKind::Directory => IntellisenseKey::KindDir,
+        CompletionKind::File => IntellisenseKey::KindFile,
+        CompletionKind::GitRef => IntellisenseKey::KindGit,
+        CompletionKind::Target => IntellisenseKey::KindTarget,
+        CompletionKind::Host => IntellisenseKey::KindHost,
+        CompletionKind::EnvVar => IntellisenseKey::KindEnv,
+        CompletionKind::History => IntellisenseKey::KindHist,
     }
 }
 
@@ -237,5 +338,62 @@ mod tests {
             IntellisenseKey::history_count(42usize).format_static(Locale::ZhCn),
             "已索引 42 条历史命令"
         );
+    }
+
+    #[test]
+    fn en_and_zh_cn_bundles_have_exact_key_parity_and_cover_all_kinds_and_settings() {
+        assert_eq!(BUNDLE_EN.entries.len(), BUNDLE_ZH_CN.entries.len());
+        for (en, zh) in BUNDLE_EN.entries.iter().zip(BUNDLE_ZH_CN.entries.iter()) {
+            assert_eq!(en.0, zh.0, "mismatched key order between EN and zh-CN");
+            assert!(!en.1.trim().is_empty(), "empty EN translation for {}", en.0);
+            assert!(
+                !zh.1.trim().is_empty(),
+                "empty zh-CN translation for {}",
+                zh.0
+            );
+        }
+
+        let all_kinds = [
+            CompletionKind::Command,
+            CompletionKind::Builtin,
+            CompletionKind::Subcommand,
+            CompletionKind::Flag,
+            CompletionKind::ArgValue,
+            CompletionKind::Directory,
+            CompletionKind::File,
+            CompletionKind::GitRef,
+            CompletionKind::Target,
+            CompletionKind::Host,
+            CompletionKind::EnvVar,
+            CompletionKind::History,
+        ];
+        for kind in all_kinds {
+            let key = kind_badge_key(kind);
+            assert_eq!(
+                key.resolve(Locale::En),
+                kind.short_label(),
+                "EN badge mismatch for {kind:?}"
+            );
+            assert_ne!(key.resolve(Locale::ZhCn).trim(), "");
+        }
+
+        for key in [
+            IntellisenseKey::SettingsFilterByEnvLabel,
+            IntellisenseKey::SettingsFilterByEnvDesc,
+            IntellisenseKey::SettingsLiveContextLabel,
+            IntellisenseKey::SettingsLiveContextDesc,
+            IntellisenseKey::SettingsShowParamHintsLabel,
+            IntellisenseKey::SettingsShowParamHintsDesc,
+            IntellisenseKey::PopupParamRequired,
+            IntellisenseKey::PopupParamOptional,
+            IntellisenseKey::PopupHintPrev,
+            IntellisenseKey::PopupLoading,
+        ] {
+            let en = key.resolve(Locale::En);
+            let zh = key.resolve(Locale::ZhCn);
+            assert_ne!(en.trim(), "");
+            assert_ne!(zh.trim(), "");
+            assert_ne!(en, zh, "expected localized zh-CN copy for {}", key.key());
+        }
     }
 }

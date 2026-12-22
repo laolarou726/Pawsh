@@ -1,13 +1,23 @@
 //! VSCode-style cursor-anchored IntelliSense completion popup renderer.
+//!
+//! Renders cursor-anchored v2 completion popups ([`render_completion_popup_v2`],
+//! [`render_pane_completion_popup_v2`], [`compute_popup_anchor_v2`],
+//! [`compute_signature_pill_anchor`]) supporting all 12 semantic
+//! [`crate::types::CompletionKind`] categories, top command signatures, standalone parameter-hint
+//! pills, adaptive 480px width clamping, and enriched selected-item documentation strips.
 
-use crate::engine::{CompletionItem, CompletionKind};
-use crate::i18n::IntellisenseKey;
+use crate::i18n::{IntellisenseKey, kind_badge_key};
+use crate::types::{
+    ActiveParamHint, CommandSignature, CompletionItem as CompletionItemV2,
+    CompletionKind as CompletionKindV2, CompletionResult,
+};
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui_kit::{
     AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, ScrollHandle, StatefulInteractiveElement, Styled, div, point, px,
-    transparent_black,
+    ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div,
+    point, px, size, transparent_black,
 };
+use pawsh_core::Locale;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::Badge;
 use pawsh_ui::motion::{
@@ -15,13 +25,22 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, GlassTokens, HostActionSink, IconName,
-    PaneOverlayContext, ResolvedTheme, Tone, WhenExt, WorkspaceRenderView,
+    PaneOverlayContext, ResolvedTheme, Tone, WhenExt, WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 use std::time::Duration;
 
-const POPUP_MAX_WIDTH: f32 = 396.0;
-const POPUP_MIN_WIDTH: f32 = 180.0;
+/// Maximum logical width of the upgraded adaptive completion popup.
+pub const POPUP_MAX_WIDTH: f32 = 480.0;
+/// Preferred minimum logical width of a full completion popup when pane space permits.
+pub const POPUP_MIN_WIDTH: f32 = 260.0;
+/// Hard lower-bound width floor used inside narrow split panes before matching exact pane width.
+pub const POPUP_HARD_MIN_WIDTH: f32 = 200.0;
+
+const LEGACY_POPUP_WIDTH_TARGET: f32 = 396.0;
+const PILL_MIN_WIDTH: f32 = 160.0;
+const PILL_HEIGHT: f32 = 30.0;
+const SIGNATURE_HEADER_HEIGHT: f32 = 28.0;
 const POPUP_ENTER_TRAVEL_PX: f32 = 6.0;
 const POPUP_MAX_ENTER_DURATION: Duration = Duration::from_millis(85);
 const ROW_HEIGHT: f32 = 26.0;
@@ -30,9 +49,60 @@ const LIST_PAD_Y: f32 = 8.0;
 const BORDER_Y: f32 = 2.0;
 const MAX_LIST_HEIGHT: f32 = 260.0;
 const DOCS_STRIP_HEIGHT: f32 = 24.0;
+const DOCS_STRIP_SINGLE_LINE_HEIGHT: f32 = 28.0;
+const DOCS_STRIP_TWO_LINE_HEIGHT: f32 = 46.0;
+const DOCS_STRIP_THREE_LINE_HEIGHT: f32 = 62.0;
 const FOOTER_HEIGHT: f32 = 24.0;
 const CURSOR_GAP: f32 = 4.0;
 const EDGE_MARGIN: f32 = 8.0;
+
+#[inline]
+const fn monospace_font_family() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(target_os = "windows") {
+        "Consolas"
+    } else {
+        "monospace"
+    }
+}
+
+/// Callback invoked when the user clicks completion row `idx` in [`render_completion_popup_v2`].
+pub type PopupClickCallback = Rc<dyn Fn(usize, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
+/// Visual presentation tokens for a v2 [`CompletionKindV2`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KindVisual {
+    pub icon: IconName,
+    pub tone: Tone,
+    pub badge_key: IntellisenseKey,
+}
+
+/// Maps every v2 [`CompletionKindV2`] to a distinct [`IconName`], semantic [`Tone`], and
+/// localized [`IntellisenseKey`] badge label.
+#[inline]
+#[must_use]
+pub const fn completion_kind_visual(kind: CompletionKindV2) -> KindVisual {
+    let (icon, tone) = match kind {
+        CompletionKindV2::Command => (IconName::Terminal, Tone::Accent),
+        CompletionKindV2::Builtin => (IconName::Command, Tone::Accent),
+        CompletionKindV2::Subcommand => (IconName::ChevronRight, Tone::Accent),
+        CompletionKindV2::Flag => (IconName::Flag, Tone::Warning),
+        CompletionKindV2::ArgValue => (IconName::Check, Tone::Success),
+        CompletionKindV2::Directory => (IconName::Folder, Tone::Success),
+        CompletionKindV2::File => (IconName::File, Tone::Neutral),
+        CompletionKindV2::GitRef => (IconName::GitBranch, Tone::Success),
+        CompletionKindV2::Target => (IconName::Zap, Tone::Warning),
+        CompletionKindV2::Host => (IconName::Server, Tone::Accent),
+        CompletionKindV2::EnvVar => (IconName::Key, Tone::Warning),
+        CompletionKindV2::History => (IconName::History, Tone::Neutral),
+    };
+    KindVisual {
+        icon,
+        tone,
+        badge_key: kind_badge_key(kind),
+    }
+}
 
 /// Maps `anchor.flipped_above` to the matching [`PopoverEdge`] so the popup slides downward from
 /// the cursor when anchored below (`Top`) and upward from the cursor when flipped above (`Bottom`).
@@ -58,7 +128,7 @@ pub fn popup_should_animate(policy: &MotionPolicy, reduce_motion: bool) -> bool 
         && !policy.popover_duration.is_zero()
 }
 
-/// Computed pane-local anchor coordinates for the completion popup.
+/// Computed pane-local anchor coordinates for the completion popup or standalone parameter pill.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PopupAnchor {
     pub left: f32,
@@ -66,6 +136,81 @@ pub struct PopupAnchor {
     pub width: f32,
     pub estimated_height: f32,
     pub flipped_above: bool,
+}
+
+/// Presentation options passed to [`render_completion_popup_v2`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopupRenderOptions {
+    pub pane_id: u64,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub open_epoch: u64,
+    pub show_descriptions: bool,
+    pub show_parameter_hints: bool,
+    pub enter_accepts: bool,
+    pub locale: Locale,
+    pub reduce_motion: bool,
+}
+
+impl Default for PopupRenderOptions {
+    fn default() -> Self {
+        Self {
+            pane_id: 0,
+            selected_index: 0,
+            scroll_offset: 0,
+            open_epoch: 0,
+            show_descriptions: true,
+            show_parameter_hints: true,
+            enter_accepts: false,
+            locale: Locale::En,
+            reduce_motion: false,
+        }
+    }
+}
+
+/// Strictly clamps popup width to `[min_width, max_width]` while guaranteeing fit inside
+/// `(pane_w - 16.0).max(200.0)` and never exceeding `pane_w` on ultra-narrow split panes.
+#[inline]
+fn clamp_popup_width(desired_width: f32, min_width: f32, max_width: f32, raw_pane_w: f32) -> f32 {
+    let pane_w = raw_pane_w.max(1.0);
+    let max_allowed = (pane_w - EDGE_MARGIN * 2.0)
+        .max(POPUP_HARD_MIN_WIDTH)
+        .min(pane_w);
+    desired_width.clamp(min_width, max_width).min(max_allowed)
+}
+
+/// Strictly clamps popup horizontal origin so `left >= 0.0` and `left + width <= pane_w`.
+#[inline]
+fn clamp_popup_left(rel_x: f32, width: f32, raw_pane_w: f32) -> f32 {
+    let pane_w = raw_pane_w.max(1.0);
+    if pane_w <= width + EDGE_MARGIN * 2.0 {
+        ((pane_w - width) * 0.5).max(0.0)
+    } else {
+        let max_left = (pane_w - width - EDGE_MARGIN).max(EDGE_MARGIN);
+        rel_x.clamp(EDGE_MARGIN, max_left)
+    }
+}
+
+/// Places the popup directly below the cursor when room exists, flipping cleanly above near the
+/// bottom edge of `pane_bounds` and strictly clamping within `[EDGE_MARGIN, pane_h - EDGE_MARGIN]`.
+#[inline]
+fn place_popup_vertically(
+    rel_y: f32,
+    cursor_h: f32,
+    estimated_height: f32,
+    pane_h: f32,
+) -> (f32, bool) {
+    let below_top = rel_y + cursor_h + CURSOR_GAP;
+    let above_top = rel_y - estimated_height - CURSOR_GAP;
+    let max_top = (pane_h - estimated_height - EDGE_MARGIN).max(EDGE_MARGIN);
+
+    if below_top + estimated_height <= pane_h - EDGE_MARGIN {
+        (below_top.clamp(EDGE_MARGIN, max_top), false)
+    } else if above_top >= EDGE_MARGIN || rel_y > pane_h * 0.5 {
+        (above_top.clamp(EDGE_MARGIN, max_top), true)
+    } else {
+        (below_top.clamp(EDGE_MARGIN, max_top), false)
+    }
 }
 
 /// Computes pane-local `(left, top, width, height)` directly below `cursor_rect`, automatically
@@ -89,7 +234,6 @@ pub fn compute_popup_anchor_with_docs(
     has_docs_strip: bool,
 ) -> PopupAnchor {
     let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
-    let pane_w = raw_pane_w.max(POPUP_MIN_WIDTH + EDGE_MARGIN * 2.0);
     let pane_h = f32::from(pane_bounds.size.height).max(96.0);
 
     let rel_x = f32::from(cursor_rect.origin.x - pane_bounds.origin.x);
@@ -98,9 +242,12 @@ pub fn compute_popup_anchor_with_docs(
         .max(line_height)
         .max(16.0);
 
-    let width = (raw_pane_w - EDGE_MARGIN * 2.0)
-        .clamp(POPUP_MIN_WIDTH, POPUP_MAX_WIDTH)
-        .min(raw_pane_w.max(POPUP_MIN_WIDTH));
+    let width = clamp_popup_width(
+        LEGACY_POPUP_WIDTH_TARGET,
+        POPUP_MIN_WIDTH,
+        POPUP_MAX_WIDTH,
+        raw_pane_w,
+    );
     let chrome_h = FOOTER_HEIGHT
         + BORDER_Y
         + if has_docs_strip {
@@ -115,24 +262,241 @@ pub fn compute_popup_anchor_with_docs(
     let list_h = natural_list_h.min(max_list_h);
     let estimated_height = list_h + chrome_h;
 
-    let below_top = rel_y + cursor_h + CURSOR_GAP;
-    let above_top = rel_y - estimated_height - CURSOR_GAP;
-    let max_top = (pane_h - estimated_height - EDGE_MARGIN).max(EDGE_MARGIN);
+    let (top, flipped_above) = place_popup_vertically(rel_y, cursor_h, estimated_height, pane_h);
+    let left = clamp_popup_left(rel_x, width, raw_pane_w);
 
-    let (top, flipped_above) = if below_top + estimated_height <= pane_h - EDGE_MARGIN {
-        (below_top.clamp(EDGE_MARGIN, max_top), false)
-    } else if above_top >= EDGE_MARGIN || rel_y > pane_h * 0.5 {
-        (above_top.clamp(EDGE_MARGIN, max_top), true)
-    } else {
-        (below_top.clamp(EDGE_MARGIN, max_top), false)
-    };
+    PopupAnchor {
+        left,
+        top,
+        width,
+        estimated_height,
+        flipped_above,
+    }
+}
 
-    let max_left = (pane_w - width - EDGE_MARGIN).max(EDGE_MARGIN);
-    let left = if raw_pane_w < width + EDGE_MARGIN * 2.0 {
-        ((raw_pane_w - width) * 0.5).max(0.0)
+/// Estimates natural content width for a standalone parameter-hint or usage pill.
+fn estimate_signature_pill_width(signature: &CommandSignature) -> f32 {
+    if let Some(param) = signature.active_param.as_ref() {
+        let flag_w = param
+            .flag_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or(0.0, |s| s.chars().count() as f32 * 7.0 + 18.0);
+        let name_w = param.name.chars().count() as f32 * 7.4 + 12.0;
+        let desc_w = if param.description.is_empty() {
+            0.0
+        } else {
+            param.description.chars().count().min(48) as f32 * 6.5 + 12.0
+        };
+        let status_badge_w = 58.0;
+        // Icon + horizontal padding + gaps
+        40.0 + flag_w + name_w + desc_w + status_badge_w
     } else {
-        rel_x.clamp(EDGE_MARGIN, max_left)
+        let syntax_src = if signature.syntax.is_empty() {
+            signature.command_path.as_str()
+        } else {
+            signature.syntax.as_str()
+        };
+        let syntax_w = syntax_src.chars().count().min(56) as f32 * 7.0;
+        let ctx_w = signature
+            .context_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or(0.0, |s| s.chars().count().min(20) as f32 * 6.5 + 24.0);
+        48.0 + syntax_w + ctx_w
+    }
+}
+
+/// Computes pane-local geometry for a sleek 1-line standalone parameter-hint pill (`result.is_signature_only()`).
+pub fn compute_signature_pill_anchor(
+    pane_bounds: Bounds<Pixels>,
+    cursor_rect: Bounds<Pixels>,
+    line_height: f32,
+    signature: &CommandSignature,
+) -> PopupAnchor {
+    let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
+    let pane_h = f32::from(pane_bounds.size.height).max(48.0);
+
+    let rel_x = f32::from(cursor_rect.origin.x - pane_bounds.origin.x);
+    let rel_y = f32::from(cursor_rect.origin.y - pane_bounds.origin.y);
+    let cursor_h = f32::from(cursor_rect.size.height)
+        .max(line_height)
+        .max(16.0);
+
+    let desired_w = estimate_signature_pill_width(signature);
+    let width = clamp_popup_width(desired_w, PILL_MIN_WIDTH, POPUP_MAX_WIDTH, raw_pane_w);
+    let estimated_height = (PILL_HEIGHT + BORDER_Y).min((pane_h - EDGE_MARGIN * 2.0).max(24.0));
+
+    let (top, flipped_above) = place_popup_vertically(rel_y, cursor_h, estimated_height, pane_h);
+    let left = clamp_popup_left(rel_x, width, raw_pane_w);
+
+    PopupAnchor {
+        left,
+        top,
+        width,
+        estimated_height,
+        flipped_above,
+    }
+}
+
+/// Returns `true` when `item` carries rich documentation content worth rendering in the docs strip.
+#[inline]
+fn item_has_docs_strip(item: &CompletionItemV2, show_descriptions: bool) -> bool {
+    show_descriptions
+        && (!item.description.is_empty()
+            || item.flag_aliases.is_some()
+            || item.source_tag.is_some())
+}
+
+/// Estimates docs strip height based on whether the selected item shows a description and whether
+/// that description wraps onto a second line at `popup_width`.
+fn estimate_docs_strip_height(
+    item: Option<&CompletionItemV2>,
+    show_descriptions: bool,
+    popup_width: f32,
+) -> f32 {
+    let Some(selected) = item.filter(|it| item_has_docs_strip(it, show_descriptions)) else {
+        return 0.0;
     };
+    if selected.description.is_empty() {
+        return DOCS_STRIP_SINGLE_LINE_HEIGHT;
+    }
+    let usable_w = (popup_width - 20.0).max(140.0);
+    let approx_chars_per_line = (usable_w / 6.3).max(20.0);
+    let desc_chars = selected.description.chars().count() as f32;
+    if desc_chars > approx_chars_per_line {
+        DOCS_STRIP_THREE_LINE_HEIGHT
+    } else {
+        DOCS_STRIP_TWO_LINE_HEIGHT
+    }
+}
+
+/// Estimates ideal adaptive width (`260..=480px`) from visible items, signature header, and docs strip.
+fn estimate_completion_list_width(
+    result: &CompletionResult,
+    selected_index: usize,
+    show_descriptions: bool,
+    show_parameter_hints: bool,
+) -> f32 {
+    let mut desired = POPUP_MIN_WIDTH;
+
+    for item in result.items.iter().take(16) {
+        let label_w = item.label.chars().count().min(36) as f32 * 7.5;
+        let detail_w = item
+            .detail
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or(0.0, |d| d.chars().count().min(20) as f32 * 6.5 + 22.0);
+        let desc_w = if show_descriptions && !item.description.is_empty() {
+            item.description.chars().count().min(32) as f32 * 6.2 + 20.0
+        } else {
+            0.0
+        };
+        // Kind badge (~54px) + gaps + row padding (~32px)
+        let row_w = 86.0 + label_w + detail_w + desc_w;
+        if row_w > desired {
+            desired = row_w;
+        }
+    }
+
+    if show_parameter_hints && let Some(sig) = result.signature.as_ref() {
+        let syntax_src = if sig.syntax.is_empty() {
+            sig.command_path.as_str()
+        } else {
+            sig.syntax.as_str()
+        };
+        let mut sig_w = 34.0 + syntax_src.chars().count().min(50) as f32 * 6.8;
+        if let Some(ctx) = sig.context_label.as_deref().filter(|s| !s.is_empty()) {
+            sig_w += ctx.chars().count().min(20) as f32 * 6.5 + 28.0;
+        }
+        if sig_w > desired {
+            desired = sig_w;
+        }
+    }
+
+    if let Some(selected) = result
+        .items
+        .get(selected_index.min(result.items.len().saturating_sub(1)))
+        .filter(|it| item_has_docs_strip(it, show_descriptions))
+    {
+        let heading_len = format_selected_item_header(selected).chars().count().min(48) as f32;
+        let source_w = selected
+            .source_tag
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or(0.0, |s| s.chars().count().min(14) as f32 * 6.5 + 24.0);
+        let heading_w = 32.0 + heading_len * 6.8 + source_w;
+        if heading_w > desired {
+            desired = heading_w;
+        }
+        if !selected.description.is_empty() {
+            let desc_w = 28.0 + selected.description.chars().count().min(60) as f32 * 6.3;
+            if desc_w > desired {
+                desired = desc_w;
+            }
+        }
+    }
+
+    desired.clamp(POPUP_MIN_WIDTH, POPUP_MAX_WIDTH)
+}
+
+/// Computes adaptive, pane-clamped geometry for a v2 [`CompletionResult`], automatically choosing
+/// either the sleek standalone parameter-hint pill or the full completion popup layout.
+pub fn compute_popup_anchor_v2(
+    pane_bounds: Bounds<Pixels>,
+    cursor_rect: Bounds<Pixels>,
+    line_height: f32,
+    result: &CompletionResult,
+    selected_index: usize,
+    show_descriptions: bool,
+    show_parameter_hints: bool,
+) -> PopupAnchor {
+    if result.is_signature_only()
+        && let Some(sig) = result.signature.as_ref()
+    {
+        return compute_signature_pill_anchor(pane_bounds, cursor_rect, line_height, sig);
+    }
+
+    let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
+    let pane_h = f32::from(pane_bounds.size.height).max(96.0);
+
+    let rel_x = f32::from(cursor_rect.origin.x - pane_bounds.origin.x);
+    let rel_y = f32::from(cursor_rect.origin.y - pane_bounds.origin.y);
+    let cursor_h = f32::from(cursor_rect.size.height)
+        .max(line_height)
+        .max(16.0);
+
+    let desired_w = estimate_completion_list_width(
+        result,
+        selected_index,
+        show_descriptions,
+        show_parameter_hints,
+    );
+    let width = clamp_popup_width(desired_w, POPUP_MIN_WIDTH, POPUP_MAX_WIDTH, raw_pane_w);
+
+    let has_sig_header = show_parameter_hints && result.signature.is_some();
+    let selected_item = result
+        .items
+        .get(selected_index.min(result.items.len().saturating_sub(1)));
+    let docs_h = estimate_docs_strip_height(selected_item, show_descriptions, width);
+    let chrome_h = FOOTER_HEIGHT
+        + BORDER_Y
+        + docs_h
+        + if has_sig_header {
+            SIGNATURE_HEADER_HEIGHT
+        } else {
+            0.0
+        };
+
+    let avail_total_h = (pane_h - EDGE_MARGIN * 2.0).max(ROW_HEIGHT + FOOTER_HEIGHT + BORDER_Y);
+    let max_list_h = (avail_total_h - chrome_h).clamp(ROW_HEIGHT + LIST_PAD_Y, MAX_LIST_HEIGHT);
+    let n = result.items.len().max(1) as f32;
+    let natural_list_h = n * ROW_HEIGHT + (n - 1.0) * ROW_GAP + LIST_PAD_Y;
+    let list_h = natural_list_h.min(max_list_h);
+    let estimated_height = (list_h + chrome_h).min(avail_total_h);
+
+    let (top, flipped_above) = place_popup_vertically(rel_y, cursor_h, estimated_height, pane_h);
+    let left = clamp_popup_left(rel_x, width, raw_pane_w);
 
     PopupAnchor {
         left,
@@ -186,50 +550,216 @@ pub fn split_highlight_runs<'a>(label: &'a str, match_indices: &[usize]) -> Vec<
     runs
 }
 
-/// Renders the VSCode-like completion popup anchored to the active terminal cursor.
+/// Splits a command `syntax` string into `(slice, is_active_param)` runs so the active parameter
+/// token (e.g. `<branch>` or `<path>...`) renders in accent bold styling.
+///
+/// Returns `(runs, matched_inline)` where `matched_inline` is `true` if `active_param_name` was
+/// located inside `syntax`.
+pub fn split_signature_highlight<'a>(
+    syntax: &'a str,
+    active_param_name: Option<&str>,
+) -> (Vec<(&'a str, bool)>, bool) {
+    if syntax.is_empty() {
+        return (Vec::new(), false);
+    }
+    let Some(raw_param) = active_param_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (vec![(syntax, false)], false);
+    };
+
+    // Try matching the parameter as written (`<branch>`), or angle-wrapped (`<branch>` when
+    // caller passed `branch`), and include any immediate `...` variadic suffix.
+    let bracketed = if raw_param.starts_with('<') && raw_param.ends_with('>') {
+        None
+    } else {
+        Some(format!("<{raw_param}>"))
+    };
+
+    let found = bracketed
+        .as_deref()
+        .and_then(|needle| syntax.find(needle).map(|start| (start, needle.len())))
+        .or_else(|| syntax.find(raw_param).map(|start| (start, raw_param.len())));
+
+    let Some((start, base_len)) = found else {
+        return (vec![(syntax, false)], false);
+    };
+
+    let mut end = start + base_len;
+    if syntax[end..].starts_with("...") {
+        end += 3;
+    }
+
+    let mut runs = Vec::with_capacity(3);
+    if start > 0 {
+        runs.push((&syntax[..start], false));
+    }
+    runs.push((&syntax[start..end], true));
+    if end < syntax.len() {
+        runs.push((&syntax[end..], false));
+    }
+    (runs, true)
+}
+
+/// Formats the heading line of the selected-item documentation strip, preferring full flag aliases
+/// (`-m, --message <message>`) when present, else `label + detail`.
+#[must_use]
+pub fn format_selected_item_header(item: &CompletionItemV2) -> String {
+    let detail = item.detail.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(aliases) = item
+        .flag_aliases
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(d) = detail
+            && !aliases.contains(d)
+        {
+            return format!("{aliases} {d}");
+        }
+        return aliases.to_string();
+    }
+    if let Some(d) = detail {
+        format!("{} {d}", item.label)
+    } else {
+        item.label.clone()
+    }
+}
+
+/// Renders a v2 [`CompletionResult`] directly inside a terminal pane overlay, automatically
+/// subtracting `ctx.scrollbar_inset_px`, computing [`PopupAnchor`], and wiring click acceptance to
+/// `sink`.
+///
+/// Returns `None` when the result is empty or when a signature-only result is suppressed by
+/// `show_parameter_hints == false`.
 #[allow(clippy::too_many_arguments)]
-pub fn render_completion_popup(
-    items: &[CompletionItem],
-    selected: usize,
+pub fn render_pane_completion_popup_v2(
+    result: &CompletionResult,
+    selected_index: usize,
+    scroll_offset: usize,
     open_epoch: u64,
     show_descriptions: bool,
+    show_parameter_hints: bool,
     enter_accepts: bool,
     scroll_handle: &ScrollHandle,
     ctx: &PaneOverlayContext<'_>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
-) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let ct = &theme.components;
-    let motion = view.effective_motion();
-    let glass = GlassTokens::from_theme(theme);
-    let selected_idx = selected.min(items.len().saturating_sub(1));
-    let selected_desc = items
-        .get(selected_idx)
-        .filter(|item| show_descriptions && !item.description.is_empty())
-        .map(|item| item.description.clone());
-    let has_docs_strip = selected_desc.is_some();
-    let anchor = compute_popup_anchor_with_docs(
-        ctx.pane_bounds,
+) -> Option<AnyElement> {
+    if result.is_empty() || (result.is_signature_only() && !show_parameter_hints) {
+        return None;
+    }
+
+    let inset = ctx.scrollbar_inset_px.max(0.0);
+    let usable_w = (f32::from(ctx.pane_bounds.size.width) - inset).max(1.0);
+    let effective_bounds = Bounds::new(
+        ctx.pane_bounds.origin,
+        size(px(usable_w), ctx.pane_bounds.size.height),
+    );
+    let anchor = compute_popup_anchor_v2(
+        effective_bounds,
         ctx.cursor_rect,
         ctx.line_height,
-        items.len(),
-        has_docs_strip,
+        result,
+        selected_index,
+        show_descriptions,
+        show_parameter_hints,
     );
+
+    let click_sink = Rc::clone(sink);
+    let on_click: PopupClickCallback = Rc::new(move |idx, window, cx| {
+        click_sink(
+            HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::AcceptIndex(idx)),
+            window,
+            cx,
+        );
+    });
+
+    let options = PopupRenderOptions {
+        pane_id: ctx.pane_id.as_u64(),
+        selected_index,
+        scroll_offset,
+        open_epoch,
+        show_descriptions,
+        show_parameter_hints,
+        enter_accepts,
+        locale: view.i18n.locale(),
+        reduce_motion: view.reduce_motion,
+    };
+    let motion = view.effective_motion();
+
+    Some(render_completion_popup_v2(
+        result,
+        anchor,
+        options,
+        scroll_handle,
+        view.theme.as_ref(),
+        &motion,
+        &on_click,
+    ))
+}
+
+/// Renders the upgraded v2 completion popup (or sleek 1-line standalone parameter-hint pill when
+/// `result.is_signature_only()`).
+pub fn render_completion_popup_v2(
+    result: &CompletionResult,
+    anchor: PopupAnchor,
+    options: PopupRenderOptions,
+    scroll_handle: &ScrollHandle,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_click: &PopupClickCallback,
+) -> AnyElement {
+    if result.is_empty() || (result.is_signature_only() && !options.show_parameter_hints) {
+        return div().into_any_element();
+    }
+
+    if result.is_signature_only()
+        && let Some(sig) = result.signature.as_ref()
+    {
+        return render_signature_pill_v2(sig, result.loading, anchor, options, theme, motion);
+    }
+
+    let glass = GlassTokens::from_theme(theme);
+    let locale = options.locale;
+    let selected_idx = options
+        .selected_index
+        .min(result.items.len().saturating_sub(1));
+    let selected_item = result.items.get(selected_idx);
+
+    let active_sig = options
+        .show_parameter_hints
+        .then_some(result.signature.as_ref())
+        .flatten();
+    let has_sig_header = active_sig.is_some();
+    let docs_h = estimate_docs_strip_height(selected_item, options.show_descriptions, anchor.width);
     let chrome_h = FOOTER_HEIGHT
         + BORDER_Y
-        + if has_docs_strip {
-            DOCS_STRIP_HEIGHT
+        + docs_h
+        + if has_sig_header {
+            SIGNATURE_HEADER_HEIGHT
         } else {
             0.0
         };
-    let min_list_h = ROW_HEIGHT * 2.0 + ROW_GAP + LIST_PAD_Y;
-    let max_list_h = (anchor.estimated_height - chrome_h).clamp(min_list_h, MAX_LIST_HEIGHT);
-    let show_desc_col = show_descriptions && anchor.width >= 310.0;
-    let desc_max_w = if anchor.width < 360.0 { 116.0 } else { 148.0 };
+    let max_list_h =
+        (anchor.estimated_height - chrome_h).clamp(ROW_HEIGHT + LIST_PAD_Y, MAX_LIST_HEIGHT);
+
+    let show_desc_col = options.show_descriptions && anchor.width >= 300.0;
+    let desc_max_w = if anchor.width >= 430.0 {
+        200.0
+    } else if anchor.width >= 360.0 {
+        156.0
+    } else {
+        116.0
+    };
+    let detail_max_w = if anchor.width >= 400.0 { 120.0 } else { 90.0 };
+
+    let start_offset = if options.scroll_offset < result.items.len() {
+        options.scroll_offset
+    } else {
+        0
+    };
 
     let mut rows = div()
-        .id(("intellisense-rows", ctx.pane_id.as_u64()))
+        .id(("intellisense-rows-v2", options.pane_id))
         .w_full()
         .max_h(px(max_list_h))
         .min_h(px(0.0))
@@ -239,94 +769,83 @@ pub fn render_completion_popup(
         .flex_col()
         .gap(px(ROW_GAP));
 
-    for (idx, item) in items.iter().enumerate() {
+    for (idx, item) in result.items.iter().enumerate().skip(start_offset) {
         let is_selected = idx == selected_idx;
-        rows = rows.child(render_completion_row(
+        rows = rows.child(render_completion_row_v2(
             idx,
             item,
             is_selected,
             show_desc_col,
             desc_max_w,
+            detail_max_w,
+            locale,
             theme,
-            view,
-            sink,
+            motion,
+            Rc::clone(on_click),
         ));
     }
 
-    // Subtle keybinding footer (progressively hides lower-priority hints on narrow split panes)
-    let nav_hint = view.msg(IntellisenseKey::PopupHintNavigate);
-    let accept_hint = view.msg(IntellisenseKey::PopupHintAccept);
-    let dismiss_hint = view.msg(IntellisenseKey::PopupHintDismiss);
-    let counter = format!("{}/{}", selected_idx + 1, items.len());
+    let mut surface = build_popover_shell(
+        ("intellisense-popup-surface-v2", options.pane_id),
+        theme,
+        motion,
+    );
 
-    let mut hints_row = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0));
-
-    if anchor.width >= 230.0 {
-        hints_row = hints_row.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(format!("↑↓ {nav_hint}")),
-        );
-    }
-    hints_row = hints_row.child(div().flex_shrink_0().whitespace_nowrap().child(
-        if enter_accepts {
-            format!("Tab/↵ {accept_hint}")
-        } else {
-            format!("Tab {accept_hint}")
-        },
-    ));
-    if anchor.width >= 290.0 {
-        hints_row = hints_row.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(format!("Esc {dismiss_hint}")),
-        );
+    if let Some(sig) = active_sig {
+        surface = surface.child(render_signature_header_strip(
+            sig,
+            result.loading,
+            anchor.width,
+            locale,
+            theme,
+            &glass,
+        ));
     }
 
-    let footer = div()
-        .h(px(FOOTER_HEIGHT))
-        .w_full()
-        .flex_shrink_0()
-        .px(px(8.0))
-        .bg(ct.control_bg)
-        .border_t_1()
-        .border_color(glass.divider)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .text_size(px(10.5))
-        .text_color(theme.text_muted)
-        .child(hints_row)
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(10.0))
-                .text_color(theme.text_muted)
-                .child(counter),
-        );
+    surface = surface.child(rows.smooth_scroll_with(scroll_handle));
 
-    let mut surface = div()
-        .id(("intellisense-popup-surface", ctx.pane_id.as_u64()))
+    if let Some(sel) = selected_item.filter(|it| item_has_docs_strip(it, options.show_descriptions))
+    {
+        surface = surface.child(render_selected_docs_strip(sel, theme, &glass));
+    }
+
+    let footer = render_footer_strip_v2(
+        selected_idx,
+        result.items.len(),
+        result.loading && !has_sig_header,
+        anchor.width,
+        options.enter_accepts,
+        locale,
+        theme,
+        &glass,
+    );
+    let surface = surface.child(footer);
+
+    wrap_positioned_popup(
+        ("intellisense-popup-v2", options.pane_id),
+        ("intellisense-popup-enter-v2", options.open_epoch),
+        surface,
+        anchor,
+        motion,
+        options.reduce_motion,
+    )
+}
+
+fn build_popover_shell(
+    id: (&'static str, u64),
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let ct = &theme.components;
+    div()
+        .id(id)
         .relative()
         .w_full()
         .rounded(px(ct.radius_md))
         .when(!ct.acrylic_blur, |d| d.bg(ct.popover_bg))
         .border_1()
         .border_color(ct.border_overlay)
-        .shadow(ct.popover_shadow(&motion))
+        .shadow(ct.popover_shadow(motion))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -355,37 +874,17 @@ pub fn render_completion_popup(
                     .bg(ct.specular_rim),
             )
         })
-        .child(rows.smooth_scroll_with(scroll_handle));
+}
 
-    if let Some(doc_text) = selected_desc {
-        surface = surface.child(
-            div()
-                .h(px(DOCS_STRIP_HEIGHT))
-                .w_full()
-                .flex_shrink_0()
-                .px(px(10.0))
-                .bg(ct.control_bg)
-                .border_t_1()
-                .border_color(glass.divider)
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(doc_text),
-                ),
-        );
-    }
-
-    let surface = surface.child(footer);
-
-    let animated_surface: AnyElement = if popup_should_animate(&motion, view.reduce_motion) {
+fn wrap_positioned_popup(
+    outer_id: (&'static str, u64),
+    anim_id: (&'static str, u64),
+    surface: gpui_kit::Stateful<gpui_kit::Div>,
+    anchor: PopupAnchor,
+    motion: &MotionPolicy,
+    reduce_motion: bool,
+) -> AnyElement {
+    let animated_surface: AnyElement = if popup_should_animate(motion, reduce_motion) {
         let edge = popup_popover_edge(anchor.flipped_above);
         let travel = if motion.page_slide_motion {
             POPUP_ENTER_TRAVEL_PX
@@ -396,22 +895,18 @@ pub fn render_completion_popup(
         let anim_dur = motion.popover_duration.min(POPUP_MAX_ENTER_DURATION);
         let anim = motion.build_animation(anim_dur, motion.panel_easing);
         PrepaintMotionElement::new(surface, point(px(0.0), px(0.0)), false)
-            .with_animation(
-                ("intellisense-popup-enter", open_epoch),
-                anim,
-                move |el, t| {
-                    let inv = 1.0 - t;
-                    el.with_offset(point(px(dx * inv), px(dy * inv)))
-                        .map_element(|inner| inner.opacity(t.clamp(0.0, 1.0)))
-                },
-            )
+            .with_animation(anim_id, anim, move |el, t| {
+                let inv = 1.0 - t;
+                el.with_offset(point(px(dx * inv), px(dy * inv)))
+                    .map_element(|inner| inner.opacity(t.clamp(0.0, 1.0)))
+            })
             .into_any_element()
     } else {
         surface.into_any_element()
     };
 
     div()
-        .id(("intellisense-popup", ctx.pane_id.as_u64()))
+        .id(outer_id)
         .absolute()
         .left(px(anchor.left))
         .top(px(anchor.top))
@@ -420,26 +915,511 @@ pub fn render_completion_popup(
         .into_any_element()
 }
 
+fn render_signature_pill_v2(
+    signature: &CommandSignature,
+    loading: bool,
+    anchor: PopupAnchor,
+    options: PopupRenderOptions,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+) -> AnyElement {
+    let ct = &theme.components;
+    let locale = options.locale;
+    let mono = monospace_font_family();
+
+    let mut content = div()
+        .min_h(px(PILL_HEIGHT))
+        .w_full()
+        .px(px(10.0))
+        .py(px(5.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .overflow_hidden();
+
+    if let Some(param) = signature.active_param.as_ref() {
+        let lead_icon = if param.flag_label.is_some() {
+            IconName::Sliders
+        } else {
+            IconName::Sparkles
+        };
+        content = content.child(render_icon(lead_icon, 12.0, ct.accent));
+
+        if let Some(flag_label) = param
+            .flag_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            content = content.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(ct.radius_xs))
+                    .bg(ct.pill_bg)
+                    .font_family(mono)
+                    .text_size(px(11.0))
+                    .text_color(ct.text_muted)
+                    .whitespace_nowrap()
+                    .child(flag_label.to_string()),
+            );
+        }
+
+        let param_display = format_param_placeholder(&param.name);
+        content = content.child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.accent)
+                .whitespace_nowrap()
+                .child(param_display),
+        );
+
+        if !param.description.is_empty() {
+            content = content.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(ct.text_muted)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(param.description.clone()),
+            );
+        }
+
+        if anchor.width >= 210.0 {
+            let (status_key, status_tone) = if param.required {
+                (IntellisenseKey::PopupParamRequired, Tone::Warning)
+            } else {
+                (IntellisenseKey::PopupParamOptional, Tone::Neutral)
+            };
+            content = content.child(
+                Badge::new(SharedString::new_static(status_key.resolve(locale)), ct)
+                    .tone(status_tone)
+                    .size(ControlSize::Xs),
+            );
+        }
+    } else {
+        let syntax_text = if signature.syntax.is_empty() {
+            signature.command_path.clone()
+        } else {
+            signature.syntax.clone()
+        };
+        content = content
+            .child(render_icon(IconName::Terminal, 12.0, ct.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .font_family(mono)
+                    .text_size(px(11.0))
+                    .text_color(ct.text)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(syntax_text),
+            );
+
+        if let Some(ctx_label) = signature
+            .context_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && anchor.width >= 250.0
+        {
+            content = content.child(
+                Badge::new(ctx_label.to_string(), ct)
+                    .tone(Tone::Neutral)
+                    .monospace(true)
+                    .size(ControlSize::Xs)
+                    .max_width(124.0),
+            );
+        }
+    }
+
+    if loading {
+        content = content.child(render_icon(IconName::RefreshCw, 11.0, ct.text_muted));
+    }
+
+    let surface = build_popover_shell(
+        ("intellisense-param-pill-surface", options.pane_id),
+        theme,
+        motion,
+    )
+    .child(content);
+
+    wrap_positioned_popup(
+        ("intellisense-param-pill", options.pane_id),
+        ("intellisense-param-pill-enter", options.open_epoch),
+        surface,
+        anchor,
+        motion,
+        options.reduce_motion,
+    )
+}
+
+fn render_signature_header_strip(
+    signature: &CommandSignature,
+    loading: bool,
+    popup_width: f32,
+    locale: Locale,
+    theme: &ResolvedTheme,
+    glass: &GlassTokens,
+) -> AnyElement {
+    let ct = &theme.components;
+    let mono = monospace_font_family();
+
+    let syntax_src = if signature.syntax.is_empty() {
+        signature.command_path.as_str()
+    } else {
+        signature.syntax.as_str()
+    };
+    let active_param_name = signature.active_param.as_ref().map(|p| p.name.as_str());
+    let (runs, matched_inline) = split_signature_highlight(syntax_src, active_param_name);
+
+    let mut syntax_row = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(0.0))
+        .font_family(mono)
+        .text_size(px(11.0));
+
+    for (slice, is_active) in runs {
+        let mut span = div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .child(slice.to_string());
+        if is_active {
+            span = span.font_weight(FontWeight::SEMIBOLD).text_color(ct.accent);
+        } else {
+            span = span.text_color(ct.text_muted);
+        }
+        syntax_row = syntax_row.child(span);
+    }
+
+    // If the active parameter (e.g. a flag's value `<message>`) is not part of the base syntax
+    // string, append a crisp accented parameter suffix so the cursor's active parameter is clear.
+    if !matched_inline && let Some(param) = signature.active_param.as_ref() {
+        syntax_row = syntax_row.child(render_inline_active_param_suffix(param, ct));
+    }
+
+    let mut right_group = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0));
+
+    if loading {
+        let loading_label = SharedString::new_static(IntellisenseKey::PopupLoading.resolve(locale));
+        right_group = right_group.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .text_size(px(10.0))
+                .text_color(ct.text_muted)
+                .child(render_icon(IconName::RefreshCw, 10.0, ct.text_muted))
+                .when(popup_width >= 360.0, |d| d.child(loading_label)),
+        );
+    }
+
+    if let Some(ctx_label) = signature
+        .context_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && popup_width >= 270.0
+    {
+        let ctx_max_w = if popup_width >= 400.0 { 142.0 } else { 96.0 };
+        right_group = right_group.child(
+            Badge::new(ctx_label.to_string(), ct)
+                .tone(Tone::Neutral)
+                .monospace(true)
+                .size(ControlSize::Xs)
+                .max_width(ctx_max_w),
+        );
+    }
+
+    div()
+        .h(px(SIGNATURE_HEADER_HEIGHT))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(10.0))
+        .bg(ct.control_bg)
+        .border_b_1()
+        .border_color(glass.divider)
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(syntax_row)
+        .child(right_group)
+        .into_any_element()
+}
+
+fn render_inline_active_param_suffix(
+    param: &ActiveParamHint,
+    ct: &pawsh_ui::ComponentTheme,
+) -> AnyElement {
+    let mut suffix = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .ml(px(6.0));
+
+    suffix = suffix.child(div().text_color(ct.text_muted).child("·"));
+
+    if let Some(flag_label) = param
+        .flag_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        suffix = suffix.child(
+            div()
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .child(flag_label.to_string()),
+        );
+    }
+
+    suffix
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.accent)
+                .whitespace_nowrap()
+                .child(format_param_placeholder(&param.name)),
+        )
+        .into_any_element()
+}
+
+fn format_param_placeholder(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.starts_with('<') || trimmed.starts_with('[') {
+        trimmed.to_string()
+    } else {
+        format!("<{trimmed}>")
+    }
+}
+
+fn render_selected_docs_strip(
+    item: &CompletionItemV2,
+    theme: &ResolvedTheme,
+    glass: &GlassTokens,
+) -> AnyElement {
+    let ct = &theme.components;
+    let mono = monospace_font_family();
+    let heading = format_selected_item_header(item);
+
+    let mut header_row = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .font_family(mono)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text)
+                .whitespace_nowrap()
+                .truncate()
+                .child(heading),
+        );
+
+    if let Some(source) = item
+        .source_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        header_row = header_row.child(
+            Badge::new(source.to_string(), ct)
+                .tone(Tone::Neutral)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .max_width(92.0),
+        );
+    }
+
+    let mut strip = div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(10.0))
+        .py(px(5.0))
+        .bg(ct.control_bg)
+        .border_t_1()
+        .border_color(glass.divider)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .overflow_hidden()
+        .child(header_row);
+
+    if !item.description.is_empty() {
+        strip = strip.child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .text_size(px(11.0))
+                .line_height(px(14.5))
+                .text_color(ct.text_muted)
+                .child(item.description.clone()),
+        );
+    }
+
+    strip.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn render_completion_row(
+fn render_footer_strip_v2(
+    selected_idx: usize,
+    total_items: usize,
+    show_loading: bool,
+    popup_width: f32,
+    enter_accepts: bool,
+    locale: Locale,
+    theme: &ResolvedTheme,
+    glass: &GlassTokens,
+) -> AnyElement {
+    let ct = &theme.components;
+    let accept_hint = IntellisenseKey::PopupHintAccept.resolve(locale);
+    let prev_hint = IntellisenseKey::PopupHintPrev.resolve(locale);
+    let dismiss_hint = IntellisenseKey::PopupHintDismiss.resolve(locale);
+    let nav_hint = IntellisenseKey::PopupHintNavigate.resolve(locale);
+    let counter = format!("{}/{}", selected_idx + 1, total_items);
+
+    let mut hints_row = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0));
+
+    hints_row = hints_row.child(div().flex_shrink_0().whitespace_nowrap().child(
+        if enter_accepts {
+            format!("Tab/↵ {accept_hint}")
+        } else {
+            format!("Tab {accept_hint}")
+        },
+    ));
+
+    if popup_width >= 250.0 {
+        hints_row = hints_row
+            .child(div().flex_shrink_0().child("·"))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(format!("⇧Tab {prev_hint}")),
+            );
+    }
+
+    if popup_width >= 325.0 {
+        hints_row = hints_row
+            .child(div().flex_shrink_0().child("·"))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(format!("Esc {dismiss_hint}")),
+            );
+    }
+
+    if popup_width >= 410.0 {
+        hints_row = hints_row
+            .child(div().flex_shrink_0().child("·"))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(format!("↑↓ {nav_hint}")),
+            );
+    }
+
+    let mut right_meta = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0));
+
+    if show_loading {
+        right_meta = right_meta.child(render_icon(IconName::RefreshCw, 10.0, theme.text_muted));
+    }
+
+    right_meta = right_meta.child(
+        div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_size(px(10.0))
+            .text_color(theme.text_muted)
+            .child(counter),
+    );
+
+    div()
+        .h(px(FOOTER_HEIGHT))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(8.0))
+        .bg(ct.control_bg)
+        .border_t_1()
+        .border_color(glass.divider)
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .text_size(px(10.5))
+        .text_color(theme.text_muted)
+        .child(hints_row)
+        .child(right_meta)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_completion_row_v2(
     idx: usize,
-    item: &CompletionItem,
+    item: &CompletionItemV2,
     is_selected: bool,
     show_descriptions: bool,
     desc_max_w: f32,
+    detail_max_w: f32,
+    locale: Locale,
     theme: &ResolvedTheme,
-    view: &WorkspaceRenderView<'_>,
-    sink: &HostActionSink,
+    motion: &MotionPolicy,
+    on_click: PopupClickCallback,
 ) -> AnyElement {
     let ct = theme.components;
-    let motion = view.effective_motion();
-    let (icon, badge_tone) = kind_visual_tokens(item.kind);
-    let badge_text = view.msg(item.kind.badge_msg_key());
+    let visual = completion_kind_visual(item.kind);
+    let badge_text = SharedString::new_static(visual.badge_key.resolve(locale));
 
-    // Build label with contiguous bold/accent matched runs (strictly single-line, protected min-width)
     let mut label_el = div()
         .flex_1()
-        .min_w(px(80.0))
+        .min_w(px(84.0))
         .flex()
         .flex_row()
         .items_center()
@@ -470,8 +1450,8 @@ fn render_completion_row(
         .overflow_hidden()
         .child(
             Badge::new(badge_text, &ct)
-                .tone(badge_tone)
-                .icon(icon)
+                .tone(visual.tone)
+                .icon(visual.icon)
                 .size(ControlSize::Xs),
         )
         .child(label_el);
@@ -482,14 +1462,14 @@ fn render_completion_row(
         left_group = left_group.child(
             Badge::new(detail.to_string(), &ct)
                 .tone(Tone::Neutral)
+                .monospace(true)
                 .size(ControlSize::Xs)
-                .max_width(88.0),
+                .max_width(detail_max_w),
         );
     }
 
     let description =
         (show_descriptions && !item.description.is_empty()).then(|| item.description.clone());
-    let click_sink = Rc::clone(sink);
     let allow_detent = !motion.effective_reduced_motion();
     let row_bg = if is_selected {
         ct.accent_subtle
@@ -508,12 +1488,13 @@ fn render_completion_row(
     };
 
     with_hover_motion(
-        ("intellisense-item-hover", idx),
+        ("intellisense-item-hover-v2", idx),
         true,
-        &motion,
+        motion,
         move |hover_t| {
+            let click_cb = Rc::clone(&on_click);
             let mut row = div()
-                .id(("intellisense-item", idx))
+                .id(("intellisense-item-v2", idx))
                 .h(px(ROW_HEIGHT))
                 .w_full()
                 .flex_shrink_0()
@@ -540,11 +1521,7 @@ fn render_completion_row(
                 })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    click_sink(
-                        HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::AcceptIndex(idx)),
-                        window,
-                        cx,
-                    );
+                    click_cb(idx, window, cx);
                 })
                 .child(left_group);
 
@@ -567,20 +1544,11 @@ fn render_completion_row(
     .into_any_element()
 }
 
-fn kind_visual_tokens(kind: CompletionKind) -> (IconName, Tone) {
-    match kind {
-        CompletionKind::Command => (IconName::Terminal, Tone::Accent),
-        CompletionKind::Subcommand => (IconName::ChevronRight, Tone::Accent),
-        CompletionKind::Flag => (IconName::Sliders, Tone::Warning),
-        CompletionKind::History => (IconName::RotateCcw, Tone::Neutral),
-        CompletionKind::Path => (IconName::Folder, Tone::Success),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::{point, size};
+    use std::collections::HashSet;
 
     #[test]
     fn anchor_places_below_cursor_and_flips_above_near_bottom_edge() {
@@ -590,7 +1558,7 @@ mod tests {
         let cursor_top = Bounds::new(point(px(140.0), px(90.0)), size(px(9.0), px(18.0)));
         let a = compute_popup_anchor(pane, cursor_top, 18.0, 6);
         assert!(!a.flipped_above);
-        assert_eq!(a.left, 40.0);
+        assert!((a.left - 40.0).abs() < 0.01);
         assert!((a.top - (40.0 + 18.0 + CURSOR_GAP)).abs() < 0.01);
 
         // Near bottom-right -> flips cleanly above cursor AND clamps horizontally inside pane
@@ -621,6 +1589,217 @@ mod tests {
             a.top,
             a.estimated_height
         );
+    }
+
+    #[test]
+    fn v2_anchor_scales_adaptively_up_to_480px_and_strictly_clamps_narrow_panes() {
+        let wide_pane = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(700.0)));
+        let cursor = Bounds::new(point(px(40.0), px(60.0)), size(px(9.0), px(18.0)));
+
+        // Compact result stays near min width rather than wasting screen space
+        let compact = CompletionResult {
+            items: vec![CompletionItemV2::new("src/", "src/", CompletionKindV2::Directory)],
+            signature: None,
+            loading: false,
+        };
+        let a_compact =
+            compute_popup_anchor_v2(wide_pane, cursor, 18.0, &compact, 0, true, true);
+        assert!(a_compact.width >= POPUP_MIN_WIDTH - 0.01);
+        assert!(a_compact.width < 340.0, "expected compact width, got {}", a_compact.width);
+
+        // Rich result with signature + long description expands cleanly up to POPUP_MAX_WIDTH (480)
+        let rich = CompletionResult {
+            items: vec![
+                CompletionItemV2::new("--message", "--message", CompletionKindV2::Flag)
+                    .with_detail("<message>")
+                    .with_flag_aliases("-m, --message")
+                    .with_source_tag("Spec")
+                    .with_description(
+                        "Use the given message as the commit message without launching an editor",
+                    ),
+            ],
+            signature: Some(CommandSignature {
+                command_path: "git commit".to_string(),
+                syntax: "git commit [flags] [-- <pathspec>...]".to_string(),
+                active_param: Some(ActiveParamHint {
+                    name: "<message>".to_string(),
+                    description: "Commit message".to_string(),
+                    required: true,
+                    flag_label: Some("-m, --message".to_string()),
+                }),
+                context_label: Some("~/GitHub/Pawsh • Arch".to_string()),
+            }),
+            loading: false,
+        };
+        let a_rich = compute_popup_anchor_v2(wide_pane, cursor, 18.0, &rich, 0, true, true);
+        assert!(
+            a_rich.width > 396.0 && a_rich.width <= POPUP_MAX_WIDTH + 0.01,
+            "expected expanded width in (396, 480], got {}",
+            a_rich.width
+        );
+
+        // Narrow split pane (300px) strictly clamps to pane_w - 16 = 284px
+        let narrow_pane = Bounds::new(point(px(10.0), px(10.0)), size(px(300.0), px(400.0)));
+        let narrow_cursor = Bounds::new(point(px(270.0), px(40.0)), size(px(9.0), px(18.0)));
+        let a_narrow =
+            compute_popup_anchor_v2(narrow_pane, narrow_cursor, 18.0, &rich, 0, true, true);
+        assert!(
+            (a_narrow.width - 284.0).abs() < 0.01,
+            "expected width 284, got {}",
+            a_narrow.width
+        );
+        assert!(a_narrow.left >= EDGE_MARGIN - 0.01);
+        assert!(a_narrow.left + a_narrow.width <= 300.0 - EDGE_MARGIN + 0.01);
+
+        // Ultra-narrow pane (210px) hits 200px floor without overflowing pane_w
+        let ultra_narrow = Bounds::new(point(px(0.0), px(0.0)), size(px(210.0), px(220.0)));
+        let ultra_cursor = Bounds::new(point(px(190.0), px(180.0)), size(px(8.0), px(18.0)));
+        let a_ultra =
+            compute_popup_anchor_v2(ultra_narrow, ultra_cursor, 18.0, &rich, 0, true, true);
+        assert!((a_ultra.width - POPUP_HARD_MIN_WIDTH).abs() < 0.01);
+        assert!(a_ultra.left >= 0.0);
+        assert!(a_ultra.left + a_ultra.width <= 210.0 + 0.01);
+        assert!(a_ultra.top >= EDGE_MARGIN - 0.01);
+        assert!(a_ultra.top + a_ultra.estimated_height <= 220.0 - EDGE_MARGIN + 0.01);
+    }
+
+    #[test]
+    fn signature_only_pill_geometry_fits_compactly_and_flips_above_near_bottom() {
+        let sig = CommandSignature {
+            command_path: "git commit".to_string(),
+            syntax: "git commit [flags]".to_string(),
+            active_param: Some(ActiveParamHint {
+                name: "<message>".to_string(),
+                description: "Commit message".to_string(),
+                required: true,
+                flag_label: Some("-m, --message".to_string()),
+            }),
+            context_label: Some("~/GitHub/Pawsh".to_string()),
+        };
+        let result = CompletionResult {
+            items: Vec::new(),
+            signature: Some(sig),
+            loading: false,
+        };
+        assert!(result.is_signature_only());
+
+        let pane = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(400.0)));
+        let top_cursor = Bounds::new(point(px(60.0), px(50.0)), size(px(9.0), px(18.0)));
+        let a = compute_popup_anchor_v2(pane, top_cursor, 18.0, &result, 0, true, true);
+        assert!(!a.flipped_above);
+        assert!(a.estimated_height <= PILL_HEIGHT + BORDER_Y + 0.01);
+        assert!(a.width >= PILL_MIN_WIDTH && a.width <= POPUP_MAX_WIDTH);
+        assert!((a.left - 60.0).abs() < 0.01);
+
+        // Near bottom-right edge -> flips above cursor and clamps inside pane_bounds
+        let bottom_cursor = Bounds::new(point(px(760.0), px(375.0)), size(px(9.0), px(18.0)));
+        let b = compute_popup_anchor_v2(pane, bottom_cursor, 18.0, &result, 0, true, true);
+        assert!(b.flipped_above);
+        assert!(b.top + b.estimated_height <= 375.0 - CURSOR_GAP + 0.01);
+        assert!(b.left + b.width <= 800.0 - EDGE_MARGIN + 0.01);
+
+        // Narrow pane clamps pill width cleanly
+        let narrow = Bounds::new(point(px(0.0), px(0.0)), size(px(230.0), px(180.0)));
+        let c = compute_popup_anchor_v2(
+            narrow,
+            Bounds::new(point(px(150.0), px(40.0)), size(px(9.0), px(18.0))),
+            18.0,
+            &result,
+            0,
+            true,
+            true,
+        );
+        assert!(c.width <= 230.0 - EDGE_MARGIN * 2.0 + 0.01);
+        assert!(c.left >= EDGE_MARGIN - 0.01);
+        assert!(c.left + c.width <= 230.0 - EDGE_MARGIN + 0.01);
+    }
+
+    #[test]
+    fn all_12_completion_kinds_have_unique_valid_icons_and_file_is_not_folder() {
+        let all_kinds = [
+            CompletionKindV2::Command,
+            CompletionKindV2::Builtin,
+            CompletionKindV2::Subcommand,
+            CompletionKindV2::Flag,
+            CompletionKindV2::ArgValue,
+            CompletionKindV2::Directory,
+            CompletionKindV2::File,
+            CompletionKindV2::GitRef,
+            CompletionKindV2::Target,
+            CompletionKindV2::Host,
+            CompletionKindV2::EnvVar,
+            CompletionKindV2::History,
+        ];
+
+        let mut seen_icons = HashSet::new();
+        let mut seen_keys = HashSet::new();
+        for kind in all_kinds {
+            let vis = completion_kind_visual(kind);
+            assert!(
+                IconName::ALL.contains(&vis.icon),
+                "icon {:?} for {kind:?} missing from IconName::ALL",
+                vis.icon
+            );
+            assert!(
+                seen_icons.insert(vis.icon),
+                "duplicate icon {:?} across CompletionKind variants",
+                vis.icon
+            );
+            assert!(
+                seen_keys.insert(vis.badge_key),
+                "duplicate i18n badge key {:?} across CompletionKind variants",
+                vis.badge_key
+            );
+        }
+
+        let dir_vis = completion_kind_visual(CompletionKindV2::Directory);
+        let file_vis = completion_kind_visual(CompletionKindV2::File);
+        assert_eq!(dir_vis.icon, IconName::Folder);
+        assert_ne!(
+            file_vis.icon,
+            IconName::Folder,
+            "regular files MUST NOT reuse IconName::Folder"
+        );
+    }
+
+    #[test]
+    fn split_signature_highlight_and_docs_header_format_accurately() {
+        let (runs, matched) =
+            split_signature_highlight("git checkout [flags] <branch> [-- <path>...]", Some("<branch>"));
+        assert!(matched);
+        assert_eq!(
+            runs,
+            vec![
+                ("git checkout [flags] ", false),
+                ("<branch>", true),
+                (" [-- <path>...]", false),
+            ]
+        );
+
+        let (runs_var, matched_var) =
+            split_signature_highlight("git add [flags] <path>...", Some("path"));
+        assert!(matched_var);
+        assert_eq!(
+            runs_var,
+            vec![("git add [flags] ", false), ("<path>...", true)]
+        );
+
+        let (runs_miss, matched_miss) =
+            split_signature_highlight("git commit [flags]", Some("<message>"));
+        assert!(!matched_miss);
+        assert_eq!(runs_miss, vec![("git commit [flags]", false)]);
+
+        let flag_item = CompletionItemV2::new("-m", "-m", CompletionKindV2::Flag)
+            .with_flag_aliases("-m, --message")
+            .with_detail("<message>");
+        assert_eq!(
+            format_selected_item_header(&flag_item),
+            "-m, --message <message>"
+        );
+
+        let branch_item = CompletionItemV2::new("main", "main", CompletionKindV2::GitRef)
+            .with_detail("HEAD");
+        assert_eq!(format_selected_item_header(&branch_item), "main HEAD");
     }
 
     #[test]
