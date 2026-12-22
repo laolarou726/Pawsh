@@ -15,6 +15,65 @@ pub enum WindowCloseBehavior {
     ExitImmediately,
 }
 
+/// Controls where active sessions/tabs are displayed in the workbench chrome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveSessionsDisplay {
+    /// Show active sessions only in the top titlebar tab strip (default).
+    #[default]
+    TopTab,
+    /// Show active sessions only in the left sidebar list (hides the top tab strip).
+    LeftList,
+    /// Show active sessions in both the top tab strip and the left sidebar list.
+    Both,
+}
+
+impl ActiveSessionsDisplay {
+    pub const ALL: [Self; 3] = [Self::TopTab, Self::LeftList, Self::Both];
+
+    /// Returns `true` when active sessions should appear in the top titlebar tab area.
+    #[inline]
+    pub const fn shows_top_tabs(self) -> bool {
+        matches!(self, Self::TopTab | Self::Both)
+    }
+
+    /// Returns `true` when active sessions should appear in the left sidebar list.
+    #[inline]
+    pub const fn shows_left_list(self) -> bool {
+        matches!(self, Self::LeftList | Self::Both)
+    }
+
+    /// Maps this display mode to a stable 0-based segmented-control index (`0 = TopTab`, `1 = LeftList`, `2 = Both`).
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::TopTab => 0,
+            Self::LeftList => 1,
+            Self::Both => 2,
+        }
+    }
+
+    /// Maps a segmented-control index back to [`ActiveSessionsDisplay`].
+    #[inline]
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::LeftList,
+            2 => Self::Both,
+            _ => Self::TopTab,
+        }
+    }
+
+    /// Canonical snake_case identifier used in config files and Core commands.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TopTab => "top_tab",
+            Self::LeftList => "left_list",
+            Self::Both => "both",
+        }
+    }
+}
+
 /// Persisted core UI preferences (always active even in pure Core mode).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +94,9 @@ pub struct UiSettings {
     /// Behavior when closing a window with active running terminal sessions.
     #[serde(default)]
     pub window_close_behavior: WindowCloseBehavior,
+    /// Controls whether active sessions are displayed in the top tab area, left list, or both.
+    #[serde(default)]
+    pub active_sessions_display: ActiveSessionsDisplay,
 }
 
 impl UiSettings {
@@ -73,6 +135,7 @@ mod tests {
             def.window_close_behavior,
             WindowCloseBehavior::ConfirmWhenActive
         );
+        assert_eq!(def.active_sessions_display, ActiveSessionsDisplay::TopTab);
         assert!(def.is_first_run());
 
         let zh = UiSettings {
@@ -80,12 +143,14 @@ mod tests {
             oobe_completed: true,
             reduce_motion: Some(true),
             window_close_behavior: WindowCloseBehavior::ExitImmediately,
+            active_sessions_display: ActiveSessionsDisplay::LeftList,
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
         assert!(toml_str.contains("oobe_completed = true"));
         assert!(toml_str.contains("reduce_motion = true"));
         assert!(toml_str.contains("window_close_behavior = \"exit_immediately\""));
+        assert!(toml_str.contains("active_sessions_display = \"left_list\""));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
@@ -95,6 +160,36 @@ mod tests {
             parsed.window_close_behavior,
             WindowCloseBehavior::ExitImmediately
         );
+        assert_eq!(
+            parsed.active_sessions_display,
+            ActiveSessionsDisplay::LeftList
+        );
+    }
+
+    #[test]
+    fn active_sessions_display_defaults_top_tab_and_roundtrips_all_modes() {
+        let legacy: AppConfig = toml::from_str("[ui]\nlocale = \"en\"\n").unwrap();
+        assert_eq!(
+            legacy.ui.active_sessions_display,
+            ActiveSessionsDisplay::TopTab
+        );
+        assert!(legacy.ui.active_sessions_display.shows_top_tabs());
+        assert!(!legacy.ui.active_sessions_display.shows_left_list());
+
+        for (idx, mode) in ActiveSessionsDisplay::ALL.iter().copied().enumerate() {
+            assert_eq!(mode.to_index(), idx);
+            assert_eq!(ActiveSessionsDisplay::from_index(idx), mode);
+            let mut cfg = legacy.clone();
+            cfg.ui.active_sessions_display = mode;
+            let encoded = toml::to_string(&cfg).unwrap();
+            let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.ui.active_sessions_display, mode);
+        }
+
+        assert!(!ActiveSessionsDisplay::LeftList.shows_top_tabs());
+        assert!(ActiveSessionsDisplay::LeftList.shows_left_list());
+        assert!(ActiveSessionsDisplay::Both.shows_top_tabs());
+        assert!(ActiveSessionsDisplay::Both.shows_left_list());
     }
 
     #[test]

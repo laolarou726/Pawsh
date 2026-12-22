@@ -30,7 +30,7 @@ pub use terminal::{
     AudioBellMode, ClipboardReadPolicy, CursorStyle, PasteSafetySettings, RightClickAction,
     TerminalSettings, default_font_fallbacks, default_font_family,
 };
-pub use ui::{UiSettings, WindowCloseBehavior};
+pub use ui::{ActiveSessionsDisplay, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};
 pub use window::{QuakeEdge, QuakeMonitor, QuakeSettings, WindowSettings};
 pub use workspace::{

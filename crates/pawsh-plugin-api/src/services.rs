@@ -15,8 +15,8 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_config::{KeybindingConflict, KeybindingsConfig};
 use pawsh_core::{
     MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery, SessionId,
-    SessionScrollMetrics, SessionTarget, SessionTransport, TabId, TerminalSize, TransportError,
-    WindowId,
+    SessionScrollMetrics, SessionTarget, SessionTransport, SessionWatermark, TabId, TerminalSize,
+    TransportError, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
@@ -160,6 +160,70 @@ pub struct BroadcastTargetInfo {
     pub connected: bool,
 }
 
+/// Read-only summary of an open Pawsh top-level application window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceWindowInfo {
+    pub window_id: WindowId,
+    pub title: String,
+    pub tab_count: usize,
+}
+
+/// Measured tab pill geometry in target window logical coordinates used for cross-window drop
+/// insertion hit-testing and preview rendering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabSlotRect {
+    pub tab_id: TabId,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// Live visual state shown inside a floating tab drag preview pill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
+#[repr(u8)]
+pub enum TabDragVisualMode {
+    #[default]
+    InWindow = 0,
+    DetachNewWindow = 1,
+    DockIntoWindow = 2,
+}
+
+impl TabDragVisualMode {
+    #[inline]
+    pub const fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::DetachNewWindow,
+            2 => Self::DockIntoWindow,
+            _ => Self::InWindow,
+        }
+    }
+}
+
+/// Tab group metadata carried across windows when dragging an entire group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdoptedTabGroupInfo {
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+}
+
+/// Organization metadata (pins, optional group, per-tab watermarks) transferred alongside
+/// detached tabs so cross-window tear-off and dock-in preserve full tab state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AdoptedTabOrgMetadata {
+    pub pinned_tabs: Vec<TabId>,
+    pub group: Option<AdoptedTabGroupInfo>,
+    pub group_tabs: Vec<TabId>,
+    pub tab_watermarks: Vec<(TabId, SessionWatermark)>,
+}
+
 /// Core multi-window workspace hub service enabling cross-window session discovery and
 /// lock-free FIFO input broadcasting (`pawsh.broadcast`).
 pub trait WorkspaceHub: Send + Sync {
@@ -168,6 +232,19 @@ pub trait WorkspaceHub: Send + Sync {
 
     /// Writes `bytes` concurrently to every listed live session and returns how many accepted input.
     fn send_bytes(&self, session_ids: &[SessionId], bytes: &[u8]) -> usize;
+
+    /// Lists all currently open Pawsh top-level application windows.
+    fn list_windows(&self) -> Vec<WorkspaceWindowInfo> {
+        Vec::new()
+    }
+
+    /// Publishes measured tab pill hit rectangles (window-local logical coordinates) for `window_id`.
+    fn update_window_tab_slots(&self, _window_id: WindowId, _slots: Vec<TabSlotRect>) {}
+
+    /// Returns the live visual drag badge mode updated by the active tab drag tracker.
+    fn active_tab_drag_visual_mode(&self) -> TabDragVisualMode {
+        TabDragVisualMode::InWindow
+    }
 }
 
 /// Shared Core handle to Pawsh's dedicated `"pawsh-io"` Tokio runtime so async plugins
@@ -202,7 +279,54 @@ pub struct TabOrgSnapshot {
     pub unread_sessions: Vec<SessionId>,
 }
 
-/// Decoupled cross-plugin service published by `pawsh.tabs` for tab organization & tree views.
+/// Shared drag-and-drop payload for reordering tabs and tab groups across the top tab strip
+/// and left sidebar views with zero cross-plugin compile-time dependencies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabDragPayload {
+    Tab {
+        source_window_id: WindowId,
+        tab_id: TabId,
+        title: String,
+        color: Option<String>,
+        pinned: bool,
+    },
+    Group {
+        source_window_id: WindowId,
+        group_id: u64,
+        name: String,
+        color: String,
+        count: usize,
+    },
+}
+
+impl TabDragPayload {
+    /// Returns the originating window ID for either a dragged tab or dragged group.
+    #[inline]
+    pub const fn source_window_id(&self) -> WindowId {
+        match self {
+            Self::Tab {
+                source_window_id, ..
+            }
+            | Self::Group {
+                source_window_id, ..
+            } => *source_window_id,
+        }
+    }
+}
+
+/// Live visual drop-slot indicator shared across the top tab strip and left sidebar views
+/// while dragging a tab or group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabDropIndicator {
+    BeforeTab(TabId),
+    AfterTab(TabId),
+    IntoGroup(u64),
+    BeforeGroup(u64),
+    AfterGroup(u64),
+}
+
+/// Decoupled cross-plugin service published by `pawsh.tabs` for tab organization, grouping,
+/// context menus, and drag-and-drop tree views.
 pub trait TabOrganizationProvider: Send + Sync {
     /// Returns the current workspace tab organization snapshot.
     fn snapshot(&self) -> TabOrgSnapshot;
@@ -224,6 +348,84 @@ pub trait TabOrganizationProvider: Send + Sync {
 
     /// Toggles collapse state of a tab group by ID (returns `true` if the group existed).
     fn toggle_group_collapsed(&self, group_id: u64) -> bool;
+
+    /// Returns deferred [`HostAction`]s to open the right-click context menu for `tab_id`
+    /// anchored at viewport coordinates `(anchor_x, anchor_y)`.
+    fn open_tab_context_menu(
+        &self,
+        _tab_id: TabId,
+        _session_id: Option<SessionId>,
+        _anchor_x: f32,
+        _anchor_y: f32,
+    ) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns deferred [`HostAction`]s to open the right-click context menu for `group_id`
+    /// anchored at viewport coordinates `(anchor_x, anchor_y)`.
+    fn open_group_context_menu(
+        &self,
+        _group_id: u64,
+        _anchor_x: f32,
+        _anchor_y: f32,
+    ) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns deferred [`HostAction`]s to create a new colored group containing `tab_id`.
+    fn create_group_for_tab(&self, _tab_id: TabId) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns deferred [`HostAction`]s to collapse or expand all tab groups.
+    fn set_all_groups_collapsed(&self, _collapsed: bool) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns deferred [`HostAction`]s to pin or unpin `tab_id`.
+    fn toggle_pin_tab(&self, _tab_id: TabId) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns the active drag-and-drop insertion indicator, if any.
+    fn drag_indicator(&self) -> Option<TabDropIndicator> {
+        None
+    }
+
+    /// Returns deferred [`HostAction`]s to update or clear the live drag-and-drop indicator.
+    fn set_drag_indicator(&self, _indicator: Option<TabDropIndicator>) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns deferred [`HostAction`]s to drop `payload` before or after `target_tab_id`.
+    fn drop_on_tab(
+        &self,
+        _payload: TabDragPayload,
+        _target_window_id: WindowId,
+        _target_tab_id: TabId,
+        _place_after: bool,
+    ) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns deferred [`HostAction`]s to drop `payload` into or adjacent to `target_group_id`.
+    fn drop_on_group(
+        &self,
+        _payload: TabDragPayload,
+        _target_window_id: WindowId,
+        _target_group_id: u64,
+        _place_after: bool,
+    ) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Returns any per-tab watermark override configured for `tab_id`.
+    fn resolve_tab_watermark(&self, _tab_id: TabId) -> Option<SessionWatermark> {
+        None
+    }
+
+    /// Restores pin, group, and watermark metadata for tabs adopted from another window.
+    fn apply_adopted_tab_metadata(&self, _meta: AdoptedTabOrgMetadata) {}
 }
 
 /// Core-registered read-only terminal session inspection service consumed by `pawsh.search`

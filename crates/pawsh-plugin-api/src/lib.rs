@@ -39,16 +39,18 @@ pub use manifest::{
     PluginCapabilities, PluginCategory, PluginDescriptor, PluginManifest, PluginState,
 };
 pub use pawsh_config::{
-    KeybindingConflict, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
-    NormalizedChord, PluginsConfig, detect_keybinding_conflicts, normalize_chord,
+    ActiveSessionsDisplay, KeybindingConflict, KeybindingEntry, KeybindingOverride,
+    KeybindingPlatform, KeybindingsConfig, NormalizedChord, PluginsConfig,
+    detect_keybinding_conflicts, normalize_chord,
 };
 pub use services::{
-    AsyncRuntimeService, BroadcastTargetInfo, CORE_SERVICE_OWNER, CommandExecutionInterceptor,
-    KeybindingsSnapshotProvider, ObserverInterest, RemoteCommandRunner, SearchOverlayStore,
-    ServiceRegistry, SettingsSnapshotProvider, SnippetProvider, SnippetSummary, SyncContributor,
-    SyncContributorRegistry, SyncScopeDescriptor, TabGroupSnapshot, TabOrgSnapshot,
-    TabOrganizationProvider, TerminalOutputObserver, TerminalOutputObserverRegistry,
-    TerminalSessionInspector, WorkspaceHub,
+    AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, BroadcastTargetInfo,
+    CORE_SERVICE_OWNER, CommandExecutionInterceptor, KeybindingsSnapshotProvider, ObserverInterest,
+    RemoteCommandRunner, SearchOverlayStore, ServiceRegistry, SettingsSnapshotProvider,
+    SnippetProvider, SnippetSummary, SyncContributor, SyncContributorRegistry, SyncScopeDescriptor,
+    TabDragPayload, TabDragVisualMode, TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot,
+    TabOrganizationProvider, TabSlotRect, TerminalOutputObserver, TerminalOutputObserverRegistry,
+    TerminalSessionInspector, WorkspaceHub, WorkspaceWindowInfo,
 };
 pub use transport::{
     ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry, QuickConnectProvider,

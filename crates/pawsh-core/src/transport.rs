@@ -70,4 +70,21 @@ pub trait SessionTransport: Send + Sync {
     fn foreground_process_name(&self) -> Option<String> {
         None
     }
+
+    /// Best-effort current working directory of the underlying shell process when OSC 7 /
+    /// OSC 9;9 shell integration is unavailable (e.g. Linux `/proc/<pid>/cwd`, macOS
+    /// `proc_pidinfo(PROC_PIDVNODEPATHINFO)`).
+    ///
+    /// Returns `None` for remote/abstract transports or when unavailable.
+    fn working_directory(&self) -> Option<String> {
+        None
+    }
+
+    /// Resolved executable path or name of the spawned local shell (e.g. `"pwsh.exe"`,
+    /// `"/bin/zsh"`), even when [`crate::LocalShellConfig::program`] was `None`.
+    ///
+    /// Returns `None` for remote/abstract transports or when unknown.
+    fn resolved_shell_program(&self) -> Option<String> {
+        None
+    }
 }
