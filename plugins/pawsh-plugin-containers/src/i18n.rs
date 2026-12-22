@@ -280,6 +280,14 @@ pawsh_core::define_catalog! {
             en: "Follow Active Remote Session",
             zh_cn: "跟随当前活动远程会话",
         },
+        MenuOpenContainers => "menu.open_containers" {
+            en: "Container / Kubernetes",
+            zh_cn: "容器 / Kubernetes",
+        },
+        MenuOpenContainersDesc => "menu.open_containers_desc" {
+            en: "Exec shell or logs in Docker, Podman & K8s",
+            zh_cn: "打开 Docker、Podman 与 K8s 容器终端或日志",
+        },
     }
 }
 

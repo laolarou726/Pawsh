@@ -1,12 +1,17 @@
 //! [`QuickConnectProvider`] exposing saved Telnet / Raw TCP hosts and direct
 //! `telnet://`, `tcp://`, `telnet host [port]`, `tcp host port`, `nc host port` parsing.
 
-use crate::ICON_TELNET_PATH;
-use crate::config::{TELNET_TRANSPORT_ID, TelnetProfile, TransportMode, parse_telnet_or_tcp_uri};
+use crate::config::{
+    TCP_TRANSPORT_ID, TELNET_TRANSPORT_ID, TelnetProfile, TransportMode, parse_telnet_or_tcp_uri,
+};
 use crate::i18n::TelnetKey;
 use crate::plugin::TelnetSharedState;
+use crate::{CMD_CONNECT, CMD_CONNECT_RAW_TCP, ICON_TELNET_PATH};
 use parking_lot::RwLock;
-use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
+    QuickConnectProvider,
+};
 use std::sync::Arc;
 
 /// Zero-coupling Quick Connect provider for `pawsh.telnet`.
@@ -23,6 +28,46 @@ impl TelnetQuickConnectProvider {
 impl QuickConnectProvider for TelnetQuickConnectProvider {
     fn provider_id(&self) -> &'static str {
         TELNET_TRANSPORT_ID
+    }
+
+    fn provider_meta(&self) -> ConnectionProviderMeta {
+        ConnectionProviderMeta {
+            provider_id: TELNET_TRANSPORT_ID.to_string(),
+            display_name: TelnetKey::SidebarSectionTitle.key().to_string(),
+            short_name: TelnetKey::SidebarShortName.key().to_string(),
+            icon_path: Some(ICON_TELNET_PATH.to_string()),
+            transport_schemes: vec![
+                TELNET_TRANSPORT_ID.to_string(),
+                TCP_TRANSPORT_ID.to_string(),
+            ],
+            primary_create_command: Some(CommandId::new(CMD_CONNECT)),
+            refresh_command: None,
+            priority: 20,
+            show_when_empty_in_filter: true,
+        }
+    }
+
+    fn create_actions(&self) -> Vec<ConnectionCreateAction> {
+        vec![
+            ConnectionCreateAction {
+                id: CMD_CONNECT.to_string(),
+                label: TelnetKey::MenuNewTelnet.key().to_string(),
+                description: Some(TelnetKey::MenuNewTelnetDesc.key().to_string()),
+                icon_path: Some(ICON_TELNET_PATH.to_string()),
+                command_id: CommandId::new(CMD_CONNECT),
+                shortcut_hint: None,
+                priority: 20,
+            },
+            ConnectionCreateAction {
+                id: CMD_CONNECT_RAW_TCP.to_string(),
+                label: TelnetKey::MenuNewRawTcp.key().to_string(),
+                description: Some(TelnetKey::MenuNewRawTcpDesc.key().to_string()),
+                icon_path: Some(ICON_TELNET_PATH.to_string()),
+                command_id: CommandId::new(CMD_CONNECT_RAW_TCP),
+                shortcut_hint: None,
+                priority: 21,
+            },
+        ]
     }
 
     fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
@@ -157,5 +202,19 @@ mod tests {
         let redis_hits = provider.search_entries("6379");
         assert_eq!(redis_hits.len(), 1);
         assert_eq!(redis_hits[0].title, "Local Redis");
+
+        let meta = provider.provider_meta();
+        assert_eq!(meta.provider_id, "telnet");
+        assert_eq!(meta.transport_schemes, vec!["telnet", "tcp"]);
+        assert_eq!(
+            meta.primary_create_command.as_ref().map(CommandId::as_str),
+            Some(CMD_CONNECT)
+        );
+        assert!(meta.show_when_empty_in_filter);
+
+        let actions = provider.create_actions();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].command_id.as_str(), CMD_CONNECT);
+        assert_eq!(actions[1].command_id.as_str(), CMD_CONNECT_RAW_TCP);
     }
 }

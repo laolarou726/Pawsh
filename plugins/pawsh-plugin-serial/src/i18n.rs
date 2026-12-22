@@ -281,6 +281,22 @@ pawsh_core::define_catalog! {
             en: "Close",
             zh_cn: "关闭",
         },
+        SidebarSectionTitle => "sidebar.section_title" {
+            en: "Serial Ports",
+            zh_cn: "串口设备",
+        },
+        SidebarShortName => "sidebar.short_name" {
+            en: "Serial",
+            zh_cn: "串口",
+        },
+        MenuNewSerial => "menu.new_serial" {
+            en: "Serial Port",
+            zh_cn: "串口连接",
+        },
+        MenuNewSerialDesc => "menu.new_serial_desc" {
+            en: "Connect to COM / tty UART device",
+            zh_cn: "连接本地 COM / tty 串口设备",
+        },
     }
 }
 

@@ -2,12 +2,17 @@
 //! Kubernetes pods, and direct `docker://` / `podman://` / `k8s://` targets to the Command Palette.
 
 use crate::discovery::DiscoverySnapshot;
+use crate::i18n::ContainersKey;
 use crate::model::{
     ContainerInfo, ContainerSessionMode, KubePodInfo, RemoteSessionRef, parse_container_uri,
 };
 use crate::plugin::ContainersSharedState;
+use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
 use parking_lot::RwLock;
-use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
+    QuickConnectProvider,
+};
 use pawsh_ui::IconName;
 use std::sync::Arc;
 
@@ -25,6 +30,43 @@ impl ContainersQuickConnectProvider {
 impl QuickConnectProvider for ContainersQuickConnectProvider {
     fn provider_id(&self) -> &'static str {
         "containers"
+    }
+
+    fn provider_meta(&self) -> ConnectionProviderMeta {
+        ConnectionProviderMeta {
+            provider_id: "containers".to_string(),
+            display_name: ContainersKey::SidebarTitle.key().to_string(),
+            short_name: ContainersKey::SidebarTitle.key().to_string(),
+            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            transport_schemes: vec![
+                SCHEME_DOCKER.to_string(),
+                SCHEME_PODMAN.to_string(),
+                SCHEME_K8S.to_string(),
+            ],
+            primary_create_command: Some(CommandId::new(CMD_TOGGLE_SIDEBAR)),
+            refresh_command: Some(CommandId::new(CMD_REFRESH)),
+            priority: 50,
+            show_when_empty_in_filter: true,
+        }
+    }
+
+    fn create_actions(&self) -> Vec<ConnectionCreateAction> {
+        vec![ConnectionCreateAction {
+            id: CMD_TOGGLE_SIDEBAR.to_string(),
+            label: ContainersKey::MenuOpenContainers.key().to_string(),
+            description: Some(ContainersKey::MenuOpenContainersDesc.key().to_string()),
+            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            command_id: CommandId::new(CMD_TOGGLE_SIDEBAR),
+            shortcut_hint: Some(
+                if cfg!(target_os = "macos") {
+                    "⌘⌥D"
+                } else {
+                    "Ctrl+Alt+D"
+                }
+                .to_string(),
+            ),
+            priority: 50,
+        }]
     }
 
     fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
@@ -366,6 +408,23 @@ mod tests {
         let log_hits = qc.search_entries("billing logs");
         assert_eq!(log_hits.len(), 1);
         assert_eq!(log_hits[0].title, "billing-api (logs)");
+
+        let meta = qc.provider_meta();
+        assert_eq!(meta.provider_id, "containers");
+        assert_eq!(meta.transport_schemes, vec!["docker", "podman", "k8s"]);
+        assert_eq!(
+            meta.primary_create_command.as_ref().map(CommandId::as_str),
+            Some(CMD_TOGGLE_SIDEBAR)
+        );
+        assert_eq!(
+            meta.refresh_command.as_ref().map(CommandId::as_str),
+            Some(CMD_REFRESH)
+        );
+        assert!(meta.show_when_empty_in_filter);
+
+        let actions = qc.create_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].command_id.as_str(), CMD_TOGGLE_SIDEBAR);
     }
 
     #[test]

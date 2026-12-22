@@ -15,6 +15,7 @@ use pawsh_core::{
     CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
     DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId, SessionNotice, SessionTarget,
     SessionTransport, TerminalSize, TransportControl, TransportError, TransportStreams,
+    plan_utf8_pty_locale_env,
 };
 use pawsh_plugin_api::TransportProvider;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -97,8 +98,13 @@ impl MoshTransport {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Pawsh");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        if std::env::var_os("LANG").is_none() {
-            cmd.env("LANG", "en_US.UTF-8");
+        let locale_plan =
+            plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
+        for key in locale_plan.remove {
+            cmd.env_remove(key);
+        }
+        for (key, value) in locale_plan.set {
+            cmd.env(key, value);
         }
         cmd
     }

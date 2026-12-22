@@ -8,6 +8,7 @@
 //!   constant-time 256-bit token validation (`#[cfg(windows)]` default, cross-platform supported)
 
 use parking_lot::{Mutex, RwLock};
+use pawsh_core::plan_utf8_pty_locale_env;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -435,6 +436,14 @@ impl MuxSessionFactory for PortablePtyFactory {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("PAWSH_MUX_SESSION", &params.session_id);
+        let locale_plan =
+            plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
+        for key in locale_plan.remove {
+            cmd.env_remove(key);
+        }
+        for (key, value) in locale_plan.set {
+            cmd.env(key, value);
+        }
 
         let child = pair
             .slave

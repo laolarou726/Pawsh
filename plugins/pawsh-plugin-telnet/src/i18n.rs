@@ -261,6 +261,30 @@ pawsh_core::define_catalog! {
             en: "Close",
             zh_cn: "关闭",
         },
+        SidebarSectionTitle => "sidebar.section_title" {
+            en: "Telnet / Raw TCP",
+            zh_cn: "Telnet / Raw TCP",
+        },
+        SidebarShortName => "sidebar.short_name" {
+            en: "Telnet/TCP",
+            zh_cn: "Telnet/TCP",
+        },
+        MenuNewTelnet => "menu.new_telnet" {
+            en: "Telnet Connection",
+            zh_cn: "Telnet 连接",
+        },
+        MenuNewTelnetDesc => "menu.new_telnet_desc" {
+            en: "RFC 854 interactive Telnet session",
+            zh_cn: "RFC 854 交互式 Telnet 会话",
+        },
+        MenuNewRawTcp => "menu.new_raw_tcp" {
+            en: "Raw TCP Socket",
+            zh_cn: "Raw TCP 套接字",
+        },
+        MenuNewRawTcpDesc => "menu.new_raw_tcp_desc" {
+            en: "Direct bidirectional TCP stream",
+            zh_cn: "原始双向 TCP 调试连接",
+        },
     }
 }
 

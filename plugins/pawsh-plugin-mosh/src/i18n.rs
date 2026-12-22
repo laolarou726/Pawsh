@@ -292,6 +292,22 @@ pawsh_core::define_catalog! {
             en: "{count, plural, one {# saved Mosh profile} other {# saved Mosh profiles}}",
             zh_cn: "已保存 {count} 个 Mosh 主机配置",
         },
+        SidebarSectionTitle => "sidebar.section_title" {
+            en: "Mosh Hosts",
+            zh_cn: "Mosh 主机",
+        },
+        SidebarShortName => "sidebar.short_name" {
+            en: "Mosh",
+            zh_cn: "Mosh",
+        },
+        MenuNewMosh => "menu.new_mosh" {
+            en: "Mosh Connection",
+            zh_cn: "Mosh 连接",
+        },
+        MenuNewMoshDesc => "menu.new_mosh_desc" {
+            en: "UDP roaming shell with predictive echo",
+            zh_cn: "支持网络漫游与预测回显的 UDP 终端",
+        },
     }
 }
 

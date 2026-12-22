@@ -1,14 +1,17 @@
 //! [`QuickConnectProvider`] exposing saved serial profiles, OS-discovered serial ports,
 //! and direct `serial://` / `COM*` / `/dev/tty*` parsing to `pawsh.command_palette`.
 
-use crate::ICON_SERIAL_PATH;
 use crate::config::{
     SERIAL_TRANSPORT_ID, SerialProfile, is_unix_serial_path, is_windows_com_name, parse_serial_uri,
 };
 use crate::i18n::SerialKey;
 use crate::plugin::SerialSharedState;
+use crate::{CMD_OPEN_PANEL, CMD_REFRESH_PORTS, ICON_SERIAL_PATH};
 use parking_lot::RwLock;
-use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
+    QuickConnectProvider,
+};
 use std::sync::Arc;
 
 /// Zero-coupling Quick Connect provider for `pawsh.serial`.
@@ -25,6 +28,32 @@ impl SerialQuickConnectProvider {
 impl QuickConnectProvider for SerialQuickConnectProvider {
     fn provider_id(&self) -> &'static str {
         SERIAL_TRANSPORT_ID
+    }
+
+    fn provider_meta(&self) -> ConnectionProviderMeta {
+        ConnectionProviderMeta {
+            provider_id: SERIAL_TRANSPORT_ID.to_string(),
+            display_name: SerialKey::SidebarSectionTitle.key().to_string(),
+            short_name: SerialKey::SidebarShortName.key().to_string(),
+            icon_path: Some(ICON_SERIAL_PATH.to_string()),
+            transport_schemes: vec![SERIAL_TRANSPORT_ID.to_string()],
+            primary_create_command: Some(CommandId::new(CMD_OPEN_PANEL)),
+            refresh_command: Some(CommandId::new(CMD_REFRESH_PORTS)),
+            priority: 30,
+            show_when_empty_in_filter: true,
+        }
+    }
+
+    fn create_actions(&self) -> Vec<ConnectionCreateAction> {
+        vec![ConnectionCreateAction {
+            id: CMD_OPEN_PANEL.to_string(),
+            label: SerialKey::MenuNewSerial.key().to_string(),
+            description: Some(SerialKey::MenuNewSerialDesc.key().to_string()),
+            icon_path: Some(ICON_SERIAL_PATH.to_string()),
+            command_id: CommandId::new(CMD_OPEN_PANEL),
+            shortcut_hint: None,
+            priority: 30,
+        }]
     }
 
     fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
@@ -207,5 +236,22 @@ mod tests {
         let ftdi = provider.search_entries("ftdi");
         assert_eq!(ftdi.len(), 1);
         assert_eq!(ftdi[0].title, "COM7");
+
+        let meta = provider.provider_meta();
+        assert_eq!(meta.provider_id, "serial");
+        assert_eq!(meta.transport_schemes, vec!["serial"]);
+        assert_eq!(
+            meta.primary_create_command.as_ref().map(CommandId::as_str),
+            Some(CMD_OPEN_PANEL)
+        );
+        assert_eq!(
+            meta.refresh_command.as_ref().map(CommandId::as_str),
+            Some(CMD_REFRESH_PORTS)
+        );
+        assert!(meta.show_when_empty_in_filter);
+
+        let actions = provider.create_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].command_id.as_str(), CMD_OPEN_PANEL);
     }
 }

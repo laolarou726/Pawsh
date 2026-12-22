@@ -168,6 +168,18 @@ pawsh_core::define_catalog! {
             en: "{count, plural, one {# saved mux profile} other {# saved mux profiles}}",
             zh_cn: "已保存 {count} 个复用器配置",
         },
+        SidebarShortName => "sidebar.short_name" {
+            en: "Mux",
+            zh_cn: "复用器",
+        },
+        MenuNewMux => "menu.new_mux" {
+            en: "Terminal Multiplexer",
+            zh_cn: "终端复用器",
+        },
+        MenuNewMuxDesc => "menu.new_mux_desc" {
+            en: "Attach tmux -CC or persistent Pawsh Mux",
+            zh_cn: "接入 tmux -CC 或持久化 Pawsh Mux 会话",
+        },
     }
 }
 

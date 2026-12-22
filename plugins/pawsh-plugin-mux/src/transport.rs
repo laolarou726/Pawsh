@@ -14,9 +14,12 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
     SessionNotice, SessionTarget, SessionTransport, SplitDirection, TerminalSize, TransportControl,
-    TransportError, TransportPluginEvent, TransportStreams,
+    TransportError, TransportPluginEvent, TransportStreams, plan_utf8_pty_locale_env,
 };
-use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider, TransportProvider};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
+    QuickConnectProvider, TransportProvider,
+};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -478,6 +481,14 @@ impl SessionTransport for TmuxCcTransport {
         cmd.args(&self.args);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        let locale_plan =
+            plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
+        for key in locale_plan.remove {
+            cmd.env_remove(key);
+        }
+        for (key, value) in locale_plan.set {
+            cmd.env(key, value);
+        }
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| {
             self.started.store(false, Ordering::Release);
@@ -1016,6 +1027,39 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
         crate::PLUGIN_ID
     }
 
+    fn provider_meta(&self) -> ConnectionProviderMeta {
+        ConnectionProviderMeta {
+            provider_id: crate::PLUGIN_ID.to_string(),
+            display_name: MuxKey::PanelTitle.key().to_string(),
+            short_name: MuxKey::SidebarShortName.key().to_string(),
+            icon_path: Some("icons/layers.svg".to_string()),
+            transport_schemes: vec![SCHEME_TMUX_CC.to_string(), SCHEME_MUX.to_string()],
+            primary_create_command: Some(CommandId::new(crate::CMD_OPEN_PANEL)),
+            refresh_command: None,
+            priority: 60,
+            show_when_empty_in_filter: true,
+        }
+    }
+
+    fn create_actions(&self) -> Vec<ConnectionCreateAction> {
+        vec![ConnectionCreateAction {
+            id: crate::CMD_OPEN_PANEL.to_string(),
+            label: MuxKey::MenuNewMux.key().to_string(),
+            description: Some(MuxKey::MenuNewMuxDesc.key().to_string()),
+            icon_path: Some("icons/layers.svg".to_string()),
+            command_id: CommandId::new(crate::CMD_OPEN_PANEL),
+            shortcut_hint: Some(
+                if cfg!(target_os = "macos") {
+                    "⌘⌥X"
+                } else {
+                    "Ctrl+Alt+X"
+                }
+                .to_string(),
+            ),
+            priority: 60,
+        }]
+    }
+
     fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
         let trimmed = query.trim();
         if let Some(tmux) = parse_tmux_cc_uri(trimmed) {
@@ -1175,6 +1219,19 @@ mod tests {
         assert!(qc.parse_direct_target("ssh://host").is_none());
         assert_eq!(qc.search_entries("tmux").len(), 1);
         assert_eq!(qc.search_entries("").len(), 2);
+
+        let meta = qc.provider_meta();
+        assert_eq!(meta.provider_id, crate::PLUGIN_ID);
+        assert_eq!(meta.transport_schemes, vec!["tmux-cc", "mux"]);
+        assert_eq!(
+            meta.primary_create_command.as_ref().map(CommandId::as_str),
+            Some(crate::CMD_OPEN_PANEL)
+        );
+        assert!(meta.show_when_empty_in_filter);
+
+        let actions = qc.create_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].command_id.as_str(), crate::CMD_OPEN_PANEL);
     }
 
     #[tokio::test]

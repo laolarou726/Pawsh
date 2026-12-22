@@ -11,6 +11,7 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
     SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
+    plan_utf8_pty_locale_env,
 };
 use pawsh_plugin_api::TransportProvider;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -68,6 +69,14 @@ impl ContainerPtyTransport {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Pawsh");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        let locale_plan =
+            plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
+        for key in locale_plan.remove {
+            cmd.env_remove(key);
+        }
+        for (key, value) in locale_plan.set {
+            cmd.env(key, value);
+        }
         cmd
     }
 }

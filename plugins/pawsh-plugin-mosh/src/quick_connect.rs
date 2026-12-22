@@ -1,11 +1,15 @@
 //! Zero-coupling [`QuickConnectProvider`] contributing saved Mosh profiles and direct
 //! `mosh://[user@]host[:ssh_port]` parsing to the Command Palette.
 
-use crate::SCHEME_MOSH;
+use crate::i18n::MoshKey;
 use crate::model::{MoshProfile, parse_mosh_quick_connect};
 use crate::plugin::MoshSharedState;
+use crate::{CMD_CONNECT, SCHEME_MOSH};
 use parking_lot::RwLock;
-use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
+    QuickConnectProvider,
+};
 use pawsh_ui::IconName;
 use std::sync::Arc;
 
@@ -23,6 +27,39 @@ impl MoshQuickConnectProvider {
 impl QuickConnectProvider for MoshQuickConnectProvider {
     fn provider_id(&self) -> &'static str {
         SCHEME_MOSH
+    }
+
+    fn provider_meta(&self) -> ConnectionProviderMeta {
+        ConnectionProviderMeta {
+            provider_id: SCHEME_MOSH.to_string(),
+            display_name: MoshKey::SidebarSectionTitle.key().to_string(),
+            short_name: MoshKey::SidebarShortName.key().to_string(),
+            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+            transport_schemes: vec![SCHEME_MOSH.to_string()],
+            primary_create_command: Some(CommandId::new(CMD_CONNECT)),
+            refresh_command: None,
+            priority: 40,
+            show_when_empty_in_filter: true,
+        }
+    }
+
+    fn create_actions(&self) -> Vec<ConnectionCreateAction> {
+        vec![ConnectionCreateAction {
+            id: CMD_CONNECT.to_string(),
+            label: MoshKey::MenuNewMosh.key().to_string(),
+            description: Some(MoshKey::MenuNewMoshDesc.key().to_string()),
+            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+            command_id: CommandId::new(CMD_CONNECT),
+            shortcut_hint: Some(
+                if cfg!(target_os = "macos") {
+                    "⌘⌥M"
+                } else {
+                    "Ctrl+Alt+M"
+                }
+                .to_string(),
+            ),
+            priority: 40,
+        }]
     }
 
     fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
@@ -162,5 +199,18 @@ mod tests {
         assert!(entries[0].favorite);
         assert_eq!(entries[0].title, "Edge Roam");
         assert_eq!(qc.search_entries(">palette"), Vec::new());
+
+        let meta = qc.provider_meta();
+        assert_eq!(meta.provider_id, "mosh");
+        assert_eq!(meta.transport_schemes, vec!["mosh"]);
+        assert_eq!(
+            meta.primary_create_command.as_ref().map(CommandId::as_str),
+            Some(CMD_CONNECT)
+        );
+        assert!(meta.show_when_empty_in_filter);
+
+        let actions = qc.create_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].command_id.as_str(), CMD_CONNECT);
     }
 }
