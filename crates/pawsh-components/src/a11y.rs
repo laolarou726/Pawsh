@@ -6,7 +6,9 @@
 //! into the platform accessibility tree (`A11yTree`).
 
 use crate::tokens::{ComponentTheme, contrast_fg_for, hsla_relative_luminance};
-use gpui_kit::{App, BoxShadow, Hsla, Keystroke, Styled, Window, point, px};
+use gpui_kit::{
+    App, BoxShadow, Div, Hsla, Keystroke, ParentElement, Styled, Window, div, point, px,
+};
 use std::rc::Rc;
 
 /// Minimum WCAG 2.1 SC 1.4.11 non-text contrast ratio for keyboard focus indicators (`3.0:1`).
@@ -430,6 +432,60 @@ pub fn apply_focus_ring_on_surface<E: Styled>(
     el.shadow(style.shadows)
 }
 
+/// Builds a sleek, border-only concentric WCAG 2.1 SC 1.4.11 (`>= 3.0:1`) focus ring overlay
+/// for a `.relative()` control with `corner_radius_px` and `parent_border_px`.
+///
+/// Unlike `BoxShadow`-based focus rings, this overlay leaves the interior completely transparent
+/// so it never bleeds through translucent or acrylic control fills.
+#[must_use]
+pub fn focus_ring_overlay(
+    corner_radius_px: f32,
+    parent_border_px: f32,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> Div {
+    let ring_color = resolve_focus_ring_color(theme, surface_bg);
+    let halo_color = ring_color.alpha(if theme.is_light { 0.36 } else { 0.44 });
+    // Draw a tight 2px translucent outer ring flush outside the parent's border edge.
+    // Because GPUI positions `.absolute()` children relative to the padding box, include
+    // `parent_border_px` in the negative offset.
+    let ring_stroke = 2.0_f32;
+    let offset = -(parent_border_px + ring_stroke);
+    let radius = (corner_radius_px + ring_stroke).max(0.0);
+
+    div()
+        .absolute()
+        .top(px(offset))
+        .left(px(offset))
+        .right(px(offset))
+        .bottom(px(offset))
+        .rounded(px(radius))
+        .border_2()
+        .border_color(halo_color)
+}
+
+/// Conditionally appends a border-only concentric WCAG 2.1 focus ring overlay onto a `.relative()`
+/// element, avoiding `BoxShadow` interior bleed on transparent/translucent controls.
+#[inline]
+pub fn apply_outline_focus_ring<E: Styled + ParentElement>(
+    el: E,
+    focused: bool,
+    corner_radius_px: f32,
+    parent_border_px: f32,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> E {
+    if !focused {
+        return el;
+    }
+    el.child(focus_ring_overlay(
+        corner_radius_px,
+        parent_border_px,
+        theme,
+        surface_bg,
+    ))
+}
+
 /// Bilingual default accessible label for standard component affordances (`en` / `zh-CN`).
 #[inline]
 #[must_use]
@@ -495,6 +551,21 @@ mod tests {
             hsla_contrast_ratio(fallback_light.ring_color, low_contrast_light.surface)
                 >= MIN_FOCUS_RING_CONTRAST
         );
+    }
+
+    #[test]
+    fn outline_focus_ring_overlay_leaves_interior_transparent_across_themes() {
+        for theme in [
+            ComponentTheme::dark_default(),
+            ComponentTheme::light_default(),
+        ] {
+            let mut overlay = focus_ring_overlay(4.5, 0.0, &theme, theme.surface);
+            assert!(
+                overlay.style().background.is_none(),
+                "border-only focus ring overlay must never paint a background fill"
+            );
+            assert!(overlay.style().border_color.is_some());
+        }
     }
 
     #[test]

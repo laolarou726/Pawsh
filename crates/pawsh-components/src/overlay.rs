@@ -57,6 +57,7 @@ pub struct Modal {
     a11y: A11yProps,
     focus_handle: Option<FocusHandle>,
     dismiss_on_escape: bool,
+    interactive: bool,
 }
 
 impl Modal {
@@ -81,6 +82,7 @@ impl Modal {
             a11y: A11yProps::new().role(ComponentA11yRole::Dialog).modal(true),
             focus_handle: None,
             dismiss_on_escape: true,
+            interactive: true,
         }
     }
 
@@ -181,6 +183,13 @@ impl Modal {
         self.dismiss_on_escape = dismiss;
         self
     }
+
+    /// Controls whether the modal occludes hitboxes behind it and intercepts pointer events.
+    /// Defaults to `true`; automatically disabled while [`PresencePhase::Exiting`].
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
 }
 
 impl FocusableControl for Modal {
@@ -215,6 +224,7 @@ impl RenderOnce for Modal {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
+        let interactive = self.interactive && !exiting;
         let dismiss_for_header = self.on_dismiss.clone();
         let dismiss_for_escape = self.on_dismiss.clone();
         let trap_id = element_group_name("modal-trap", &self.id);
@@ -250,7 +260,7 @@ impl RenderOnce for Modal {
             .flex()
             .flex_col()
             .when_some(self.focus_handle, |d, fh| {
-                let allow_esc = self.dismiss_on_escape && !exiting;
+                let allow_esc = self.dismiss_on_escape && interactive;
                 d.track_focus(&fh)
                     .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if allow_esc && is_escape_key(&ev.keystroke) {
@@ -261,9 +271,13 @@ impl RenderOnce for Modal {
                         }
                     })
             })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(interactive, |d| {
+                d.occlude()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+            })
             .child(
                 AcrylicBackdrop::new(
                     AcrylicSurfaceKind::FloatingModal,
@@ -342,7 +356,7 @@ impl RenderOnce for Modal {
                     .variant(ButtonVariant::Ghost)
                     .box_size(24.0)
                     .icon_size(14.0)
-                    .disabled(exiting)
+                    .disabled(!interactive)
                     .motion(policy);
                 if let Some(tip) = self.close_tooltip {
                     close_btn = close_btn.a11y_label(tip.clone()).tooltip(tip);
@@ -434,15 +448,23 @@ impl RenderOnce for Modal {
             .items_center()
             .justify_center()
             .p(px(20.0))
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(card_el);
 
-        if !exiting && let Some(dismiss_cb) = self.on_dismiss {
-            backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                dismiss_cb(window, cx);
-            });
+        if interactive {
+            backdrop = backdrop
+                .occlude()
+                .cursor_default()
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation());
+            if let Some(dismiss_cb) = self.on_dismiss {
+                backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    dismiss_cb(window, cx);
+                });
+            } else {
+                backdrop =
+                    backdrop.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            }
         }
 
         backdrop.into_any_element()
@@ -460,6 +482,7 @@ pub struct Popover {
     presence: Option<(PresencePhase, f32)>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
+    interactive: bool,
     children: Vec<AnyElement>,
 }
 
@@ -474,6 +497,7 @@ impl Popover {
             presence: None,
             theme: *theme,
             motion: None,
+            interactive: true,
             children: Vec::new(),
         }
     }
@@ -507,6 +531,13 @@ impl Popover {
         self.motion = Some(policy);
         self
     }
+
+    /// Controls whether the popover occludes hitboxes behind it and intercepts pointer events.
+    /// Defaults to `true`; automatically disabled while [`PresencePhase::Exiting`].
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
 }
 
 impl ParentElement for Popover {
@@ -522,6 +553,8 @@ impl RenderOnce for Popover {
         }
 
         let policy = resolve_motion(self.motion, cx);
+        let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
+        let interactive = self.interactive && !exiting;
         let panel = div()
             .id("popover-surface")
             .relative()
@@ -537,9 +570,13 @@ impl RenderOnce for Popover {
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(interactive, |d| {
+                d.occlude()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+            })
             .child(
                 AcrylicBackdrop::new(
                     AcrylicSurfaceKind::FloatingPopover,
@@ -743,6 +780,7 @@ pub struct Toast {
     presence: Option<(PresencePhase, f32)>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
+    interactive: bool,
     on_dismiss: Option<ClickHandler>,
 }
 
@@ -766,6 +804,7 @@ impl Toast {
             presence: None,
             theme: *theme,
             motion: None,
+            interactive: true,
             on_dismiss: None,
         }
     }
@@ -830,6 +869,13 @@ impl Toast {
         self.on_dismiss = Some(Rc::new(handler));
         self
     }
+
+    /// Controls whether the toast occludes hitboxes behind it and intercepts pointer events.
+    /// Defaults to `true`; automatically disabled while [`PresencePhase::Exiting`].
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
 }
 
 impl RenderOnce for Toast {
@@ -839,6 +885,8 @@ impl RenderOnce for Toast {
         }
         crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
+        let interactive = self.interactive && !exiting;
         let (_tint, accent_fg, border) = self.theme.tone_colors(self.tone);
         let border_color = match self.tone {
             Tone::Neutral => self.theme.border_overlay,
@@ -915,6 +963,13 @@ impl RenderOnce for Toast {
             .flex()
             .flex_col()
             .gap(px(6.0))
+            .when(interactive, |d| {
+                d.occlude()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+            })
             .child(
                 AcrylicBackdrop::new(
                     AcrylicSurfaceKind::FloatingPopover,
@@ -1432,7 +1487,11 @@ impl RenderOnce for ListRow {
                 let base_icon_fg = if disabled {
                     theme.disabled_text()
                 } else {
-                    lerp_hsla(theme.text_muted, theme.accent, clamped)
+                    lerp_hsla(
+                        theme.text_muted.alpha(if compact { 0.82 } else { 1.0 }),
+                        theme.accent,
+                        clamped,
+                    )
                 };
                 let hover_bg_target =
                     lerp_hsla(theme.control_hover, theme.accent_subtle_hover(), clamped);
@@ -1451,10 +1510,15 @@ impl RenderOnce for ListRow {
                         lerp_hsla(base_icon_fg, hover_icon_target, hover_t)
                     };
 
-                    let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(1.5));
+                    let mut text_col = div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(if compact { 1.0 } else { 1.5 }));
                     text_col = text_col.child(
                         div()
-                            .text_size(px(if compact { 11.5 } else { 12.5 }))
+                            .text_size(px(if compact { 12.0 } else { 12.5 }))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1471,6 +1535,8 @@ impl RenderOnce for ListRow {
                                 .text_size(px(10.5))
                                 .text_color(if disabled {
                                     theme.disabled_text()
+                                } else if compact {
+                                    theme.text_muted.alpha(0.76)
                                 } else {
                                     theme.text_muted
                                 })
@@ -1484,8 +1550,8 @@ impl RenderOnce for ListRow {
                         .id("list-row-body")
                         .w_full()
                         .min_w(px(0.0))
-                        .px(px(if compact { 7.0 } else { 9.0 }))
-                        .py(px(if compact { 5.0 } else { 7.0 }))
+                        .px(px(if compact { 8.0 } else { 9.0 }))
+                        .py(px(if compact { 4.5 } else { 7.0 }))
                         .rounded(px(theme.radius_sm))
                         .bg(bg)
                         .flex()
@@ -1502,7 +1568,13 @@ impl RenderOnce for ListRow {
                                     .bg(if disabled { color.alpha(0.45) } else { color }),
                             )
                         })
-                        .when_some(icon, |d, ic| d.child(render_svg_icon(ic, 14.0, icon_fg)))
+                        .when_some(icon, |d, ic| {
+                            d.child(render_svg_icon(
+                                ic,
+                                if compact { 13.5 } else { 14.0 },
+                                icon_fg,
+                            ))
+                        })
                         .child(text_col)
                         .when_some(trailing, |d, extra| {
                             d.child(div().flex_shrink_0().child(extra))

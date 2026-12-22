@@ -24,9 +24,10 @@ pub mod tokens;
 pub use a11y::{
     A11yProps, ComponentA11yRole, FocusRingStyle, FocusableControl, MIN_FOCUS_RING_CONTRAST,
     RovingDirection, RovingKeyHandler, RovingOrientation, apply_focus_ring,
-    apply_focus_ring_on_surface, default_clear_label, default_close_label, focus_ring_style,
-    hsla_contrast_ratio, is_activation_key, is_escape_key, resolve_focus_ring_color,
-    roving_direction_for_key, step_roving_index,
+    apply_focus_ring_on_surface, apply_outline_focus_ring, default_clear_label,
+    default_close_label, focus_ring_overlay, focus_ring_style, hsla_contrast_ratio,
+    is_activation_key, is_escape_key, resolve_focus_ring_color, roving_direction_for_key,
+    step_roving_index,
 };
 pub use acrylic::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, WindowBackdropBlurMap,
@@ -1948,6 +1949,528 @@ mod tests {
         assert!(
             emp_h > 0.0 && emp_h <= 115.0,
             "EmptyState without icon/action must stay compact: {emp_h}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn checkbox_stays_compact_hugs_content_and_toggles_via_pointer_and_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{
+            Bounds, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels,
+            PlatformInput, canvas, point,
+        };
+        use std::cell::RefCell;
+
+        struct CheckboxInteractionHarness {
+            checked: bool,
+            toggles: Rc<Cell<usize>>,
+            disabled_toggles: Rc<Cell<usize>>,
+            focus_handle: FocusHandle,
+            labeled_bounds: Rc<RefCell<Bounds<Pixels>>>,
+            icon_only_bounds: Rc<RefCell<Bounds<Pixels>>>,
+        }
+
+        impl Render for CheckboxInteractionHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+                let toggles = Rc::clone(&self.toggles);
+                let disabled_toggles = Rc::clone(&self.disabled_toggles);
+                let labeled_bounds = Rc::clone(&self.labeled_bounds);
+                let icon_only_bounds = Rc::clone(&self.icon_only_bounds);
+
+                div()
+                    .w(px(440.0))
+                    .h(px(200.0))
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div().flex().items_center().child(
+                            div()
+                                .relative()
+                                .child(
+                                    Checkbox::new(
+                                        "chk-interactive",
+                                        self.checked,
+                                        "icons/check.svg",
+                                        &theme,
+                                    )
+                                    .label("Always exit immediately")
+                                    .focus_ring(true)
+                                    .focus_handle(self.focus_handle.clone())
+                                    .motion(policy)
+                                    .on_toggle(move |_, _| {
+                                        toggles.set(toggles.get() + 1);
+                                    }),
+                                )
+                                .child(
+                                    canvas(
+                                        move |b, _, _| *labeled_bounds.borrow_mut() = b,
+                                        |_, (), _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        ),
+                    )
+                    .child(
+                        div().flex().items_center().child(
+                            div()
+                                .relative()
+                                .child(
+                                    Checkbox::new("chk-icon-only", true, "icons/check.svg", &theme)
+                                        .disabled(true)
+                                        .motion(policy)
+                                        .on_toggle(move |_, _| {
+                                            disabled_toggles.set(disabled_toggles.get() + 1);
+                                        }),
+                                )
+                                .child(
+                                    canvas(
+                                        move |b, _, _| *icon_only_bounds.borrow_mut() = b,
+                                        |_, (), _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        ),
+                    )
+            }
+        }
+
+        let toggles = Rc::new(Cell::new(0));
+        let disabled_toggles = Rc::new(Cell::new(0));
+        let labeled_bounds = Rc::new(RefCell::new(Bounds::default()));
+        let icon_only_bounds = Rc::new(RefCell::new(Bounds::default()));
+
+        let win = cx.open_window(size(px(500.0), px(260.0)), {
+            let t = Rc::clone(&toggles);
+            let dt = Rc::clone(&disabled_toggles);
+            let lb = Rc::clone(&labeled_bounds);
+            let ib = Rc::clone(&icon_only_bounds);
+            move |_, cx| CheckboxInteractionHarness {
+                checked: false,
+                toggles: t,
+                disabled_toggles: dt,
+                focus_handle: cx.focus_handle(),
+                labeled_bounds: lb,
+                icon_only_bounds: ib,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let lb = *labeled_bounds.borrow();
+        let lb_w = f32::from(lb.size.width);
+        let lb_h = f32::from(lb.size.height);
+        assert!(
+            (16.0..=22.0).contains(&lb_h),
+            "labeled Checkbox height should stay compact (16..=22px): {lb_h}"
+        );
+        assert!(
+            lb_w > 40.0 && lb_w < 300.0,
+            "labeled Checkbox should hug its content width instead of stretching across the modal: {lb_w}"
+        );
+
+        let ib = *icon_only_bounds.borrow();
+        let ib_w = f32::from(ib.size.width);
+        let ib_h = f32::from(ib.size.height);
+        assert!(
+            (ib_w - 16.0).abs() <= 1.0 && (ib_h - 16.0).abs() <= 1.0,
+            "label-less Checkbox should measure 16x16px: {ib_w}x{ib_h}"
+        );
+
+        // Keyboard Space and Enter toggle when the caller-supplied FocusHandle is focused.
+        cx.update_window(win.into(), |view, window, cx| {
+            let fh = view
+                .downcast::<CheckboxInteractionHarness>()
+                .unwrap()
+                .read(cx)
+                .focus_handle
+                .clone();
+            window.focus(&fh, cx);
+        })
+        .unwrap();
+        for key in ["space", "enter"] {
+            let keystroke = Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.to_string(),
+                key_char: None,
+            };
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            toggles.get(),
+            2,
+            "Space and Enter should activate focused Checkbox"
+        );
+
+        // Pointer click on indicator box and on label text both toggle; disabled checkbox ignores clicks.
+        let click_at = |cx: &mut TestAppContext, pos: gpui_kit::Point<Pixels>| {
+            use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        };
+
+        let box_pt = point(lb.origin.x + px(8.0), lb.origin.y + lb.size.height / 2.0);
+        let label_pt = point(lb.origin.x + px(48.0), lb.origin.y + lb.size.height / 2.0);
+        let disabled_pt = point(ib.origin.x + px(8.0), ib.origin.y + px(8.0));
+
+        click_at(cx, box_pt);
+        click_at(cx, label_pt);
+        click_at(cx, disabled_pt);
+
+        assert_eq!(
+            toggles.get(),
+            4,
+            "clicking checkbox indicator and label should each trigger on_toggle"
+        );
+        assert_eq!(
+            disabled_toggles.get(),
+            0,
+            "disabled checkbox must ignore clicks"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn overlay_components_occlude_underlying_ibeam_cursor_and_release_on_exit(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{
+            Bounds, CursorStyle, Modifiers, MouseMoveEvent, Pixels, PlatformInput, Point, canvas,
+            point,
+        };
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum OverlayMode {
+            None,
+            ModalOpen,
+            ModalExiting,
+            PopoverOpen,
+            ToastOpen,
+        }
+
+        struct OverlayCursorHarness {
+            mode: OverlayMode,
+            btn_bounds: Rc<Cell<Bounds<Pixels>>>,
+            input_bounds: Rc<Cell<Bounds<Pixels>>>,
+            card_probe_bounds: Rc<Cell<Bounds<Pixels>>>,
+            popover_bounds: Rc<Cell<Bounds<Pixels>>>,
+            toast_bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+
+        impl Render for OverlayCursorHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+
+                let mut root = div().size_full().relative().child(
+                    div()
+                        .id("terminal-surface")
+                        .size_full()
+                        .cursor(CursorStyle::IBeam),
+                );
+
+                match self.mode {
+                    OverlayMode::None => {}
+                    OverlayMode::ModalOpen | OverlayMode::ModalExiting => {
+                        let phase = if self.mode == OverlayMode::ModalExiting {
+                            PresencePhase::Exiting
+                        } else {
+                            PresencePhase::Entered
+                        };
+                        let probe_cell = Rc::clone(&self.card_probe_bounds);
+                        let btn_cell = Rc::clone(&self.btn_bounds);
+                        let input_cell = Rc::clone(&self.input_bounds);
+                        root = root.child(
+                            Modal::new("cursor-test-modal", &theme)
+                                .title("Overlay Panel")
+                                .width(360.0)
+                                .presence(phase, 1.0)
+                                .motion(policy)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(28.0))
+                                        .relative()
+                                        .child("Static modal text")
+                                        .child(
+                                            canvas(
+                                                move |b, _, _| {
+                                                    probe_cell.set(b);
+                                                },
+                                                |_, (), _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            Button::new("cursor-modal-btn", "Confirm", &theme)
+                                                .motion(policy),
+                                        )
+                                        .child(
+                                            canvas(
+                                                move |b, _, _| {
+                                                    btn_cell.set(b);
+                                                },
+                                                |_, (), _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            TextInput::new("cursor-modal-input", "hello", &theme)
+                                                .motion(policy),
+                                        )
+                                        .child(
+                                            canvas(
+                                                move |b, _, _| {
+                                                    input_cell.set(b);
+                                                },
+                                                |_, (), _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        ),
+                                ),
+                        );
+                    }
+                    OverlayMode::PopoverOpen => {
+                        let pop_cell = Rc::clone(&self.popover_bounds);
+                        root = root.child(
+                            div().absolute().top(px(80.0)).left(px(80.0)).child(
+                                Popover::new("cursor-test-popover", &theme)
+                                    .width(220.0)
+                                    .motion(policy)
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(80.0))
+                                            .relative()
+                                            .child("Popover body")
+                                            .child(
+                                                canvas(
+                                                    move |b, _, _| {
+                                                        pop_cell.set(b);
+                                                    },
+                                                    |_, (), _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            ),
+                                    ),
+                            ),
+                        );
+                    }
+                    OverlayMode::ToastOpen => {
+                        let toast_cell = Rc::clone(&self.toast_bounds);
+                        root = root.child(
+                            div().absolute().top(px(20.0)).right(px(20.0)).child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        Toast::new("cursor-test-toast", "Saved workspace", &theme)
+                                            .motion(policy),
+                                    )
+                                    .child(
+                                        canvas(
+                                            move |b, _, _| {
+                                                toast_cell.set(b);
+                                            },
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                        );
+                    }
+                }
+
+                root
+            }
+        }
+
+        let btn_bounds = Rc::new(Cell::new(Bounds::default()));
+        let input_bounds = Rc::new(Cell::new(Bounds::default()));
+        let card_probe_bounds = Rc::new(Cell::new(Bounds::default()));
+        let popover_bounds = Rc::new(Cell::new(Bounds::default()));
+        let toast_bounds = Rc::new(Cell::new(Bounds::default()));
+
+        let win = cx.open_window(size(px(640.0), px(480.0)), {
+            let (bb, ib, cb, pb, tb) = (
+                Rc::clone(&btn_bounds),
+                Rc::clone(&input_bounds),
+                Rc::clone(&card_probe_bounds),
+                Rc::clone(&popover_bounds),
+                Rc::clone(&toast_bounds),
+            );
+            move |_, _| OverlayCursorHarness {
+                mode: OverlayMode::None,
+                btn_bounds: bb,
+                input_bounds: ib,
+                card_probe_bounds: cb,
+                popover_bounds: pb,
+                toast_bounds: tb,
+            }
+        });
+        cx.run_until_parked();
+
+        let cursor_at = |cx: &mut TestAppContext, pos: Point<Pixels>| -> String {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: pos,
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            })
+            .expect("dispatch mouse move");
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let state = cx.debug_state();
+                state["windows"][0]["cursor_style"]
+                    .as_str()
+                    .unwrap_or("Arrow")
+                    .to_string()
+            })
+        };
+
+        let center_of = |b: Bounds<Pixels>| {
+            point(
+                b.origin.x + b.size.width / 2.0,
+                b.origin.y + b.size.height / 2.0,
+            )
+        };
+
+        // 1. Bare terminal area shows IBeam (edit) cursor.
+        assert_eq!(cursor_at(cx, point(px(320.0), px(240.0))), "IBeam");
+
+        // 2. Open Modal: scrim and static card body must show Arrow, button shows PointingHand,
+        //    and TextInput inside the modal still shows IBeam.
+        win.update(cx, |h, _, cx| {
+            h.mode = OverlayMode::ModalOpen;
+            cx.notify();
+        })
+        .expect("open modal");
+        cx.run_until_parked();
+
+        assert_eq!(
+            cursor_at(cx, point(px(16.0), px(16.0))),
+            "Arrow",
+            "modal scrim must occlude terminal IBeam cursor"
+        );
+        assert_eq!(
+            cursor_at(cx, center_of(card_probe_bounds.get())),
+            "Arrow",
+            "modal card body must show Arrow cursor instead of terminal IBeam"
+        );
+        assert_eq!(
+            cursor_at(cx, center_of(btn_bounds.get())),
+            "PointingHand",
+            "button inside modal must keep PointingHand cursor"
+        );
+        assert_eq!(
+            cursor_at(cx, center_of(input_bounds.get())),
+            "IBeam",
+            "text input inside modal must keep IBeam cursor"
+        );
+
+        // 3. Exiting Modal becomes click-through so terminal cursor returns immediately.
+        win.update(cx, |h, _, cx| {
+            h.mode = OverlayMode::ModalExiting;
+            cx.notify();
+        })
+        .expect("exit modal");
+        cx.run_until_parked();
+        assert_eq!(
+            cursor_at(cx, point(px(16.0), px(16.0))),
+            "IBeam",
+            "exiting modal must remain click-through"
+        );
+
+        // 4. Open Popover: popover card occludes terminal IBeam while outside stays IBeam.
+        win.update(cx, |h, _, cx| {
+            h.mode = OverlayMode::PopoverOpen;
+            cx.notify();
+        })
+        .expect("open popover");
+        cx.run_until_parked();
+        assert_eq!(
+            cursor_at(cx, center_of(popover_bounds.get())),
+            "Arrow",
+            "popover surface must show Arrow cursor instead of terminal IBeam"
+        );
+        assert_eq!(
+            cursor_at(cx, point(px(580.0), px(440.0))),
+            "IBeam",
+            "uncovered terminal area outside standalone popover retains IBeam"
+        );
+
+        // 5. Open Toast: toast card occludes terminal IBeam.
+        win.update(cx, |h, _, cx| {
+            h.mode = OverlayMode::ToastOpen;
+            cx.notify();
+        })
+        .expect("open toast");
+        cx.run_until_parked();
+        assert_eq!(
+            cursor_at(cx, center_of(toast_bounds.get())),
+            "Arrow",
+            "toast card must show Arrow cursor instead of terminal IBeam"
         );
     }
 }

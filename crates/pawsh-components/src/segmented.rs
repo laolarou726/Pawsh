@@ -99,6 +99,11 @@ impl Element for MeasuredPillTrack {
                 .iter()
                 .all(|slot| slot.is_some_and(|b| b.size.width > px(0.5)));
 
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "pos is clamped to 0.0..=(n - 1) before flooring to a segment index"
+        )]
         let i0 = (pos.floor() as usize).min(n - 1);
         let i1 = (i0 + 1).min(n - 1);
         let pill_bounds = if all_valid

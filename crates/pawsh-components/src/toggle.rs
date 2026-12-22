@@ -6,17 +6,21 @@
 //! and require zero parent animation fields.
 
 use crate::a11y::{
-    A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, is_activation_key,
+    A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, apply_outline_focus_ring,
+    is_activation_key, resolve_focus_ring_color,
 };
-use crate::icon::IconSource;
+use crate::icon::{Icon, IconSource};
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
-    App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    transparent_black,
+    App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, point, px, relative, rgba, transparent_black,
 };
-use pawsh_motion::{MotionPolicy, lerp_hsla, with_hover_motion};
+use pawsh_motion::{
+    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_f32, lerp_hsla,
+    with_hover_motion, with_motion_value,
+};
 use std::rc::Rc;
 
 /// Native pill switch with spring-animated sliding knob, subtle mid-flight liquid stretch
@@ -515,39 +519,283 @@ impl FocusableControl for Checkbox {
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
-        crate::kit_theme::sync_kit_motion(policy, cx);
         let theme = self.theme;
+        let checked = self.checked;
         let disabled = self.disabled;
+        let check_icon = self.check_icon;
         let label = self.label;
+        let has_label = label.is_some();
+        let a11y_label = self.a11y.label.or_else(|| label.clone());
         let on_toggle = self.on_toggle;
-        let focus_handle = self.focus_handle;
-        let show_focus_ring = !disabled
-            && (self.a11y.focus_ring
-                || focus_handle
-                    .as_ref()
-                    .is_some_and(|fh| fh.is_focused(window)));
-        let _ = self.check_icon;
+        let (focus_handle, native_focus_visible) = if let Some(fh) = self.focus_handle {
+            let focused = fh.is_focused(window);
+            (fh, focused)
+        } else {
+            let fh = window
+                .use_keyed_state((self.id.clone(), "checkbox-focus"), cx, |_, cx| {
+                    cx.focus_handle()
+                })
+                .read(cx)
+                .clone();
+            let focused = fh.is_focused(window) && window.last_input_was_keyboard();
+            (fh, focused)
+        };
+        let show_focus_ring = !disabled && (self.a11y.focus_ring || native_focus_visible);
+        let allow_detent = !disabled && !policy.effective_reduced_motion();
+        let allow_shadows = !disabled && policy.allows_animated_shadows();
 
-        let mut cb = gpui_kit::component::checkbox::Checkbox::new(self.id)
-            .checked(self.checked)
-            .disabled(disabled)
-            .with_size(gpui_kit::component::Size::Small)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!disabled, Styled::cursor_pointer)
-            .when_some(label, gpui_kit::component::checkbox::Checkbox::label)
-            .when_some(
-                self.a11y.label,
-                gpui_kit::component::checkbox::Checkbox::accessibility_label,
-            )
-            .when(show_focus_ring, |c| apply_focus_ring(c, true, &theme));
+        let box_radius = if theme.radius_xs > 0.0 {
+            (theme.radius_xs + 0.5).min(5.0)
+        } else {
+            0.0
+        };
 
-        if !disabled && let Some(handler) = on_toggle {
-            cb = cb.on_change(move |_, window, cx| handler(window, cx));
-        }
+        let off_bg = if disabled {
+            theme
+                .control_bg
+                .alpha(if theme.is_light { 0.55 } else { 0.45 })
+        } else if theme.is_light && !theme.acrylic_blur {
+            theme.surface
+        } else {
+            theme.control_bg
+        };
+        let on_bg = if disabled {
+            theme.accent.alpha(0.38)
+        } else {
+            theme.accent
+        };
+        let off_border = if disabled {
+            theme.border_subtle
+        } else if theme.is_light {
+            theme.text_muted.alpha(0.42)
+        } else {
+            theme.text_muted.alpha(0.48)
+        };
+        let on_border = on_bg;
+        let hover_off_bg = lerp_hsla(
+            theme.control_hover,
+            theme.accent.alpha(if theme.is_light { 0.10 } else { 0.14 }),
+            0.65,
+        );
+        let hover_off_border = theme.accent.alpha(if theme.is_light { 0.78 } else { 0.85 });
+        let hover_on_bg = theme.accent_hover();
+        let hover_on_border = hover_on_bg;
+        let check_fg = if disabled {
+            theme.accent_fg.alpha(0.65)
+        } else {
+            theme.accent_fg
+        };
+        let ring_color = resolve_focus_ring_color(&theme, theme.surface);
+        let white_ink: Hsla = rgba(0xFFFFFFFF).into();
+        let target = if checked { 1.0 } else { 0.0 };
 
-        div().min_w(px(0.0)).child(cb)
+        let wrapper = if has_label {
+            div().min_w(px(0.0)).flex().items_center()
+        } else {
+            div().flex_shrink_0()
+        };
+
+        with_motion_value(
+            self.id,
+            wrapper,
+            target,
+            &policy,
+            SpringPreset::Bouncy,
+            MotionTokens::DEFAULT.fast,
+            move |wrapper, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                let base_fill = lerp_hsla(off_bg, on_bg, clamped);
+                let base_border = lerp_hsla(off_border, on_border, clamped);
+                let hover_fill = lerp_hsla(hover_off_bg, hover_on_bg, clamped);
+                let hover_border = lerp_hsla(hover_off_border, hover_on_border, clamped);
+                let pressed_fill = lerp_hsla(theme.control_active, theme.accent_pressed(), clamped);
+                let pressed_border = lerp_hsla(theme.accent, theme.accent_pressed(), clamped);
+                let check_scale = lerp_f32(0.50, 1.0, t.clamp(0.0, 1.12));
+
+                let control =
+                    with_hover_motion("checkbox-hover", !disabled, &policy, move |hover_t| {
+                        let cur_fill = lerp_hsla(base_fill, hover_fill, hover_t);
+                        let mut cur_border = lerp_hsla(base_border, hover_border, hover_t);
+                        if show_focus_ring {
+                            cur_border = lerp_hsla(cur_border, ring_color, 1.0 - clamped);
+                        }
+
+                        let mut indicator_shadows = Vec::new();
+                        if allow_shadows {
+                            if clamped < 0.5 {
+                                let well_alpha = (1.0 - clamped * 2.0).clamp(0.0, 1.0);
+                                if theme.is_light {
+                                    indicator_shadows.push(BoxShadow {
+                                        color: Hsla::from(rgba(0x181C2AFF))
+                                            .alpha(0.08 * well_alpha),
+                                        offset: point(px(0.0), px(1.0)),
+                                        blur_radius: px(1.5),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    });
+                                } else {
+                                    indicator_shadows.push(BoxShadow {
+                                        color: Hsla::black().alpha(0.28 * well_alpha),
+                                        offset: point(px(0.0), px(1.0)),
+                                        blur_radius: px(1.5),
+                                        spread_radius: px(0.0),
+                                        inset: true,
+                                    });
+                                }
+                            }
+                            if clamped > 0.08 {
+                                indicator_shadows.push(BoxShadow {
+                                    color: theme.accent.alpha(
+                                        (if theme.is_light { 0.22 } else { 0.26 }) * clamped,
+                                    ),
+                                    offset: point(px(0.0), px(1.0)),
+                                    blur_radius: px(3.0),
+                                    spread_radius: px(0.0),
+                                    inset: false,
+                                });
+                            }
+                        }
+
+                        let mut box_inner = div()
+                            .id("checkbox-box")
+                            .size_full()
+                            .relative()
+                            .rounded(px(box_radius))
+                            .bg(cur_fill)
+                            .border_1()
+                            .border_color(cur_border)
+                            .when(!indicator_shadows.is_empty(), |d| {
+                                d.shadow(indicator_shadows)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center();
+
+                        if !disabled {
+                            box_inner = box_inner
+                                .active(move |s| s.bg(pressed_fill).border_color(pressed_border));
+                        }
+
+                        // Delicate top specular sheen when checked for crisp tactile finish.
+                        if !disabled && clamped > 0.25 {
+                            let sheen_alpha = (if theme.is_light { 0.30 } else { 0.22 }) * clamped;
+                            box_inner = box_inner.child(
+                                div()
+                                    .absolute()
+                                    .top(px(0.0))
+                                    .left(px(1.5))
+                                    .right(px(1.5))
+                                    .h(px(1.0))
+                                    .rounded_full()
+                                    .bg(white_ink.alpha(sheen_alpha)),
+                            );
+                        }
+
+                        if clamped > 0.02 {
+                            box_inner = box_inner.child(
+                                Icon::new(check_icon, 11.5, check_fg)
+                                    .scale(check_scale)
+                                    .alpha(clamped),
+                            );
+                        }
+
+                        let mut indicator = gpui_kit::base::CheckboxIndicator::new()
+                            .checked(checked)
+                            .disabled(disabled)
+                            .relative()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .flex_shrink_0()
+                            .child(box_inner);
+
+                        // Soft border-only outer hover aura (zero interior fill bleed).
+                        if !disabled && !show_focus_ring && hover_t > 0.02 {
+                            let aura_alpha = (if theme.is_light { 0.16 } else { 0.22 }) * hover_t;
+                            indicator = indicator.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-2.0))
+                                    .left(px(-2.0))
+                                    .right(px(-2.0))
+                                    .bottom(px(-2.0))
+                                    .rounded(px(box_radius + 2.0))
+                                    .border_2()
+                                    .border_color(theme.accent.alpha(aura_alpha)),
+                            );
+                        }
+
+                        indicator = apply_outline_focus_ring(
+                            indicator,
+                            show_focus_ring,
+                            box_radius,
+                            0.0,
+                            &theme,
+                            theme.surface,
+                        );
+
+                        let label_fg = if disabled {
+                            theme.disabled_text()
+                        } else {
+                            let idle_fg =
+                                lerp_hsla(theme.text, theme.text_muted, 0.12 * (1.0 - clamped));
+                            lerp_hsla(idle_fg, theme.text, hover_t)
+                        };
+
+                        let mut cb = gpui_kit::base::Checkbox::new("checkbox-control")
+                            .checked(checked)
+                            .disabled(disabled)
+                            .track_focus(&focus_handle)
+                            .when_some(a11y_label, gpui_kit::base::Checkbox::accessibility_label)
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .flex()
+                            .flex_row()
+                            .when(has_label, |d| {
+                                d.min_w(px(0.0))
+                                    .max_w_full()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .py(px(1.0))
+                            })
+                            .when(!has_label, |d| {
+                                d.flex_shrink_0().items_center().justify_center()
+                            })
+                            .child(indicator)
+                            .when_some(label, |d, text| {
+                                d.child(
+                                    div()
+                                        .min_w(px(0.0))
+                                        .text_size(px(12.0))
+                                        .line_height(relative(1.25))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(label_fg)
+                                        .child(text),
+                                )
+                            });
+
+                        if !disabled {
+                            cb = cb
+                                .cursor_pointer()
+                                .active(move |s| {
+                                    if allow_detent {
+                                        s.relative().top(px(0.5))
+                                    } else {
+                                        s
+                                    }
+                                })
+                                .when_some(on_toggle, |d, handler| {
+                                    d.on_change(move |_, _, window, cx| handler(window, cx))
+                                });
+                        }
+
+                        cb
+                    });
+
+                wrapper.child(control)
+            },
+        )
+        .channel(MotionChannel::Control)
     }
 }

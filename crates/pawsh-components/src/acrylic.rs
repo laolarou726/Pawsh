@@ -37,6 +37,28 @@ const FLOATING_GRAIN_HEIGHT: u32 = 768;
 const DOCKED_GRAIN_WIDTH: u32 = 1024;
 const DOCKED_GRAIN_HEIGHT: u32 = 512;
 
+/// Converts a finite non-negative `f32` channel value into `u8`, clamping to `0.0..=255.0`.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "value is explicitly clamped to the u8 range 0.0..=255.0"
+)]
+fn f32_to_u8_clamped(v: f32) -> u8 {
+    v.clamp(0.0, 255.0) as u8
+}
+
+/// Converts a finite non-negative `f32` index or kernel width into `usize` by truncation.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "callers pass finite non-negative indices or small clamped counts"
+)]
+fn f32_to_usize_nonneg(v: f32) -> usize {
+    v.max(0.0) as usize
+}
+
 /// Cached downsampled blurred workspace snapshot for a single GPUI window.
 #[derive(Clone, Debug)]
 pub struct BackdropBlurLayer {
@@ -99,7 +121,7 @@ pub enum AcrylicSurfaceKind {
 fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
     let s = sigma.clamp(0.5, 36.0);
     let w_ideal = ((12.0 * s * s / 3.0) + 1.0).sqrt();
-    let mut wl = w_ideal.floor() as usize;
+    let mut wl = f32_to_usize_nonneg(w_ideal.floor());
     if wl.is_multiple_of(2) {
         wl = wl.saturating_sub(1);
     }
@@ -111,7 +133,7 @@ fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
     let r_hi = (wu - 1) / 2;
     // Guarantee at least one non-zero pass when blur is requested.
     let max_m = if r_lo == 0 { 2.0 } else { 3.0 };
-    let m = m_ideal.round().clamp(0.0, max_m) as usize;
+    let m = f32_to_usize_nonneg(m_ideal.round().clamp(0.0, max_m));
     [
         if 0 < m { r_lo } else { r_hi },
         if 1 < m { r_lo } else { r_hi },
@@ -150,9 +172,9 @@ const fn const_sqrt_f32(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
     }
-    let bits = x.to_bits() as i32;
+    let bits = x.to_bits().cast_signed();
     let shifted = (bits - 0x3f80_0000_i32) >> 1;
-    let mut g = f32::from_bits((shifted + 0x3f80_0000_i32) as u32);
+    let mut g = f32::from_bits((shifted + 0x3f80_0000_i32).cast_unsigned());
     let mut iter = 0;
     while iter < 5 {
         g = f32::midpoint(g, x / g);
@@ -195,10 +217,10 @@ fn linear_to_srgb_unit(v: f32) -> f32 {
         return 1.0;
     }
     if v < LINEAR_TO_SRGB_FINE_LIMIT {
-        let idx = (v * (256.0 * (LINEAR_TO_SRGB_FINE_LEN - 1) as f32) + 0.5) as usize;
+        let idx = f32_to_usize_nonneg(v * (256.0 * (LINEAR_TO_SRGB_FINE_LEN - 1) as f32) + 0.5);
         LINEAR_TO_SRGB_FINE_LUT[idx.min(LINEAR_TO_SRGB_FINE_LEN - 1)]
     } else {
-        let idx = (v * (LINEAR_TO_SRGB_COARSE_LEN - 1) as f32 + 0.5) as usize;
+        let idx = f32_to_usize_nonneg(v * (LINEAR_TO_SRGB_COARSE_LEN - 1) as f32 + 0.5);
         LINEAR_TO_SRGB_COARSE_LUT[idx.min(LINEAR_TO_SRGB_COARSE_LEN - 1)]
     }
 }
@@ -234,7 +256,10 @@ pub fn fill_rgb_span(dst: &mut [u8], color: [u8; 3]) {
 
 /// Fills an axis-aligned rectangle `[x0..x1, y0..y1)` inside a packed RGB8 buffer using a single
 /// filled span on the top row copied across remaining rows via `copy_within`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit rectangle bounds and buffer dimensions avoid intermediate struct allocation in hot fill path"
+)]
 #[inline]
 pub fn fill_rgb_rect(
     rgb: &mut [u8],
@@ -272,7 +297,10 @@ pub fn fill_rgb_rect(
 
 /// Fills an axis-aligned vertical gradient `[x0..x1, y0..y1)` inside a packed RGB8 buffer,
 /// interpolating once per row and filling each horizontal span with [`fill_rgb_span`].
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit rectangle bounds, buffer dimensions, and gradient endpoints avoid intermediate struct allocation"
+)]
 #[inline]
 pub fn fill_rgb_vertical_gradient(
     rgb: &mut [u8],
@@ -318,9 +346,9 @@ pub fn fill_rgb_vertical_gradient(
         }
         let t = (y - y0) as f32 * inv_span;
         let color = [
-            (top_f[0] + delta_f[0] * t + 0.5).clamp(0.0, 255.0) as u8,
-            (top_f[1] + delta_f[1] * t + 0.5).clamp(0.0, 255.0) as u8,
-            (top_f[2] + delta_f[2] * t + 0.5).clamp(0.0, 255.0) as u8,
+            f32_to_u8_clamped(top_f[0] + delta_f[0] * t + 0.5),
+            f32_to_u8_clamped(top_f[1] + delta_f[1] * t + 0.5),
+            f32_to_u8_clamped(top_f[2] + delta_f[2] * t + 0.5),
         ];
         fill_rgb_span(&mut rgb[dst_start..dst_end], color);
     }
@@ -819,17 +847,21 @@ fn blend_upsampled_halo(
     x_lut.reserve(w);
     for x in 0..w {
         let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_hx);
-        let x0 = fx.floor() as usize;
+        let x0 = f32_to_usize_nonneg(fx.floor());
         let x1 = (x0 + 1).min(hw - 1);
         let tx = fx - x0 as f32;
-        x_lut.push(((x0 * 3) as u32, (x1 * 3) as u32, tx));
+        x_lut.push((
+            u32::try_from(x0 * 3).unwrap_or(u32::MAX),
+            u32::try_from(x1 * 3).unwrap_or(u32::MAX),
+            tx,
+        ));
     }
 
     let halo_stride = hw * 3;
     let dst_stride = w * 3;
     for y in 0..h {
         let fy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_hy);
-        let y0 = fy.floor() as usize;
+        let y0 = f32_to_usize_nonneg(fy.floor());
         let y1 = (y0 + 1).min(hh - 1);
         let ty = fy - y0 as f32;
         let inv_ty = 1.0 - ty;
@@ -888,9 +920,9 @@ fn pack_linear_to_bgra(linear: &[f32], bgra: &mut [u8]) {
         .iter()
         .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
     {
-        let r = (linear_to_srgb_unit(src_px[0]) * 255.0 + 0.5) as u8;
-        let g = (linear_to_srgb_unit(src_px[1]) * 255.0 + 0.5) as u8;
-        let b = (linear_to_srgb_unit(src_px[2]) * 255.0 + 0.5) as u8;
+        let r = f32_to_u8_clamped(linear_to_srgb_unit(src_px[0]) * 255.0 + 0.5);
+        let g = f32_to_u8_clamped(linear_to_srgb_unit(src_px[1]) * 255.0 + 0.5);
+        let b = f32_to_u8_clamped(linear_to_srgb_unit(src_px[2]) * 255.0 + 0.5);
         *dst_px = [b, g, r, 255];
     }
 }
@@ -931,9 +963,9 @@ fn pack_linear_to_bgra_padded(linear: &[f32], w: usize, h: usize, bgra: &mut [u8
             .iter()
             .zip(dst_pixels[1..=w].iter_mut())
         {
-            let r = (linear_to_srgb_unit(src_px[0]) * 255.0 + 0.5) as u8;
-            let g = (linear_to_srgb_unit(src_px[1]) * 255.0 + 0.5) as u8;
-            let b = (linear_to_srgb_unit(src_px[2]) * 255.0 + 0.5) as u8;
+            let r = f32_to_u8_clamped(linear_to_srgb_unit(src_px[0]) * 255.0 + 0.5);
+            let g = f32_to_u8_clamped(linear_to_srgb_unit(src_px[1]) * 255.0 + 0.5);
+            let b = f32_to_u8_clamped(linear_to_srgb_unit(src_px[2]) * 255.0 + 0.5);
             *dst_px = [b, g, r, 255];
         }
         dst_pixels[0] = dst_pixels[1];
@@ -945,7 +977,13 @@ fn pack_linear_to_bgra_padded(linear: &[f32], w: usize, h: usize, bgra: &mut [u8
 /// Fast non-negative fractional part avoiding libm `floorf` calls on hot pixel loops.
 #[inline]
 fn fast_fract_nonneg(v: f32) -> f32 {
-    v - (v as u32 as f32)
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "callers pass small non-negative pixel-coordinate hash inputs"
+    )]
+    let whole = v as u32;
+    v - whole as f32
 }
 
 /// Fused vibrancy saturation boost, additive luminance equalization, and triangular anti-banding
@@ -964,9 +1002,12 @@ fn vibrant_srgb_to_bgra_pixel(r: f32, g: f32, b: f32, is_light: bool, dither: f3
         (0.032 + 0.84 * y).clamp(0.0, 0.88)
     };
     let delta = target_y - y;
-    let out_r = (((r + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5) as u8;
-    let out_g = (((g + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5) as u8;
-    let out_b = (((b + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5) as u8;
+    let out_r =
+        f32_to_u8_clamped(((r + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5);
+    let out_g =
+        f32_to_u8_clamped(((g + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5);
+    let out_b =
+        f32_to_u8_clamped(((b + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5);
     [out_b, out_g, out_r, 255]
 }
 
@@ -1357,10 +1398,10 @@ fn build_frosted_grain_image(
         for x in 0..w {
             let v = kernel[ky + (x & mask)];
             if v >= 0.0 {
-                let a = (v * pos_gain).round().clamp(0.0, pos_max) as u8;
+                let a = f32_to_u8_clamped((v * pos_gain).round().clamp(0.0, pos_max));
                 bgra.extend_from_slice(&[255, 255, 255, a]);
             } else {
-                let a = (-v * neg_gain).round().clamp(0.0, neg_max) as u8;
+                let a = f32_to_u8_clamped((-v * neg_gain).round().clamp(0.0, neg_max));
                 bgra.extend_from_slice(&[neg_bgra[0], neg_bgra[1], neg_bgra[2], a]);
             }
         }
@@ -1764,11 +1805,11 @@ mod tests {
         let w = 8u32;
         let h = 6u32;
         let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                rgb.push((x * 32) as u8);
-                rgb.push((y * 42) as u8);
-                rgb.push(((x + y) * 18) as u8);
+        for y in 0..u8::try_from(h).unwrap() {
+            for x in 0..u8::try_from(w).unwrap() {
+                rgb.push(x * 32);
+                rgb.push(y * 42);
+                rgb.push((x + y) * 18);
             }
         }
 
@@ -1776,7 +1817,13 @@ mod tests {
         let padded = build_blurred_backdrop_image_padded(w, h, &rgb, 16.0, 4.0).unwrap();
         let pw = (w + 2) as usize;
         let ph = (h + 2) as usize;
-        assert_eq!(padded.size(0), size((pw as i32).into(), (ph as i32).into()));
+        assert_eq!(
+            padded.size(0),
+            size(
+                i32::try_from(pw).unwrap().into(),
+                i32::try_from(ph).unwrap().into()
+            )
+        );
 
         let u_bytes = unpadded.as_bytes(0).unwrap();
         let p_bytes = padded.as_bytes(0).unwrap();
@@ -1808,8 +1855,8 @@ mod tests {
         assert_eq!(
             a.size(0),
             size(
-                (NOISE_TEXTURE_SIZE as i32).into(),
-                (NOISE_TEXTURE_SIZE as i32).into()
+                NOISE_TEXTURE_SIZE.cast_signed().into(),
+                NOISE_TEXTURE_SIZE.cast_signed().into()
             )
         );
         let bytes = a.as_bytes(0).unwrap();
@@ -1921,8 +1968,11 @@ mod tests {
                 for x in 0..w {
                     for c in 0..3 {
                         let mut acc = 0.0f32;
-                        for dy in -(radius as isize)..=(radius as isize) {
-                            let sy = (y as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                        let radius_i = radius.cast_signed();
+                        let max_y = (h - 1).cast_signed();
+                        let y_i = y.cast_signed();
+                        for dy in -radius_i..=radius_i {
+                            let sy = (y_i + dy).clamp(0, max_y).cast_unsigned();
                             acc += src[(sy * w + x) * 3 + c];
                         }
                         let expected = acc / win;
@@ -1942,12 +1992,12 @@ mod tests {
         let w = 12u32;
         let h = 10u32;
         let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-        for y in 0..h {
-            for x in 0..w {
+        for y in 0..u8::try_from(h).unwrap() {
+            for x in 0..u8::try_from(w).unwrap() {
                 // Distinct muted blue-teal gradient to verify vibrancy boost and edge replication.
-                rgb.push((40 + x * 4) as u8);
-                rgb.push((70 + y * 6) as u8);
-                rgb.push((120 + x * 3) as u8);
+                rgb.push(40 + x * 4);
+                rgb.push(70 + y * 6);
+                rgb.push(120 + x * 3);
             }
         }
 
@@ -1957,14 +2007,10 @@ mod tests {
 
         let pw = (w + 2) as usize;
         let ph = (h + 2) as usize;
-        assert_eq!(
-            dark_img.size(0),
-            size((pw as i32).into(), (ph as i32).into())
-        );
-        assert_eq!(
-            light_img.size(0),
-            size((pw as i32).into(), (ph as i32).into())
-        );
+        let pw_i32 = i32::try_from(pw).unwrap();
+        let ph_i32 = i32::try_from(ph).unwrap();
+        assert_eq!(dark_img.size(0), size(pw_i32.into(), ph_i32.into()));
+        assert_eq!(light_img.size(0), size(pw_i32.into(), ph_i32.into()));
 
         let dark_bytes = dark_img.as_bytes(0).unwrap();
         let light_bytes = light_img.as_bytes(0).unwrap();
@@ -2031,8 +2077,8 @@ mod tests {
         assert_eq!(
             df_a.size(0),
             size(
-                (FLOATING_GRAIN_WIDTH as i32).into(),
-                (FLOATING_GRAIN_HEIGHT as i32).into()
+                FLOATING_GRAIN_WIDTH.cast_signed().into(),
+                FLOATING_GRAIN_HEIGHT.cast_signed().into()
             )
         );
 
@@ -2042,8 +2088,8 @@ mod tests {
         assert_eq!(
             dd.size(0),
             size(
-                (DOCKED_GRAIN_WIDTH as i32).into(),
-                (DOCKED_GRAIN_HEIGHT as i32).into()
+                DOCKED_GRAIN_WIDTH.cast_signed().into(),
+                DOCKED_GRAIN_HEIGHT.cast_signed().into()
             )
         );
         assert_eq!(ld.size(0), dd.size(0));
