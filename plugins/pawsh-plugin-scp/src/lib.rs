@@ -122,7 +122,7 @@ impl PawshPlugin for ScpPlugin {
             CommandSpec::new(CMD_TOGGLE_SCP, PLUGIN_ID, "Toggle Drag-and-Drop SFTP")
                 .with_description("Enable or disable drag-and-drop SFTP uploads onto SSH panes")
                 .with_category("SFTP")
-                .with_icon(IconName::ArrowUp.asset_path()),
+                .with_icon(IconName::Upload.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -134,7 +134,7 @@ impl PawshPlugin for ScpPlugin {
                 "Configure drag-and-drop SFTP destination, status bar progress, and transfer history",
             )
             .with_category("SFTP")
-            .with_icon(IconName::ArrowUp.asset_path()),
+            .with_icon(IconName::Upload.asset_path()),
         )?;
         Ok(())
     }
@@ -491,7 +491,7 @@ impl UiPlugin for ScpUiPlugin {
             id: TAB_SCP.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: ScpKey::TabTitle.key().to_string(),
-            icon_path: Some(IconName::ArrowUp.asset_path().to_string()),
+            icon_path: Some(IconName::Upload.asset_path().to_string()),
             priority: 68,
         }]
     }
@@ -565,7 +565,7 @@ impl UiPlugin for ScpUiPlugin {
                         .tone(Tone::Accent)
                         .active(true)
                         .size(ControlSize::Xs)
-                        .icon(IconName::ArrowUp)
+                        .icon(IconName::Upload)
                         .tooltip(tip)
                         .motion(motion)
                         .on_click(move |window, cx| {
@@ -654,6 +654,7 @@ mod tests {
                 system_tone: pawsh_core::ThemeTone::Dark,
                 system_accent: None,
                 terminal_settings: &terminal_settings,
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
                 tabs: &[],
                 active_tab: pawsh_core::TabId::new(),
                 active_pane: None,

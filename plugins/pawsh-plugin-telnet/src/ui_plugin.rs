@@ -713,7 +713,7 @@ impl TelnetUiPlugin {
                                 )
                                 .variant(ButtonVariant::Primary)
                                 .size(ControlSize::Sm)
-                                .icon(IconName::Zap)
+                                .icon(IconName::Plug)
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     connect_sink(
@@ -1438,7 +1438,7 @@ impl UiPlugin for TelnetUiPlugin {
             id: TAB_TELNET.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: TelnetKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(ICON_TELNET_PATH.to_string()),
+            icon_path: Some(IconName::MonitorTerminal.asset_path().to_string()),
             priority: 47,
         }]
     }
@@ -1685,7 +1685,7 @@ impl UiPlugin for TelnetUiPlugin {
                         )
                         .variant(ButtonVariant::Secondary)
                         .size(ControlSize::Sm)
-                        .icon(IconName::Zap)
+                        .icon(IconName::Plug)
                         .motion(motion)
                         .on_click(move |w, cx| {
                             open_r_sink(

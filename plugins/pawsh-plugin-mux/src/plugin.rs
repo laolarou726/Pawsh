@@ -134,7 +134,7 @@ impl PawshPlugin for MuxPlugin {
                     "Manage tmux -CC control mode and persistent Pawsh Mux daemon sessions",
                 )
                 .with_category("Multiplexer")
-                .with_icon(IconName::Layers.asset_path())
+                .with_icon(IconName::LayoutGrid.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-x", "ctrl-alt-x"))
                 .with_shortcut_hints("⌘⌥X", "Ctrl+Alt+X"),
         )?;
@@ -156,7 +156,7 @@ impl PawshPlugin for MuxPlugin {
                     "Detach cleanly from the active tmux -CC or Pawsh Mux session without killing processes",
                 )
                 .with_category("Multiplexer")
-                .with_icon(IconName::Close.asset_path()),
+                .with_icon(IconName::LogOut.asset_path()),
         )?;
 
         ctx.subscribe_hooks(HookFlags::ON_SESSION_CLOSED | HookFlags::ON_LOCALE_CHANGED)?;

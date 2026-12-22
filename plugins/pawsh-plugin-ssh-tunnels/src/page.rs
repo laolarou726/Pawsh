@@ -64,7 +64,7 @@ fn open_tunnels_tab_action(view: &WorkspaceRenderView<'_>) -> HostAction {
         plugin_id: PluginId::from(PLUGIN_ID),
         view_id: VIEW_TUNNELS.to_string(),
         title: view.msg(SshTunnelsKey::Title).to_string(),
-        icon_path: Some(IconName::Wifi.asset_path().to_string()),
+        icon_path: Some(IconName::Route.asset_path().to_string()),
         bound_session: view.active_session.map(|s| s.id),
     }
 }
@@ -139,7 +139,7 @@ pub fn render_titlebar_button(
                                 HostAction::OpenPluginTab { title, .. } => title.clone(),
                                 _ => "SSH Tunnels".to_string(),
                             },
-                            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                            icon_path: Some(IconName::Route.asset_path().to_string()),
                             bound_session: match &open_action {
                                 HostAction::OpenPluginTab { bound_session, .. } => *bound_session,
                                 _ => None,
@@ -149,7 +149,7 @@ pub fn render_titlebar_button(
                         cx,
                     );
                 })
-                .child(render_icon(IconName::Wifi, ICON_TOOLBAR, fg).flex_shrink_0());
+                .child(render_icon(IconName::Route, ICON_TOOLBAR, fg).flex_shrink_0());
 
             if active > 0 {
                 btn = btn.child(
@@ -239,7 +239,7 @@ pub fn render_status_segment(
                             plugin_id: PluginId::from(PLUGIN_ID),
                             view_id: VIEW_TUNNELS.to_string(),
                             title: title.to_string(),
-                            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                            icon_path: Some(IconName::Route.asset_path().to_string()),
                             bound_session: bound,
                         },
                         window,
@@ -335,7 +335,7 @@ pub fn render_tunnels_page(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::FileInput)
             .motion(motion)
             .on_click(dispatch_msg(sink, TunnelsUiMsg::ImportSshConfig)),
         )
@@ -361,7 +361,7 @@ pub fn render_tunnels_page(
             )
             .variant(ButtonVariant::DangerOutline)
             .size(ControlSize::Sm)
-            .icon(IconName::Close)
+            .icon(IconName::Square)
             .motion(motion)
             .on_click(dispatch_msg(sink, TunnelsUiMsg::StopAll)),
         );
@@ -391,7 +391,7 @@ pub fn render_tunnels_page(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(render_icon(IconName::Wifi, ICON_SECTION, theme.accent)),
+                        .child(render_icon(IconName::Route, ICON_SECTION, theme.accent)),
                 )
                 .child(
                     div()
@@ -567,7 +567,7 @@ pub fn render_tunnels_page(
                     Tone::Accent
                 })
                 .icon(if banner.is_error {
-                    IconName::ShieldAlert
+                    IconName::AlertCircle
                 } else {
                     IconName::Check
                 })
@@ -596,7 +596,7 @@ pub fn render_tunnels_page(
             view.msg(SshTunnelsKey::EmptyFiltered)
         };
         let empty_state = EmptyState::new(empty_title, ct)
-            .icon(IconName::Wifi)
+            .icon(IconName::Route)
             .motion(motion);
 
         let mut empty_card = Card::new(ct)
@@ -635,7 +635,7 @@ pub fn render_tunnels_page(
                         )
                         .variant(ButtonVariant::Secondary)
                         .size(ControlSize::Sm)
-                        .icon(IconName::Download)
+                        .icon(IconName::FileInput)
                         .motion(motion)
                         .on_click(dispatch_msg(sink, TunnelsUiMsg::ImportSshConfig)),
                     ),
@@ -899,7 +899,7 @@ fn render_tunnel_card(
         )
         .variant(ButtonVariant::DangerOutline)
         .size(ControlSize::Sm)
-        .icon(IconName::Close)
+        .icon(IconName::Square)
         .motion(motion)
         .on_click(dispatch_msg(
             sink,
@@ -916,7 +916,7 @@ fn render_tunnel_card(
         )
         .variant(ButtonVariant::Subtle)
         .size(ControlSize::Sm)
-        .icon(IconName::Zap)
+        .icon(IconName::Play)
         .motion(motion)
         .on_click(dispatch_msg(
             sink,
@@ -1080,7 +1080,7 @@ fn render_tunnel_card(
         inner = inner.child(
             Banner::new(("ssh-tunnel-err", tid_hash), message.clone(), ct)
                 .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .motion(motion),
         );
     }
@@ -1121,7 +1121,7 @@ fn render_conflict_banner(
     )
     .title(view.msg(SshTunnelsKey::ConflictTitle))
     .tone(Tone::Warning)
-    .icon(IconName::ShieldAlert)
+    .icon(IconName::AlertTriangle)
     .motion(view.effective_motion());
 
     if let Some(suggested) = conflict.suggested_port {
@@ -1402,7 +1402,7 @@ fn render_editor_drawer(
             .child(
                 Banner::new("ssh-tunnel-draft-err", view.tr_dyn(err_key), ct)
                     .tone(Tone::Danger)
-                    .icon(IconName::ShieldAlert)
+                    .icon(IconName::AlertCircle)
                     .motion(motion),
             )
     });
@@ -1682,7 +1682,7 @@ pub fn render_settings_tab(
                     )
                     .variant(ButtonVariant::Primary)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Wifi)
+                    .icon(IconName::Route)
                     .motion(motion)
                     .on_click(move |window, cx| {
                         open_sink(
@@ -1690,7 +1690,7 @@ pub fn render_settings_tab(
                                 plugin_id: PluginId::from(PLUGIN_ID),
                                 view_id: VIEW_TUNNELS.to_string(),
                                 title: title.to_string(),
-                                icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                                icon_path: Some(IconName::Route.asset_path().to_string()),
                                 bound_session: bound,
                             },
                             window,
@@ -1706,7 +1706,7 @@ pub fn render_settings_tab(
                     )
                     .variant(ButtonVariant::Secondary)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Download)
+                    .icon(IconName::FileInput)
                     .motion(motion)
                     .on_click(dispatch_msg(sink, TunnelsUiMsg::ImportSshConfig)),
                 ),

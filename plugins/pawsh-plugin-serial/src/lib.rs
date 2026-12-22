@@ -33,7 +33,7 @@ pub use ui_plugin::{SerialDraftState, SerialInputFocus, SerialUiMsg, SerialUiPlu
 
 use parking_lot::RwLock;
 use pawsh_plugin_api::PawshPlugin;
-use pawsh_ui::UiPlugin;
+use pawsh_ui::{IconName, UiPlugin};
 use std::sync::Arc;
 
 /// Stable plugin identifier registered with `PluginHost` and `UiExtensionRegistry`.
@@ -64,7 +64,7 @@ pub const CMD_REFRESH_PORTS: &str = "pawsh.serial.refresh_ports";
 pub const ICON_SERIAL_PATH: &str = "icons/serial-port.svg";
 
 /// Crisp 24×24 Lucide-style DB9 / serial port vector SVG icon.
-pub const ICON_SERIAL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14a2 2 0 0 1 1.94 2.48l-1.2 5A3 3 0 0 1 16.82 16H7.18a3 3 0 0 1-2.92-2.52l-1.2-5A2 2 0 0 1 5 6Z"/><path d="M7.5 10h.01"/><path d="M10.5 10h.01"/><path d="M13.5 10h.01"/><path d="M16.5 10h.01"/><path d="M9 13h.01"/><path d="M12 13h.01"/><path d="M15 13h.01"/><path d="M9 16v3"/><path d="M15 16v3"/></svg>"##;
+pub const ICON_SERIAL_SVG: &[u8] = IconName::SerialPort.svg_bytes();
 
 /// Creates the paired boxed domain ([`PawshPlugin`]) and UI ([`UiPlugin`]) plugins for
 /// `"pawsh.serial"` sharing a single thread-safe [`SerialSharedState`].

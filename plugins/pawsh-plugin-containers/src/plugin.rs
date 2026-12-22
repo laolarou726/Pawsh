@@ -602,7 +602,7 @@ impl PawshPlugin for ContainersPlugin {
             CommandSpec::new(CMD_TOGGLE_SIDEBAR, PLUGIN_ID, "Toggle Containers Sidebar")
                 .with_description("Show or hide the Docker, Podman & Kubernetes containers sidebar")
                 .with_category("Containers")
-                .with_icon(IconName::Layers.asset_path())
+                .with_icon(IconName::Container.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-d", "ctrl-alt-d"))
                 .with_shortcut_hints("⌘⌥D", "Ctrl+Alt+D"),
         )?;

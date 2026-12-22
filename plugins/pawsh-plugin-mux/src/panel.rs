@@ -263,7 +263,7 @@ pub fn render_mux_panel_modal(
                     Button::new("mux-panel-attach", attach_label, ct)
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
-                        .icon(IconName::Layers)
+                        .icon(IconName::LayoutGrid)
                         .motion(motion)
                         .on_click(move |window, cx| {
                             attach_sink(
@@ -280,7 +280,7 @@ pub fn render_mux_panel_modal(
         .max_height(max_h)
         .scrollable(true)
         .title(view.msg(MuxKey::PanelTitle))
-        .icon(IconName::Layers)
+        .icon(IconName::LayoutGrid)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .footer(footer)
@@ -381,7 +381,7 @@ pub fn render_mux_settings_tab(
                         )
                         .variant(ButtonVariant::Subtle)
                         .size(ControlSize::Sm)
-                        .icon(IconName::Layers)
+                        .icon(IconName::LayoutGrid)
                         .motion(motion)
                         .on_click(move |window, cx| {
                             open_sink(

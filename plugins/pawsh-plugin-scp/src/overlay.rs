@@ -537,7 +537,7 @@ fn render_drop_zone_view(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(IconName::ArrowUp, 18.0, ct.accent)),
+                        .child(Icon::new(IconName::Upload, 18.0, ct.accent)),
                 )
                 .child(
                     div()
@@ -687,7 +687,7 @@ fn build_toast_copy(rec: &ScpTransferRecord, view: &WorkspaceRenderView<'_>) -> 
                 format_bytes(rec.total_bytes),
                 format_rate(rec.speed_bytes_per_sec)
             );
-            (Tone::Accent, IconName::ArrowUp, title, sub)
+            (Tone::Accent, IconName::Upload, title, sub)
         }
         ScpTransferStatus::Completed {
             files_transferred,
@@ -714,7 +714,7 @@ fn build_toast_copy(rec: &ScpTransferRecord, view: &WorkspaceRenderView<'_>) -> 
         ),
         ScpTransferStatus::Failed(err) => (
             Tone::Danger,
-            IconName::ShieldAlert,
+            IconName::AlertCircle,
             view.fmt(ScpKey::toast_failed(err)),
             format!("{} → {}", rec.host_label, rec.target_dir),
         ),

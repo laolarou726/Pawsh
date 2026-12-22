@@ -155,7 +155,7 @@ pub fn render_drawer(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(render_icon(IconName::Folder, 15.0, theme.accent).flex_shrink_0())
+                .child(render_icon(IconName::FolderSync, 15.0, theme.accent).flex_shrink_0())
                 .child(
                     div()
                         .min_w_0()
@@ -177,7 +177,7 @@ pub fn render_drawer(
                     IconButton::new(
                         format!("sftp-{slug}-follow"),
                         if snap.follow_active_ssh {
-                            IconName::Wifi
+                            IconName::Link
                         } else {
                             IconName::Lock
                         },
@@ -208,7 +208,7 @@ pub fn render_drawer(
                         .on_click(dispatch(sink, SftpUiMsg::ToggleFollowTerminalCwd(key))),
                 )
                 .child(
-                    IconButton::new(format!("sftp-{slug}-to-tab"), IconName::Layers, ct)
+                    IconButton::new(format!("sftp-{slug}-to-tab"), IconName::AppWindow, ct)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
                         .tooltip(view.msg(SftpKey::ActionOpenTab))
@@ -219,7 +219,7 @@ pub fn render_drawer(
                         )),
                 )
                 .child(
-                    IconButton::new(format!("sftp-{slug}-popout"), IconName::Maximize, ct)
+                    IconButton::new(format!("sftp-{slug}-popout"), IconName::ExternalLink, ct)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
                         .tooltip(view.msg(SftpKey::ActionPopoutWindow))
@@ -409,7 +409,7 @@ pub fn render_workspace_view(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Xs)
-            .icon(IconName::Sidebar)
+            .icon(IconName::PanelRight)
             .motion(motion)
             .on_click(dispatch(sink, SftpUiMsg::DockBoundSession(dock_session))),
         )
@@ -421,7 +421,7 @@ pub fn render_workspace_view(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Xs)
-            .icon(IconName::Maximize)
+            .icon(IconName::ExternalLink)
             .motion(motion)
             .on_click(dispatch(sink, SftpUiMsg::OpenStandaloneWindow)),
         )
@@ -462,7 +462,7 @@ pub fn render_workspace_view(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(render_icon(IconName::Folder, 17.0, theme.accent).flex_shrink_0())
+                .child(render_icon(IconName::FolderSync, 17.0, theme.accent).flex_shrink_0())
                 .child(
                     div()
                         .min_w_0()
@@ -776,7 +776,7 @@ fn render_status_banner(
     )
     .tone(if *is_err { Tone::Danger } else { Tone::Success })
     .icon(if *is_err {
-        IconName::ShieldAlert
+        IconName::AlertCircle
     } else {
         IconName::Check
     })
@@ -971,7 +971,7 @@ fn render_delete_confirm_bar(
         &theme.components,
     )
     .tone(Tone::Danger)
-    .icon(IconName::ShieldAlert)
+    .icon(IconName::AlertTriangle)
     .action(
         view.msg(SftpKey::ActionConfirmDelete),
         dispatch(sink, SftpUiMsg::ConfirmDelete(key)),
@@ -1215,7 +1215,7 @@ fn render_dual_pane_toolbar(
                         ct,
                     )
                     .size(ControlSize::Xs)
-                    .icon(IconName::Search)
+                    .icon(IconName::FileSearch)
                     .active(snap.remote_search.open)
                     .disabled(!connected)
                     .tooltip(view.msg(SftpKey::TooltipRemoteSearch))
@@ -1225,7 +1225,7 @@ fn render_dual_pane_toolbar(
                 .child(
                     Chip::new(format!("sftp-{slug}-search"), search_label, ct)
                         .size(ControlSize::Xs)
-                        .icon(IconName::Search)
+                        .icon(IconName::Filter)
                         .active(search_active)
                         .max_width(180.0)
                         .tooltip(search_tip)
@@ -1556,7 +1556,7 @@ fn render_local_nav_bar(
                         .on_click(dispatch(sink, SftpUiMsg::LocalUp(key))),
                 )
                 .child(
-                    IconButton::new(format!("sftp-{slug}-local-home"), IconName::Folder, ct)
+                    IconButton::new(format!("sftp-{slug}-local-home"), IconName::Home, ct)
                         .box_size(22.0)
                         .icon_size(ICON_SM)
                         .tooltip(view.msg(SftpKey::ActionHome))
@@ -1681,7 +1681,7 @@ fn render_remote_nav_bar(
         .gap(px(2.0))
         .flex_shrink_0()
         .child(
-            IconButton::new(format!("sftp-{slug}-remote-pin"), IconName::Star, ct)
+            IconButton::new(format!("sftp-{slug}-remote-pin"), IconName::Bookmark, ct)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
                 .active(is_pinned)
@@ -1703,7 +1703,7 @@ fn render_remote_nav_bar(
                 .on_click(dispatch(sink, SftpUiMsg::RemoteUp(key))),
         )
         .child(
-            IconButton::new(format!("sftp-{slug}-remote-home"), IconName::Folder, ct)
+            IconButton::new(format!("sftp-{slug}-remote-home"), IconName::Home, ct)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
                 .tooltip(view.msg(SftpKey::ActionHome))
@@ -1742,7 +1742,7 @@ fn render_remote_nav_bar(
         let cur_search = snap.search_query.clone();
         nav_btns = nav_btns
             .child(
-                IconButton::new(format!("sftp-{slug}-drw-rsearch"), IconName::Search, ct)
+                IconButton::new(format!("sftp-{slug}-drw-rsearch"), IconName::FileSearch, ct)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
                     .active(snap.remote_search.open)
@@ -1751,7 +1751,7 @@ fn render_remote_nav_bar(
                     .on_click(dispatch(sink, SftpUiMsg::ToggleRemoteSearch(key))),
             )
             .child(
-                IconButton::new(format!("sftp-{slug}-drw-search"), IconName::Search, ct)
+                IconButton::new(format!("sftp-{slug}-drw-search"), IconName::Filter, ct)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
                     .active(!cur_search.is_empty())
@@ -1881,7 +1881,7 @@ fn render_local_file_list(
             view,
         ));
     } else if let Some(ref err) = snap.local_error {
-        list = list.child(empty_notice(err.clone(), Some(IconName::ShieldAlert), view));
+        list = list.child(empty_notice(err.clone(), Some(IconName::AlertCircle), view));
     } else {
         let visible = snap.visible_local_entries();
         if visible.is_empty() {
@@ -1954,7 +1954,7 @@ fn render_local_row(
     let action_el = if entry.is_dir {
         row_action_button(
             format!("sftp-{}-lopen-{idx}", key.id_slug()),
-            IconName::ChevronRight,
+            IconName::FolderOpen,
             view.msg(SftpKey::TooltipOpenFolder),
             theme,
             motion,
@@ -1969,7 +1969,7 @@ fn render_local_row(
     } else if snap.connection.is_connected() {
         row_action_button(
             format!("sftp-{}-lup-{idx}", key.id_slug()),
-            IconName::ArrowUp,
+            IconName::Upload,
             view.msg(SftpKey::TooltipUpload),
             theme,
             motion,
@@ -2026,7 +2026,7 @@ fn render_local_row(
     .icon(if entry.is_dir {
         IconName::Folder
     } else {
-        IconName::Type
+        IconName::File
     })
     .selected(selected)
     .compact(true)
@@ -2166,7 +2166,7 @@ fn render_remote_file_list(
             view,
         ));
     } else if let Some(ref err) = snap.remote_error {
-        list = list.child(empty_notice(err.clone(), Some(IconName::ShieldAlert), view));
+        list = list.child(empty_notice(err.clone(), Some(IconName::AlertCircle), view));
     } else {
         let visible = snap.visible_remote_entries();
         if visible.is_empty() {
@@ -2234,8 +2234,8 @@ fn render_remote_row(
 
     let icon = match entry.metadata.kind {
         SftpFileKind::Directory => IconName::Folder,
-        SftpFileKind::Symlink => IconName::ChevronRight,
-        SftpFileKind::File | SftpFileKind::Other => IconName::Type,
+        SftpFileKind::Symlink => IconName::FileSymlink,
+        SftpFileKind::File | SftpFileKind::Other => IconName::File,
     };
     let size_text = if is_dir {
         "—".to_string()
@@ -2287,7 +2287,7 @@ fn render_remote_row(
     let action_el = if is_dir {
         row_action_button(
             format!("sftp-{}-ropen-{idx}", key.id_slug()),
-            IconName::ChevronRight,
+            IconName::FolderOpen,
             view.msg(SftpKey::TooltipOpenFolder),
             theme,
             motion,
@@ -2403,7 +2403,7 @@ fn render_disconnected_panel(
         .child(
             EmptyState::new(view.msg(SftpKey::StatusDisconnected), ct)
                 .description(empty_hint)
-                .icon(IconName::Folder)
+                .icon(IconName::FolderSync)
                 .motion(motion),
         );
 
@@ -2603,8 +2603,8 @@ fn render_transfer_queue(
             for item in transfers.iter().take(24) {
                 let frac = item.fraction();
                 let dir_icon = match item.direction {
-                    TransferDirection::Upload => IconName::ArrowUp,
-                    TransferDirection::Download => IconName::ArrowDown,
+                    TransferDirection::Upload => IconName::Upload,
+                    TransferDirection::Download => IconName::Download,
                 };
                 let (status_color, bar_tone, detail) = match &item.status {
                     TransferStatus::Queued => (
@@ -2712,7 +2712,7 @@ fn render_transfer_queue(
                                     .children(item.can_resume().then(|| {
                                         IconButton::new(
                                             format!("sftp-{prefix}-resume-{}", item.id.0),
-                                            IconName::RotateCcw,
+                                            IconName::Play,
                                             ct,
                                         )
                                         .box_size(18.0)

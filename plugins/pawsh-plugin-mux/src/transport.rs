@@ -155,7 +155,7 @@ impl TmuxCcTarget {
             SessionTarget::custom(SCHEME_TMUX_CC, format!("tmux: {}", self.session_name), self)
                 .unwrap_or_else(|_| SessionTarget::local_default());
         target.subtitle = Some(subtitle);
-        target.icon_path = Some("icons/layers.svg".to_string());
+        target.icon_path = Some("icons/layout-grid.svg".to_string());
         target
     }
 
@@ -242,7 +242,7 @@ impl PawshMuxTarget {
             SessionTarget::custom(SCHEME_MUX, format!("mux: {}", self.session_name), self)
                 .unwrap_or_else(|_| SessionTarget::local_default());
         target.subtitle = Some(subtitle);
-        target.icon_path = Some("icons/layers.svg".to_string());
+        target.icon_path = Some("icons/layout-grid.svg".to_string());
         target
     }
 }
@@ -1032,7 +1032,7 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
             provider_id: crate::PLUGIN_ID.to_string(),
             display_name: MuxKey::PanelTitle.key().to_string(),
             short_name: MuxKey::SidebarShortName.key().to_string(),
-            icon_path: Some("icons/layers.svg".to_string()),
+            icon_path: Some("icons/layout-grid.svg".to_string()),
             transport_schemes: vec![SCHEME_TMUX_CC.to_string(), SCHEME_MUX.to_string()],
             primary_create_command: Some(CommandId::new(crate::CMD_OPEN_PANEL)),
             refresh_command: None,
@@ -1046,7 +1046,7 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
             id: crate::CMD_OPEN_PANEL.to_string(),
             label: MuxKey::MenuNewMux.key().to_string(),
             description: Some(MuxKey::MenuNewMuxDesc.key().to_string()),
-            icon_path: Some("icons/layers.svg".to_string()),
+            icon_path: Some("icons/layout-grid.svg".to_string()),
             command_id: CommandId::new(crate::CMD_OPEN_PANEL),
             shortcut_hint: Some(
                 if cfg!(target_os = "macos") {
@@ -1070,7 +1070,7 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 title: target.label.clone(),
                 subtitle: target.subtitle.clone().unwrap_or_default(),
                 badge: Some("tmux -CC".to_string()),
-                icon_path: Some("icons/layers.svg".to_string()),
+                icon_path: Some("icons/layout-grid.svg".to_string()),
                 color_tag: None,
                 favorite: false,
                 is_direct: true,
@@ -1085,7 +1085,7 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 title: target.label.clone(),
                 subtitle: target.subtitle.clone().unwrap_or_default(),
                 badge: Some("Mux".to_string()),
-                icon_path: Some("icons/layers.svg".to_string()),
+                icon_path: Some("icons/layout-grid.svg".to_string()),
                 color_tag: None,
                 favorite: false,
                 is_direct: true,
@@ -1132,7 +1132,7 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                     title: title.to_string(),
                     subtitle: subtitle.to_string(),
                     badge: Some(badge.to_string()),
-                    icon_path: Some("icons/layers.svg".to_string()),
+                    icon_path: Some("icons/layout-grid.svg".to_string()),
                     color_tag: None,
                     favorite: false,
                     is_direct: false,
@@ -1178,7 +1178,7 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 title: profile.name.clone(),
                 subtitle: target.subtitle.clone().unwrap_or_default(),
                 badge: Some(badge.to_string()),
-                icon_path: Some("icons/layers.svg".to_string()),
+                icon_path: Some("icons/layout-grid.svg".to_string()),
                 color_tag: None,
                 favorite: false,
                 is_direct: false,

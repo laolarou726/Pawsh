@@ -154,7 +154,7 @@ impl PawshPlugin for SftpPlugin {
                     "Show or hide the right-docked SFTP browser bound to the active SSH session",
                 )
                 .with_category("SFTP")
-                .with_icon(IconName::Folder.asset_path())
+                .with_icon(IconName::FolderSync.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-shift-e", "ctrl-alt-e"))
                 .with_shortcut_hints("⌘⇧E", "Ctrl+Alt+E"),
         )?;
@@ -162,13 +162,13 @@ impl PawshPlugin for SftpPlugin {
             CommandSpec::new(CMD_OPEN_TAB, PLUGIN_ID, "Open SFTP Tab")
                 .with_description("Open a dual-pane SFTP file manager tab (bound or standalone)")
                 .with_category("SFTP")
-                .with_icon(IconName::Folder.asset_path()),
+                .with_icon(IconName::FolderSync.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_WINDOW, PLUGIN_ID, "Open Standalone SFTP Window")
                 .with_description("Open an independent SFTP file transfer window")
                 .with_category("SFTP")
-                .with_icon(IconName::Maximize.asset_path()),
+                .with_icon(IconName::ExternalLink.asset_path()),
         )?;
         Ok(())
     }
@@ -589,7 +589,7 @@ impl SftpUiPlugin {
                 plugin_id: PluginId::from(PLUGIN_ID),
                 view_id: VIEW_ID_SFTP.to_string(),
                 title: pawsh_core::global_i18n().msg(SftpKey::Title).into_owned(),
-                icon_path: Some(IconName::Folder.asset_path().to_string()),
+                icon_path: Some(IconName::FolderSync.asset_path().to_string()),
                 bound_session: None,
             }],
             SftpUiMsg::OpenStandaloneWindow => vec![HostAction::OpenPluginWindow {
@@ -612,7 +612,7 @@ impl SftpUiPlugin {
                     plugin_id: PluginId::from(PLUGIN_ID),
                     view_id: VIEW_ID_SFTP.to_string(),
                     title,
-                    icon_path: Some(IconName::Folder.asset_path().to_string()),
+                    icon_path: Some(IconName::FolderSync.asset_path().to_string()),
                     bound_session: sid,
                 }]
             }
@@ -1131,7 +1131,7 @@ impl UiPlugin for SftpUiPlugin {
                     cx.stop_propagation();
                 })
                 .child(
-                    IconButton::new("sftp-titlebar-toggle", IconName::Folder, &theme.components)
+                    IconButton::new("sftp-titlebar-toggle", IconName::FolderSync, &theme.components)
                         .variant(ButtonVariant::Ghost)
                         .box_size(26.0)
                         .icon_size(ICON_TOOLBAR)
@@ -1188,7 +1188,7 @@ impl UiPlugin for SftpUiPlugin {
                             cx,
                         );
                     })
-                    .child(render_icon(IconName::Folder, ICON_TOOLBAR, fg).flex_shrink_0())
+                    .child(render_icon(IconName::FolderSync, ICON_TOOLBAR, fg).flex_shrink_0())
                     .child(
                         Badge::new(active_transfers.to_string(), &comp_copy)
                             .tone(Tone::Accent)
@@ -1377,6 +1377,7 @@ mod tests {
             system_tone: pawsh_core::ThemeTone::Dark,
             system_accent: None,
             terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
             tabs: &[],
             active_tab: pawsh_core::TabId::new(),
             active_pane: None,

@@ -846,7 +846,7 @@ impl SerialUiPlugin {
                                 )
                                 .variant(ButtonVariant::Primary)
                                 .size(ControlSize::Sm)
-                                .icon(IconName::Zap)
+                                .icon(IconName::Plug)
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     connect_sink(

@@ -36,7 +36,7 @@ pub use ui_plugin::{TelnetDraftState, TelnetInputFocus, TelnetUiMsg, TelnetUiPlu
 
 use parking_lot::RwLock;
 use pawsh_plugin_api::PawshPlugin;
-use pawsh_ui::UiPlugin;
+use pawsh_ui::{IconName, UiPlugin};
 use std::sync::Arc;
 
 /// Stable plugin identifier registered with `PluginHost` and `UiExtensionRegistry`.
@@ -64,7 +64,7 @@ pub const CMD_TOGGLE_HEX_MODE: &str = "pawsh.telnet.toggle_hex_mode";
 pub const ICON_TELNET_PATH: &str = "icons/telnet-socket.svg";
 
 /// Crisp 24×24 Lucide-style network socket / terminal wire SVG icon.
-pub const ICON_TELNET_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="3" rx="2"/><path d="M7 9l3 2.5L7 14"/><path d="M13 14h4"/><path d="M12 17v4"/><path d="M8 21h8"/></svg>"##;
+pub const ICON_TELNET_SVG: &[u8] = IconName::MonitorTerminal.svg_bytes();
 
 /// Creates the paired boxed domain ([`PawshPlugin`]) and UI ([`UiPlugin`]) plugins for
 /// `"pawsh.telnet"` sharing a single thread-safe [`TelnetSharedState`].

@@ -109,7 +109,7 @@ impl Render for RemoteDragPreviewView {
         let icon = if self.is_dir {
             IconName::Folder
         } else {
-            IconName::Download
+            IconName::File
         };
         div()
             .px(px(10.0))
@@ -181,7 +181,7 @@ pub fn render_bookmarks_bar(
             .child(
                 Chip::new(format!("sftp-{slug}-bm-{idx}"), bm.label.clone(), ct)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Star)
+                    .icon(IconName::Bookmark)
                     .active(is_current)
                     .max_width(if compact { 120.0 } else { 150.0 })
                     .tooltip(bm.path.clone())
@@ -472,7 +472,7 @@ pub fn render_remote_search_panel(
         .child(
             Chip::new(format!("sftp-{slug}-rsearch-grep"), content_label, ct)
                 .size(ControlSize::Xs)
-                .icon(IconName::Type)
+                .icon(IconName::FileText)
                 .active(!rs.content_query.is_empty())
                 .max_width(if compact { 120.0 } else { 180.0 })
                 .tooltip(view.msg(SftpKey::PlaceholderRemoteSearchContent))
@@ -572,7 +572,7 @@ pub fn render_remote_search_panel(
         panel = panel.child(
             Banner::new(format!("sftp-{slug}-rsearch-err"), err.clone(), ct)
                 .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .motion(motion),
         );
     } else if let Some(ref report) = rs.report {
@@ -625,7 +625,7 @@ pub fn render_remote_search_panel(
                 let icon = if is_dir {
                     IconName::Folder
                 } else {
-                    IconName::Type
+                    IconName::File
                 };
                 let entry_for_preview = SftpDirEntry {
                     name: m.name.clone(),
@@ -972,7 +972,7 @@ pub fn render_conflict_modal(
         .scrollable(true)
         .title(view.msg(SftpKey::ConflictTitle))
         .subtitle(subtitle)
-        .icon(IconName::ShieldAlert)
+        .icon(IconName::AlertTriangle)
         .close_icon(IconName::Close)
         .motion(motion)
         .on_dismiss(dispatch(sink, SftpUiMsg::CancelConflict(cid)))
@@ -1146,7 +1146,7 @@ pub fn render_preview_modal(
         PreviewContentKind::Error(err) => {
             Banner::new(format!("sftp-{slug}-prev-err"), err.clone(), ct)
                 .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .motion(motion)
                 .into_any_element()
         }
@@ -1158,7 +1158,7 @@ pub fn render_preview_modal(
             .gap(px(10.0))
             .child(
                 EmptyState::new(view.msg(SftpKey::PreviewBinaryNotice), ct)
-                    .icon(IconName::Download)
+                    .icon(IconName::FileCode)
                     .motion(motion),
             )
             .child(
@@ -1368,7 +1368,7 @@ pub fn render_preview_modal(
         modal = modal.child(
             Banner::new(format!("sftp-{slug}-prev-save-err"), err.clone(), ct)
                 .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertCircle)
                 .motion(motion),
         );
     }

@@ -274,7 +274,7 @@ pub fn render_containers_sidebar(
                     .icon(if remote_ref.is_some() {
                         IconName::Server
                     } else {
-                        IconName::Layers
+                        IconName::Container
                     })
                     .motion(motion)
                     .action(
@@ -456,6 +456,7 @@ fn render_source_switcher(
         row = row.child(
             Chip::new(("containers-source-remote", idx), remote.label.clone(), ct)
                 .size(ControlSize::Xs)
+                .max_width(180.0)
                 .active(is_active)
                 .tone(if is_active {
                     Tone::Accent
@@ -951,6 +952,7 @@ fn render_kubernetes_section(
         ctx_row = ctx_row.child(
             Chip::new(("k8s-ctx-chip", idx), ctx_item.name.clone(), ct)
                 .size(ControlSize::Xs)
+                .max_width(180.0)
                 .active(is_selected)
                 .tone(if is_selected {
                     Tone::Accent
@@ -1011,6 +1013,7 @@ fn render_kubernetes_section(
         ns_row = ns_row.child(
             Chip::new(("k8s-ns-chip", idx), ns.clone(), ct)
                 .size(ControlSize::Xs)
+                .max_width(180.0)
                 .active(selected)
                 .tone(if selected {
                     Tone::Accent

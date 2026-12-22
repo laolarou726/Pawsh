@@ -178,7 +178,7 @@ impl PawshPlugin for SshTunnelsPlugin {
             )
             .with_description(i18n.msg(SshTunnelsCmdKey::OpenDesc).into_owned())
             .with_category(cat_network.clone())
-            .with_icon(IconName::Wifi.asset_path()),
+            .with_icon(IconName::Route.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -188,7 +188,7 @@ impl PawshPlugin for SshTunnelsPlugin {
             )
             .with_description(i18n.msg(SshTunnelsCmdKey::StopAllDesc).into_owned())
             .with_category(cat_network.clone())
-            .with_icon(IconName::Close.asset_path()),
+            .with_icon(IconName::Square.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -198,7 +198,7 @@ impl PawshPlugin for SshTunnelsPlugin {
             )
             .with_description(i18n.msg(SshTunnelsCmdKey::ImportConfigDesc).into_owned())
             .with_category(cat_network)
-            .with_icon(IconName::Download.asset_path()),
+            .with_icon(IconName::FileInput.asset_path()),
         )?;
 
         ctx.subscribe_hooks(
@@ -483,7 +483,7 @@ impl SshTunnelsUiPlugin {
                 title: pawsh_core::global_i18n()
                     .msg(SshTunnelsKey::Title)
                     .into_owned(),
-                icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                icon_path: Some(IconName::Route.asset_path().to_string()),
                 bound_session: active_session,
             }],
             CMD_STOP_ALL => self.apply_message(TunnelsUiMsg::StopAll),
@@ -800,7 +800,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
             id: TAB_TUNNELS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: SshTunnelsKey::SettingsTab.key().to_string(),
-            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+            icon_path: Some(IconName::Route.asset_path().to_string()),
             priority: 65,
         }]
     }

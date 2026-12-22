@@ -689,7 +689,7 @@ impl UiPlugin for ContainersUiPlugin {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                IconButton::new("containers-titlebar-toggle", IconName::Layers, ct)
+                IconButton::new("containers-titlebar-toggle", IconName::Container, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(26.0)
                     .icon_size(ICON_TOOLBAR)
@@ -791,7 +791,7 @@ impl UiPlugin for ContainersUiPlugin {
             id: TAB_CONTAINERS.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: ContainersKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            icon_path: Some(IconName::Container.asset_path().to_string()),
             priority: 45,
         }]
     }
@@ -942,6 +942,7 @@ mod tests {
             system_tone: pawsh_core::ThemeTone::Dark,
             system_accent: None,
             terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
             tabs: &[],
             active_tab: pawsh_core::TabId::new(),
             active_pane: None,

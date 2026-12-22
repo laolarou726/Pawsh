@@ -591,7 +591,7 @@ impl ContainerTargetSpec {
                 payload: serde_json::Value::Null,
             });
         target.subtitle = Some(self.display_subtitle());
-        target.icon_path = Some(IconName::Layers.asset_path().to_string());
+        target.icon_path = Some(IconName::Container.asset_path().to_string());
         target
     }
 

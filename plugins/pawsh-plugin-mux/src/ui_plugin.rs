@@ -513,7 +513,7 @@ impl UiPlugin for MuxUiPlugin {
             id: TAB_MUX.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: MuxKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            icon_path: Some(IconName::LayoutGrid.asset_path().to_string()),
             priority: 47,
         }]
     }
@@ -595,6 +595,7 @@ mod tests {
             system_tone: pawsh_core::ThemeTone::Dark,
             system_accent: None,
             terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
             tabs: &[],
             active_tab: pawsh_core::TabId::new(),
             active_pane: None,

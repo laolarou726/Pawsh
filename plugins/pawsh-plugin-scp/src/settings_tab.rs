@@ -182,7 +182,7 @@ pub fn render_settings_tab(
             .motion(motion)
             .child(
                 EmptyState::new(view.msg(ScpKey::SettingsHistoryEmpty), ct)
-                    .icon(IconName::ArrowUp)
+                    .icon(IconName::Upload)
                     .motion(motion),
             )
             .into_any_element()

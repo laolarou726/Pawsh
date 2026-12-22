@@ -11,6 +11,7 @@ use crate::{
 };
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId};
+use pawsh_ui::IconName;
 use pawsh_plugin_api::{
     CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
@@ -120,7 +121,7 @@ impl PawshPlugin for TelnetPlugin {
             CommandSpec::new(CMD_CONNECT, PLUGIN_ID, "Telnet: New Connection")
                 .with_description("Open the RFC 854 Telnet & saved hosts connection dialog")
                 .with_category("Telnet")
-                .with_icon(ICON_TELNET_PATH),
+                .with_icon(IconName::MonitorTerminal.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_CONNECT_RAW_TCP, PLUGIN_ID, "Raw TCP: New Connection")
@@ -128,7 +129,7 @@ impl PawshPlugin for TelnetPlugin {
                     "Open a raw bidirectional TCP socket debugger session (Redis, SMTP, HTTP, custom)",
                 )
                 .with_category("Telnet")
-                .with_icon(ICON_TELNET_PATH),
+                .with_icon(IconName::Plug.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -140,7 +141,7 @@ impl PawshPlugin for TelnetPlugin {
                 "Cycle Local Echo mode (Auto / On / Off) on the active Telnet or Raw TCP session",
             )
             .with_category("Telnet")
-            .with_icon(ICON_TELNET_PATH),
+            .with_icon(IconName::MonitorTerminal.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(
@@ -152,7 +153,7 @@ impl PawshPlugin for TelnetPlugin {
                 "Toggle canonical Hex+ASCII display on the active Telnet or Raw TCP session",
             )
             .with_category("Telnet")
-            .with_icon(ICON_TELNET_PATH),
+            .with_icon(IconName::MonitorTerminal.asset_path()),
         )?;
 
         ctx.subscribe_hooks(
