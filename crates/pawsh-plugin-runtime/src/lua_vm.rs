@@ -62,11 +62,15 @@ impl LuaTable {
 
     /// Lua `#t` sequence length: largest `n >= 0` with contiguous non-nil `1..=n`.
     pub fn seq_len(&self) -> usize {
-        let mut n = 0i64;
-        while self.entries.contains_key(&LuaKey::Int(n + 1)) {
+        let mut n = 0usize;
+        while n
+            .checked_add(1)
+            .and_then(|next| i64::try_from(next).ok())
+            .is_some_and(|k| self.entries.contains_key(&LuaKey::Int(k)))
+        {
             n += 1;
         }
-        n as usize
+        n
     }
 
     pub fn pairs(&self) -> Vec<(LuaValue, LuaValue)> {
@@ -97,10 +101,11 @@ impl LuaTable {
         let seq_n = self.seq_len();
         if seq_n > 0 && seq_n == self.entries.len() {
             let mut arr = Vec::with_capacity(seq_n);
-            for i in 1..=(seq_n as i64) {
+            for i in 1..=seq_n {
                 arr.push(
-                    self.entries
-                        .get(&LuaKey::Int(i))
+                    i64::try_from(i)
+                        .ok()
+                        .and_then(|k| self.entries.get(&LuaKey::Int(k)))
                         .map_or(serde_json::Value::Null, LuaValue::to_json),
                 );
             }
@@ -208,7 +213,7 @@ impl LuaValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Int(i) => Some(*i),
-            Self::Float(f) if f.fract() == 0.0 => Some(*f as i64),
+            Self::Float(f) if f.fract() == 0.0 => Some(lua_f64_to_i64(*f)),
             Self::Str(s) => s.trim().parse::<i64>().ok(),
             _ => None,
         }
@@ -242,7 +247,9 @@ impl LuaValue {
     fn to_key(&self) -> Result<LuaKey, String> {
         match self {
             Self::Int(i) => Ok(LuaKey::Int(*i)),
-            Self::Float(f) if f.is_finite() && f.fract() == 0.0 => Ok(LuaKey::Int(*f as i64)),
+            Self::Float(f) if f.is_finite() && f.fract() == 0.0 => {
+                Ok(LuaKey::Int(lua_f64_to_i64(*f)))
+            }
             Self::Bool(b) => Ok(LuaKey::Bool(*b)),
             Self::Str(s) => Ok(LuaKey::Str(s.clone())),
             other => Err(format!(
@@ -298,7 +305,7 @@ impl LuaValue {
                 let mut t = LuaTable::new();
                 for (idx, item) in items.iter().enumerate() {
                     t.set(
-                        LuaKey::Int((idx + 1) as i64),
+                        LuaKey::Int(usize_to_lua_i64(idx + 1)),
                         Self::from_json(item, max_entries)?,
                         max_entries,
                     )?;
@@ -2072,8 +2079,8 @@ impl LuaVm {
                         }
                     },
                     UnaryOp::Len => match v {
-                        LuaValue::Str(s) => LuaValue::Int(s.len() as i64),
-                        LuaValue::Table(t) => LuaValue::Int(t.lock().seq_len() as i64),
+                        LuaValue::Str(s) => LuaValue::Int(usize_to_lua_i64(s.len())),
+                        LuaValue::Table(t) => LuaValue::Int(usize_to_lua_i64(t.lock().seq_len())),
                         other => {
                             return Err(RuntimeError::LuaRuntime(format!(
                                 "cannot get length of {}",
@@ -2461,7 +2468,7 @@ impl LuaVm {
             // `string.*` helpers
             "string.len" => {
                 let s = arg_str(&args, 0)?;
-                Ok(vec![LuaValue::Int(s.len() as i64)])
+                Ok(vec![LuaValue::Int(usize_to_lua_i64(s.len()))])
             }
             "string.lower" => Ok(vec![LuaValue::Str(arg_str(&args, 0)?.to_lowercase())]),
             "string.upper" => Ok(vec![LuaValue::Str(arg_str(&args, 0)?.to_uppercase())]),
@@ -2471,7 +2478,12 @@ impl LuaVm {
             "string.trim" => Ok(vec![LuaValue::Str(arg_str(&args, 0)?.trim().to_string())]),
             "string.rep" => {
                 let s = arg_str(&args, 0)?;
-                let n = args.get(1).and_then(LuaValue::as_i64).unwrap_or(0).max(0) as usize;
+                let raw_n = args.get(1).and_then(LuaValue::as_i64).unwrap_or(0);
+                let n = if raw_n <= 0 {
+                    0
+                } else {
+                    usize::try_from(raw_n).unwrap_or(usize::MAX)
+                };
                 let sep = args.get(2).and_then(LuaValue::as_str).unwrap_or("");
                 if s.len().saturating_add(sep.len()).saturating_mul(n)
                     > self.limits.max_string_bytes
@@ -2486,7 +2498,7 @@ impl LuaVm {
             "string.sub" => {
                 let s = arg_str(&args, 0)?;
                 let bytes = s.as_bytes();
-                let len = bytes.len() as i64;
+                let len = usize_to_lua_i64(bytes.len());
                 let start_i = args.get(1).and_then(LuaValue::as_i64).unwrap_or(1);
                 let end_i = args.get(2).and_then(LuaValue::as_i64).unwrap_or(len);
                 let norm = |idx: i64| -> i64 { if idx < 0 { len + idx + 1 } else { idx } };
@@ -2495,8 +2507,9 @@ impl LuaVm {
                 if s_idx > e_idx || len == 0 {
                     Ok(vec![LuaValue::Str(String::new())])
                 } else {
-                    let sub = String::from_utf8_lossy(&bytes[(s_idx - 1) as usize..e_idx as usize])
-                        .into_owned();
+                    let start = usize::try_from(s_idx - 1).unwrap_or(0);
+                    let end = usize::try_from(e_idx).unwrap_or(bytes.len());
+                    let sub = String::from_utf8_lossy(&bytes[start..end]).into_owned();
                     Ok(vec![LuaValue::Str(sub)])
                 }
             }
@@ -2507,14 +2520,16 @@ impl LuaVm {
                 let start_byte = if init <= 1 {
                     0usize
                 } else {
-                    ((init - 1) as usize).min(haystack.len())
+                    usize::try_from(init - 1)
+                        .unwrap_or(haystack.len())
+                        .min(haystack.len())
                 };
                 if let Some(pos) = haystack[start_byte..].find(&needle) {
                     let abs_start = start_byte + pos + 1;
                     let abs_end = abs_start + needle.len().saturating_sub(1);
                     Ok(vec![
-                        LuaValue::Int(abs_start as i64),
-                        LuaValue::Int(abs_end as i64),
+                        LuaValue::Int(usize_to_lua_i64(abs_start)),
+                        LuaValue::Int(usize_to_lua_i64(abs_end)),
                     ])
                 } else {
                     Ok(vec![LuaValue::Nil])
@@ -2526,7 +2541,10 @@ impl LuaVm {
                 let repl = arg_str(&args, 2)?;
                 let count = s.matches(&pat).count();
                 let replaced = s.replace(&pat, &repl);
-                Ok(vec![LuaValue::Str(replaced), LuaValue::Int(count as i64)])
+                Ok(vec![
+                    LuaValue::Str(replaced),
+                    LuaValue::Int(usize_to_lua_i64(count)),
+                ])
             }
             "string.format" => {
                 let fmt_str = arg_str(&args, 0)?;
@@ -2536,10 +2554,12 @@ impl LuaVm {
             "string.byte" => {
                 let s = arg_str(&args, 0)?;
                 let idx = args.get(1).and_then(LuaValue::as_i64).unwrap_or(1);
-                if idx >= 1 && (idx as usize) <= s.len() {
-                    Ok(vec![LuaValue::Int(i64::from(
-                        s.as_bytes()[(idx - 1) as usize],
-                    ))])
+                if let Some(byte) = idx
+                    .checked_sub(1)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|pos| s.as_bytes().get(pos).copied())
+                {
+                    Ok(vec![LuaValue::Int(i64::from(byte))])
                 } else {
                     Ok(vec![LuaValue::Nil])
                 }
@@ -2550,7 +2570,7 @@ impl LuaVm {
                     let b = a.as_i64().ok_or_else(|| {
                         RuntimeError::LuaRuntime("string.char expects integers".to_string())
                     })?;
-                    out.push((b & 0xFF) as u8);
+                    out.push(u8::try_from(b & 0xFF).unwrap_or(0));
                 }
                 Ok(vec![LuaValue::Str(
                     String::from_utf8_lossy(&out).into_owned(),
@@ -2565,7 +2585,7 @@ impl LuaVm {
                     ));
                 };
                 let mut guard = t.lock();
-                let n = guard.seq_len() as i64;
+                let n = usize_to_lua_i64(guard.seq_len());
                 if args.len() == 2 {
                     guard
                         .set(
@@ -2606,7 +2626,7 @@ impl LuaVm {
                     ));
                 };
                 let mut guard = t.lock();
-                let n = guard.seq_len() as i64;
+                let n = usize_to_lua_i64(guard.seq_len());
                 if n == 0 {
                     return Ok(vec![LuaValue::Nil]);
                 }
@@ -2652,7 +2672,7 @@ impl LuaVm {
                 });
                 for (idx, val) in vals.into_iter().enumerate() {
                     let _ = guard.set(
-                        LuaKey::Int((idx + 1) as i64),
+                        LuaKey::Int(usize_to_lua_i64(idx + 1)),
                         val,
                         self.limits.max_table_entries,
                     );
@@ -2666,18 +2686,18 @@ impl LuaVm {
                 Some(v) => Ok(vec![LuaValue::Float(v.as_f64().unwrap_or(0.0).abs())]),
                 None => Ok(vec![LuaValue::Int(0)]),
             },
-            "math.floor" => Ok(vec![LuaValue::Int(
+            "math.floor" => Ok(vec![LuaValue::Int(lua_f64_to_i64(
                 args.first()
                     .and_then(LuaValue::as_f64)
                     .unwrap_or(0.0)
-                    .floor() as i64,
-            )]),
-            "math.ceil" => Ok(vec![LuaValue::Int(
+                    .floor(),
+            ))]),
+            "math.ceil" => Ok(vec![LuaValue::Int(lua_f64_to_i64(
                 args.first()
                     .and_then(LuaValue::as_f64)
                     .unwrap_or(0.0)
-                    .ceil() as i64,
-            )]),
+                    .ceil(),
+            ))]),
             "math.sqrt" => Ok(vec![LuaValue::Float(
                 args.first()
                     .and_then(LuaValue::as_f64)
@@ -2875,10 +2895,9 @@ impl LuaVm {
                 let bold = g.get_str("bold").is_truthy();
                 let italic = g.get_str("italic").is_truthy();
                 let underline = g.get_str("underline").is_truthy();
-                let priority = g
-                    .get_str("priority")
-                    .as_i64()
-                    .map_or(50u16, |v| v.clamp(0, i64::from(u16::MAX)) as u16);
+                let priority = g.get_str("priority").as_i64().map_or(50u16, |v| {
+                    u16::try_from(v.clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX)
+                });
                 bridge.add_highlight_rule(
                     &id,
                     pattern,
@@ -3083,10 +3102,22 @@ fn tbl_opt_str(tbl: &LuaTable, field: &str) -> Option<String> {
     }
 }
 
+fn usize_to_lua_i64(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Lua float-to-integer coercion uses Rust saturating f64-to-i64 conversion"
+)]
+fn lua_f64_to_i64(f: f64) -> i64 {
+    f as i64
+}
+
 fn simple_lua_format(fmt_str: &str, args: &[LuaValue]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(fmt_str.len());
-    let mut chars = fmt_str.chars().peekable();
+    let mut chars = fmt_str.chars();
     let mut arg_idx = 0usize;
     while let Some(ch) = chars.next() {
         if ch == '%' {

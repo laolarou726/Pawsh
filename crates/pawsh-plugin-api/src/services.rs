@@ -181,7 +181,10 @@ pub struct TabSlotRect {
 
 /// Live visual state shown inside a floating tab drag preview pill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "variants share the Window suffix for domain clarity"
+)]
 #[repr(u8)]
 pub enum TabDragVisualMode {
     #[default]
@@ -1128,7 +1131,10 @@ mod tests {
             raw_out: Mutex::new(0),
             raw_in: Mutex::new(0),
         });
-        reg.register(PluginId::new("pawsh.recorder"), Arc::clone(&obs) as _);
+        reg.register(
+            PluginId::new("pawsh.recorder"),
+            Arc::clone(&obs) as Arc<dyn TerminalOutputObserver>,
+        );
 
         assert_eq!(reg.len(), 1);
         assert_eq!(reg.interest(), ObserverInterest::EMPTY);

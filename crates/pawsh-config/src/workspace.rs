@@ -169,7 +169,10 @@ impl PersistedSessionRef {
 /// Recursive binary tree persisting a tab's split-pane layout and each leaf's session target.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Leaf and Split are symmetric tree nodes serialized with serde tag representation"
+)]
 pub enum PersistedLayoutNode {
     Leaf {
         pane_key: String,

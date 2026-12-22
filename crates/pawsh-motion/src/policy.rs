@@ -33,11 +33,22 @@ pub fn cursor_breathing_opacity(phase_secs: f32) -> f32 {
     0.20 + 0.80 * shaped
 }
 
+/// Converts a non-negative `f32` count or interval to `u64` via saturating cast.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "callers bound v to non-negative tick counts or clamped millisecond intervals"
+)]
+fn f32_to_u64_nonneg(v: f32) -> u64 {
+    v.max(0.0) as u64
+}
+
 /// Binary `530ms` on / `530ms` off cursor blink fallback when smooth breathing is disabled.
 #[inline]
 pub fn binary_cursor_blink(phase_secs: f32) -> f32 {
     const HALF_PERIOD_SECS: f32 = 0.53;
-    let slot = (phase_secs.max(0.0) / HALF_PERIOD_SECS).floor() as u64;
+    let slot = f32_to_u64_nonneg((phase_secs.max(0.0) / HALF_PERIOD_SECS).floor());
     if slot.is_multiple_of(2) { 1.0 } else { 0.0 }
 }
 
@@ -153,7 +164,7 @@ impl MotionPolicy {
         let cursor_tick_interval = if cfg.smooth_cursor_breathing {
             match max_fps {
                 Some(fps) if fps > 0.0 => {
-                    let cap_ms = (1000.0 / fps).round().clamp(33.0, 250.0) as u64;
+                    let cap_ms = f32_to_u64_nonneg((1000.0 / fps).round().clamp(33.0, 250.0));
                     Duration::from_millis(cap_ms)
                 }
                 _ => CURSOR_BREATHING_TICK,
@@ -189,12 +200,8 @@ impl MotionPolicy {
         };
         let (stagger_step_ms, stagger_max_ms) = if cfg.stagger_enabled {
             (
-                scale_dur(tokens.stagger_step)
-                    .as_millis()
-                    .min(u128::from(u16::MAX)) as u16,
-                scale_dur(tokens.stagger_max)
-                    .as_millis()
-                    .min(u128::from(u16::MAX)) as u16,
+                u16::try_from(scale_dur(tokens.stagger_step).as_millis()).unwrap_or(u16::MAX),
+                u16::try_from(scale_dur(tokens.stagger_max).as_millis()).unwrap_or(u16::MAX),
             )
         } else {
             (0, 0)
@@ -393,7 +400,7 @@ impl MotionPolicy {
     pub fn cursor_tick_cap_ms(&self) -> Option<u64> {
         self.max_fps
             .filter(|fps| fps.is_finite() && *fps > 0.0)
-            .map(|fps| (1000.0 / fps).round().clamp(16.0, 250.0) as u64)
+            .map(|fps| f32_to_u64_nonneg((1000.0 / fps).round().clamp(16.0, 250.0)))
     }
 
     /// Effective directional slide travel distance in logical pixels (`0.0` when slide motion is off).

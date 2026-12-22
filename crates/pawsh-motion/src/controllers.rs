@@ -874,7 +874,7 @@ impl StaggerGroup {
             .saturating_mul(index as u128)
             .min(self.max_delay.as_nanos());
         StaggerTiming {
-            delay: Duration::from_nanos(raw_ns.min(u128::from(u64::MAX)) as u64),
+            delay: Duration::from_nanos(u64::try_from(raw_ns).unwrap_or(u64::MAX)),
             duration: self.item_duration,
             offset_px: self.offset_px,
         }

@@ -481,7 +481,7 @@ impl WasmModule {
                             )));
                         }
                         let offset_val = read_const_expr(&mut sr)?;
-                        let offset = offset_val.as_i32()? as u32;
+                        let offset = offset_val.as_i32()?.cast_unsigned();
                         let len = sr.read_var_u32()? as usize;
                         let seg_bytes = sr.read_bytes(len)?.to_vec();
                         module.data_segments.push(DataSegment {
@@ -1063,7 +1063,9 @@ impl WasmInstance {
         args: &[WasmVal],
         bridge: &mut PluginHostBridge,
     ) -> Result<Vec<WasmVal>, RuntimeError> {
-        let import_count = self.module.func_imports.len() as u32;
+        let import_count = u32::try_from(self.module.func_imports.len()).map_err(|_| {
+            RuntimeError::WasmTrap("imported function count exceeds u32 range".to_string())
+        })?;
         if func_idx < import_count {
             let (ref mod_name, ref field_name, _) = self.module.func_imports[func_idx as usize];
             let mod_name = mod_name.clone();
@@ -1221,7 +1223,7 @@ impl WasmInstance {
                     }
                 }
                 Instr::BrTable { targets, default } => {
-                    let idx = pop_val(&mut stack)?.as_i32()? as u32 as usize;
+                    let idx = pop_val(&mut stack)?.as_i32()?.cast_unsigned() as usize;
                     let depth = targets.get(idx).copied().unwrap_or(*default) as usize;
                     if let Some(next_pc) = perform_branch(depth, &mut labels, &mut stack)? {
                         pc = next_pc;
@@ -1317,7 +1319,7 @@ impl WasmInstance {
                 }
                 Instr::I32Load8S(off) => {
                     let addr = self.effective_addr(&mut stack, *off, 1)?;
-                    stack.push(WasmVal::I32(i32::from(self.memory[addr] as i8)));
+                    stack.push(WasmVal::I32(i32::from(self.memory[addr].cast_signed())));
                     pc += 1;
                 }
                 Instr::I32Load8U(off) => {
@@ -1339,7 +1341,7 @@ impl WasmInstance {
                 }
                 Instr::I64Load8S(off) => {
                     let addr = self.effective_addr(&mut stack, *off, 1)?;
-                    stack.push(WasmVal::I64(i64::from(self.memory[addr] as i8)));
+                    stack.push(WasmVal::I64(i64::from(self.memory[addr].cast_signed())));
                     pc += 1;
                 }
                 Instr::I64Load8U(off) => {
@@ -1395,44 +1397,54 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32Store8(off) => {
-                    let val = pop_val(&mut stack)?.as_i32()? as u8;
+                    let val = pop_val(&mut stack)?.as_i32()?;
                     let addr = self.effective_addr(&mut stack, *off, 1)?;
-                    self.memory[addr] = val;
+                    self.memory[addr] = val.to_le_bytes()[0];
                     pc += 1;
                 }
                 Instr::I32Store16(off) => {
-                    let val = pop_val(&mut stack)?.as_i32()? as u16;
+                    let val = pop_val(&mut stack)?.as_i32()?;
                     let addr = self.effective_addr(&mut stack, *off, 2)?;
-                    self.memory[addr..addr + 2].copy_from_slice(&val.to_le_bytes());
+                    self.memory[addr..addr + 2].copy_from_slice(&val.to_le_bytes()[..2]);
                     pc += 1;
                 }
                 Instr::I64Store8(off) => {
-                    let val = pop_val(&mut stack)?.as_i64()? as u8;
+                    let val = pop_val(&mut stack)?.as_i64()?;
                     let addr = self.effective_addr(&mut stack, *off, 1)?;
-                    self.memory[addr] = val;
+                    self.memory[addr] = val.to_le_bytes()[0];
                     pc += 1;
                 }
                 Instr::I64Store16(off) => {
-                    let val = pop_val(&mut stack)?.as_i64()? as u16;
+                    let val = pop_val(&mut stack)?.as_i64()?;
                     let addr = self.effective_addr(&mut stack, *off, 2)?;
-                    self.memory[addr..addr + 2].copy_from_slice(&val.to_le_bytes());
+                    self.memory[addr..addr + 2].copy_from_slice(&val.to_le_bytes()[..2]);
                     pc += 1;
                 }
                 Instr::I64Store32(off) => {
-                    let val = pop_val(&mut stack)?.as_i64()? as u32;
+                    let val = pop_val(&mut stack)?.as_i64()?;
                     let addr = self.effective_addr(&mut stack, *off, 4)?;
-                    self.memory[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
+                    self.memory[addr..addr + 4].copy_from_slice(&val.to_le_bytes()[..4]);
                     pc += 1;
                 }
 
                 Instr::MemorySize => {
-                    let pages = (self.memory.len() / WASM_PAGE_SIZE) as i32;
+                    let pages =
+                        i32::try_from(self.memory.len() / WASM_PAGE_SIZE).map_err(|_| {
+                            RuntimeError::WasmTrap(
+                                "linear memory page count exceeds i32 range".to_string(),
+                            )
+                        })?;
                     stack.push(WasmVal::I32(pages));
                     pc += 1;
                 }
                 Instr::MemoryGrow => {
-                    let delta = pop_val(&mut stack)?.as_i32()? as u32;
-                    let cur_pages = (self.memory.len() / WASM_PAGE_SIZE) as u32;
+                    let delta = pop_val(&mut stack)?.as_i32()?.cast_unsigned();
+                    let cur_pages =
+                        u32::try_from(self.memory.len() / WASM_PAGE_SIZE).map_err(|_| {
+                            RuntimeError::WasmTrap(
+                                "linear memory page count exceeds u32 range".to_string(),
+                            )
+                        })?;
                     let cap = self
                         .module
                         .memory_max_pages
@@ -1443,7 +1455,7 @@ impl WasmInstance {
                         && new_pages <= cap
                     {
                         self.memory.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
-                        stack.push(WasmVal::I32(cur_pages as i32));
+                        stack.push(WasmVal::I32(cur_pages.cast_signed()));
                     } else {
                         stack.push(WasmVal::I32(-1));
                     }
@@ -1486,7 +1498,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32LtU => {
-                    bin_i32_cmp(&mut stack, |a, b| (a as u32) < (b as u32))?;
+                    bin_i32_cmp(&mut stack, |a, b| a.cast_unsigned() < b.cast_unsigned())?;
                     pc += 1;
                 }
                 Instr::I32GtS => {
@@ -1494,7 +1506,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32GtU => {
-                    bin_i32_cmp(&mut stack, |a, b| (a as u32) > (b as u32))?;
+                    bin_i32_cmp(&mut stack, |a, b| a.cast_unsigned() > b.cast_unsigned())?;
                     pc += 1;
                 }
                 Instr::I32LeS => {
@@ -1502,7 +1514,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32LeU => {
-                    bin_i32_cmp(&mut stack, |a, b| (a as u32) <= (b as u32))?;
+                    bin_i32_cmp(&mut stack, |a, b| a.cast_unsigned() <= b.cast_unsigned())?;
                     pc += 1;
                 }
                 Instr::I32GeS => {
@@ -1510,7 +1522,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32GeU => {
-                    bin_i32_cmp(&mut stack, |a, b| (a as u32) >= (b as u32))?;
+                    bin_i32_cmp(&mut stack, |a, b| a.cast_unsigned() >= b.cast_unsigned())?;
                     pc += 1;
                 }
 
@@ -1533,7 +1545,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64LtU => {
-                    bin_i64_cmp(&mut stack, |a, b| (a as u64) < (b as u64))?;
+                    bin_i64_cmp(&mut stack, |a, b| a.cast_unsigned() < b.cast_unsigned())?;
                     pc += 1;
                 }
                 Instr::I64GtS => {
@@ -1541,7 +1553,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64GtU => {
-                    bin_i64_cmp(&mut stack, |a, b| (a as u64) > (b as u64))?;
+                    bin_i64_cmp(&mut stack, |a, b| a.cast_unsigned() > b.cast_unsigned())?;
                     pc += 1;
                 }
                 Instr::I64LeS => {
@@ -1549,7 +1561,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64LeU => {
-                    bin_i64_cmp(&mut stack, |a, b| (a as u64) <= (b as u64))?;
+                    bin_i64_cmp(&mut stack, |a, b| a.cast_unsigned() <= b.cast_unsigned())?;
                     pc += 1;
                 }
                 Instr::I64GeS => {
@@ -1557,24 +1569,24 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64GeU => {
-                    bin_i64_cmp(&mut stack, |a, b| (a as u64) >= (b as u64))?;
+                    bin_i64_cmp(&mut stack, |a, b| a.cast_unsigned() >= b.cast_unsigned())?;
                     pc += 1;
                 }
 
                 // i32 arithmetic & bitwise
                 Instr::I32Clz => {
                     let a = pop_val(&mut stack)?.as_i32()?;
-                    stack.push(WasmVal::I32(a.leading_zeros() as i32));
+                    stack.push(WasmVal::I32(a.leading_zeros().cast_signed()));
                     pc += 1;
                 }
                 Instr::I32Ctz => {
                     let a = pop_val(&mut stack)?.as_i32()?;
-                    stack.push(WasmVal::I32(a.trailing_zeros() as i32));
+                    stack.push(WasmVal::I32(a.trailing_zeros().cast_signed()));
                     pc += 1;
                 }
                 Instr::I32Popcnt => {
                     let a = pop_val(&mut stack)?.as_i32()?;
-                    stack.push(WasmVal::I32(a.count_ones() as i32));
+                    stack.push(WasmVal::I32(a.count_ones().cast_signed()));
                     pc += 1;
                 }
                 Instr::I32Add => {
@@ -1602,12 +1614,12 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32DivU => {
-                    let b = pop_val(&mut stack)?.as_i32()? as u32;
-                    let a = pop_val(&mut stack)?.as_i32()? as u32;
+                    let b = pop_val(&mut stack)?.as_i32()?.cast_unsigned();
+                    let a = pop_val(&mut stack)?.as_i32()?.cast_unsigned();
                     if b == 0 {
                         return Err(RuntimeError::WasmTrap("integer divide by zero".to_string()));
                     }
-                    stack.push(WasmVal::I32((a / b) as i32));
+                    stack.push(WasmVal::I32((a / b).cast_signed()));
                     pc += 1;
                 }
                 Instr::I32RemS => {
@@ -1624,12 +1636,12 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32RemU => {
-                    let b = pop_val(&mut stack)?.as_i32()? as u32;
-                    let a = pop_val(&mut stack)?.as_i32()? as u32;
+                    let b = pop_val(&mut stack)?.as_i32()?.cast_unsigned();
+                    let a = pop_val(&mut stack)?.as_i32()?.cast_unsigned();
                     if b == 0 {
                         return Err(RuntimeError::WasmTrap("integer divide by zero".to_string()));
                     }
-                    stack.push(WasmVal::I32((a % b) as i32));
+                    stack.push(WasmVal::I32((a % b).cast_signed()));
                     pc += 1;
                 }
                 Instr::I32And => {
@@ -1645,25 +1657,27 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I32Shl => {
-                    bin_i32(&mut stack, |a, b| a.wrapping_shl(b as u32))?;
+                    bin_i32(&mut stack, |a, b| a.wrapping_shl(b.cast_unsigned()))?;
                     pc += 1;
                 }
                 Instr::I32ShrS => {
-                    bin_i32(&mut stack, |a, b| a.wrapping_shr(b as u32))?;
+                    bin_i32(&mut stack, |a, b| a.wrapping_shr(b.cast_unsigned()))?;
                     pc += 1;
                 }
                 Instr::I32ShrU => {
                     bin_i32(&mut stack, |a, b| {
-                        ((a as u32).wrapping_shr(b as u32)) as i32
+                        a.cast_unsigned()
+                            .wrapping_shr(b.cast_unsigned())
+                            .cast_signed()
                     })?;
                     pc += 1;
                 }
                 Instr::I32Rotl => {
-                    bin_i32(&mut stack, |a, b| a.rotate_left(b as u32))?;
+                    bin_i32(&mut stack, |a, b| a.rotate_left(b.cast_unsigned()))?;
                     pc += 1;
                 }
                 Instr::I32Rotr => {
-                    bin_i32(&mut stack, |a, b| a.rotate_right(b as u32))?;
+                    bin_i32(&mut stack, |a, b| a.rotate_right(b.cast_unsigned()))?;
                     pc += 1;
                 }
 
@@ -1708,12 +1722,12 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64DivU => {
-                    let b = pop_val(&mut stack)?.as_i64()? as u64;
-                    let a = pop_val(&mut stack)?.as_i64()? as u64;
+                    let b = pop_val(&mut stack)?.as_i64()?.cast_unsigned();
+                    let a = pop_val(&mut stack)?.as_i64()?.cast_unsigned();
                     if b == 0 {
                         return Err(RuntimeError::WasmTrap("integer divide by zero".to_string()));
                     }
-                    stack.push(WasmVal::I64((a / b) as i64));
+                    stack.push(WasmVal::I64((a / b).cast_signed()));
                     pc += 1;
                 }
                 Instr::I64RemS => {
@@ -1730,12 +1744,12 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64RemU => {
-                    let b = pop_val(&mut stack)?.as_i64()? as u64;
-                    let a = pop_val(&mut stack)?.as_i64()? as u64;
+                    let b = pop_val(&mut stack)?.as_i64()?.cast_unsigned();
+                    let a = pop_val(&mut stack)?.as_i64()?.cast_unsigned();
                     if b == 0 {
                         return Err(RuntimeError::WasmTrap("integer divide by zero".to_string()));
                     }
-                    stack.push(WasmVal::I64((a % b) as i64));
+                    stack.push(WasmVal::I64((a % b).cast_signed()));
                     pc += 1;
                 }
                 Instr::I64And => {
@@ -1751,31 +1765,36 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64Shl => {
-                    bin_i64(&mut stack, |a, b| a.wrapping_shl(b as u32))?;
+                    bin_i64(&mut stack, |a, b| a.wrapping_shl(wasm_i64_shift(b)))?;
                     pc += 1;
                 }
                 Instr::I64ShrS => {
-                    bin_i64(&mut stack, |a, b| a.wrapping_shr(b as u32))?;
+                    bin_i64(&mut stack, |a, b| a.wrapping_shr(wasm_i64_shift(b)))?;
                     pc += 1;
                 }
                 Instr::I64ShrU => {
                     bin_i64(&mut stack, |a, b| {
-                        ((a as u64).wrapping_shr(b as u32)) as i64
+                        a.cast_unsigned()
+                            .wrapping_shr(wasm_i64_shift(b))
+                            .cast_signed()
                     })?;
                     pc += 1;
                 }
                 Instr::I64Rotl => {
-                    bin_i64(&mut stack, |a, b| a.rotate_left(b as u32))?;
+                    bin_i64(&mut stack, |a, b| a.rotate_left(wasm_i64_shift(b)))?;
                     pc += 1;
                 }
                 Instr::I64Rotr => {
-                    bin_i64(&mut stack, |a, b| a.rotate_right(b as u32))?;
+                    bin_i64(&mut stack, |a, b| a.rotate_right(wasm_i64_shift(b)))?;
                     pc += 1;
                 }
 
                 Instr::I32WrapI64 => {
                     let a = pop_val(&mut stack)?.as_i64()?;
-                    stack.push(WasmVal::I32(a as i32));
+                    let bytes = a.to_le_bytes();
+                    stack.push(WasmVal::I32(i32::from_le_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3],
+                    ])));
                     pc += 1;
                 }
                 Instr::I64ExtendI32S => {
@@ -1784,7 +1803,7 @@ impl WasmInstance {
                     pc += 1;
                 }
                 Instr::I64ExtendI32U => {
-                    let a = pop_val(&mut stack)?.as_i32()? as u32;
+                    let a = pop_val(&mut stack)?.as_i32()?.cast_unsigned();
                     stack.push(WasmVal::I64(i64::from(a)));
                     pc += 1;
                 }
@@ -1805,7 +1824,9 @@ impl WasmInstance {
     }
 
     fn func_type_for(&self, func_idx: u32) -> Result<&FuncType, RuntimeError> {
-        let import_count = self.module.func_imports.len() as u32;
+        let import_count = u32::try_from(self.module.func_imports.len()).map_err(|_| {
+            RuntimeError::WasmTrap("imported function count exceeds u32 range".to_string())
+        })?;
         let type_idx = if func_idx < import_count {
             self.module.func_imports[func_idx as usize].2 as usize
         } else {
@@ -1830,7 +1851,7 @@ impl WasmInstance {
         offset: u32,
         width: usize,
     ) -> Result<usize, RuntimeError> {
-        let base = pop_val(stack)?.as_i32()? as u32 as usize;
+        let base = pop_val(stack)?.as_i32()?.cast_unsigned() as usize;
         let addr =
             base.checked_add(offset as usize)
                 .ok_or_else(|| RuntimeError::MemoryOutOfBounds {
@@ -1859,16 +1880,14 @@ impl WasmInstance {
     }
 
     fn read_mem_str(&self, ptr: i32, len: i32) -> Result<String, RuntimeError> {
-        if ptr < 0 || len < 0 {
+        let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len)) else {
             return Err(RuntimeError::MemoryOutOfBounds {
                 plugin_id: self.plugin_id.clone(),
-                offset: ptr.max(0) as usize,
-                len: len.max(0) as usize,
+                offset: usize::try_from(ptr).unwrap_or(0),
+                len: usize::try_from(len).unwrap_or(0),
                 memory_size: self.memory.len(),
             });
-        }
-        let start = ptr as usize;
-        let byte_len = len as usize;
+        };
         if byte_len > self.limits.max_string_bytes {
             return Err(RuntimeError::WasmTrap(format!(
                 "string length {byte_len} exceeds sandbox limit {}",
@@ -2035,13 +2054,11 @@ impl WasmInstance {
         src_bytes: &[u8],
         api_name: &str,
     ) -> Result<i32, RuntimeError> {
-        if dst < 0 || max_len < 0 {
+        let (Ok(dst_start), Ok(cap)) = (usize::try_from(dst), usize::try_from(max_len)) else {
             return Err(RuntimeError::InvalidArgument(format!(
                 "negative pointer or length in {api_name}"
             )));
-        }
-        let dst_start = dst as usize;
-        let cap = max_len as usize;
+        };
         let dst_end =
             dst_start
                 .checked_add(cap)
@@ -2059,11 +2076,14 @@ impl WasmInstance {
                 memory_size: self.memory.len(),
             });
         }
+        let src_len = i32::try_from(src_bytes.len()).map_err(|_| {
+            RuntimeError::WasmTrap(format!("payload length exceeds i32 range in {api_name}"))
+        })?;
         if src_bytes.len() > cap {
-            Ok(-(src_bytes.len() as i32))
+            Ok(-src_len)
         } else {
             self.memory[dst_start..dst_start + src_bytes.len()].copy_from_slice(src_bytes);
-            Ok(src_bytes.len() as i32)
+            Ok(src_len)
         }
     }
 
@@ -2139,6 +2159,18 @@ fn bin_i64(stack: &mut Vec<WasmVal>, op: fn(i64, i64) -> i64) -> Result<(), Runt
     Ok(())
 }
 
+fn wasm_i64_shift(amount: i64) -> u32 {
+    u32::from(amount.to_le_bytes()[0] & 63)
+}
+
+fn wasm_len_u32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn wasm_len_i32(len: usize) -> i32 {
+    i32::try_from(len).unwrap_or(i32::MAX)
+}
+
 fn bin_i64_cmp(stack: &mut Vec<WasmVal>, op: fn(i64, i64) -> bool) -> Result<(), RuntimeError> {
     let b = pop_val(stack)?.as_i64()?;
     let a = pop_val(stack)?.as_i64()?;
@@ -2165,13 +2197,13 @@ impl WasmBinaryBuilder {
     }
 
     pub fn add_type(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
-        let idx = self.types.len() as u32;
+        let idx = wasm_len_u32(self.types.len());
         self.types.push(FuncType { params, results });
         idx
     }
 
     pub fn add_func_import(&mut self, module: &str, name: &str, type_idx: u32) -> u32 {
-        let idx = self.imports.len() as u32;
+        let idx = wasm_len_u32(self.imports.len());
         self.imports
             .push((module.to_string(), name.to_string(), type_idx));
         idx
@@ -2187,7 +2219,7 @@ impl WasmBinaryBuilder {
         locals: Vec<(u32, ValType)>,
         body_code: Vec<u8>,
     ) -> u32 {
-        let func_idx = (self.imports.len() + self.func_type_indices.len()) as u32;
+        let func_idx = wasm_len_u32(self.imports.len() + self.func_type_indices.len());
         self.func_type_indices.push(type_idx);
         self.bodies.push((locals, body_code));
         func_idx
@@ -2203,7 +2235,7 @@ impl WasmBinaryBuilder {
 
     pub fn add_data(&mut self, offset: u32, bytes: &[u8]) -> (i32, i32) {
         self.data_segments.push((offset, bytes.to_vec()));
-        (offset as i32, bytes.len() as i32)
+        (offset.cast_signed(), wasm_len_i32(bytes.len()))
     }
 
     /// Emits a valid WebAssembly 1.0 binary byte vector.
@@ -2213,14 +2245,14 @@ impl WasmBinaryBuilder {
 
         if !self.types.is_empty() {
             let mut sec = Vec::new();
-            encode_u32(self.types.len() as u32, &mut sec);
+            encode_u32(wasm_len_u32(self.types.len()), &mut sec);
             for ty in &self.types {
                 sec.push(0x60);
-                encode_u32(ty.params.len() as u32, &mut sec);
+                encode_u32(wasm_len_u32(ty.params.len()), &mut sec);
                 for p in &ty.params {
                     sec.push(p.to_byte());
                 }
-                encode_u32(ty.results.len() as u32, &mut sec);
+                encode_u32(wasm_len_u32(ty.results.len()), &mut sec);
                 for r in &ty.results {
                     sec.push(r.to_byte());
                 }
@@ -2230,7 +2262,7 @@ impl WasmBinaryBuilder {
 
         if !self.imports.is_empty() {
             let mut sec = Vec::new();
-            encode_u32(self.imports.len() as u32, &mut sec);
+            encode_u32(wasm_len_u32(self.imports.len()), &mut sec);
             for (m, n, ty_idx) in &self.imports {
                 encode_str(m, &mut sec);
                 encode_str(n, &mut sec);
@@ -2242,7 +2274,7 @@ impl WasmBinaryBuilder {
 
         if !self.func_type_indices.is_empty() {
             let mut sec = Vec::new();
-            encode_u32(self.func_type_indices.len() as u32, &mut sec);
+            encode_u32(wasm_len_u32(self.func_type_indices.len()), &mut sec);
             for idx in &self.func_type_indices {
                 encode_u32(*idx, &mut sec);
             }
@@ -2265,7 +2297,7 @@ impl WasmBinaryBuilder {
 
         if !self.exports.is_empty() {
             let mut sec = Vec::new();
-            encode_u32(self.exports.len() as u32, &mut sec);
+            encode_u32(wasm_len_u32(self.exports.len()), &mut sec);
             for (name, kind, idx) in &self.exports {
                 encode_str(name, &mut sec);
                 sec.push(*kind);
@@ -2276,17 +2308,17 @@ impl WasmBinaryBuilder {
 
         if !self.bodies.is_empty() {
             let mut sec = Vec::new();
-            encode_u32(self.bodies.len() as u32, &mut sec);
+            encode_u32(wasm_len_u32(self.bodies.len()), &mut sec);
             for (locals, code) in &self.bodies {
                 let mut body = Vec::new();
-                encode_u32(locals.len() as u32, &mut body);
+                encode_u32(wasm_len_u32(locals.len()), &mut body);
                 for (cnt, vt) in locals {
                     encode_u32(*cnt, &mut body);
                     body.push(vt.to_byte());
                 }
                 body.extend_from_slice(code);
                 body.push(0x0B); // end
-                encode_u32(body.len() as u32, &mut sec);
+                encode_u32(wasm_len_u32(body.len()), &mut sec);
                 sec.extend_from_slice(&body);
             }
             push_section(&mut out, 10, &sec);
@@ -2294,13 +2326,13 @@ impl WasmBinaryBuilder {
 
         if !self.data_segments.is_empty() {
             let mut sec = Vec::new();
-            encode_u32(self.data_segments.len() as u32, &mut sec);
+            encode_u32(wasm_len_u32(self.data_segments.len()), &mut sec);
             for (offset, bytes) in &self.data_segments {
                 sec.push(0x00); // active memory 0
                 sec.push(0x41); // i32.const
-                encode_i32(*offset as i32, &mut sec);
+                encode_i32(offset.cast_signed(), &mut sec);
                 sec.push(0x0B); // end
-                encode_u32(bytes.len() as u32, &mut sec);
+                encode_u32(wasm_len_u32(bytes.len()), &mut sec);
                 sec.extend_from_slice(bytes);
             }
             push_section(&mut out, 11, &sec);
@@ -2328,7 +2360,7 @@ pub fn encode_u32(mut val: u32, out: &mut Vec<u8>) {
 /// Encodes a signed 32-bit LEB128 integer into `out`.
 pub fn encode_i32(mut val: i32, out: &mut Vec<u8>) {
     loop {
-        let byte = (val & 0x7F) as u8;
+        let byte = val.to_le_bytes()[0] & 0x7F;
         val >>= 7;
         let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
         if done {
@@ -2340,13 +2372,13 @@ pub fn encode_i32(mut val: i32, out: &mut Vec<u8>) {
 }
 
 fn encode_str(s: &str, out: &mut Vec<u8>) {
-    encode_u32(s.len() as u32, out);
+    encode_u32(wasm_len_u32(s.len()), out);
     out.extend_from_slice(s.as_bytes());
 }
 
 fn push_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
     out.push(id);
-    encode_u32(payload.len() as u32, out);
+    encode_u32(wasm_len_u32(payload.len()), out);
     out.extend_from_slice(payload);
 }
 
@@ -2690,25 +2722,37 @@ mod tests {
 
         inst.call_export("activate", &[], &mut bridge).unwrap();
 
-        let loc_len = inst.call_export("read_locale", &[], &mut bridge).unwrap()[0]
-            .as_i32()
-            .unwrap() as usize;
+        let loc_len = usize::try_from(
+            inst.call_export("read_locale", &[], &mut bridge).unwrap()[0]
+                .as_i32()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(&inst.memory()[1024..1024 + loc_len], b"en");
 
-        let t_len = inst.call_export("read_hello", &[], &mut bridge).unwrap()[0]
-            .as_i32()
-            .unwrap() as usize;
+        let t_len = usize::try_from(
+            inst.call_export("read_hello", &[], &mut bridge).unwrap()[0]
+                .as_i32()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(&inst.memory()[1280..1280 + t_len], b"Hello WASM");
 
         bridge.i18n().set_locale(pawsh_core::Locale::ZhCn);
-        let loc_len = inst.call_export("read_locale", &[], &mut bridge).unwrap()[0]
-            .as_i32()
-            .unwrap() as usize;
+        let loc_len = usize::try_from(
+            inst.call_export("read_locale", &[], &mut bridge).unwrap()[0]
+                .as_i32()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(&inst.memory()[1024..1024 + loc_len], b"zh-CN");
 
-        let t_len = inst.call_export("read_hello", &[], &mut bridge).unwrap()[0]
-            .as_i32()
-            .unwrap() as usize;
+        let t_len = usize::try_from(
+            inst.call_export("read_hello", &[], &mut bridge).unwrap()[0]
+                .as_i32()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(&inst.memory()[1280..1280 + t_len], "你好 WASM".as_bytes());
     }
 }

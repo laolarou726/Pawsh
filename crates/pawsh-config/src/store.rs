@@ -69,7 +69,10 @@ pub enum ConfigError {
 
 /// Events emitted by Pawsh's external configuration & theme hot-reload watcher.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "ConfigReloaded is the primary hot-reload event variant and boxing it would break the public enum API"
+)]
 pub enum ConfigWatchEvent {
     /// `config.toml` changed externally and parsed into a valid, clamped [`AppConfig`].
     ConfigReloaded(AppConfig),

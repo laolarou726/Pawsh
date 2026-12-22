@@ -835,6 +835,10 @@ mod tests {
             }
         }
 
+        #[expect(
+            clippy::panic_in_result_fn,
+            reason = "test fixture intentionally panics to verify plugin panic isolation"
+        )]
         fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
             assert!(!self.panic_on_activate, "boom");
             ctx.register_command(
@@ -934,12 +938,20 @@ mod tests {
             }
         }
 
+        #[expect(
+            clippy::panic_in_result_fn,
+            reason = "test fixture verifies host context invariants during init callback"
+        )]
         fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
             ctx.register_translations(SERVICE_BUNDLES);
             assert_eq!(ctx.logger().plugin_id(), self.id);
             Ok(())
         }
 
+        #[expect(
+            clippy::panic_in_result_fn,
+            reason = "test fixture verifies host context invariants during activate callback"
+        )]
         fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
             assert_eq!(ctx.logger().plugin_id(), self.id);
             ctx.register_service(Arc::new(SampleService(42)))?;

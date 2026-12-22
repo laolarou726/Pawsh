@@ -255,12 +255,12 @@ end)
         assert_eq!(ext_host.settings_schemas().len(), 1);
 
         // Quick-connect bridge returns both WASM & Lua entries
-        let qc_entries: Vec<_> = core_host
+        let qc_count = core_host
             .quick_connect_providers()
             .iter()
             .flat_map(|p| p.search_entries(""))
-            .collect();
-        assert_eq!(qc_entries.len(), 2);
+            .count();
+        assert_eq!(qc_count, 2);
 
         // RowHighlighter highlights BOTH WASM ("FATAL") and Lua ("WARN") rules!
         let hl = ext_host.row_highlighter();

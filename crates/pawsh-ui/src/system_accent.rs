@@ -192,7 +192,13 @@ pub fn parse_xdg_portal_accent(raw: &str) -> Option<RgbColor> {
         if !v.is_finite() || !(0.0..=1.0).contains(&v) {
             return None;
         }
-        Some((v * 255.0).round() as u8)
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "v is verified finite and in 0.0..=1.0 so (v * 255.0).round() is in 0..=255"
+        )]
+        let chan = (v * 255.0).round() as u8;
+        Some(chan)
     };
     let r = parse_chan(parts.next()?)?;
     let g = parse_chan(parts.next()?)?;
@@ -206,7 +212,10 @@ pub fn parse_xdg_portal_accent(raw: &str) -> Option<RgbColor> {
 /// Detects the current operating system accent color, or returns `None` when unavailable.
 ///
 /// Updates the process-wide cache read by [`cached_system_accent`] / [`detect_system_accent_cached`].
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "returns Option across platforms where accent detection may be unavailable; macOS always yields Some"
+)]
 pub fn detect_system_accent() -> Option<RgbColor> {
     let detected = {
         #[cfg(target_os = "windows")]
@@ -235,7 +244,8 @@ pub fn detect_system_accent() -> Option<RgbColor> {
 #[inline]
 #[must_use]
 pub fn cached_system_accent() -> Option<RgbColor> {
-    match *accent_cache_slot().lock() {
+    let cached = *accent_cache_slot().lock();
+    match cached {
         CachedAccent::Uninitialized => None,
         CachedAccent::Known(val) => val,
     }
@@ -245,8 +255,9 @@ pub fn cached_system_accent() -> Option<RgbColor> {
 /// synchronous detection via [`detect_system_accent`] and caches the result.
 #[must_use]
 pub fn detect_system_accent_cached() -> Option<RgbColor> {
-    if let CachedAccent::Known(cached) = *accent_cache_slot().lock() {
-        return cached;
+    let cached = *accent_cache_slot().lock();
+    if let CachedAccent::Known(val) = cached {
+        return val;
     }
     detect_system_accent()
 }
@@ -272,7 +283,10 @@ pub struct SystemAccentWatcher {
 impl SystemAccentWatcher {
     /// Returns `true` when the process-wide event-driven OS accent watcher thread is actively running.
     #[inline]
-    #[allow(clippy::unused_self)]
+    #[allow(
+        clippy::unused_self,
+        reason = "self is used on Windows to query the active watcher hub; inert stub on other platforms"
+    )]
     pub fn is_active(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
@@ -514,7 +528,8 @@ mod windows_impl {
 
     fn read_reg_dword(subkey: PCWSTR, value_name: PCWSTR) -> Option<u32> {
         let mut out: u32 = 0;
-        let mut size = size_of::<u32>() as u32;
+        let dword_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+        let mut size = dword_size;
         // SAFETY: `subkey` and `value_name` are static null-terminated UTF-16 strings; `out` and
         // `size` are valid stack pointers with `size == size_of::<u32>()`.
         let status = unsafe {
@@ -528,7 +543,7 @@ mod windows_impl {
                 Some(&raw mut size),
             )
         };
-        if status == ERROR_SUCCESS && size == size_of::<u32>() as u32 {
+        if status == ERROR_SUCCESS && size == dword_size {
             Some(out)
         } else {
             None
@@ -639,10 +654,9 @@ mod windows_impl {
         let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
         let matches_ascii = |expected: &str| {
             slice.len() == expected.len()
-                && slice
-                    .iter()
-                    .zip(expected.bytes())
-                    .all(|(&cu, b)| cu <= 0x7F && (cu as u8).eq_ignore_ascii_case(&b))
+                && slice.iter().zip(expected.bytes()).all(|(&cu, b)| {
+                    u8::try_from(cu).is_ok_and(|c| c.is_ascii() && c.eq_ignore_ascii_case(&b))
+                })
         };
         matches_ascii("ImmersiveColorSet")
             || matches_ascii("WindowsThemeElement")
@@ -665,7 +679,7 @@ mod windows_impl {
             // owning thread until after `DestroyWindow` clears this slot to 0.
             let raw_event = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
             if raw_event != 0 {
-                let handle = HANDLE(raw_event as *mut _);
+                let handle = HANDLE(raw_event as *mut std::ffi::c_void);
                 // SAFETY: `handle` is valid whenever `GWLP_USERDATA != 0`.
                 unsafe {
                     let _ = SetEvent(handle);
@@ -679,7 +693,7 @@ mod windows_impl {
     fn ensure_window_class(hinstance: HINSTANCE) -> bool {
         *WINDOW_CLASS_REGISTERED.get_or_init(|| {
             let wc = WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                cbSize: u32::try_from(size_of::<WNDCLASSEXW>()).unwrap_or(0),
                 lpfnWndProc: Some(watcher_wnd_proc),
                 hInstance: hinstance,
                 hbrBackground: HBRUSH::default(),
@@ -741,7 +755,9 @@ mod windows_impl {
             return INFINITE;
         };
         let remaining = earliest.saturating_duration_since(Instant::now());
-        remaining.as_millis().min(u128::from(MAX_RECHECK_WAIT_MS)) as u32
+        u32::try_from(remaining.as_millis())
+            .unwrap_or(MAX_RECHECK_WAIT_MS)
+            .min(MAX_RECHECK_WAIT_MS)
     }
 
     type AccentSubscriber = Box<dyn FnMut(Option<RgbColor>) + Send + 'static>;
@@ -853,7 +869,7 @@ mod windows_impl {
             };
 
             let base = WAIT_OBJECT_0.0;
-            let count = wait_handles.len() as u32;
+            let count = u32::try_from(wait_handles.len()).unwrap_or(u32::MAX);
 
             if wait.0 == base {
                 check_and_emit(&mut last_accent, hub);

@@ -235,7 +235,8 @@ impl ResolvedTheme {
             if idx < 16 {
                 ansi[idx]
             } else {
-                rgb_to_hsla(resolve_xterm_256(idx as u8, &ansi_rgb), 1.0)
+                let code = u8::try_from(idx).unwrap_or(u8::MAX);
+                rgb_to_hsla(resolve_xterm_256(code, &ansi_rgb), 1.0)
             }
         });
 
@@ -762,10 +763,10 @@ mod tests {
         }
 
         // Dense 3D RGB cube sweep verifying >= 4.5:1 invariant across the entire color gamut
-        for r in (0..=255).step_by(17) {
-            for g in (0..=255).step_by(17) {
-                for b in (0..=255).step_by(17) {
-                    let c = RgbColor::new(r as u8, g as u8, b as u8);
+        for r in (0u8..=255).step_by(17) {
+            for g in (0u8..=255).step_by(17) {
+                for b in (0u8..=255).step_by(17) {
+                    let c = RgbColor::new(r, g, b);
                     let fg = accent_foreground_rgb(c);
                     let ratio = contrast_ratio(fg, c);
                     assert!(

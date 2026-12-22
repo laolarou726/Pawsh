@@ -404,8 +404,8 @@ impl TerminalTextIndex {
             return None;
         }
         let (start_pt, end_pt) = selection.ordered();
-        let offset = display_offset as i32;
-        let max_row = (self.rows - 1) as i32;
+        let offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
+        let max_row = i32::try_from(self.rows - 1).unwrap_or(i32::MAX);
 
         let raw_start_row = start_pt.line.saturating_add(offset);
         let raw_end_row = end_pt.line.saturating_add(offset);
@@ -413,8 +413,8 @@ impl TerminalTextIndex {
             return None;
         }
 
-        let start_row = raw_start_row.clamp(0, max_row) as usize;
-        let end_row = raw_end_row.clamp(0, max_row) as usize;
+        let start_row = usize::try_from(raw_start_row.clamp(0, max_row)).unwrap_or(0);
+        let end_row = usize::try_from(raw_end_row.clamp(0, max_row)).unwrap_or(0);
         let start_col = if raw_start_row < 0 { 0 } else { start_pt.col };
         let end_col = if raw_end_row > max_row {
             self.cols.saturating_sub(1)
@@ -1185,7 +1185,7 @@ mod tests {
                 flags,
                 extra_idx,
             };
-            last_vis = Some(col as u16);
+            last_vis = Some(u16::try_from(col).unwrap());
             col += 1;
             if is_wide && col < cols {
                 let mut spacer_flags = CellFlags::WIDE_CHAR_SPACER;
@@ -1224,7 +1224,8 @@ mod tests {
     }
 
     fn snapshot_with_rows(rows: Vec<Arc<TerminalRow>>, generation: u64) -> TerminalSnapshot {
-        let mut snap = TerminalSnapshot::blank(TerminalSize::new(20, rows.len() as u16));
+        let mut snap =
+            TerminalSnapshot::blank(TerminalSize::new(20, u16::try_from(rows.len()).unwrap()));
         snap.rows = Arc::from(rows);
         snap.generation = generation;
         snap

@@ -202,7 +202,13 @@ impl ImagePlacement {
     /// Returns the exclusive bottom absolute line coordinate (`abs_row + rows`).
     #[inline]
     pub const fn abs_bottom_excl(&self) -> i64 {
-        self.abs_row.saturating_add(self.rows as i64)
+        let rows_u64 = self.rows as u64;
+        let rows_i64 = if rows_u64 > i64::MAX.cast_unsigned() {
+            i64::MAX
+        } else {
+            rows_u64.cast_signed()
+        };
+        self.abs_row.saturating_add(rows_i64)
     }
 
     /// Returns `true` if this placement covers the cell at `(abs_line, col)`.

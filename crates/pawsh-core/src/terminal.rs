@@ -489,6 +489,11 @@ impl CursorBlinkStyle {
         match self {
             Self::Solid => 1.0,
             Self::StepBlink => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "t >= 0.0 and half_period >= 0.1s, so floor(t / half_period) is non-negative and truncates to a blink phase slot"
+                )]
                 let slot = (t / half_period).floor() as u64;
                 if slot.is_multiple_of(2) { 1.0 } else { 0.0 }
             }
@@ -1370,15 +1375,15 @@ mod tests {
 
         assert_eq!(
             CursorBlinkStyle::StepBlink.tick_interval(10),
-            Some(Duration::from_millis(
-                CursorBlinkStyle::MIN_PERIOD_MS as u64
-            ))
+            Some(Duration::from_millis(u64::from(
+                CursorBlinkStyle::MIN_PERIOD_MS
+            )))
         );
         assert_eq!(
             CursorBlinkStyle::StepBlink.tick_interval(9999),
-            Some(Duration::from_millis(
-                CursorBlinkStyle::MAX_PERIOD_MS as u64
-            ))
+            Some(Duration::from_millis(u64::from(
+                CursorBlinkStyle::MAX_PERIOD_MS
+            )))
         );
     }
 

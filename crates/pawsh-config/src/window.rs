@@ -85,14 +85,18 @@ impl<'de> Deserialize<'de> for QuakeMonitor {
             }
 
             fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(QuakeMonitor::Index(v as usize))
+                let idx =
+                    usize::try_from(v).map_err(|_| E::custom("monitor index out of range"))?;
+                Ok(QuakeMonitor::Index(idx))
             }
 
             fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
                 if v < 0 {
                     return Err(E::custom("monitor index must be non-negative"));
                 }
-                Ok(QuakeMonitor::Index(v as usize))
+                let idx =
+                    usize::try_from(v).map_err(|_| E::custom("monitor index out of range"))?;
+                Ok(QuakeMonitor::Index(idx))
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {

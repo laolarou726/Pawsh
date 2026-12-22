@@ -46,7 +46,10 @@ impl NativeWindowHandle {
             RawWindowHandle::Win32(h) => Self::Win32(h.hwnd.get()),
             RawWindowHandle::AppKit(h) => Self::AppKit(h.ns_view.as_ptr() as usize),
             // `c_ulong` is `u32` on Windows and `u64` on 64-bit Unix.
-            #[allow(clippy::useless_conversion)]
+            #[allow(
+                clippy::useless_conversion,
+                reason = "c_ulong is u32 on Windows and u64 on 64-bit Unix"
+            )]
             RawWindowHandle::Xlib(h) => Self::X11(u64::from(h.window)),
             RawWindowHandle::Xcb(h) => Self::X11(u64::from(h.window.get())),
             RawWindowHandle::Wayland(_) => Self::Wayland,
@@ -354,7 +357,12 @@ pub mod protocol {
         if node_id.raw() <= A11yNodeId::ROOT.raw() {
             WIN_CHILDID_SELF
         } else {
-            ((node_id.raw() % ((i32::MAX as u64) - 1)) as i32) + 1
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "modulo (i32::MAX - 1) strictly bounds the value below i32::MAX"
+            )]
+            let child_offset = (node_id.raw() % ((i32::MAX as u64) - 1)) as i32;
+            child_offset + 1
         }
     }
 

@@ -94,8 +94,8 @@ mod tests {
         ) {
             if let Some(pos) = row_text.find("ERROR") {
                 out.push(HighlightSpan::new(
-                    pos as u16,
-                    (pos + 5) as u16,
+                    u16::try_from(pos).unwrap_or(u16::MAX),
+                    u16::try_from(pos.saturating_add(5)).unwrap_or(u16::MAX),
                     HighlightStyle {
                         fg: Some(RgbColor::new(248, 113, 113)),
                         bold: true,

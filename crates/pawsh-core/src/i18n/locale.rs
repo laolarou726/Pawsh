@@ -228,7 +228,7 @@ fn detect_macos_system_locale() -> Option<Locale> {
         return None;
     }
 
-    let mut languages = Vec::with_capacity(count as usize);
+    let mut languages = Vec::with_capacity(count.cast_unsigned());
     for idx in 0..count {
         // SAFETY: `idx` is within `0..count` for the non-null `CFArrayRef`.
         let item = unsafe { CFArrayGetValueAtIndex(array.0, idx) };
@@ -257,7 +257,7 @@ fn detect_macos_system_locale() -> Option<Locale> {
         let Some(buf_size) = max_bytes.checked_add(1).filter(|&n| n > 0) else {
             continue;
         };
-        let mut buf = vec![0u8; buf_size as usize];
+        let mut buf = vec![0u8; buf_size.cast_unsigned()];
         // SAFETY: `buf` has capacity `buf_size` bytes for the NUL-terminated UTF-8 output.
         let ok = unsafe {
             CFStringGetCString(

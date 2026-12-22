@@ -54,7 +54,10 @@ impl ExternalRuntimeKind {
 
 /// Resource bounds enforced by both the WASM and Lua sandbox VMs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(clippy::struct_field_names)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "every resource ceiling field is explicitly prefixed with max_"
+)]
 pub struct SandboxLimits {
     pub max_fuel: u64,
     pub max_memory_pages: u32,

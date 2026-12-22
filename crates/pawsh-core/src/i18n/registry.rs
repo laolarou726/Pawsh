@@ -1092,7 +1092,7 @@ mod tests {
         let reg = I18nRegistry::with_core_bundles(Locale::En);
         let plugin = PluginId::new("pawsh.demo");
 
-        // Unscoped identical-bundle multi-window lease safety:
+        // Unscoped identical-bundle multi-window lease invariants:
         reg.register_bundles(&plugin, &[DEMO_EN, DEMO_ZH]);
         let rev1 = reg.revision();
         // Second window registers identical static bundles -> bumps lease, 0 rebuild!

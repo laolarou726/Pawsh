@@ -556,7 +556,10 @@ impl PluginHostBridge {
     }
 
     /// Adds a custom terminal output highlight rule (requires `ROW_HIGHLIGHTER`).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "host API mirrors flat Lua/WASM highlight rule parameters"
+    )]
     pub fn add_highlight_rule(
         &mut self,
         id: &str,

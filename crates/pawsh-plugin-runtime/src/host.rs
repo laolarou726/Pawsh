@@ -240,7 +240,7 @@ impl RowHighlighter for ExternalRowHighlighter {
                     .copied()
                     .unwrap_or_else(|| map.last().copied().unwrap_or(0).saturating_add(1))
             } else {
-                byte_idx.min(usize::from(u16::MAX)) as u16
+                u16::try_from(byte_idx).unwrap_or(u16::MAX)
             }
         };
 

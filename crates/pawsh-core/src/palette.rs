@@ -976,13 +976,13 @@ mod tests {
     #[test]
     fn core_default_palette_is_high_contrast_and_valid() {
         let p = ThemePalette::core_default();
-        assert!(p.validate().is_ok());
+        p.validate().unwrap();
         assert!(!p.is_light);
         assert!(p.terminal_contrast_ratio() >= 7.0);
         assert!(p.ui_contrast_ratio() >= 7.0);
 
         let light = ThemePalette::core_light_default();
-        assert!(light.validate().is_ok());
+        light.validate().unwrap();
         assert!(light.is_light);
         assert!(light.terminal_contrast_ratio() >= 7.0);
         assert!(light.ui_contrast_ratio() >= 7.0);
@@ -1121,10 +1121,10 @@ mod tests {
 
     #[test]
     fn adapt_accent_for_tone_sweep_satisfies_bounds_with_zero_nan_or_overflow() {
-        for r in (0..=255).step_by(17) {
-            for g in (0..=255).step_by(17) {
-                for b in (0..=255).step_by(17) {
-                    let c = RgbColor::new(r as u8, g as u8, b as u8);
+        for r in (0u8..=255).step_by(17) {
+            for g in (0u8..=255).step_by(17) {
+                for b in (0u8..=255).step_by(17) {
+                    let c = RgbColor::new(r, g, b);
                     let on_dark = adapt_accent_for_tone(c, ThemeTone::Dark);
                     let dark_lum = on_dark.relative_luminance();
                     assert!(dark_lum.is_finite());

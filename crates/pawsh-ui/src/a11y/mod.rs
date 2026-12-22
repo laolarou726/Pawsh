@@ -152,7 +152,10 @@ impl A11yController {
 
     /// Synchronizes a terminal snapshot into [`TerminalA11yAdapter`], updates `terminal_node_id`
     /// under `parent_id` in the tree, notifies selection changes, and flushes live announcements.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "terminal sync binds tree parent/node IDs, snapshot, mode state, bounds, focus, and timestamp in one atomic update"
+    )]
     pub fn sync_terminal(
         &mut self,
         parent_id: A11yNodeId,

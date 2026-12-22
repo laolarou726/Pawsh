@@ -3,6 +3,17 @@ use std::fmt;
 use std::str::FromStr;
 use thiserror::Error;
 
+/// Converts a scaled float channel into an 8-bit sRGB channel (`0..=255`).
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "value is rounded and clamped to 0.0..=255.0 before narrowing to u8"
+)]
+fn f32_to_u8_clamped(v: f32) -> u8 {
+    v.round().clamp(0.0, 255.0) as u8
+}
+
 /// Error returned when parsing a hex color string into [`RgbColor`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid hex color '{input}': expected #RGB or #RRGGBB")]
@@ -49,8 +60,8 @@ impl RgbColor {
     /// Convert to a packed `0xRRGGBBAA` integer suitable for `gpui::rgba(...)`.
     #[inline]
     pub fn to_rgba_u32(self, alpha: f32) -> u32 {
-        let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
-        (self.to_u32() << 8) | (a & 0xFF)
+        let a = u32::from(f32_to_u8_clamped(alpha.clamp(0.0, 1.0) * 255.0));
+        (self.to_u32() << 8) | a
     }
 
     /// Parse a hex color string (`#RRGGBB`, `RRGGBB`, or `#RGB`).
@@ -101,9 +112,9 @@ impl RgbColor {
     #[inline]
     pub fn to_rgba_f32(self, alpha: f32) -> [f32; 4] {
         [
-            self.r as f32 / 255.0,
-            self.g as f32 / 255.0,
-            self.b as f32 / 255.0,
+            f32::from(self.r) / 255.0,
+            f32::from(self.g) / 255.0,
+            f32::from(self.b) / 255.0,
             alpha.clamp(0.0, 1.0),
         ]
     }
@@ -113,16 +124,16 @@ impl RgbColor {
         let t = t.clamp(0.0, 1.0);
         let inv = 1.0 - t;
         Self {
-            r: (self.r as f32 * inv + other.r as f32 * t).round() as u8,
-            g: (self.g as f32 * inv + other.g as f32 * t).round() as u8,
-            b: (self.b as f32 * inv + other.b as f32 * t).round() as u8,
+            r: f32_to_u8_clamped(f32::from(self.r) * inv + f32::from(other.r) * t),
+            g: f32_to_u8_clamped(f32::from(self.g) * inv + f32::from(other.g) * t),
+            b: f32_to_u8_clamped(f32::from(self.b) * inv + f32::from(other.b) * t),
         }
     }
 
     /// WCAG 2.1 relative luminance in `0.0..=1.0`.
     pub fn relative_luminance(self) -> f32 {
         fn channel(v: u8) -> f32 {
-            let s = v as f32 / 255.0;
+            let s = f32::from(v) / 255.0;
             if s <= 0.03928 {
                 s / 12.92
             } else {
@@ -302,9 +313,9 @@ pub fn best_contrast_text(bg: RgbColor) -> RgbColor {
 
 /// Converts an sRGB [`RgbColor`] into `(hue_deg: 0.0..360.0, saturation: 0.0..=1.0, lightness: 0.0..=1.0)`.
 pub fn rgb_to_hsl(color: RgbColor) -> (f32, f32, f32) {
-    let r = color.r as f32 / 255.0;
-    let g = color.g as f32 / 255.0;
-    let b = color.b as f32 / 255.0;
+    let r = f32::from(color.r) / 255.0;
+    let g = f32::from(color.g) / 255.0;
+    let b = f32::from(color.b) / 255.0;
 
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -374,7 +385,7 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> RgbColor {
     };
 
     if s <= f32::EPSILON {
-        let v = (l * 255.0).round() as u8;
+        let v = f32_to_u8_clamped(l * 255.0);
         return RgbColor::new(v, v, v);
     }
 
@@ -385,9 +396,9 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> RgbColor {
     };
     let p = 2.0 * l - q;
 
-    let r = (hue_to_rgb(p, q, h + 1.0 / 3.0) * 255.0).round() as u8;
-    let g = (hue_to_rgb(p, q, h) * 255.0).round() as u8;
-    let b = (hue_to_rgb(p, q, h - 1.0 / 3.0) * 255.0).round() as u8;
+    let r = f32_to_u8_clamped(hue_to_rgb(p, q, h + 1.0 / 3.0) * 255.0);
+    let g = f32_to_u8_clamped(hue_to_rgb(p, q, h) * 255.0);
+    let b = f32_to_u8_clamped(hue_to_rgb(p, q, h - 1.0 / 3.0) * 255.0);
     RgbColor::new(r, g, b)
 }
 
@@ -404,7 +415,7 @@ mod tests {
             RgbColor::from_hex("#0f8").unwrap(),
             RgbColor::new(0x00, 0xFF, 0x88)
         );
-        assert!(RgbColor::from_hex("#12345").is_err());
+        RgbColor::from_hex("#12345").unwrap_err();
     }
 
     #[test]
@@ -441,8 +452,8 @@ mod tests {
         let sample = RgbColor::from_u32(0x60A5FA);
         let (h, s, l) = rgb_to_hsl(sample);
         let back = hsl_to_rgb(h, s, l);
-        assert!((sample.r as i16 - back.r as i16).abs() <= 1);
-        assert!((sample.g as i16 - back.g as i16).abs() <= 1);
-        assert!((sample.b as i16 - back.b as i16).abs() <= 1);
+        assert!((i16::from(sample.r) - i16::from(back.r)).abs() <= 1);
+        assert!((i16::from(sample.g) - i16::from(back.g)).abs() <= 1);
+        assert!((i16::from(sample.b) - i16::from(back.b)).abs() <= 1);
     }
 }

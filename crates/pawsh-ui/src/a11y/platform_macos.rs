@@ -293,8 +293,9 @@ impl PlatformA11yBridge for MacOsA11yBridge {
             let key_msg = ns_string(MACOS_ANNOUNCEMENT_KEY);
             let key_pri = ns_string(MACOS_PRIORITY_KEY);
             let val_msg = ns_string(&announcement.message);
-            let val_pri =
-                ns_number_isize(macos_announcement_priority(announcement.politeness) as isize);
+            let val_pri = ns_number_isize(
+                isize::try_from(macos_announcement_priority(announcement.politeness)).unwrap_or(0),
+            );
             let dict_cls = objc_getClass(c"NSDictionary".as_ptr());
 
             if notif.is_null()

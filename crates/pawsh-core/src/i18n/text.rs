@@ -258,7 +258,15 @@ impl FormatArg<'_> {
             Self::UInt(n) => Some(n),
             Self::Int(n) => Some(n.unsigned_abs()),
             Self::Str(s) => s.trim().parse::<u64>().ok(),
-            Self::Float(n) if n.is_finite() && n >= 0.0 => Some(n as u64),
+            Self::Float(n) if n.is_finite() && n >= 0.0 => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "plural count truncates finite non-negative float; values above u64::MAX saturate via Rust float-to-int cast"
+                )]
+                let count = n as u64;
+                Some(count)
+            }
             Self::Float(_) | Self::Locale(_) => None,
         }
     }
@@ -460,7 +468,10 @@ macro_rules! __pawsh_i18n_ctor {
     ($enum_name:ident, $variant:ident, fn $fn_name:ident ( $($arg:ident),+ $(,)? )) => {
         #[inline]
         #[must_use]
-        #[allow(clippy::needless_lifetimes)]
+        #[allow(
+            clippy::needless_lifetimes,
+            reason = "macro-generated constructor binds explicit lifetime 'a across variadic FormatArg<'a> parameters"
+        )]
         pub fn $fn_name<'a>(
             $($arg: impl Into<$crate::i18n::FormatArg<'a>>),+
         ) -> $crate::i18n::FormattedMessage<'a, Self, { $crate::__pawsh_i18n_count!($($arg),+) }> {

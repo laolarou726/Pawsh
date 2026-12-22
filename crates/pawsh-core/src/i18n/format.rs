@@ -410,7 +410,7 @@ mod tests {
         assert!(vars.contains(&"folder".to_string()));
         assert!(!vars.contains(&"var".to_string()));
 
-        assert!(validate_template_placeholders("{count, plural, one {# only}}").is_err());
-        assert!(validate_template_placeholders("unclosed {foo").is_err());
+        validate_template_placeholders("{count, plural, one {# only}}").unwrap_err();
+        validate_template_placeholders("unclosed {foo").unwrap_err();
     }
 }
