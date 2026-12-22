@@ -50,4 +50,7 @@ pub use services::{
     TabOrganizationProvider, TerminalOutputObserver, TerminalOutputObserverRegistry,
     TerminalSessionInspector, WorkspaceHub,
 };
-pub use transport::{QuickConnectEntry, QuickConnectProvider, TransportProvider};
+pub use transport::{
+    ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry, QuickConnectProvider,
+    TransportProvider,
+};

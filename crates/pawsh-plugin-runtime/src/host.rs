@@ -294,6 +294,28 @@ impl QuickConnectProvider for ExternalQuickConnectProvider {
         "pawsh.external_runtime"
     }
 
+    fn provider_meta(&self) -> pawsh_plugin_api::ConnectionProviderMeta {
+        let mut schemes: Vec<String> = self
+            .host
+            .quick_connect_items()
+            .into_iter()
+            .map(|item| item.transport_id)
+            .collect();
+        schemes.sort();
+        schemes.dedup();
+        pawsh_plugin_api::ConnectionProviderMeta {
+            provider_id: self.provider_id().to_string(),
+            display_name: "External".to_string(),
+            short_name: "External".to_string(),
+            icon_path: Some("icons/sparkles.svg".to_string()),
+            transport_schemes: schemes,
+            primary_create_command: None,
+            refresh_command: None,
+            priority: 90,
+            show_when_empty_in_filter: false,
+        }
+    }
+
     fn parse_direct_target(&self, _query: &str) -> Option<QuickConnectEntry> {
         None
     }
