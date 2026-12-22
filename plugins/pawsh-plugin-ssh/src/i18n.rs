@@ -313,6 +313,26 @@ define_catalog! {
             en: "All",
             zh_cn: "全部",
         },
+        SidebarFilterAllConnections => "sidebar.filter_all_connections" {
+            en: "All Connections",
+            zh_cn: "全部连接",
+        },
+        SidebarFilterClear => "sidebar.filter_clear" {
+            en: "Clear filter",
+            zh_cn: "清除筛选",
+        },
+        TooltipFilterConnections => "tooltip.filter_connections" {
+            en: "Filter by type…",
+            zh_cn: "按类型筛选…",
+        },
+        TooltipFilterActive => "tooltip.filter_active" (fn tooltip_filter_active(name)) {
+            en: "Filtered: {name}",
+            zh_cn: "当前筛选：{name}",
+        },
+        MenuFilterConnectionsTitle => "menu.filter_connections_title" {
+            en: "Filter by Type",
+            zh_cn: "按类型筛选",
+        },
         SidebarTypeSsh => "sidebar.type_ssh" {
             en: "SSH",
             zh_cn: "SSH",

@@ -223,7 +223,7 @@ fn match_field_score(haystack: &str, needle_lower: &str, base_weight: u32) -> Op
     if needle_lower.chars().any(char::is_whitespace) || needle_lower.len() < 2 {
         return None;
     }
-    let mut h_chars = h.chars().peekable();
+    let mut h_chars = h.chars();
     let mut matched_gaps: u32 = 0;
     let mut started = false;
     for nc in needle_lower.chars() {

@@ -134,6 +134,7 @@ pub struct HardwareKeyTouchPrompt {
 pub enum SshUiMessage {
     ToggleSidebar,
     ToggleNewConnectionMenu,
+    ToggleTypeFilterMenu,
     InvokeConnectionAction(CommandId),
     ConnectProfile(Arc<SshProfile>),
     ConnectProfileInSplit(Arc<SshProfile>),
@@ -2473,7 +2474,7 @@ mod tests {
         let mut draft = HostEditorDraft::new_blank();
         draft.hostname = String::new();
         draft.username = "ubuntu".into();
-        assert!(draft.validate_and_build().is_err());
+        draft.validate_and_build().unwrap_err();
 
         draft.hostname = "10.0.0.5".into();
         draft.port = "2222".into();
@@ -2853,8 +2854,8 @@ mod tests {
         );
         let formatted_envs = format_set_env(&envs);
         assert_eq!(parse_set_env(&formatted_envs).unwrap(), envs);
-        assert!(parse_set_env("MISSING_EQUALS").is_err());
-        assert!(parse_set_env("123BAD=val").is_err());
+        parse_set_env("MISSING_EQUALS").unwrap_err();
+        parse_set_env("123BAD=val").unwrap_err();
 
         let send = parse_send_env("LANG, LC_* -LC_ALL\nCOLORTERM");
         assert_eq!(send, vec!["LANG", "LC_*", "-LC_ALL", "COLORTERM"]);
@@ -2932,7 +2933,7 @@ mod tests {
         bad.username = "ops".into();
         bad.set_env = "INVALID_PAIR".into();
         assert_eq!(bad.invalid_field(), Some(HostDraftField::SetEnv));
-        assert!(bad.validate_and_build().is_err());
+        bad.validate_and_build().unwrap_err();
     }
 
     #[test]

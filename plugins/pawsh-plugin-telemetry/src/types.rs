@@ -100,8 +100,13 @@ impl TelemetrySnapshot {
         if self.mem_total_bytes == 0 {
             return 0.0;
         }
-        ((self.mem_used_bytes as f64 / self.mem_total_bytes as f64) * 100.0).clamp(0.0, 100.0)
-            as f32
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "memory usage percentage is clamped to [0.0, 100.0] where f32 precision is sufficient"
+        )]
+        let pct = ((self.mem_used_bytes as f64 / self.mem_total_bytes as f64) * 100.0)
+            .clamp(0.0, 100.0) as f32;
+        pct
     }
 
     /// Returns a concise, display-friendly CPU model name stripped of verbose trademark/clock suffixes.
@@ -157,7 +162,10 @@ pub fn compact_cpu_model(raw: &str) -> String {
 /// Dock position of the telemetry UI in the workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(clippy::enum_variant_names)] // Public serde enum; names match UI & config terminology
+#[allow(
+    clippy::enum_variant_names,
+    reason = "public serde enum whose variant names match UI and config terminology"
+)]
 pub enum TelemetryPosition {
     #[default]
     TopBar,
@@ -504,7 +512,7 @@ mod tests {
         assert_eq!(format_bytes(16 * 1024 * 1024 * 1024), "16G");
 
         assert_eq!(
-            format_mem_pair((8.2 * GIB) as u64, 16 * 1024 * 1024 * 1024),
+            format_mem_pair(82 * (1024 * 1024 * 1024) / 10, 16 * 1024 * 1024 * 1024),
             "8.2/16G"
         );
         assert_eq!(format_mem_pair(0, 0), "--");
@@ -512,7 +520,7 @@ mod tests {
         assert_eq!(format_rate(0), "0 B/s");
         assert_eq!(format_rate(512), "512 B/s");
         assert_eq!(format_rate(340 * 1024), "340 K/s");
-        assert_eq!(format_rate((1.2 * MIB) as u64), "1.2 M/s");
+        assert_eq!(format_rate(12 * (1024 * 1024) / 10), "1.2 M/s");
 
         assert_eq!(format_uptime(45), "45s");
         assert_eq!(format_uptime(12 * 60 + 5), "12m");

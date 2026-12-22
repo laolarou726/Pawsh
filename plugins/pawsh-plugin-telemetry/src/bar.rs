@@ -454,6 +454,52 @@ fn build_telemetry_bar_div(
     bar
 }
 
+/// Formats the CPU model (and optional core count) label when `show_cpu_model` is enabled.
+///
+/// Matches the dedicated telemetry bar: `Detailed` appends the localized core count (or shows
+/// the core count alone if the brand string is empty), while other styles show the compacted
+/// CPU model name when non-empty.
+pub(crate) fn format_cpu_model_label(
+    short_model: &str,
+    detailed: bool,
+    cores_tag: Option<&str>,
+) -> Option<String> {
+    let cores = cores_tag.filter(|c| detailed && !c.is_empty());
+    if short_model.is_empty() {
+        cores.map(ToString::to_string)
+    } else if let Some(cores) = cores {
+        Some(format!("{short_model} ({cores})"))
+    } else {
+        Some(short_model.to_string())
+    }
+}
+
+/// Returns `true` when the status-bar telemetry segment has at least one ready metric to render.
+pub(crate) fn status_bar_has_visible_ready_metric(
+    config: &TelemetryConfig,
+    snapshot: &TelemetrySnapshot,
+) -> bool {
+    let has_mem_metric = config.show_mem && snapshot.mem_total_bytes > 0;
+    let has_cpu_model = config.show_cpu_model
+        && (!snapshot.short_cpu_model().is_empty()
+            || (config.style == TelemetryStyle::Detailed && snapshot.cpu_cores > 0));
+    config.show_cpu || has_mem_metric || config.show_net || has_cpu_model
+}
+
+fn status_bar_cpu_model_label(
+    config: &TelemetryConfig,
+    snapshot: &TelemetrySnapshot,
+    view: &WorkspaceRenderView<'_>,
+) -> Option<String> {
+    if !config.show_cpu_model {
+        return None;
+    }
+    let detailed = config.style == TelemetryStyle::Detailed;
+    let cores_tag = (detailed && snapshot.cpu_cores > 0)
+        .then(|| view.fmt(TelemetryKey::metric_cores(snapshot.cpu_cores)));
+    format_cpu_model_label(&snapshot.short_cpu_model(), detailed, cores_tag.as_deref())
+}
+
 /// Renders compact telemetry segments embedded inside `pawsh.status_bar` (`TelemetryPosition::StatusBar`).
 pub fn render_status_bar_segments(
     config: &TelemetryConfig,
@@ -464,11 +510,8 @@ pub fn render_status_bar_segments(
     if !config.enabled || config.position != TelemetryPosition::StatusBar {
         return Vec::new();
     }
-    let has_mem_metric = config.show_mem && snapshot.mem_total_bytes > 0;
     if snapshot.status == TelemetryStatus::Ready
-        && !config.show_cpu
-        && !has_mem_metric
-        && !config.show_net
+        && !status_bar_has_visible_ready_metric(config, snapshot)
     {
         return Vec::new();
     }
@@ -550,6 +593,7 @@ pub fn render_status_bar_segments(
                             .into_any_element(),
                     );
                 }
+                has_prev = true;
             }
             if config.show_net {
                 children.push(
@@ -559,6 +603,31 @@ pub fn render_status_bar_segments(
                         theme,
                     )
                     .into_any_element(),
+                );
+                has_prev = true;
+            }
+            if let Some(model_label) = status_bar_cpu_model_label(config, snapshot, view) {
+                let text = if has_prev {
+                    format!("· {model_label}")
+                } else {
+                    model_label
+                };
+                let text_size = if config.style == TelemetryStyle::Bars {
+                    px(10.5)
+                } else {
+                    px(11.0)
+                };
+                children.push(
+                    div()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .max_w(px(220.0))
+                        .text_size(text_size)
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(text)
+                        .into_any_element(),
                 );
             }
         }
@@ -616,7 +685,9 @@ pub fn render_status_bar_segments(
             .px(px(6.0))
             .rounded(px(4.0))
             .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
-            .flex_shrink_0()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .overflow_hidden()
             .whitespace_nowrap()
             .cursor_pointer()
             .flex()
@@ -1031,5 +1102,60 @@ mod tests {
         presence.reset();
         assert!(presence.top.controller.is_none());
         assert!(presence.bottom.controller.is_none());
+    }
+
+    #[test]
+    fn format_cpu_model_label_handles_styles_and_missing_fields() {
+        assert_eq!(
+            format_cpu_model_label("Intel Core i9-13900K", false, Some("24C")),
+            Some("Intel Core i9-13900K".to_string())
+        );
+        assert_eq!(
+            format_cpu_model_label("Intel Core i9-13900K", true, Some("24C")),
+            Some("Intel Core i9-13900K (24C)".to_string())
+        );
+        assert_eq!(
+            format_cpu_model_label("Intel Core i9-13900K", true, None),
+            Some("Intel Core i9-13900K".to_string())
+        );
+        assert_eq!(
+            format_cpu_model_label("", true, Some("24C")),
+            Some("24C".to_string())
+        );
+        assert_eq!(format_cpu_model_label("", false, Some("24C")), None);
+        assert_eq!(format_cpu_model_label("", true, None), None);
+    }
+
+    #[test]
+    fn status_bar_visible_ready_metric_includes_cpu_model_only_configs() {
+        let mut snap = TelemetrySnapshot::collecting(TelemetrySource::Local);
+        snap.status = TelemetryStatus::Ready;
+        snap.cpu_model = "AMD Ryzen 9 7950X 16-Core Processor".to_string();
+        snap.cpu_cores = 16;
+
+        let mut cfg = TelemetryConfig {
+            enabled: true,
+            position: TelemetryPosition::StatusBar,
+            style: TelemetryStyle::Bars,
+            show_cpu: false,
+            show_mem: false,
+            show_net: false,
+            show_cpu_model: true,
+            ..TelemetryConfig::default()
+        };
+
+        // Visible when only CPU model is turned on and model is populated
+        assert!(status_bar_has_visible_ready_metric(&cfg, &snap));
+
+        // Hidden when CPU model is turned off and no other metric is enabled
+        cfg.show_cpu_model = false;
+        assert!(!status_bar_has_visible_ready_metric(&cfg, &snap));
+
+        // With empty model string, non-Detailed style hides it, Detailed still shows core count
+        cfg.show_cpu_model = true;
+        snap.cpu_model.clear();
+        assert!(!status_bar_has_visible_ready_metric(&cfg, &snap));
+        cfg.style = TelemetryStyle::Detailed;
+        assert!(status_bar_has_visible_ready_metric(&cfg, &snap));
     }
 }

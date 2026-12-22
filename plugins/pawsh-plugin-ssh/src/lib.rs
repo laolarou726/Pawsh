@@ -73,6 +73,9 @@ pub const OVERLAY_IMPORT_HOSTS: &str = "pawsh.ssh.import_hosts";
 /// Popover ID for the dynamic multi-protocol "New Connection" submenu anchored to the sidebar `+` button.
 pub const OVERLAY_NEW_CONNECTION_MENU: &str = "pawsh.ssh.new_connection_menu";
 
+/// Popover ID for the compact multi-protocol "Filter by Type" popover anchored to the sidebar filter button.
+pub const OVERLAY_TYPE_FILTER_MENU: &str = "pawsh.ssh.type_filter_menu";
+
 /// Peer plugin ID for SSH SFTP File Manager (`pawsh-plugin-sftp`).
 pub const PEER_SFTP_PLUGIN_ID: &str = "pawsh.sftp";
 

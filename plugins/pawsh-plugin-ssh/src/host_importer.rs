@@ -875,10 +875,13 @@ pub fn render_host_importer_modal(
     if !exiting {
         wrapper = wrapper
             .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
     }
-    wrapper.child(modal).into_any_element()
+    wrapper
+        .child(modal.interactive(!exiting))
+        .into_any_element()
 }
 
 fn render_path_input(

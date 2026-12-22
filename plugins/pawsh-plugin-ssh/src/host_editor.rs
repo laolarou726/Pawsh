@@ -26,7 +26,10 @@ use std::path::Path;
 use std::rc::Rc;
 
 /// Renders the centered Z5 Add / Edit SSH Host modal sheet.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "host editor modal renderer accepts UI state, vault metadata, saved-credential flags, sync config, view, and sink"
+)]
 pub fn render_host_editor_modal(
     ui_state: &SshUiState,
     vault_label: &str,
@@ -896,13 +899,19 @@ pub fn render_host_editor_modal(
     if !exiting {
         wrapper = wrapper
             .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
     }
-    wrapper.child(modal).into_any_element()
+    wrapper
+        .child(modal.interactive(!exiting))
+        .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "host editor text field renderer accepts label, field, value, placeholder, UI state, validation state, theme, motion, and sink"
+)]
 fn render_text_field(
     label: impl Into<SharedString>,
     field: HostDraftField,
@@ -981,7 +990,10 @@ fn render_text_field(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "host editor secret field renderer accepts label, field, visibility, vault hints, toggle messages, UI state, validation state, view, motion, and sink"
+)]
 fn render_secret_field(
     label: impl Into<SharedString>,
     field: HostDraftField,

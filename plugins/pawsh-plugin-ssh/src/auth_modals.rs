@@ -51,11 +51,14 @@ fn wrap_blocking_modal(guard_id: impl Into<ElementId>, exiting: bool, modal: Mod
     if !exiting {
         wrapper = wrapper
             .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
     }
-    wrapper.child(modal).into_any_element()
+    wrapper
+        .child(modal.interactive(!exiting))
+        .into_any_element()
 }
 
 /// Renders the Z5 Unknown Host Key / Host Key Mismatch security verification modal.
@@ -69,7 +72,7 @@ pub fn render_host_key_modal(
     let glass = GlassTokens::from_theme(theme);
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let seq = prompt_seq as usize;
+    let seq = prompt_seq;
     let is_mismatch = matches!(prompt.status, HostKeyStatus::Mismatch { .. });
     let session_id = prompt.session_id;
     let request_id = prompt.request_id;
@@ -293,7 +296,10 @@ pub fn render_host_key_modal(
     wrap_blocking_modal(("ssh-hostkey-modal-scrim", seq), exiting, modal)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "fingerprint card renderer accepts host address, key type, fingerprints, view, glass tokens, motion, and sink"
+)]
 fn render_fingerprint_card(
     host_addr: &str,
     key_type: &str,
@@ -463,7 +469,7 @@ pub fn render_auth_modal(
     let theme = view.theme;
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let seq = ui_state.prompt_seq as usize;
+    let seq = ui_state.prompt_seq;
     let session_id = prompt.session_id;
     let request_id = prompt.request_id;
     let target_pill = format!("{}@{}", prompt.username, prompt.host);
@@ -777,7 +783,7 @@ pub fn render_hardware_key_touch_modal(
     let theme = view.theme;
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let seq = prompt_seq as usize;
+    let seq = prompt_seq;
     let dismiss_sink = Rc::clone(sink);
     let copy_fp_sink = Rc::clone(sink);
     let fp_copy = prompt.fingerprint.clone();

@@ -25,7 +25,7 @@ use crate::quick_connect::build_quick_connect_profile;
 use crate::settings_tab::render_ssh_settings_tab;
 use crate::sidebar::{
     compute_sidebar_width, render_new_connection_menu_popover, render_ssh_sidebar,
-    resolve_direct_connect_entry,
+    render_type_filter_popover, resolve_direct_connect_entry,
 };
 use crate::state::{
     HardwareKeyTouchPrompt, HostCredentialEdit, HostDraftField, HostProxyChoice, InputOutcome,
@@ -35,8 +35,8 @@ use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
     CMD_OPEN_SIDEBAR, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH,
     OVERLAY_HARDWARE_TOUCH, OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS,
-    OVERLAY_KEY_MANAGER, OVERLAY_NEW_CONNECTION_MENU, PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID,
-    PLUGIN_ID, TAB_SSH,
+    OVERLAY_KEY_MANAGER, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TYPE_FILTER_MENU,
+    PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
@@ -684,6 +684,11 @@ impl SshUiPlugin {
             SshUiMessage::ToggleNewConnectionMenu => {
                 vec![HostAction::TogglePopover(OverlayId::new(
                     OVERLAY_NEW_CONNECTION_MENU,
+                ))]
+            }
+            SshUiMessage::ToggleTypeFilterMenu => {
+                vec![HostAction::TogglePopover(OverlayId::new(
+                    OVERLAY_TYPE_FILTER_MENU,
                 ))]
             }
             SshUiMessage::InvokeConnectionAction(command_id) => {
@@ -2362,6 +2367,23 @@ impl UiPlugin for SshUiPlugin {
                 let eff_w = compute_sidebar_width(stored_w, f32::from(view.viewport_size.width));
                 Some(render_new_connection_menu_popover(eff_w, view, sink))
             }
+            OVERLAY_TYPE_FILTER_MENU => {
+                let (stored_w, ssh_count) = {
+                    let st = self.shared.read();
+                    (
+                        st.sidebar_width,
+                        st.saved_profiles.len() + st.imported_profiles.len(),
+                    )
+                };
+                let eff_w = compute_sidebar_width(stored_w, f32::from(view.viewport_size.width));
+                Some(render_type_filter_popover(
+                    eff_w,
+                    ssh_count,
+                    &self.ui_state,
+                    view,
+                    sink,
+                ))
+            }
             _ => None,
         }
     }
@@ -3315,11 +3337,16 @@ mod tests {
     fn new_connection_submenu_and_multi_protocol_sidebar_messages_work_cleanly() {
         let (_, mut ui) = crate::create_plugin_pair();
 
-        // 1. Toggle submenu popover
+        // 1. Toggle submenu & type-filter popovers
         let toggle = ui.handle_ssh_message(SshUiMessage::ToggleNewConnectionMenu);
         assert!(matches!(
             toggle.as_slice(),
             [HostAction::TogglePopover(id)] if id.as_str() == OVERLAY_NEW_CONNECTION_MENU
+        ));
+        let toggle_filter = ui.handle_ssh_message(SshUiMessage::ToggleTypeFilterMenu);
+        assert!(matches!(
+            toggle_filter.as_slice(),
+            [HostAction::TogglePopover(id)] if id.as_str() == OVERLAY_TYPE_FILTER_MENU
         ));
 
         // 2. Invoke connection action closes popover then invokes target plugin command

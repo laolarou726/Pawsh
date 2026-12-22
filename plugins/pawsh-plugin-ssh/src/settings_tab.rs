@@ -58,7 +58,10 @@ fn dispatch_msg(
 
 /// Renders the `SSH` Preferences tab with OS credential vault status, SSH agents, two-way
 /// `~/.ssh/config` sync controls, and reconnect policy.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "SSH settings tab renderer takes credential settings, vault status, agents, reconnect policy, sync settings/status, view, and sink"
+)]
 pub fn render_ssh_settings_tab(
     settings: SshCredentialSettings,
     vault_status: &VaultStatus,

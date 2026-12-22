@@ -120,27 +120,34 @@ impl LocalCollector {
             .as_secs_f64();
         self.last_sample = now;
 
-        let (net_rx_bytes_per_sec, net_tx_bytes_per_sec) =
-            if self.initialized_delta && elapsed_secs >= 0.05 {
-                let mut rx_total: u64 = 0;
-                let mut tx_total: u64 = 0;
-                if let Some(networks) = self.networks.as_ref() {
-                    for (name, data) in networks {
-                        if is_loopback_interface(&name.to_string_lossy()) {
-                            continue;
-                        }
-                        rx_total = rx_total.saturating_add(data.received());
-                        tx_total = tx_total.saturating_add(data.transmitted());
+        let (net_rx_bytes_per_sec, net_tx_bytes_per_sec) = if self.initialized_delta
+            && elapsed_secs >= 0.05
+        {
+            let mut rx_total: u64 = 0;
+            let mut tx_total: u64 = 0;
+            if let Some(networks) = self.networks.as_ref() {
+                for (name, data) in networks {
+                    if is_loopback_interface(&name.to_string_lossy()) {
+                        continue;
                     }
+                    rx_total = rx_total.saturating_add(data.received());
+                    tx_total = tx_total.saturating_add(data.transmitted());
                 }
-                (
-                    (rx_total as f64 / elapsed_secs) as u64,
-                    (tx_total as f64 / elapsed_secs) as u64,
-                )
-            } else {
-                self.initialized_delta = true;
-                (0, 0)
-            };
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "rx_total/tx_total are non-negative and elapsed_secs >= 0.05 so byte rates are finite and non-negative"
+            )]
+            let rates = (
+                (rx_total as f64 / elapsed_secs) as u64,
+                (tx_total as f64 / elapsed_secs) as u64,
+            );
+            rates
+        } else {
+            self.initialized_delta = true;
+            (0, 0)
+        };
 
         if let Some(system) = self.system.as_ref() {
             if self.cpu_cores == 0 {
@@ -165,7 +172,12 @@ impl LocalCollector {
 
         let load_avg = System::load_average().ok().and_then(|load| {
             if load.one > 0.0 || load.five > 0.0 || load.fifteen > 0.0 {
-                Some((load.one as f32, load.five as f32, load.fifteen as f32))
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "system load averages are small display metrics where f32 precision is sufficient"
+                )]
+                let avg = (load.one as f32, load.five as f32, load.fifteen as f32);
+                Some(avg)
             } else {
                 None
             }
@@ -579,7 +591,8 @@ impl TelemetrySharedState {
         self.wake_notify.notify_waiters();
         self.ui_notify.notify_waiters();
 
-        if let Some(handle) = self.worker.lock().take() {
+        let handle = self.worker.lock().take();
+        if let Some(handle) = handle {
             match handle {
                 WorkerHandle::TokioTask(task) => task.abort(),
                 WorkerHandle::OsThread(jh) => {
@@ -712,7 +725,10 @@ fn current_timestamps() -> (u64, u64) {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    (dur.as_millis() as u64, dur.as_secs())
+    (
+        u64::try_from(dur.as_millis()).unwrap_or(u64::MAX),
+        dur.as_secs(),
+    )
 }
 
 #[cfg(test)]

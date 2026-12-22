@@ -526,7 +526,10 @@ pub fn format_generate_success_banner(
 }
 
 /// Renders the centered Z5 Built-in SSH Key Manager modal sheet.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "key manager modal renderer accepts UI state, runtime, profiles, live sessions, vault settings, view, and sink"
+)]
 pub fn render_key_manager_modal(
     ui_state: &SshUiState,
     runtime: &KeyManagerRuntime,
@@ -773,13 +776,19 @@ pub fn render_key_manager_modal(
     if !exiting {
         wrapper = wrapper
             .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
     }
-    wrapper.child(modal).into_any_element()
+    wrapper
+        .child(modal.interactive(!exiting))
+        .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "keys tab renderer accepts key manager state, runtime, ssh dir, view, glass tokens, motion, and sink"
+)]
 fn render_keys_tab(
     km: &KeyManagerUiState,
     runtime: &KeyManagerRuntime,
@@ -1092,7 +1101,10 @@ fn render_keys_tab(
     col.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "generate tab renderer accepts UI state, runtime, ssh dir, vault label/flag, view, motion, and sink"
+)]
 fn render_generate_tab(
     ui_state: &SshUiState,
     runtime: &KeyManagerRuntime,
@@ -1267,7 +1279,10 @@ fn render_generate_tab(
     form.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "copy-id tab renderer accepts key manager state, runtime, profiles, live sessions, view, glass tokens, motion, and sink"
+)]
 fn render_copy_id_tab(
     km: &KeyManagerUiState,
     runtime: &KeyManagerRuntime,
@@ -1568,7 +1583,10 @@ fn render_copy_id_tab(
     col.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "key manager text field renderer accepts label, field, value, placeholder, UI state, theme, motion, and sink"
+)]
 fn render_km_text_field(
     label: impl Into<SharedString>,
     field: KeyManagerField,
@@ -1638,7 +1656,10 @@ fn render_km_text_field(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "key manager secret field renderer accepts label, field, value, visibility, placeholder, UI state, view, motion, and sink"
+)]
 fn render_km_secret_field(
     label: impl Into<SharedString>,
     field: KeyManagerField,
@@ -1759,7 +1780,7 @@ mod tests {
         km.comment = "ops@pawsh".into();
         km.passphrase = "s3cr3t-pass!".into();
         km.confirm_passphrase = "mismatch".into();
-        assert!(km.validate_generate(&dir).is_err());
+        km.validate_generate(&dir).unwrap_err();
 
         km.confirm_passphrase = "s3cr3t-pass!".into();
         km.save_passphrase_to_vault = true;
@@ -1803,9 +1824,9 @@ mod tests {
 
         // Attempting to regenerate at the same filename without overwrite confirmation is blocked.
         assert!(km.target_key_exists(&dir));
-        assert!(km.validate_generate(&dir).is_err());
+        km.validate_generate(&dir).unwrap_err();
         km.overwrite_confirmed = true;
-        assert!(km.validate_generate(&dir).is_ok());
+        km.validate_generate(&dir).unwrap();
 
         // Zeroize wipes secrets from UI state.
         km.zeroize_secrets();
@@ -1835,7 +1856,7 @@ mod tests {
 
         // Path traversal is rejected.
         km.filename = "../escape_key".into();
-        assert!(km.resolve_target_key_path(&dir).is_err());
+        km.resolve_target_key_path(&dir).unwrap_err();
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1860,7 +1881,7 @@ mod tests {
 
         let mut km = KeyManagerUiState::new();
         // Missing target -> Err
-        assert!(km.validate_copy_id(&keys).is_err());
+        km.validate_copy_id(&keys).unwrap_err();
 
         // Empty key list -> Err even with target
         let target = CopyIdTarget::Profile {
@@ -1870,7 +1891,7 @@ mod tests {
             is_imported: false,
         };
         km.selected_target = Some(target.clone());
-        assert!(km.validate_copy_id(&[]).is_err());
+        km.validate_copy_id(&[]).unwrap_err();
 
         // Valid key + target -> Ok
         let (sel_key, sel_target) = km.validate_copy_id(&keys).expect("valid copy_id");

@@ -128,7 +128,12 @@ pub fn compute_rate_delta(
                 let d_total = c.total - p.total;
                 let d_idle = c.idle - p.idle;
                 let busy = d_total.saturating_sub(d_idle);
-                ((busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "CPU usage percentage is clamped to [0.0, 100.0] where f32 precision is sufficient"
+                )]
+                let pct = ((busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                pct
             } else {
                 fallback_cpu_pct.unwrap_or(0.0).clamp(0.0, 100.0)
             }
@@ -141,8 +146,10 @@ pub fn compute_rate_delta(
         (Some(p), Some(c)) if dt_ms > 0 => {
             let rx_delta = c.rx_bytes.saturating_sub(p.rx_bytes);
             let tx_delta = c.tx_bytes.saturating_sub(p.tx_bytes);
-            let rx_rate = ((rx_delta as u128 * 1000) / dt_ms as u128).min(u64::MAX as u128) as u64;
-            let tx_rate = ((tx_delta as u128 * 1000) / dt_ms as u128).min(u64::MAX as u128) as u64;
+            let rx_rate = u64::try_from((u128::from(rx_delta) * 1000) / u128::from(dt_ms))
+                .unwrap_or(u64::MAX);
+            let tx_rate = u64::try_from((u128::from(tx_delta) * 1000) / u128::from(dt_ms))
+                .unwrap_or(u64::MAX);
             (rx_rate, tx_rate)
         }
         _ => (0, 0),
@@ -298,7 +305,13 @@ pub fn parse_linux_proc_snapshot(raw: &str) -> RawRemoteSample {
                     && secs.is_finite()
                     && secs >= 0.0
                 {
-                    out.uptime_secs = Some(secs as u64);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "uptime seconds are checked finite and non-negative before truncating to whole seconds"
+                    )]
+                    let whole_secs = secs as u64;
+                    out.uptime_secs = Some(whole_secs);
                 }
             }
             Section::Cpu => {
@@ -310,7 +323,7 @@ pub fn parse_linux_proc_snapshot(raw: &str) -> RawRemoteSample {
                 if out.cpu_cores == 0
                     && let Some(c) = parse_first_u64(line)
                 {
-                    out.cpu_cores = c as usize;
+                    out.cpu_cores = usize::try_from(c).unwrap_or(usize::MAX);
                 }
             }
         }
@@ -410,7 +423,7 @@ pub fn parse_bsd_snapshot(raw: &str, now_unix_secs: u64) -> RawRemoteSample {
                 if out.cpu_cores == 0
                     && let Some(c) = parse_first_u64(line)
                 {
-                    out.cpu_cores = c as usize;
+                    out.cpu_cores = usize::try_from(c).unwrap_or(usize::MAX);
                     out.supported = true;
                 }
             }
@@ -601,7 +614,7 @@ fn parse_ascii_u64(bytes: &[u8]) -> Option<u64> {
         if !b.is_ascii_digit() {
             return None;
         }
-        acc = acc.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+        acc = acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
     }
     Some(acc)
 }
