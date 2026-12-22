@@ -295,7 +295,9 @@ pub fn build_shortcuts_catalog_for_platform_with_overrides(
         });
         term_bucket.push(ShortcutEntry {
             command_id: None,
-            title: i18n.msg(ShortcutsHudKey::EntryLegacyPasteTitle).into_owned(),
+            title: i18n
+                .msg(ShortcutsHudKey::EntryLegacyPasteTitle)
+                .into_owned(),
             description: i18n.msg(ShortcutsHudKey::EntryLegacyPasteDesc).into_owned(),
             keycaps: vec!["Shift".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,

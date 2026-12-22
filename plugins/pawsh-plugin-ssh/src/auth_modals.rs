@@ -409,18 +409,14 @@ fn render_fingerprint_card(
                             }),
                     )
                     .child(
-                        Button::new(
-                            "ssh-hostkey-copy-fp",
-                            view.msg(SshKey::HostkeyCopy),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Xs)
-                        .icon(IconName::Copy)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            copy_sink(HostAction::WriteClipboard(fp_copy.clone()), window, cx);
-                        }),
+                        Button::new("ssh-hostkey-copy-fp", view.msg(SshKey::HostkeyCopy), ct)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Xs)
+                            .icon(IconName::Copy)
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                copy_sink(HostAction::WriteClipboard(fp_copy.clone()), window, cx);
+                            }),
                     ),
             )
             .child(
@@ -711,27 +707,23 @@ pub fn render_auth_modal(
         .justify_end()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "ssh-auth-modal-cancel",
-                view.msg(SshKey::EditorCancel),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Md)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cancel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::CancelAuthPrompt {
-                            session_id,
-                            request_id,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            }),
+            Button::new("ssh-auth-modal-cancel", view.msg(SshKey::EditorCancel), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Md)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cancel_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::CancelAuthPrompt {
+                                session_id,
+                                request_id,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
         )
         .child(
             Button::new(
@@ -947,11 +939,7 @@ pub fn render_hardware_key_touch_modal(
     wrap_blocking_modal(("ssh-fido2-touch-scrim", seq), exiting, modal)
 }
 
-fn render_kv_row(
-    label: impl Into<SharedString>,
-    value: &str,
-    theme: &ResolvedTheme,
-) -> AnyElement {
+fn render_kv_row(label: impl Into<SharedString>, value: &str, theme: &ResolvedTheme) -> AnyElement {
     div()
         .flex()
         .flex_row()

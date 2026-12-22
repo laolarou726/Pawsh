@@ -550,11 +550,11 @@ pub fn render_rename_modal(
         )
         .child(
             Button::new("tabs-rename-save", view.msg(TabsKey::RenameSave), ct)
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Check)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, TabsMessage::CommitRenameModal)),
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, TabsMessage::CommitRenameModal)),
         );
 
     let mut body = div().flex().flex_col().gap(px(10.0)).child(input);
@@ -867,7 +867,10 @@ pub fn render_watermark_modal(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(SectionHeader::new(view.msg(TabsKey::WatermarkTextLabel), ct))
+                        .child(SectionHeader::new(
+                            view.msg(TabsKey::WatermarkTextLabel),
+                            ct,
+                        ))
                         .child(text_input),
                 )
                 .child(render_color_picker_row(

@@ -645,8 +645,8 @@ mod tests {
         let commands = pawsh_plugin_api::CommandRegistry::new();
         let services = pawsh_plugin_api::ServiceRegistry::new();
         let motion = pawsh_ui::motion::MotionPolicy::instant();
-        let make_view = |settings_open: bool, active_settings_tab: Option<&'static str>| {
-            WorkspaceRenderView {
+        let make_view =
+            |settings_open: bool, active_settings_tab: Option<&'static str>| WorkspaceRenderView {
                 window_id: pawsh_core::WindowId::new(),
                 theme: &theme,
                 motion: &motion,
@@ -674,8 +674,7 @@ mod tests {
                 quick_connect: &[],
                 plugin_descriptors: &[],
                 services: &services,
-            }
-        };
+            };
 
         assert!(!ui.wants_input(&make_view(false, None)));
         assert!(!ui.wants_input(&make_view(true, Some(TAB_SCP))));

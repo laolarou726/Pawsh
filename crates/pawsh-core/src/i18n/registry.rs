@@ -267,10 +267,8 @@ impl I18nSnapshot {
             }
             return format_template_with_locale(self.locale, &template, &stack_args[..args.len()]);
         }
-        let heap_args: Vec<(&str, FormatArg<'_>)> = args
-            .iter()
-            .map(|&(k, v)| (k, FormatArg::Str(v)))
-            .collect();
+        let heap_args: Vec<(&str, FormatArg<'_>)> =
+            args.iter().map(|&(k, v)| (k, FormatArg::Str(v))).collect();
         format_template_with_locale(self.locale, &template, &heap_args)
     }
 
@@ -292,7 +290,14 @@ impl StaticBundleFingerprint {
     fn from_bundles(bundles: &[TranslationBundle]) -> Self {
         let items = bundles
             .iter()
-            .map(|b| (b.locale, b.namespace, b.entries.as_ptr() as usize, b.entries.len()))
+            .map(|b| {
+                (
+                    b.locale,
+                    b.namespace,
+                    b.entries.as_ptr() as usize,
+                    b.entries.len(),
+                )
+            })
             .collect();
         Self { items }
     }
@@ -795,7 +800,10 @@ impl I18nRegistry {
     where
         I: IntoIterator<Item = (String, String)>,
     {
-        self.batch(|tx| tx.register_dynamic_bundle(owner, locale, namespace, entries).map(|_| ()))
+        self.batch(|tx| {
+            tx.register_dynamic_bundle(owner, locale, namespace, entries)
+                .map(|_| ())
+        })
     }
 
     /// Registers dynamic owned key/value translations for `owner` within an explicit `scope`.
@@ -1131,7 +1139,10 @@ mod tests {
                 .as_deref(),
             Some("已连接")
         );
-        assert_eq!(snap.fmt(CoreKey::status_reconnecting(4usize)), "正在重连 (#4)…");
+        assert_eq!(
+            snap.fmt(CoreKey::status_reconnecting(4usize)),
+            "正在重连 (#4)…"
+        );
         assert_eq!(snap.fmt(CoreKey::status_error("timeout")), "错误 · timeout");
     }
 }

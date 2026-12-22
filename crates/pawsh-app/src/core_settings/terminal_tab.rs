@@ -2465,12 +2465,16 @@ fn render_logging_section(
             }),
         )
         .child(
-            SettingRow::new("log-level-row", i18n.msg_shared(CoreKey::LoggingLevel), comp)
-                .indent(true)
-                .disabled(!log_config.enabled)
-                .stacked(true)
-                .control(level_chips)
-                .motion(*motion),
+            SettingRow::new(
+                "log-level-row",
+                i18n.msg_shared(CoreKey::LoggingLevel),
+                comp,
+            )
+            .indent(true)
+            .disabled(!log_config.enabled)
+            .stacked(true)
+            .control(level_chips)
+            .motion(*motion),
         )
         .child(
             SettingRow::new(
@@ -2523,20 +2527,21 @@ fn render_setup_wizard_section(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(i18n.msg_shared(AppSettingsKey::OobeSection), comp).trailing_element(
-                Button::new(
-                    "open-setup-wizard-btn",
-                    i18n.msg_shared(AppSettingsKey::OobeRunBtn),
-                    comp,
-                )
-                .variant(ButtonVariant::Subtle)
-                .size(ControlSize::Sm)
-                .icon(IconName::Sliders)
-                .motion(*motion)
-                .on_click(move |window, cx| {
-                    cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
-                }),
-            ),
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::OobeSection), comp)
+                .trailing_element(
+                    Button::new(
+                        "open-setup-wizard-btn",
+                        i18n.msg_shared(AppSettingsKey::OobeRunBtn),
+                        comp,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Sliders)
+                    .motion(*motion)
+                    .on_click(move |window, cx| {
+                        cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
+                    }),
+                ),
         )
         .into_any_element()
 }

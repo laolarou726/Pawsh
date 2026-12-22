@@ -315,7 +315,8 @@ impl PluginHost {
                 // Skip redundant i18n rebuilds during startup when `init_translations` were
                 // already registered and `activate()` contributed no additional bundles.
                 let has_init_i18n = !self.slots[idx].init_translations.is_empty();
-                let need_restore_init = has_init_i18n && !self.slots[idx].init_translations_registered;
+                let need_restore_init =
+                    has_init_i18n && !self.slots[idx].init_translations_registered;
                 let has_act_static = !act_ctx.translations.is_empty();
                 let has_act_dynamic = !act_ctx.dynamic_translations.is_empty();
                 if need_restore_init || has_act_static || has_act_dynamic {
@@ -1490,9 +1491,12 @@ mod tests {
 
     #[test]
     fn register_batch_and_activate_configured_do_single_i18n_rebuild() {
-        const B1: &[TranslationBundle] = &[TranslationBundle::new("b1", Locale::En, &[("k", "v1")])];
-        const B2: &[TranslationBundle] = &[TranslationBundle::new("b2", Locale::En, &[("k", "v2")])];
-        const B3: &[TranslationBundle] = &[TranslationBundle::new("b3", Locale::En, &[("k", "v3")])];
+        const B1: &[TranslationBundle] =
+            &[TranslationBundle::new("b1", Locale::En, &[("k", "v1")])];
+        const B2: &[TranslationBundle] =
+            &[TranslationBundle::new("b2", Locale::En, &[("k", "v2")])];
+        const B3: &[TranslationBundle] =
+            &[TranslationBundle::new("b3", Locale::En, &[("k", "v3")])];
 
         struct I18nOnlyPlugin {
             id: &'static str,

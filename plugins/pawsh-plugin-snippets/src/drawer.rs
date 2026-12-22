@@ -1208,13 +1208,17 @@ pub fn render_snippet_card(
                         .on_click(make_launch(ExecutionMode::Execute)),
                 )
                 .child(
-                    Button::new(("snip-insert", idx), view.msg(SnippetsKey::ActionInsert), ct)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Type)
-                        .tooltip(view.msg(SnippetsKey::TooltipInsert))
-                        .motion(motion)
-                        .on_click(make_launch(ExecutionMode::Insert)),
+                    Button::new(
+                        ("snip-insert", idx),
+                        view.msg(SnippetsKey::ActionInsert),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Type)
+                    .tooltip(view.msg(SnippetsKey::TooltipInsert))
+                    .motion(motion)
+                    .on_click(make_launch(ExecutionMode::Insert)),
                 ),
         )
         .child(

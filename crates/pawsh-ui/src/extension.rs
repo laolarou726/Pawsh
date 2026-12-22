@@ -192,7 +192,10 @@ impl WorkspaceRenderView<'_> {
 
     /// Formats a compile-time typed [`FormattedMessage`] into a GPUI [`SharedString`].
     #[inline]
-    pub fn fmt<K: MessageKey, const N: usize>(&self, msg: FormattedMessage<'_, K, N>) -> SharedString {
+    pub fn fmt<K: MessageKey, const N: usize>(
+        &self,
+        msg: FormattedMessage<'_, K, N>,
+    ) -> SharedString {
         I18nUiExt::fmt(self.i18n.as_ref(), msg)
     }
 
@@ -2534,7 +2537,10 @@ mod tests {
         };
 
         // Zero-alloc WorkspaceRenderView i18n bridge methods
-        assert_eq!(view.msg(pawsh_core::CoreKey::Preferences).as_str(), "Preferences");
+        assert_eq!(
+            view.msg(pawsh_core::CoreKey::Preferences).as_str(),
+            "Preferences"
+        );
         assert_eq!(view.tr("core.common.save").as_str(), "Save");
 
         // `wants_input == false` skips `handle_paste` completely

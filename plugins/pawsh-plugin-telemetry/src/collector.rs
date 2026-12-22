@@ -686,10 +686,8 @@ async fn run_collector_loop(shared: Arc<TelemetrySharedState>) {
                 );
             }
         } else if last_local_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
-            let min_freshness = (interval / 2).clamp(
-                Duration::from_millis(250),
-                Duration::from_millis(900),
-            );
+            let min_freshness =
+                (interval / 2).clamp(Duration::from_millis(250), Duration::from_millis(900));
             if let Ok(snap) =
                 tokio::task::spawn_blocking(move || sample_shared_local(min_freshness)).await
             {
@@ -965,7 +963,10 @@ MemAvailable:    6144000 kB
 
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(shared.local_samples_published(), 0);
-        assert_eq!(shared.current_snapshot().status, TelemetryStatus::Collecting);
+        assert_eq!(
+            shared.current_snapshot().status,
+            TelemetryStatus::Collecting
+        );
 
         let ui_notify = shared.ui_notify();
         let mut notified = pin!(ui_notify.notified());

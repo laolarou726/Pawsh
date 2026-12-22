@@ -32,9 +32,7 @@ use gpui::{
     Styled, Task, Window, div,
 };
 use parking_lot::RwLock;
-use pawsh_core::{
-    PluginId, SessionId, SessionWatermark, TabId, format_hex_color, parse_hex_color,
-};
+use pawsh_core::{PluginId, SessionId, SessionWatermark, TabId, format_hex_color, parse_hex_color};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,

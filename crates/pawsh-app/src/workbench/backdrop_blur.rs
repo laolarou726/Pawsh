@@ -404,23 +404,8 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                     continue;
                 }
                 rasterize_terminal_row(
-                    rgb,
-                    bw,
-                    bh,
-                    row,
-                    px0,
-                    px1,
-                    ry0,
-                    ry1,
-                    row_top,
-                    line_h,
-                    grid_left,
-                    cell_w,
-                    sx,
-                    sy,
-                    ansi_rgb,
-                    term_fg,
-                    term_bg,
+                    rgb, bw, bh, row, px0, px1, ry0, ry1, row_top, line_h, grid_left, cell_w, sx,
+                    sy, ansi_rgb, term_fg, term_bg,
                 );
             }
 
@@ -491,16 +476,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                     fill_rect(rgb, bw, bh, pad_x, ry, row_x1, ry + row_h, row_ink);
                     ry += row_step;
                 }
-                fill_rect(
-                    rgb,
-                    bw,
-                    bh,
-                    min_px0 - 1,
-                    tb_y1,
-                    min_px0,
-                    sb_y0,
-                    divider_rgb,
-                );
+                fill_rect(rgb, bw, bh, min_px0 - 1, tb_y1, min_px0, sb_y0, divider_rgb);
             }
             if has_right_drawer && max_px1 < bw {
                 fill_rect(rgb, bw, bh, max_px1, tb_y1, bw, sb_y0, chrome_rgb);
@@ -516,14 +492,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 );
             }
             if min_py0 > tb_y1 {
-                fill_rect(
-                    rgb, bw, bh, min_px0, tb_y1, max_px1, min_py0, chrome_rgb,
-                );
+                fill_rect(rgb, bw, bh, min_px0, tb_y1, max_px1, min_py0, chrome_rgb);
             }
             if max_py1 < sb_y0 {
-                fill_rect(
-                    rgb, bw, bh, min_px0, max_py1, max_px1, sb_y0, chrome_rgb,
-                );
+                fill_rect(rgb, bw, bh, min_px0, max_py1, max_px1, sb_y0, chrome_rgb);
             }
         }
     }
@@ -641,8 +613,8 @@ fn rasterize_terminal_row(
     }
 
     // Pass 2: paint visible glyphs strictly within `0..visible_end` (`0..=last_visible_col`).
-    let glyph_ry0 = (((row_top + line_h * 0.15) * sy).floor() as i32)
-        .clamp(ry0 as i32, ry1 as i32) as usize;
+    let glyph_ry0 =
+        (((row_top + line_h * 0.15) * sy).floor() as i32).clamp(ry0 as i32, ry1 as i32) as usize;
     let glyph_ry1 = (((row_top + line_h * 0.85) * sy).ceil() as i32)
         .clamp(glyph_ry0 as i32, ry1 as i32) as usize;
     let gy0 = glyph_ry0.min(ry1.saturating_sub(1));

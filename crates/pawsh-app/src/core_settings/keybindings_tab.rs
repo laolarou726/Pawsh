@@ -418,9 +418,9 @@ pub fn render_keybindings_tab(
         let detail = preview_chords.join(" · ");
         root = root.child(
             Banner::new("core-kb-conflict-banner", detail, ct)
-                .title(i18n.fmt_shared(AppSettingsKey::keybindings_conflict_banner(
-                    total_conflicts,
-                )))
+                .title(
+                    i18n.fmt_shared(AppSettingsKey::keybindings_conflict_banner(total_conflicts)),
+                )
                 .tone(Tone::Warning)
                 .icon(IconName::ShieldAlert)
                 .motion(*motion),
@@ -583,9 +583,12 @@ fn render_keybinding_row(
     if row.has_conflict {
         title_line = title_line.child(
             div().flex_shrink_0().child(
-                Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsBadgeConflict), ct)
-                    .tone(Tone::Warning)
-                    .size(ControlSize::Xs),
+                Badge::new(
+                    i18n.msg_shared(AppSettingsKey::KeybindingsBadgeConflict),
+                    ct,
+                )
+                .tone(Tone::Warning)
+                .size(ControlSize::Xs),
             ),
         );
     }

@@ -142,45 +142,44 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(8.0))
                 .child(
-                    SectionHeader::new(view.msg(MinimapKey::SettingsWidth), comp)
-                        .trailing_element(
-                            NumericStepper::new(
-                                "minimap-width-stepper",
-                                format!("{:.0} px", config.width_px),
-                                IconName::Minimize,
-                                IconName::Plus,
-                                comp,
-                            )
-                            .tooltips(
-                                view.msg(MinimapKey::SettingsDecrease),
-                                view.msg(MinimapKey::SettingsIncrease),
-                            )
-                            .size(ControlSize::Sm)
-                            .min_value_width(52.0)
-                            .can_decrement(config.width_px > MinimapConfig::MIN_WIDTH_PX + 0.5)
-                            .can_increment(config.width_px < MinimapConfig::MAX_WIDTH_PX - 0.5)
-                            .motion(motion)
-                            .on_decrement(move |window, cx| {
-                                s_dec(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        MinimapMessage::SetWidth(dec_w),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .on_increment(move |window, cx| {
-                                s_inc(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        MinimapMessage::SetWidth(inc_w),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
+                    SectionHeader::new(view.msg(MinimapKey::SettingsWidth), comp).trailing_element(
+                        NumericStepper::new(
+                            "minimap-width-stepper",
+                            format!("{:.0} px", config.width_px),
+                            IconName::Minimize,
+                            IconName::Plus,
+                            comp,
+                        )
+                        .tooltips(
+                            view.msg(MinimapKey::SettingsDecrease),
+                            view.msg(MinimapKey::SettingsIncrease),
+                        )
+                        .size(ControlSize::Sm)
+                        .min_value_width(52.0)
+                        .can_decrement(config.width_px > MinimapConfig::MIN_WIDTH_PX + 0.5)
+                        .can_increment(config.width_px < MinimapConfig::MAX_WIDTH_PX - 0.5)
+                        .motion(motion)
+                        .on_decrement(move |window, cx| {
+                            s_dec(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    MinimapMessage::SetWidth(dec_w),
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .on_increment(move |window, cx| {
+                            s_inc(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    MinimapMessage::SetWidth(inc_w),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
                 )
                 .child(width_chips),
         )

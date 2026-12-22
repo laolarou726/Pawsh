@@ -535,10 +535,7 @@ pub fn render_settings_tab(
         )
         .child(sampling_group)
         .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(
-            view.msg(TelemetryKey::SectionLive),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(TelemetryKey::SectionLive), ct))
         .child(live_section)
         .into_any_element()
 }

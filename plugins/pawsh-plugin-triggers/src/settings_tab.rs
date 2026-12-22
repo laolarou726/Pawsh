@@ -238,115 +238,114 @@ fn render_tester_section(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let mut card = Card::new(ct)
-        .elevation(Elevation::Flat)
-        .padding(10.0)
-        .motion(motion)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-                            view.msg(TriggersKey::SectionTester),
-                            ct,
-                        )))
-                        .child(
-                            div().flex_shrink_0().child(
-                                Button::new(
-                                    "trig-test-run",
-                                    view.msg(TriggersKey::ActionTestRun),
+    let mut card =
+        Card::new(ct)
+            .elevation(Elevation::Flat)
+            .padding(10.0)
+            .motion(motion)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
+                                view.msg(TriggersKey::SectionTester),
+                                ct,
+                            )))
+                            .child(
+                                div().flex_shrink_0().child(
+                                    Button::new(
+                                        "trig-test-run",
+                                        view.msg(TriggersKey::ActionTestRun),
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ControlSize::Xs)
+                                    .icon(IconName::Zap)
+                                    .motion(motion)
+                                    .on_click(dispatch(sink, TriggersMessage::RunRuleTester)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(ct.text)
+                                    .child(view.msg(TriggersKey::TesterLineLabel)),
+                            )
+                            .child(
+                                TextInput::new(
+                                    "trig-tester-line",
+                                    guard.tester_line.text().to_string(),
                                     ct,
                                 )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Xs)
-                                .icon(IconName::Zap)
+                                .selection(
+                                    guard.tester_line.selection_anchor(),
+                                    guard.tester_line.cursor(),
+                                )
+                                .placeholder(view.msg(TriggersKey::TesterLinePlaceholder))
+                                .focused(guard.focused_field == Some(TriggerEditField::TesterLine))
+                                .size(ControlSize::Sm)
                                 .motion(motion)
-                                .on_click(dispatch(sink, TriggersMessage::RunRuleTester)),
+                                .on_focus(dispatch(
+                                    sink,
+                                    TriggersMessage::FocusField(Some(TriggerEditField::TesterLine)),
+                                ))
+                                .on_selection_change(
+                                    dispatch_selection(sink, TriggerEditField::TesterLine),
+                                ),
                             ),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(ct.text)
-                                .child(view.msg(TriggersKey::TesterLineLabel)),
-                        )
-                        .child(
-                            TextInput::new(
-                                "trig-tester-line",
-                                guard.tester_line.text().to_string(),
-                                ct,
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(ct.text)
+                                    .child(view.msg(TriggersKey::TesterHostLabel)),
                             )
-                            .selection(
-                                guard.tester_line.selection_anchor(),
-                                guard.tester_line.cursor(),
-                            )
-                            .placeholder(view.msg(TriggersKey::TesterLinePlaceholder))
-                            .focused(guard.focused_field == Some(TriggerEditField::TesterLine))
-                            .size(ControlSize::Sm)
-                            .motion(motion)
-                            .on_focus(dispatch(
-                                sink,
-                                TriggersMessage::FocusField(Some(TriggerEditField::TesterLine)),
-                            ))
-                            .on_selection_change(dispatch_selection(
-                                sink,
-                                TriggerEditField::TesterLine,
-                            )),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(ct.text)
-                                .child(view.msg(TriggersKey::TesterHostLabel)),
-                        )
-                        .child(
-                            TextInput::new(
-                                "trig-tester-host",
-                                guard.tester_host.text().to_string(),
-                                ct,
-                            )
-                            .selection(
-                                guard.tester_host.selection_anchor(),
-                                guard.tester_host.cursor(),
-                            )
-                            .placeholder(view.msg(TriggersKey::TesterHostPlaceholder))
-                            .focused(guard.focused_field == Some(TriggerEditField::TesterHost))
-                            .size(ControlSize::Sm)
-                            .motion(motion)
-                            .on_focus(dispatch(
-                                sink,
-                                TriggersMessage::FocusField(Some(TriggerEditField::TesterHost)),
-                            ))
-                            .on_selection_change(dispatch_selection(
-                                sink,
-                                TriggerEditField::TesterHost,
-                            )),
-                        ),
-                ),
-        );
+                            .child(
+                                TextInput::new(
+                                    "trig-tester-host",
+                                    guard.tester_host.text().to_string(),
+                                    ct,
+                                )
+                                .selection(
+                                    guard.tester_host.selection_anchor(),
+                                    guard.tester_host.cursor(),
+                                )
+                                .placeholder(view.msg(TriggersKey::TesterHostPlaceholder))
+                                .focused(guard.focused_field == Some(TriggerEditField::TesterHost))
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_focus(dispatch(
+                                    sink,
+                                    TriggersMessage::FocusField(Some(TriggerEditField::TesterHost)),
+                                ))
+                                .on_selection_change(
+                                    dispatch_selection(sink, TriggerEditField::TesterHost),
+                                ),
+                            ),
+                    ),
+            );
 
     if guard.tester_ran {
         if guard.tester_results.is_empty() {
@@ -1291,13 +1290,17 @@ fn render_audit_section(
         .justify_between()
         .child(SectionHeader::new(view.msg(TriggersKey::SectionAudit), ct))
         .child(
-            Button::new("trig-clear-audit", view.msg(TriggersKey::ActionClearLog), ct)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Xs)
-                .icon(IconName::Trash)
-                .disabled(guard.audit_log.is_empty())
-                .motion(motion)
-                .on_click(dispatch(sink, TriggersMessage::ClearAuditLog)),
+            Button::new(
+                "trig-clear-audit",
+                view.msg(TriggersKey::ActionClearLog),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::Trash)
+            .disabled(guard.audit_log.is_empty())
+            .motion(motion)
+            .on_click(dispatch(sink, TriggersMessage::ClearAuditLog)),
         );
 
     let mut box_el = div().w_full().flex().flex_col().gap(px(6.0)).child(header);
@@ -1331,9 +1334,7 @@ fn render_audit_row(entry: &TriggerAuditEntry, view: &WorkspaceRenderView<'_>) -
             ),
             TriggerFireOutcome::Suppressed(reason) => {
                 let reason_text = match reason {
-                    SuppressionReason::FireOnceAlreadyFired => {
-                        view.msg(TriggersKey::GuardFireOnce)
-                    }
+                    SuppressionReason::FireOnceAlreadyFired => view.msg(TriggersKey::GuardFireOnce),
                     SuppressionReason::CooldownActive { remaining_ms } => {
                         view.fmt(TriggersKey::guard_cooldown(remaining_ms))
                     }

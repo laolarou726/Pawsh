@@ -14,18 +14,10 @@ use pawsh_ui::components::{
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
-const ADAPTIVE_OPTIONS: [(u32, &str); 4] = [
-    (15, "15ms"),
-    (30, "30ms"),
-    (50, "50ms"),
-    (100, "100ms"),
-];
-const UNDERLINE_OPTIONS: [(u32, &str); 4] = [
-    (50, "50ms"),
-    (80, "80ms"),
-    (120, "120ms"),
-    (200, "200ms"),
-];
+const ADAPTIVE_OPTIONS: [(u32, &str); 4] =
+    [(15, "15ms"), (30, "30ms"), (50, "50ms"), (100, "100ms")];
+const UNDERLINE_OPTIONS: [(u32, &str); 4] =
+    [(50, "50ms"), (80, "80ms"), (120, "120ms"), (200, "200ms")];
 
 /// Renders the `Mosh` Preferences tab.
 pub fn render_mosh_settings_tab(
@@ -265,9 +257,15 @@ pub fn render_mosh_settings_tab(
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(SectionHeader::new(view.msg(MoshKey::SettingsSecEnvironment), ct))
+        .child(SectionHeader::new(
+            view.msg(MoshKey::SettingsSecEnvironment),
+            ct,
+        ))
         .child(env_card)
-        .child(SectionHeader::new(view.msg(MoshKey::SettingsSecDefaults), ct))
+        .child(SectionHeader::new(
+            view.msg(MoshKey::SettingsSecDefaults),
+            ct,
+        ))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)

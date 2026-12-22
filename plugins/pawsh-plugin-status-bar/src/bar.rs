@@ -338,10 +338,13 @@ pub fn render_status_bar_with_progress(
                 .flex()
                 .items_center()
                 .child(
-                    Badge::new(status_label_shared(&connection_state, view.i18n), components)
-                        .tone(status_tone)
-                        .size(ControlSize::Xs)
-                        .max_width(140.0),
+                    Badge::new(
+                        status_label_shared(&connection_state, view.i18n),
+                        components,
+                    )
+                    .tone(status_tone)
+                    .size(ControlSize::Xs)
+                    .max_width(140.0),
                 ),
         );
     } else if let Some(detail) = detail_text {

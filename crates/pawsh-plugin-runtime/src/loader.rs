@@ -455,9 +455,8 @@ impl ExternalPluginWatcherHandle {
         options: ExternalWatchOptions,
     ) -> Result<(Self, mpsc::Receiver<Vec<ExternalReloadEvent>>), std::io::Error> {
         let (tx, rx) = mpsc::channel();
-        let handle = Self::spawn_with_callback(root_dir, options, move |events| {
-            tx.send(events).is_ok()
-        })?;
+        let handle =
+            Self::spawn_with_callback(root_dir, options, move |events| tx.send(events).is_ok())?;
         Ok((handle, rx))
     }
 
@@ -558,7 +557,9 @@ mod tests {
         for (dir, id) in [(&p1, "com.test.a"), (&p2, "com.test.b")] {
             std::fs::write(
                 dir.join(PLUGIN_MANIFEST_FILENAME),
-                format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\nentry = \"init.lua\"\n"),
+                format!(
+                    "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\nentry = \"init.lua\"\n"
+                ),
             )
             .unwrap();
             std::fs::write(dir.join("init.lua"), "local x = 1\n").unwrap();

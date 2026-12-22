@@ -2323,7 +2323,10 @@ mod tests {
         *mock1.fg_process.lock() = Some("make".to_string());
         *mock2.fg_process.lock() = Some("vim".to_string());
         let polled = poll_foreground_process_names(&[&w1, &w2]);
-        assert_eq!(polled, vec![Some("make".to_string()), Some("vim".to_string())]);
+        assert_eq!(
+            polled,
+            vec![Some("make".to_string()), Some("vim".to_string())]
+        );
 
         w1.close();
         w2.close();

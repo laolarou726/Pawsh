@@ -23,9 +23,7 @@ use gpui::{
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
     SharedString, StatefulInteractiveElement, Styled, Task, TouchPhase, Window, div, point, px,
 };
-use hyperlinks::{
-    HoveredLink, format_link_target, is_link_activation_modifier, open_link_target,
-};
+use hyperlinks::{HoveredLink, format_link_target, is_link_activation_modifier, open_link_target};
 use input::{ScrollAccumulator, key_down_to_terminal_input, key_up_to_terminal_input};
 use modes::{
     hint_match_to_openable_target, is_hints_mode_toggle_shortcut, is_vi_mode_toggle_shortcut,
@@ -3700,7 +3698,8 @@ impl TerminalPaneView {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
-        let line_badge = i18n.fmt_shared(WorkbenchKey::pane_paste_guard_line_count(prompt.line_count));
+        let line_badge =
+            i18n.fmt_shared(WorkbenchKey::pane_paste_guard_line_count(prompt.line_count));
         let accent_tone = if prompt.protected_env {
             Tone::Danger
         } else {

@@ -2628,7 +2628,8 @@ mod tests {
         );
         let (zh_p, zh_l) = b.add_data(
             256,
-            r#"{"locale":"zh-CN","namespace":"wasm_mod","entries":{"hello":"你好 WASM"}}"#.as_bytes(),
+            r#"{"locale":"zh-CN","namespace":"wasm_mod","entries":{"hello":"你好 WASM"}}"#
+                .as_bytes(),
         );
         let (key_p, key_l) = b.add_data(512, b"wasm_mod.hello");
 

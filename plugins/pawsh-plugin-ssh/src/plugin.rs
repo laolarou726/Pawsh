@@ -821,11 +821,8 @@ pub struct LoadedSshConfigData {
 pub fn load_ssh_config_snapshot_blocking(main_path: PathBuf) -> LoadedSshConfigData {
     let load_result = match SshConfigLoader::load_with_metadata_if_exists(&main_path) {
         Ok(res) => {
-            let snap = SshConfigWatchSnapshot::capture(
-                &main_path,
-                &res.watched_files,
-                &res.watched_dirs,
-            );
+            let snap =
+                SshConfigWatchSnapshot::capture(&main_path, &res.watched_files, &res.watched_dirs);
             Ok((res, snap))
         }
         Err(err) => Err(err.to_string()),
@@ -971,11 +968,8 @@ pub fn ensure_ssh_config_watcher_task(shared: &Arc<RwLock<SshSharedState>>) {
 
             if let Some((main_path, watched_files, watched_dirs, prev_snapshot)) = inputs {
                 let changed_data = tokio::task::spawn_blocking(move || {
-                    let current = SshConfigWatchSnapshot::capture(
-                        &main_path,
-                        &watched_files,
-                        &watched_dirs,
-                    );
+                    let current =
+                        SshConfigWatchSnapshot::capture(&main_path, &watched_files, &watched_dirs);
                     if current == prev_snapshot {
                         None
                     } else {

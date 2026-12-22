@@ -365,8 +365,11 @@ impl BlurWorkBuffers {
         // Convert sRGB u8 -> linear light via compile-time 256-entry LUT into reused buffer.
         self.linear_a.clear();
         self.linear_a.reserve(expected_len);
-        self.linear_a
-            .extend(rgb_pixels.iter().map(|&ch| SRGB_TO_LINEAR_LUT[usize::from(ch)]));
+        self.linear_a.extend(
+            rgb_pixels
+                .iter()
+                .map(|&ch| SRGB_TO_LINEAR_LUT[usize::from(ch)]),
+        );
 
         if self.linear_b.len() < expected_len {
             self.linear_b.resize(expected_len, 0.0);
@@ -455,7 +458,9 @@ impl AcrylicBlurScratch {
         if width < 2 || height < 2 {
             return None;
         }
-        let len = (width as usize).checked_mul(height as usize)?.checked_mul(3)?;
+        let len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(3)?;
         self.width = width;
         self.height = height;
         self.rgb.resize(len, 0);
@@ -763,12 +768,7 @@ fn validate_rgb_dims(width: u32, height: u32, rgb_pixels: &[u8]) -> Option<(usiz
     Some((w, h))
 }
 
-fn downsample_2x_rgb_into(
-    src: &[f32],
-    w: usize,
-    h: usize,
-    dst: &mut Vec<f32>,
-) -> (usize, usize) {
+fn downsample_2x_rgb_into(src: &[f32], w: usize, h: usize, dst: &mut Vec<f32>) -> (usize, usize) {
     let hw = (w / 2).max(1);
     let hh = (h / 2).max(1);
     let out_len = hw * hh * 3;
@@ -1060,7 +1060,13 @@ pub fn build_blurred_backdrop_image(
     downscale_factor: f32,
 ) -> Option<Arc<RenderImage>> {
     let mut scratch = AcrylicBlurScratch::new();
-    scratch.build_blurred_backdrop_image(width, height, rgb_pixels, blur_radius_px, downscale_factor)
+    scratch.build_blurred_backdrop_image(
+        width,
+        height,
+        rgb_pixels,
+        blur_radius_px,
+        downscale_factor,
+    )
 }
 
 /// Builds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`] from
@@ -2108,12 +2114,20 @@ mod tests {
             let rgb = scratch.prepare_rgb(w, h).unwrap();
             assert_eq!(rgb.len(), (w * h * 3) as usize);
         }
-        scratch.fill_rgb_vertical_gradient(0, 0, w as usize, h as usize, [20, 40, 80], [90, 60, 140]);
+        scratch.fill_rgb_vertical_gradient(
+            0,
+            0,
+            w as usize,
+            h as usize,
+            [20, 40, 80],
+            [90, 60, 140],
+        );
         scratch.fill_rgb_rect(4, 3, 20, 12, [180, 120, 60]);
         scratch.fill_rgb_span(14, 2, 22, [100, 100, 100]);
 
         let rgb_copy = scratch.rgb_buffer().to_vec();
-        let expected_plain = build_blurred_backdrop_image_padded(w, h, &rgb_copy, 16.0, 2.0).unwrap();
+        let expected_plain =
+            build_blurred_backdrop_image_padded(w, h, &rgb_copy, 16.0, 2.0).unwrap();
         let expected_vibrant =
             build_vibrant_backdrop_image_padded(w, h, &rgb_copy, 16.0, 2.0, false).unwrap();
 

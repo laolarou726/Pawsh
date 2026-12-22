@@ -873,21 +873,22 @@ impl SerialUiPlugin {
                         ct,
                     ))
                     .child(
-                        Button::new("serial-refresh-ports", view.msg(SerialKey::PanelRefresh), ct)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Xs)
-                            .icon(IconName::RefreshCw)
-                            .motion(motion)
-                            .on_click(move |w, cx| {
-                                refresh_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        SerialUiMsg::RefreshPorts,
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
+                        Button::new(
+                            "serial-refresh-ports",
+                            view.msg(SerialKey::PanelRefresh),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::RefreshCw)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            refresh_sink(
+                                HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::RefreshPorts),
+                                w,
+                                cx,
+                            );
+                        }),
                     ),
             )
             .child(ports_wrap)

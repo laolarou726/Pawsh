@@ -88,12 +88,10 @@ pub fn render_mux_panel_modal(
         let mut rows = div().flex().flex_col().gap(px(4.0));
         for (idx, sess) in active_sessions.iter().enumerate() {
             let detail = match sess.mode {
-                MuxMode::TmuxCc => {
-                    view.fmt(MuxKey::panel_info_windows_panes(
-                        sess.window_count,
-                        sess.pane_count,
-                    ))
-                }
+                MuxMode::TmuxCc => view.fmt(MuxKey::panel_info_windows_panes(
+                    sess.window_count,
+                    sess.pane_count,
+                )),
                 MuxMode::PawshMux => view.fmt(MuxKey::panel_info_clients(sess.attached_clients)),
             };
             rows = rows.child(

@@ -281,7 +281,10 @@ fn build_broadcast_bar_div(
         .map(|t| t.session_id)
         .collect();
 
-    let count_label = view.fmt(BroadcastKey::bar_selected_count(selected_count, total_count));
+    let count_label = view.fmt(BroadcastKey::bar_selected_count(
+        selected_count,
+        total_count,
+    ));
 
     // Header row: badge + counts + quick target selection chips
     let mut header_left = div()
@@ -408,16 +411,12 @@ fn build_broadcast_bar_div(
                 .child(Divider::vertical(ct).margin(2.0)),
         )
         .child(
-            Button::new(
-                "broadcast-close-bar",
-                view.msg(CoreKey::CommonClose),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Xs)
-            .icon(IconName::Close)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, BroadcastMessage::CloseMode)),
+            Button::new("broadcast-close-bar", view.msg(CoreKey::CommonClose), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::Close)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, BroadcastMessage::CloseMode)),
         );
 
     // Target selector chip wrap list
@@ -578,27 +577,23 @@ fn build_broadcast_bar_div(
             cx.stop_propagation();
         })
         .child(
-            Button::new(
-                "broadcast-send-btn",
-                view.msg(BroadcastKey::BarSend),
-                ct,
-            )
-            .variant(if prod_count > 0 && state.prod_confirmed {
-                ButtonVariant::Danger
-            } else {
-                ButtonVariant::Primary
-            })
-            .size(ControlSize::Sm)
-            .icon(IconName::ArrowUp)
-            .disabled(!can_send)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                BroadcastMessage::SendCurrentInput {
-                    targets: send_targets,
-                    append_cr: true,
-                },
-            )),
+            Button::new("broadcast-send-btn", view.msg(BroadcastKey::BarSend), ct)
+                .variant(if prod_count > 0 && state.prod_confirmed {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Primary
+                })
+                .size(ControlSize::Sm)
+                .icon(IconName::ArrowUp)
+                .disabled(!can_send)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    BroadcastMessage::SendCurrentInput {
+                        targets: send_targets,
+                        append_cr: true,
+                    },
+                )),
         );
 
     let ctrl_c_btn = div()
@@ -607,22 +602,18 @@ fn build_broadcast_bar_div(
             cx.stop_propagation();
         })
         .child(
-            Button::new(
-                "broadcast-ctrl-c-btn",
-                view.msg(BroadcastKey::BarCtrlC),
-                ct,
-            )
-            .variant(ButtonVariant::DangerOutline)
-            .size(ControlSize::Sm)
-            .disabled(!can_send)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                BroadcastMessage::SendRawBytes {
-                    targets: ctrl_c_targets,
-                    bytes: vec![0x03],
-                },
-            )),
+            Button::new("broadcast-ctrl-c-btn", view.msg(BroadcastKey::BarCtrlC), ct)
+                .variant(ButtonVariant::DangerOutline)
+                .size(ControlSize::Sm)
+                .disabled(!can_send)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    BroadcastMessage::SendRawBytes {
+                        targets: ctrl_c_targets,
+                        bytes: vec![0x03],
+                    },
+                )),
         );
 
     let clear_btn = div()

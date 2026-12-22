@@ -182,7 +182,9 @@ fn render_auto_configure_card(
                                         .text_color(ct.text)
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(view.msg(CommandBlocksKey::SettingsShellAutoCardTitle)),
+                                        .child(
+                                            view.msg(CommandBlocksKey::SettingsShellAutoCardTitle),
+                                        ),
                                 )
                                 .child(
                                     div()

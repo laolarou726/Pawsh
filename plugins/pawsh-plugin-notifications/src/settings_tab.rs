@@ -73,7 +73,11 @@ fn render_history_row(
             } else {
                 Tone::Success
             };
-            (view.msg(NotificationsKey::SettingsHistorySourceCmd), tone, None)
+            (
+                view.msg(NotificationsKey::SettingsHistorySourceCmd),
+                tone,
+                None,
+            )
         }
         NotificationHistoryKind::TerminalBell => (
             view.msg(NotificationsKey::SettingsHistorySourceBell),
@@ -89,7 +93,9 @@ fn render_history_row(
                 TerminalNotificationSource::Osc777 => NotificationsKey::SettingsHistorySourceOsc777,
             };
             let (urg_key, urg_tone) = match urgency {
-                NotificationUrgency::Low => (NotificationsKey::SettingsOscUrgencyLow, Tone::Neutral),
+                NotificationUrgency::Low => {
+                    (NotificationsKey::SettingsOscUrgencyLow, Tone::Neutral)
+                }
                 NotificationUrgency::Normal => {
                     (NotificationsKey::SettingsOscUrgencyNormal, Tone::Accent)
                 }
@@ -492,11 +498,9 @@ pub fn render_settings_tab(
         dispatch_msg(sink, NotificationsMessage::OpenCommandBlocksSettings),
     );
 
-    let mut general_header = SectionHeader::new(
-        view.msg(NotificationsKey::SettingsSectionGeneral),
-        ct,
-    )
-    .icon(ICON_BELL_ASSET_PATH);
+    let mut general_header =
+        SectionHeader::new(view.msg(NotificationsKey::SettingsSectionGeneral), ct)
+            .icon(ICON_BELL_ASSET_PATH);
     if state.total_sent > 0 || state.test_sent_feedback {
         let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0));
         if state.total_sent > 0 {
@@ -521,11 +525,9 @@ pub fn render_settings_tab(
     }
 
     // 6. In-app Notification History section
-    let mut history_header = SectionHeader::new(
-        view.msg(NotificationsKey::SettingsSectionHistory),
-        ct,
-    )
-    .icon(ICON_BELL_ASSET_PATH);
+    let mut history_header =
+        SectionHeader::new(view.msg(NotificationsKey::SettingsSectionHistory), ct)
+            .icon(ICON_BELL_ASSET_PATH);
     if !state.history.is_empty() {
         history_header = history_header.trailing_element(
             div()
@@ -534,7 +536,9 @@ pub fn render_settings_tab(
                 .gap(px(6.0))
                 .child(
                     Badge::new(
-                        view.fmt(NotificationsKey::settings_history_count(state.history.len())),
+                        view.fmt(NotificationsKey::settings_history_count(
+                            state.history.len(),
+                        )),
                         ct,
                     )
                     .tone(Tone::Neutral)

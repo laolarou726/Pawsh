@@ -313,15 +313,19 @@ pub fn render_tunnels_page(
         .items_center()
         .gap(px(8.0))
         .child(
-            Button::new("ssh-tunnels-new-btn", view.msg(SshTunnelsKey::ActionNew), ct)
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .icon(IconName::Plus)
-                .motion(motion)
-                .on_click(dispatch_msg(
-                    sink,
-                    TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
-                )),
+            Button::new(
+                "ssh-tunnels-new-btn",
+                view.msg(SshTunnelsKey::ActionNew),
+                ct,
+            )
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Plus)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
+            )),
         )
         .child(
             Button::new(
@@ -434,7 +438,10 @@ pub fn render_tunnels_page(
     let card_upload = kpi_card(
         view.msg(SshTunnelsKey::KpiUpload),
         format_rate(agg.total_tx_bps),
-        Some((SharedString::from(format_bytes(agg.total_tx_bytes)), theme.text_muted)),
+        Some((
+            SharedString::from(format_bytes(agg.total_tx_bytes)),
+            theme.text_muted,
+        )),
         theme.accent,
         theme,
         motion,
@@ -442,7 +449,10 @@ pub fn render_tunnels_page(
     let card_download = kpi_card(
         view.msg(SshTunnelsKey::KpiDownload),
         format_rate(agg.total_rx_bps),
-        Some((SharedString::from(format_bytes(agg.total_rx_bytes)), theme.text_muted)),
+        Some((
+            SharedString::from(format_bytes(agg.total_rx_bytes)),
+            theme.text_muted,
+        )),
         theme.success,
         theme,
         motion,
@@ -603,15 +613,19 @@ pub fn render_tunnels_page(
                     .justify_center()
                     .gap(px(8.0))
                     .child(
-                        Button::new("ssh-tunnels-empty-new", view.msg(SshTunnelsKey::ActionNew), ct)
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Sm)
-                            .icon(IconName::Plus)
-                            .motion(motion)
-                            .on_click(dispatch_msg(
-                                sink,
-                                TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
-                            )),
+                        Button::new(
+                            "ssh-tunnels-empty-new",
+                            view.msg(SshTunnelsKey::ActionNew),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Plus)
+                        .motion(motion)
+                        .on_click(dispatch_msg(
+                            sink,
+                            TunnelsUiMsg::StartCreate(TunnelModeChoice::Local),
+                        )),
                     )
                     .child(
                         Button::new(

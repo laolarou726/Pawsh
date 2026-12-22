@@ -192,9 +192,12 @@ pub fn render_ai_overlay(
             .size(ControlSize::Xs),
         )
         .child(
-            Badge::new(view.fmt(AiKey::context_env(snap.context.env_tier.label())), ct)
-                .tone(env_tone)
-                .size(ControlSize::Xs),
+            Badge::new(
+                view.fmt(AiKey::context_env(snap.context.env_tier.label())),
+                ct,
+            )
+            .tone(env_tone)
+            .size(ControlSize::Xs),
         );
     if let Some(cwd) = snap.context.cwd.as_deref().filter(|s| !s.is_empty()) {
         ctx_bar = ctx_bar.child(
@@ -388,10 +391,9 @@ fn render_explain_failed_section(
                             .font_family("monospace")
                             .text_color(ct.text)
                             .truncate()
-                            .child(view.fmt(AiKey::failed_last_command(
-                                rec.exit_code,
-                                &rec.command,
-                            ))),
+                            .child(
+                                view.fmt(AiKey::failed_last_command(rec.exit_code, &rec.command)),
+                            ),
                     )
                     .child(
                         Button::new("ai-btn-explain-failed", btn_label, ct)
@@ -652,23 +654,19 @@ fn render_command_preview_card(
     if run_confirmation_armed {
         actions = actions
             .child(
-                Button::new(
-                    "ai-btn-run-confirm",
-                    view.msg(AiKey::ActionRunConfirm),
-                    ct,
-                )
-                .variant(ButtonVariant::Danger)
-                .size(ControlSize::Sm)
-                .icon(IconName::ShieldAlert)
-                .disabled(action_blocked)
-                .motion(motion)
-                .on_click(dispatch(
-                    sink,
-                    AiMessage::ExecuteIntent(UserCommandIntent::RunWithExplicitConfirmation {
-                        confirmed: true,
-                        elevated_confirmed,
-                    }),
-                )),
+                Button::new("ai-btn-run-confirm", view.msg(AiKey::ActionRunConfirm), ct)
+                    .variant(ButtonVariant::Danger)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::ShieldAlert)
+                    .disabled(action_blocked)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        AiMessage::ExecuteIntent(UserCommandIntent::RunWithExplicitConfirmation {
+                            confirmed: true,
+                            elevated_confirmed,
+                        }),
+                    )),
             )
             .child(
                 Button::new("ai-btn-run-cancel", view.msg(CoreKey::CommonCancel), ct)

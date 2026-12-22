@@ -476,24 +476,26 @@ impl KnownHostsStore {
 
         // Fall back to verifying the underlying host public key against non-marker entries.
         let host_key_type = host_pubkey.algorithm().as_str().to_string();
-        Ok(match verify_in_entries(&cached, &target, &host_key_type, &host_fp) {
-            KnownHostMatch::Matched => HostKeyVerification::Trusted,
-            KnownHostMatch::Revoked => HostKeyVerification::Revoked {
-                fingerprint: host_fp,
-                key_type: host_key_type,
+        Ok(
+            match verify_in_entries(&cached, &target, &host_key_type, &host_fp) {
+                KnownHostMatch::Matched => HostKeyVerification::Trusted,
+                KnownHostMatch::Revoked => HostKeyVerification::Revoked {
+                    fingerprint: host_fp,
+                    key_type: host_key_type,
+                },
+                KnownHostMatch::Unknown => HostKeyVerification::Unknown {
+                    fingerprint: host_fp,
+                    key_type: host_key_type,
+                },
+                KnownHostMatch::Mismatch {
+                    expected_fingerprint,
+                } => HostKeyVerification::Mismatch {
+                    expected_fingerprint,
+                    actual_fingerprint: host_fp,
+                    key_type: host_key_type,
+                },
             },
-            KnownHostMatch::Unknown => HostKeyVerification::Unknown {
-                fingerprint: host_fp,
-                key_type: host_key_type,
-            },
-            KnownHostMatch::Mismatch {
-                expected_fingerprint,
-            } => HostKeyVerification::Mismatch {
-                expected_fingerprint,
-                actual_fingerprint: host_fp,
-                key_type: host_key_type,
-            },
-        })
+        )
     }
 
     /// Verifies a server's [`PublicKey`] against stored `known_hosts` entries (honoring `@revoked`).
@@ -540,7 +542,12 @@ impl KnownHostsStore {
             return Ok(KnownHostMatch::Unknown);
         };
         let target = HostMatchTarget::new(host, port);
-        Ok(verify_in_entries(&cached, &target, key_type, fingerprint_sha256))
+        Ok(verify_in_entries(
+            &cached,
+            &target,
+            key_type,
+            fingerprint_sha256,
+        ))
     }
 
     /// Trusts and appends a server [`PublicKey`] to `known_hosts`, creating parent directories
@@ -815,9 +822,7 @@ fn verify_in_entries(
         let stored_alg = decoded.algorithm.as_str();
 
         if entry.marker == Some(Marker::Revoked) {
-            if stored_fp == fingerprint_sha256
-                && (key_type.is_empty() || stored_alg == key_type)
-            {
+            if stored_fp == fingerprint_sha256 && (key_type.is_empty() || stored_alg == key_type) {
                 return KnownHostMatch::Revoked;
             }
             continue;
@@ -1524,7 +1529,11 @@ mod tests {
             hash_alg: None,
         };
 
-        assert!(!store.has_cert_authority_for_async("srv.async.local", 22).await);
+        assert!(
+            !store
+                .has_cert_authority_for_async("srv.async.local", 22)
+                .await
+        );
         assert!(matches!(
             store
                 .verify_server_key_async("srv.async.local", 22, &server_a)

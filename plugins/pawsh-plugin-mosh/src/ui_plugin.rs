@@ -732,8 +732,11 @@ impl UiPlugin for MoshUiPlugin {
 
         if metrics.pending_predictions > 0 {
             pill = pill.child(
-                Badge::new(view.fmt(MoshKey::status_pending(metrics.pending_predictions)), ct)
-                    .tone(Tone::Accent),
+                Badge::new(
+                    view.fmt(MoshKey::status_pending(metrics.pending_predictions)),
+                    ct,
+                )
+                .tone(Tone::Accent),
             );
         }
 

@@ -622,12 +622,7 @@ impl OobeWindowView {
             return;
         }
         self.state.set_locale(locale);
-        window.set_window_title(
-            global_i18n()
-                .snapshot()
-                .msg(OobeKey::WindowTitle)
-                .as_str(),
-        );
+        window.set_window_title(global_i18n().snapshot().msg(OobeKey::WindowTitle).as_str());
         if cx.has_global::<AppSharedContext>() {
             cx.global_mut::<AppSharedContext>().bump_locale_revision();
         }
@@ -1304,13 +1299,16 @@ impl OobeWindowView {
         let theme = self.theme.as_ref();
         let policy = self.motion;
         let detected = Locale::detect_system();
-        let follow_title = i18n.fmt_shared(OobeKey::lang_follow_system_badge(
-            detected.native_name(),
-        ));
+        let follow_title =
+            i18n.fmt_shared(OobeKey::lang_follow_system_badge(detected.native_name()));
 
         let options: [(Option<Locale>, &'static str, SharedString); 3] = [
             (None, "auto", follow_title),
-            (Some(Locale::En), "en", i18n.msg_shared(OobeKey::LangEnTitle)),
+            (
+                Some(Locale::En),
+                "en",
+                i18n.msg_shared(OobeKey::LangEnTitle),
+            ),
             (
                 Some(Locale::ZhCn),
                 "zh",
@@ -2532,7 +2530,8 @@ impl OobeWindowView {
         }
 
         // Collapsible "Customize individual plugins (N / M)" grouped by category
-        let disclosure_label = i18n.fmt_shared(OobeKey::plugins_customize_disclosure(enabled, total));
+        let disclosure_label =
+            i18n.fmt_shared(OobeKey::plugins_customize_disclosure(enabled, total));
         let disclosure_header = self.render_disclosure_header(
             "oobe-customize-plugins",
             disclosure_label,
@@ -3076,15 +3075,12 @@ impl OobeWindowView {
         if self.back_presence.is_visible() {
             let back_interactive = !is_exiting && self.back_presence.target_open();
             let weak_back = cx.weak_entity();
-            let mut back_btn = Button::new(
-                "oobe-footer-back",
-                i18n.msg_shared(OobeKey::ActionBack),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Md)
-            .disabled(!back_interactive)
-            .motion(policy);
+            let mut back_btn =
+                Button::new("oobe-footer-back", i18n.msg_shared(OobeKey::ActionBack), ct)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Md)
+                    .disabled(!back_interactive)
+                    .motion(policy);
             if back_interactive {
                 back_btn = back_btn.on_click(move |_, cx| {
                     let _ = weak_back.update(cx, OobeWindowView::go_prev);
@@ -3131,18 +3127,15 @@ impl OobeWindowView {
 
         if !is_last {
             let weak_skip = cx.weak_entity();
-            let skip_btn = Button::new(
-                "oobe-footer-skip",
-                i18n.msg_shared(OobeKey::ActionSkip),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Md)
-            .disabled(is_exiting)
-            .motion(policy)
-            .on_click(move |window, cx| {
-                let _ = weak_skip.update(cx, |this, cx| this.finish(true, window, cx));
-            });
+            let skip_btn =
+                Button::new("oobe-footer-skip", i18n.msg_shared(OobeKey::ActionSkip), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Md)
+                    .disabled(is_exiting)
+                    .motion(policy)
+                    .on_click(move |window, cx| {
+                        let _ = weak_skip.update(cx, |this, cx| this.finish(true, window, cx));
+                    });
             right_slot = right_slot.child(skip_btn);
         }
 
@@ -3424,9 +3417,7 @@ fn render_mini_terminal_box(
                                         .text_color(colors.text_muted)
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(
-                                            i18n.msg_shared(OobeKey::ThemeTerminalPreviewTab),
-                                        ),
+                                        .child(i18n.msg_shared(OobeKey::ThemeTerminalPreviewTab)),
                                 ),
                         )
                         .child(

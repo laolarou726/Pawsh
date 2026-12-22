@@ -53,8 +53,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, NotificationUrgency,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, SyncContributor, TerminalOutputObserver,
-    TerminalOutputObserverRegistry,
+    SettingsTabDescriptor, SyncContributor, TerminalOutputObserver, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::{TextEditOutcome, Toast, Tone};
 use pawsh_ui::{

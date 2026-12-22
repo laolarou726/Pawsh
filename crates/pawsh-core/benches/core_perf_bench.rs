@@ -147,9 +147,7 @@ fn bench_i18n(c: &mut Criterion) {
     });
 
     group.bench_function("get_parts", |b| {
-        b.iter(|| {
-            black_box(snap_zh.get_parts(black_box(&["bench", ".", "status.ok"])))
-        });
+        b.iter(|| black_box(snap_zh.get_parts(black_box(&["bench", ".", "status.ok"]))));
     });
 
     let switch_reg = I18nRegistry::with_core_bundles(Locale::En);

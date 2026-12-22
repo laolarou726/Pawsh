@@ -3332,8 +3332,10 @@ return total, arr_sum, kv_sum, j.n
 
     #[test]
     fn lua_vm_exposes_dynamic_i18n_locale_t_and_register() {
-        let mut bridge =
-            PluginHostBridge::new(PluginId::from("com.test.i18n_lua"), PluginCapabilities::empty());
+        let mut bridge = PluginHostBridge::new(
+            PluginId::from("com.test.i18n_lua"),
+            PluginCapabilities::empty(),
+        );
         let mut vm = LuaVm::new(
             PluginId::from("com.test.i18n_lua"),
             SandboxLimits::default(),

@@ -144,9 +144,12 @@ pub fn render_shortcuts_hud_overlay(
                     .size(ControlSize::Xs),
             )
             .child(
-                Badge::new(view.fmt(ShortcutsHudKey::hud_count_badge(total_entries)), ct)
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
+                Badge::new(
+                    view.fmt(ShortcutsHudKey::hud_count_badge(total_entries)),
+                    ct,
+                )
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
             );
     } else {
         let mut trigger_pills = div()

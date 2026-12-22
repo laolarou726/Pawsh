@@ -238,9 +238,18 @@ mod tests {
     #[test]
     fn metric_cores_formats_in_both_locales() {
         let reg = I18nRegistry::new();
-        reg.register_bundles(&pawsh_core::PluginId::from(crate::PLUGIN_ID), TELEMETRY_BUNDLES);
-        assert_eq!(reg.snapshot().fmt(TelemetryKey::metric_cores(16usize)), "16C");
+        reg.register_bundles(
+            &pawsh_core::PluginId::from(crate::PLUGIN_ID),
+            TELEMETRY_BUNDLES,
+        );
+        assert_eq!(
+            reg.snapshot().fmt(TelemetryKey::metric_cores(16usize)),
+            "16C"
+        );
         reg.set_locale(Locale::ZhCn);
-        assert_eq!(reg.snapshot().fmt(TelemetryKey::metric_cores(16usize)), "16核");
+        assert_eq!(
+            reg.snapshot().fmt(TelemetryKey::metric_cores(16usize)),
+            "16核"
+        );
     }
 }

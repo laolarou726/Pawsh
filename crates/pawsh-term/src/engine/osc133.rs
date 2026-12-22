@@ -286,7 +286,10 @@ fn find_next_ground_trigger_sse2(rem: &[u8], start: usize) -> (usize, Option<Gro
             let is_esc = _mm_cmpeq_epi8(b0, v_esc);
             let is_2byte = _mm_or_si128(
                 _mm_cmpeq_epi8(b1, v_rbracket),
-                _mm_or_si128(_mm_cmpeq_epi8(b1, v_underscore), _mm_cmpeq_epi8(b1, v_cap_p)),
+                _mm_or_si128(
+                    _mm_cmpeq_epi8(b1, v_underscore),
+                    _mm_cmpeq_epi8(b1, v_cap_p),
+                ),
             );
             let is_csi16t_cand =
                 _mm_and_si128(_mm_cmpeq_epi8(b1, v_lbracket), _mm_cmpeq_epi8(b4, v_t));
@@ -1652,13 +1655,15 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn goto(&mut self, line: i32, col: usize) {
         self.term.goto(line, col);
-        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
+        self.tracker
+            .note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
     fn goto_line(&mut self, line: i32) {
         self.term.goto_line(line);
-        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
+        self.tracker
+            .note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1674,7 +1679,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn move_up(&mut self, rows: usize) {
         self.term.move_up(rows);
-        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
+        self.tracker
+            .note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1710,7 +1716,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn move_up_and_cr(&mut self, rows: usize) {
         self.term.move_up_and_cr(rows);
-        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
+        self.tracker
+            .note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -1833,7 +1840,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn restore_cursor_position(&mut self) {
         self.term.restore_cursor_position();
-        self.tracker.note_cursor_line(self.term.grid().cursor.point.line);
+        self.tracker
+            .note_cursor_line(self.term.grid().cursor.point.line);
     }
 
     #[inline(always)]
@@ -2913,7 +2921,9 @@ pub(crate) fn extract_cwd_hint_from_prompt_prefix(prefix: &str) -> Option<String
 
 #[cfg(test)]
 mod simd_tests {
-    use super::{GroundMatch, GroundScanResult, find_next_ground_trigger, find_next_ground_trigger_scalar};
+    use super::{
+        GroundMatch, GroundScanResult, find_next_ground_trigger, find_next_ground_trigger_scalar,
+    };
 
     #[test]
     fn ground_trigger_simd_matches_scalar_across_all_alignments_and_edge_cases() {
@@ -2964,7 +2974,9 @@ mod simd_tests {
         // Heavy SGR + false-positive `\x1b[22t` + consecutive ESCs (`\x1b\x1b]`) inside same 32-byte lane.
         for prefix_len in 0..=40 {
             let mut buf = vec![b' '; prefix_len];
-            buf.extend_from_slice(b"\x1b[38;2;255;128;0m\x1b[22t\x1b\x1b]133;A\x07tail_padding_bytes");
+            buf.extend_from_slice(
+                b"\x1b[38;2;255;128;0m\x1b[22t\x1b\x1b]133;A\x07tail_padding_bytes",
+            );
             let got = find_next_ground_trigger(&buf);
             let oracle = find_next_ground_trigger_scalar(&buf, 0);
             assert_eq!(got, oracle, "mismatch at prefix_len={prefix_len}");
@@ -2975,7 +2987,8 @@ mod simd_tests {
         }
 
         // Pure heavy SGR stream (no intercepted triggers).
-        let sgr_only = b"\x1b[1;38;2;10;20;30mhello\x1b[0m\x1b[22t\x1b[15t\x1b[17t\x1b[99;1H".repeat(8);
+        let sgr_only =
+            b"\x1b[1;38;2;10;20;30mhello\x1b[0m\x1b[22t\x1b[15t\x1b[17t\x1b[99;1H".repeat(8);
         assert_eq!(find_next_ground_trigger(&sgr_only), GroundScanResult::None);
         assert_eq!(
             find_next_ground_trigger_scalar(&sgr_only, 0),

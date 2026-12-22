@@ -21,10 +21,8 @@ pub fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
         }
         return format_template_with_locale(Locale::En, template, &stack_args[..args.len()]);
     }
-    let heap_args: Vec<(&str, FormatArg<'_>)> = args
-        .iter()
-        .map(|&(k, v)| (k, FormatArg::Str(v)))
-        .collect();
+    let heap_args: Vec<(&str, FormatArg<'_>)> =
+        args.iter().map(|&(k, v)| (k, FormatArg::Str(v))).collect();
     format_template_with_locale(Locale::En, template, &heap_args)
 }
 
@@ -216,9 +214,7 @@ fn parse_plural_branches(raw: &str) -> Result<PluralBranches<'_>, String> {
             idx += 1;
         }
         if idx >= bytes.len() || bytes[idx] != b'{' {
-            return Err(format!(
-                "expected '{{' after plural selector `{label}`"
-            ));
+            return Err(format!("expected '{{' after plural selector `{label}`"));
         }
         let Some(close_idx) = find_matching_close_brace(raw, idx) else {
             return Err(format!("unclosed plural branch `{label}`"));
@@ -343,8 +339,7 @@ mod tests {
             "42 snippets"
         );
 
-        let zero_tpl =
-            "{theme} · {count, plural, zero {Core Mode} one {# plugin active} other {# plugins active}}";
+        let zero_tpl = "{theme} · {count, plural, zero {Core Mode} one {# plugin active} other {# plugins active}}";
         assert_eq!(
             format_template_with_locale(
                 Locale::En,

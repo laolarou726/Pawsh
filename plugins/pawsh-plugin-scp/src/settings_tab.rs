@@ -105,15 +105,11 @@ pub fn render_settings_tab(
                             .items_center()
                             .gap(px(5.0))
                             .child(
-                                Button::new(
-                                    "scp-fallback-save",
-                                    view.msg(CoreKey::CommonSave),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(dispatch(sink, ScpUiMsg::CommitFallbackDir)),
+                                Button::new("scp-fallback-save", view.msg(CoreKey::CommonSave), ct)
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ControlSize::Sm)
+                                    .motion(motion)
+                                    .on_click(dispatch(sink, ScpUiMsg::CommitFallbackDir)),
                             )
                             .child(
                                 Button::new(
@@ -197,22 +193,18 @@ pub fn render_settings_tab(
                 rows = rows.child(Divider::horizontal(ct).margin(0.0));
             }
             let (badge_label, badge_tone) = match &rec.status {
-                ScpTransferStatus::Running => (
-                    view.msg(ScpKey::SettingsBadgeRunning),
-                    Tone::Accent,
-                ),
-                ScpTransferStatus::Completed { .. } => (
-                    view.msg(ScpKey::SettingsBadgeSftp),
-                    Tone::Success,
-                ),
-                ScpTransferStatus::Cancelled => (
-                    view.msg(ScpKey::SettingsBadgeCancelled),
-                    Tone::Warning,
-                ),
-                ScpTransferStatus::Failed(_) => (
-                    view.msg(ScpKey::SettingsBadgeFailed),
-                    Tone::Danger,
-                ),
+                ScpTransferStatus::Running => {
+                    (view.msg(ScpKey::SettingsBadgeRunning), Tone::Accent)
+                }
+                ScpTransferStatus::Completed { .. } => {
+                    (view.msg(ScpKey::SettingsBadgeSftp), Tone::Success)
+                }
+                ScpTransferStatus::Cancelled => {
+                    (view.msg(ScpKey::SettingsBadgeCancelled), Tone::Warning)
+                }
+                ScpTransferStatus::Failed(_) => {
+                    (view.msg(ScpKey::SettingsBadgeFailed), Tone::Danger)
+                }
             };
 
             let mut info_col = div()
@@ -295,8 +287,7 @@ pub fn render_settings_tab(
             .into_any_element()
     };
 
-    let mut history_header =
-        SectionHeader::new(view.msg(ScpKey::SettingsSectionHistory), ct);
+    let mut history_header = SectionHeader::new(view.msg(ScpKey::SettingsSectionHistory), ct);
     if !history.is_empty() {
         history_header = history_header.trailing_element(
             Button::new(

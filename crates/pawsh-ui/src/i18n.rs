@@ -232,10 +232,7 @@ mod tests {
             snap.tr_parts(&["core.", "status.", "connected"]).as_str(),
             "已连接"
         );
-        assert_eq!(
-            snap.tr_parts(&["missing.", "key"]).as_str(),
-            "missing.key"
-        );
+        assert_eq!(snap.tr_parts(&["missing.", "key"]).as_str(), "missing.key");
 
         let key_tab = SettingsTabDescriptor {
             id: "terminal".to_string(),

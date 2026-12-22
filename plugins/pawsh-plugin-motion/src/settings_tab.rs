@@ -718,12 +718,9 @@ fn render_system_and_pacing_section(
         vec![
             SegmentedItem::new(i18n.msg_shared(MotionKey::FpsNative))
                 .disabled(animations_suppressed),
-            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps60))
-                .disabled(animations_suppressed),
-            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps30))
-                .disabled(animations_suppressed),
-            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps20))
-                .disabled(animations_suppressed),
+            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps60)).disabled(animations_suppressed),
+            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps30)).disabled(animations_suppressed),
+            SegmentedItem::new(i18n.msg_shared(MotionKey::Fps20)).disabled(animations_suppressed),
         ],
         fps_idx,
         ct,

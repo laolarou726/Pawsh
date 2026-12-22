@@ -134,7 +134,11 @@ mod tests {
             APP_BUNDLES
                 .iter()
                 .filter(|b| b.locale == locale)
-                .flat_map(|b| b.entries.iter().map(move |(k, _)| format!("{}.{k}", b.namespace)))
+                .flat_map(|b| {
+                    b.entries
+                        .iter()
+                        .map(move |(k, _)| format!("{}.{k}", b.namespace))
+                })
                 .collect()
         };
         assert_eq!(
@@ -151,7 +155,10 @@ mod tests {
         assert_eq!(reg.t("core.language.section"), "INTERFACE LANGUAGE");
         assert_eq!(reg.t("cmd.core.new_window.title"), "New Window");
         assert_eq!(reg.t("cmd.category.terminal"), "Terminal");
-        assert_eq!(reg.t("core.pane.paste_guard.title"), "Confirm Multi-Line Paste");
+        assert_eq!(
+            reg.t("core.pane.paste_guard.title"),
+            "Confirm Multi-Line Paste"
+        );
         assert_eq!(reg.t("core.plugins.meta.pawsh.ssh.name"), "SSH Client");
 
         reg.set_locale(Locale::ZhCn);

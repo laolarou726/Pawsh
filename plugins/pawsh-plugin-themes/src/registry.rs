@@ -1595,8 +1595,14 @@ base0F: "be5046"
 
         // First scan reads both custom theme files.
         let reg1 = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
-        assert_eq!(reg1.get("alpha-mist").unwrap().colors.accent, RgbColor::from_u32(0x11AAEE));
-        assert_eq!(reg1.get("beta-glow").unwrap().colors.accent, RgbColor::from_u32(0xFF44AA));
+        assert_eq!(
+            reg1.get("alpha-mist").unwrap().colors.accent,
+            RgbColor::from_u32(0x11AAEE)
+        );
+        assert_eq!(
+            reg1.get("beta-glow").unwrap().colors.accent,
+            RgbColor::from_u32(0xFF44AA)
+        );
         let reads_after_first = ThemeRegistry::cached_file_reads_for_dir(&themes_dir);
         assert_eq!(reads_after_first, 2);
 
@@ -1628,8 +1634,8 @@ base0F: "be5046"
         // Modifying 1 file (different byte length) re-reads ONLY that 1 file.
         let mut modified_alpha = alpha;
         modified_alpha.name = "Alpha Mist Extended Name".to_string();
-        modified_alpha =
-            modified_alpha.with_color_override(ThemeColorSlot::Accent, RgbColor::from_u32(0x3366FF));
+        modified_alpha = modified_alpha
+            .with_color_override(ThemeColorSlot::Accent, RgbColor::from_u32(0x3366FF));
         let alpha_toml = toml::to_string_pretty(&modified_alpha.clamped()).unwrap();
         std::fs::write(themes_dir.join("alpha-mist.toml"), alpha_toml).unwrap();
 

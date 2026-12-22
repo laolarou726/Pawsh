@@ -544,8 +544,11 @@ fn render_available_body(
 
     if release.prerelease {
         title_row = title_row.child(
-            Badge::new(i18n.msg_shared(AppSettingsKey::UpdatesPrereleaseBadge), comp)
-                .tone(Tone::Warning),
+            Badge::new(
+                i18n.msg_shared(AppSettingsKey::UpdatesPrereleaseBadge),
+                comp,
+            )
+            .tone(Tone::Warning),
         );
     }
 

@@ -629,9 +629,12 @@ impl ConfigWatchState {
 
     fn has_unconsumed_self_theme_write(&self) -> bool {
         let tracker = lock_unpoisoned(&self.store.self_writes);
-        tracker.known_theme_hashes.iter().any(|(path, &(_, write_gen))| {
-            self.seen_theme_write_gens.get(path).copied().unwrap_or(0) != write_gen
-        })
+        tracker
+            .known_theme_hashes
+            .iter()
+            .any(|(path, &(_, write_gen))| {
+                self.seen_theme_write_gens.get(path).copied().unwrap_or(0) != write_gen
+            })
     }
 
     fn themes_unchanged_via_metadata(&self, themes_dir: &Path) -> bool {

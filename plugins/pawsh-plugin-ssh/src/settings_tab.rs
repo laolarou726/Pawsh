@@ -409,22 +409,18 @@ pub fn render_ssh_settings_tab(
             .items_center()
             .gap(px(8.0))
             .child(
-                Button::new(
-                    "ssh-sync-now-btn",
-                    view.msg(SshKey::SettingsSyncNow),
-                    ct,
-                )
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Sm)
-                .icon(IconName::RefreshCw)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    sync_now_sink(
-                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SyncSshConfigNow),
-                        window,
-                        cx,
-                    );
-                }),
+                Button::new("ssh-sync-now-btn", view.msg(SshKey::SettingsSyncNow), ct)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::RefreshCw)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        sync_now_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SyncSshConfigNow),
+                            window,
+                            cx,
+                        );
+                    }),
             )
             .child(
                 Button::new(

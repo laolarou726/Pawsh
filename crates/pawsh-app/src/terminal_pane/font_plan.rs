@@ -548,7 +548,8 @@ impl ResolvedFontBundle {
         static CACHE: OnceLock<RwLock<Vec<CacheEntry>>> = OnceLock::new();
 
         let scale_bits = window.scale_factor().to_bits();
-        let cache = CACHE.get_or_init(|| RwLock::new(Vec::with_capacity(PROCESS_FONT_BUNDLE_CACHE_CAP)));
+        let cache =
+            CACHE.get_or_init(|| RwLock::new(Vec::with_capacity(PROCESS_FONT_BUNDLE_CACHE_CAP)));
 
         {
             let guard = cache.read();

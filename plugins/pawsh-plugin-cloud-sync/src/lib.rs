@@ -545,8 +545,7 @@ impl CloudSyncUiPlugin {
                     st.inspected_snapshot = None;
                     st.pending_rollback_id = None;
                 }
-                self.coordinator
-                    .ensure_history_store_async(vault_id, ns);
+                self.coordinator.ensure_history_store_async(vault_id, ns);
                 vec![
                     HostAction::OpenOverlay(OverlayId::from(OVERLAY_REVISION_HISTORY)),
                     HostAction::NotifyPluginUi,
@@ -774,8 +773,7 @@ impl UiPlugin for CloudSyncUiPlugin {
         if Self::is_our_overlay_active(view) {
             return true;
         }
-        Self::is_settings_tab_active(view)
-            && self.coordinator.inner.read().inputs.focused.is_some()
+        Self::is_settings_tab_active(view) && self.coordinator.inner.read().inputs.focused.is_some()
     }
 
     fn on_activate(
@@ -1352,8 +1350,7 @@ mod tests {
         };
         let id = host.register(Box::new(domain)).unwrap();
         let cfg = PluginsConfig::default();
-        let tmp_dir =
-            std::env::temp_dir().join(format!("pawsh-cs-lazy-{}", uuid::Uuid::new_v4()));
+        let tmp_dir = std::env::temp_dir().join(format!("pawsh-cs-lazy-{}", uuid::Uuid::new_v4()));
 
         // Seed an on-disk history file before activation.
         let seeded = RevisionHistoryStore::new(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE, 8);

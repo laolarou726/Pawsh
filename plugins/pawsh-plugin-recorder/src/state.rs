@@ -384,7 +384,9 @@ impl RecorderState {
         let max_bytes = self.config.max_capture_bytes_per_session;
         self.sessions
             .entry(session_id)
-            .or_insert_with(|| SessionCaptureBuffer::new(session_id, target.clone(), size, max_bytes))
+            .or_insert_with(|| {
+                SessionCaptureBuffer::new(session_id, target.clone(), size, max_bytes)
+            })
             .update_size(size);
         self.cast_recorders.insert(session_id, recorder);
         self.sync_observer_interest();
@@ -670,9 +672,7 @@ impl TerminalOutputObserver for RecorderOutputObserver {
                     rec.record_output(&event.bytes);
                     !rec.is_paused()
                 });
-            if recording_active
-                && let Some(buf) = guard.sessions.get_mut(&event.session_id)
-            {
+            if recording_active && let Some(buf) = guard.sessions.get_mut(&event.session_id) {
                 buf.push_raw_output(&event.bytes);
             }
             if let Some(logger) = guard.disk_loggers.get(&event.session_id) {

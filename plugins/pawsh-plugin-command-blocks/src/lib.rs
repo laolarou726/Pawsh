@@ -310,9 +310,7 @@ impl UiPlugin for CommandBlocksUiPlugin {
     }
 
     fn subscribed_events(&self) -> HookFlags {
-        HookFlags::ON_COMMAND_BLOCK
-            | HookFlags::ON_SESSION_CLOSED
-            | HookFlags::ON_LOCALE_CHANGED
+        HookFlags::ON_COMMAND_BLOCK | HookFlags::ON_SESSION_CLOSED | HookFlags::ON_LOCALE_CHANGED
     }
 
     fn wants_input(&self, _view: &WorkspaceRenderView<'_>) -> bool {

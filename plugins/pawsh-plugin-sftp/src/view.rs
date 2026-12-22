@@ -652,11 +652,9 @@ fn render_connection_strip(
             false,
             view.fmt(SftpKey::status_connected(label)),
         ),
-        SftpConnectionState::Reconnecting { .. } => (
-            theme.warning,
-            true,
-            view.msg(SftpKey::StatusReconnecting),
-        ),
+        SftpConnectionState::Reconnecting { .. } => {
+            (theme.warning, true, view.msg(SftpKey::StatusReconnecting))
+        }
         SftpConnectionState::Error(err) => {
             (theme.danger, false, view.fmt(SftpKey::status_error(err)))
         }

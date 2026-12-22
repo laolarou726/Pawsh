@@ -617,10 +617,9 @@ pub fn status_label_shared(state: &ConnectionState, i18n: &I18nSnapshot) -> Shar
         ConnectionState::Reconnecting { attempt } => {
             SharedString::from(i18n.fmt(CoreKey::status_reconnecting(*attempt)))
         }
-        ConnectionState::Disconnected { reason: Some(r) } => SharedString::from(format!(
-            "{} · {r}",
-            i18n.msg(CoreKey::StatusDisconnected)
-        )),
+        ConnectionState::Disconnected { reason: Some(r) } => {
+            SharedString::from(format!("{} · {r}", i18n.msg(CoreKey::StatusDisconnected)))
+        }
         ConnectionState::Disconnected { reason: None } => {
             i18n.msg(CoreKey::StatusDisconnected).into_shared()
         }

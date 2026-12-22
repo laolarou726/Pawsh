@@ -479,22 +479,18 @@ fn render_source_switcher(
     if pinned_source.is_some() && follow_active {
         let auto_sink = Rc::clone(sink);
         row = row.child(
-            Chip::new(
-                "containers-source-auto",
-                view.msg(CoreKey::CommonAuto),
-                ct,
-            )
-            .size(ControlSize::Xs)
-            .active(false)
-            .tone(Tone::Neutral)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                auto_sink(
-                    HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::FollowActiveSource),
-                    window,
-                    cx,
-                );
-            }),
+            Chip::new("containers-source-auto", view.msg(CoreKey::CommonAuto), ct)
+                .size(ControlSize::Xs)
+                .active(false)
+                .tone(Tone::Neutral)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    auto_sink(
+                        HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::FollowActiveSource),
+                        window,
+                        cx,
+                    );
+                }),
         );
     }
 
@@ -538,24 +534,24 @@ fn render_runtime_filter_chips(
         let chip_sink = Rc::clone(sink);
         row = row.child(
             Chip::new(("containers-filter-chip", idx), view.msg(key), ct)
-            .size(ControlSize::Xs)
-            .active(active == filter)
-            .tone(if active == filter {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .motion(motion)
-            .on_click(move |window, cx| {
-                chip_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        ContainersUiMsg::SetRuntimeFilter(filter),
-                    ),
-                    window,
-                    cx,
-                );
-            }),
+                .size(ControlSize::Xs)
+                .active(active == filter)
+                .tone(if active == filter {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                })
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    chip_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            ContainersUiMsg::SetRuntimeFilter(filter),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
         );
     }
 
@@ -615,11 +611,13 @@ fn render_runtime_section(
         ContainerRuntime::Podman => ContainersKey::SidebarSectionPodman,
     };
 
-    let mut sec = div().flex().flex_col().gap(px(4.0)).child(
-        div().px(px(10.0)).child(
+    let mut sec = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(div().px(px(10.0)).child(
             SectionHeader::new(view.msg(header_key), ct).trailing(containers.len().to_string()),
-        ),
-    );
+        ));
 
     if !available {
         let msg = if remote_ref.is_some() {

@@ -659,10 +659,8 @@ impl SftpClient {
                 let rx = {
                     let t = self.transport.read().await;
                     let id = t.alloc_id();
-                    let mut w = PacketWriter::with_capacity(
-                        SSH_FXP_WRITE,
-                        handle.len() + chunk.len() + 24,
-                    );
+                    let mut w =
+                        PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + chunk.len() + 24);
                     w.write_u32(id);
                     w.write_bytes(&handle);
                     w.write_u64(offset);
@@ -3224,7 +3222,10 @@ mod tests {
         // 16 pipelined 32 KiB chunks + OPEN + CLOSE = 18 frames; draining queued frames before
         // flush should coalesce the 16 writes into far fewer than 16 flushes.
         let payload = vec![0xABu8; SFTP_CHUNK_SIZE * SFTP_PIPELINE_DEPTH];
-        client.write_file_bytes("/batched.bin", &payload).await.unwrap();
+        client
+            .write_file_bytes("/batched.bin", &payload)
+            .await
+            .unwrap();
 
         let total_flushes = flushes.load(Ordering::Relaxed);
         assert!(

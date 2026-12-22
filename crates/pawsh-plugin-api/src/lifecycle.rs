@@ -234,7 +234,9 @@ impl<'a> PluginActivateContext<'a> {
             return Err(PluginError::LifecycleFailed {
                 plugin_id: self.plugin_id.clone(),
                 phase: "activate",
-                message: format!("translation namespace contains invalid whitespace: '{namespace}'"),
+                message: format!(
+                    "translation namespace contains invalid whitespace: '{namespace}'"
+                ),
             });
         }
         let mut collected = Vec::new();

@@ -408,10 +408,7 @@ pub fn render_core_settings_modal(
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(NavGroupHeader::new(
-                i18n.msg_shared(group.i18n_key()),
-                comp,
-            ));
+            .child(NavGroupHeader::new(i18n.msg_shared(group.i18n_key()), comp));
         for ptab in items {
             let icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
             let label = i18n.resolve_settings_tab_label(ptab);

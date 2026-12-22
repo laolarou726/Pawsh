@@ -380,14 +380,10 @@ pub fn render_param_prompt_modal(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    Button::new(
-                        "snippets-param-cancel",
-                        view.msg(CoreKey::CommonCancel),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .motion(motion)
-                    .on_click(dispatch(sink, SnippetsMessage::CancelParamPrompt)),
+                    Button::new("snippets-param-cancel", view.msg(CoreKey::CommonCancel), ct)
+                        .variant(ButtonVariant::Secondary)
+                        .motion(motion)
+                        .on_click(dispatch(sink, SnippetsMessage::CancelParamPrompt)),
                 )
                 .child(
                     Button::new("snippets-param-confirm", confirm_label, ct)

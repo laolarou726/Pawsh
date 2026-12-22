@@ -353,11 +353,8 @@ pub fn render_workspace_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow),
-                        ct,
-                    )
-                    .icon(IconName::Maximize),
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
+                        .icon(IconName::Maximize),
                 )
                 .child(window_group),
         )
@@ -368,11 +365,8 @@ pub fn render_workspace_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake),
-                        ct,
-                    )
-                    .icon(IconName::Terminal),
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
+                        .icon(IconName::Terminal),
                 )
                 .child(quake_group),
         )

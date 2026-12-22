@@ -307,9 +307,8 @@ pub fn render_command_guard_modal(
         && !pending.blocked
     {
         let sel_cb = Rc::clone(on_action);
-        let confirm_prompt = i18n.fmt_shared(WorkbenchKey::cmd_guard_type_to_confirm(
-            required.trim(),
-        ));
+        let confirm_prompt =
+            i18n.fmt_shared(WorkbenchKey::cmd_guard_type_to_confirm(required.trim()));
         body = body.child(
             div()
                 .w_full()

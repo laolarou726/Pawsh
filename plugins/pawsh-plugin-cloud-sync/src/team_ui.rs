@@ -66,25 +66,20 @@ pub fn render_team_vaults_section(
             comp,
         ))
         .child(
-            Button::new(
-                "cloud-sync-team-add",
-                view.msg(CloudSyncKey::TeamAdd),
-                comp,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Xs)
-            .icon(IconName::Plus)
-            .disabled(snap.busy)
-            .motion(motion)
-            .on_click(dispatch(sink, CloudSyncMessage::OpenNewTeamVaultEditor)),
+            Button::new("cloud-sync-team-add", view.msg(CloudSyncKey::TeamAdd), comp)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .icon(IconName::Plus)
+                .disabled(snap.busy)
+                .motion(motion)
+                .on_click(dispatch(sink, CloudSyncMessage::OpenNewTeamVaultEditor)),
         );
 
     let mut root = div().w_full().flex().flex_col().gap(px(8.0)).child(header);
 
     if snap.team_vaults.is_empty() {
-        root = root.child(
-            EmptyState::new(view.msg(CloudSyncKey::TeamEmpty), comp).icon(IconName::Layers),
-        );
+        root = root
+            .child(EmptyState::new(view.msg(CloudSyncKey::TeamEmpty), comp).icon(IconName::Layers));
         return root.into_any_element();
     }
 
@@ -146,24 +141,20 @@ fn render_team_vault_card(
 
     let mut cat_badges = div().flex().items_center().flex_wrap().gap(px(4.0));
     if team.categories.shared_hosts {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamCatHosts), comp).tone(Tone::Neutral),
-        );
+        cat_badges = cat_badges
+            .child(Badge::new(view.msg(CloudSyncKey::TeamCatHosts), comp).tone(Tone::Neutral));
     }
     if team.categories.environment_tags {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamCatEnvTags), comp).tone(Tone::Neutral),
-        );
+        cat_badges = cat_badges
+            .child(Badge::new(view.msg(CloudSyncKey::TeamCatEnvTags), comp).tone(Tone::Neutral));
     }
     if team.categories.ssh_tunnels {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamCatTunnels), comp).tone(Tone::Neutral),
-        );
+        cat_badges = cat_badges
+            .child(Badge::new(view.msg(CloudSyncKey::TeamCatTunnels), comp).tone(Tone::Neutral));
     }
     if team.categories.snippets {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamCatSnippets), comp).tone(Tone::Neutral),
-        );
+        cat_badges = cat_badges
+            .child(Badge::new(view.msg(CloudSyncKey::TeamCatSnippets), comp).tone(Tone::Neutral));
     }
     if team.categories.shared_credentials {
         cat_badges = cat_badges.child(
@@ -176,13 +167,12 @@ fn render_team_vault_card(
         } else {
             CloudSyncKey::team_synced_items_badge(synced_items.len())
         };
-        cat_badges = cat_badges.child(
-            Badge::new(view.fmt(badge_msg), comp).tone(if is_read_only {
+        cat_badges =
+            cat_badges.child(Badge::new(view.fmt(badge_msg), comp).tone(if is_read_only {
                 Tone::Warning
             } else {
                 Tone::Accent
-            }),
-        );
+            }));
     }
 
     let next_role = if is_read_only {
@@ -277,16 +267,20 @@ fn render_team_vault_card(
             )),
         )
         .child(
-            Button::new(("team-remove", idx), view.msg(CloudSyncKey::TeamRemove), comp)
-                .variant(ButtonVariant::Danger)
-                .size(ControlSize::Xs)
-                .icon(IconName::Trash)
-                .disabled(busy)
-                .motion(motion)
-                .on_click(dispatch(
-                    sink,
-                    CloudSyncMessage::TeamRemove(team.vault_id.clone()),
-                )),
+            Button::new(
+                ("team-remove", idx),
+                view.msg(CloudSyncKey::TeamRemove),
+                comp,
+            )
+            .variant(ButtonVariant::Danger)
+            .size(ControlSize::Xs)
+            .icon(IconName::Trash)
+            .disabled(busy)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                CloudSyncMessage::TeamRemove(team.vault_id.clone()),
+            )),
         );
 
     if is_unlocked {
@@ -710,16 +704,12 @@ pub fn render_team_vault_editor_modal(
             .on_click(dispatch(sink, CloudSyncMessage::CloseTeamVaultEditor)),
         )
         .child(
-            Button::new(
-                "team-editor-save",
-                view.msg(CloudSyncKey::ActionSave),
-                comp,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Check)
-            .motion(motion)
-            .on_click(dispatch(sink, CloudSyncMessage::TeamEditorSave)),
+            Button::new("team-editor-save", view.msg(CloudSyncKey::ActionSave), comp)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch(sink, CloudSyncMessage::TeamEditorSave)),
         );
 
     let vw = f32::from(view.viewport_size.width);

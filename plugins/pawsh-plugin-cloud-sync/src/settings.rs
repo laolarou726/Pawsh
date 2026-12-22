@@ -86,57 +86,73 @@ pub fn render_settings_tab(
         .flex_wrap()
         .gap(px(6.0))
         .child(
-            Button::new("cloud-sync-btn-test", view.msg(CloudSyncKey::ActionTest), comp)
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Sm)
-                .icon(IconName::Wifi)
-                .disabled(busy)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    s_test(
-                        HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::TestConnection),
-                        window,
-                        cx,
-                    );
-                }),
+            Button::new(
+                "cloud-sync-btn-test",
+                view.msg(CloudSyncKey::ActionTest),
+                comp,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Wifi)
+            .disabled(busy)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                s_test(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::TestConnection),
+                    window,
+                    cx,
+                );
+            }),
         )
         .child(
-            Button::new("cloud-sync-btn-push", view.msg(CloudSyncKey::ActionPush), comp)
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .icon(IconName::ArrowUp)
-                .disabled(busy || !snap.unlocked || !cfg.scopes.any_selected())
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    s_push(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            CloudSyncMessage::PushNow { force: false },
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
+            Button::new(
+                "cloud-sync-btn-push",
+                view.msg(CloudSyncKey::ActionPush),
+                comp,
+            )
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .icon(IconName::ArrowUp)
+            .disabled(busy || !snap.unlocked || !cfg.scopes.any_selected())
+            .motion(motion)
+            .on_click(move |window, cx| {
+                s_push(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        CloudSyncMessage::PushNow { force: false },
+                    ),
+                    window,
+                    cx,
+                );
+            }),
         )
         .child(
-            Button::new("cloud-sync-btn-pull", view.msg(CloudSyncKey::ActionPull), comp)
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Sm)
-                .icon(IconName::Download)
-                .disabled(busy || !snap.unlocked || !cfg.scopes.any_selected())
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    s_pull(
-                        HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::PullNow),
-                        window,
-                        cx,
-                    );
-                }),
+            Button::new(
+                "cloud-sync-btn-pull",
+                view.msg(CloudSyncKey::ActionPull),
+                comp,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Download)
+            .disabled(busy || !snap.unlocked || !cfg.scopes.any_selected())
+            .motion(motion)
+            .on_click(move |window, cx| {
+                s_pull(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::PullNow),
+                    window,
+                    cx,
+                );
+            }),
         );
 
     if snap.unlocked {
         action_bar = action_bar.child(
-            Button::new("cloud-sync-btn-lock", view.msg(CloudSyncKey::ActionLock), comp)
+            Button::new(
+                "cloud-sync-btn-lock",
+                view.msg(CloudSyncKey::ActionLock),
+                comp,
+            )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
             .icon(IconName::Lock)
@@ -555,7 +571,10 @@ pub fn render_settings_tab(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(SectionHeader::new(view.msg(CloudSyncKey::SectionScopes), comp))
+        .child(SectionHeader::new(
+            view.msg(CloudSyncKey::SectionScopes),
+            comp,
+        ))
         .child(
             SettingsGroup::new(comp)
                 .motion(motion)
@@ -725,7 +744,10 @@ pub fn render_settings_tab(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(SectionHeader::new(view.msg(CloudSyncKey::SectionVault), comp))
+        .child(SectionHeader::new(
+            view.msg(CloudSyncKey::SectionVault),
+            comp,
+        ))
         .child(vault_group);
 
     if cfg.scopes.encrypted_vault && cfg.scopes.vault_plugin_scopes {
@@ -781,7 +803,10 @@ pub fn render_settings_tab(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(SectionHeader::new(view.msg(CloudSyncKey::SectionHistory), comp))
+        .child(SectionHeader::new(
+            view.msg(CloudSyncKey::SectionHistory),
+            comp,
+        ))
         .child(
             div()
                 .text_size(px(11.0))

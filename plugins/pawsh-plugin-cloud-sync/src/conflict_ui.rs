@@ -78,7 +78,9 @@ pub fn render_conflict_diff_modal(
             .close_icon(IconName::Close)
             .motion(motion)
             .on_dismiss(dispatch(sink, CloudSyncMessage::CloseConflictDiff))
-            .child(EmptyState::new(view.msg(CloudSyncKey::ConflictEmpty), comp).icon(IconName::Check))
+            .child(
+                EmptyState::new(view.msg(CloudSyncKey::ConflictEmpty), comp).icon(IconName::Check),
+            )
             .footer(
                 Button::new(
                     "conflict-empty-close",

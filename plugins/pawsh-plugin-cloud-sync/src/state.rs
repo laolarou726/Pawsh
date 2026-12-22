@@ -788,9 +788,7 @@ impl CloudSyncCoordinator {
     pub fn ensure_history_store_async(self: &Arc<Self>, vault_id: String, namespace: String) {
         let (path, max_entries, runtime) = {
             let mut st = self.inner.write();
-            if st.history_stores.contains_key(&vault_id)
-                || st.history_loading.contains(&vault_id)
-            {
+            if st.history_stores.contains_key(&vault_id) || st.history_loading.contains(&vault_id) {
                 return;
             }
             let max_entries = st.config.max_history_snapshots;
@@ -808,7 +806,9 @@ impl CloudSyncCoordinator {
         let coord = Arc::clone(self);
         runtime.spawn_blocking(move || {
             let loaded = match path {
-                Some(p) => RevisionHistoryStore::load_or_new(&p, &vault_id, &namespace, max_entries),
+                Some(p) => {
+                    RevisionHistoryStore::load_or_new(&p, &vault_id, &namespace, max_entries)
+                }
                 None => RevisionHistoryStore::new(&vault_id, &namespace, max_entries),
             };
             let should_notify = {

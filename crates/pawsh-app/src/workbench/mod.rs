@@ -2470,7 +2470,9 @@ impl PawshWorkbench {
             .then(|| self.build_active_cursor_context(cx))
             .flatten();
         let active_settings_tab = (!fast_terminal_path)
-            .then(|| resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions))
+            .then(|| {
+                resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
+            })
             .map(str::to_string);
         let tabs: &[TabSummary] = if fast_terminal_path {
             &[]
@@ -2534,11 +2536,12 @@ impl PawshWorkbench {
         self.ensure_workspace_summaries_cached();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
-        let plugin_descriptors = if self.state.settings_open || self.settings_motion.phase().is_mounted() {
-            self.plugin_host.descriptors(&self.state.config.plugins)
-        } else {
-            Vec::new()
-        };
+        let plugin_descriptors =
+            if self.state.settings_open || self.settings_motion.phase().is_mounted() {
+                self.plugin_host.descriptors(&self.state.config.plugins)
+            } else {
+                Vec::new()
+            };
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
@@ -2586,8 +2589,8 @@ impl PawshWorkbench {
         cx: &gpui::App,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
-        let fresh_i18n = (global_i18n().revision() != self.cached_i18n_rev)
-            .then(|| global_i18n().snapshot());
+        let fresh_i18n =
+            (global_i18n().revision() != self.cached_i18n_rev).then(|| global_i18n().snapshot());
         let i18n_ref: &Arc<I18nSnapshot> = fresh_i18n.as_ref().unwrap_or(&self.cached_i18n);
         let tabs = self.state.build_tab_summaries();
         let active_session = self.state.build_active_session_summary();
@@ -6327,7 +6330,9 @@ impl Render for PawshWorkbench {
                                         .motion(self.motion)
                                         .child(
                                             EmptyState::new(
-                                                i18n.msg_shared(WorkbenchKey::PluginViewUnavailable),
+                                                i18n.msg_shared(
+                                                    WorkbenchKey::PluginViewUnavailable,
+                                                ),
                                                 &self.theme.components,
                                             )
                                             .icon(IconName::Sliders)
@@ -6656,7 +6661,8 @@ impl Render for PawshWorkbench {
             let open_sink = sink.clone();
             let weak_dismiss = cx.weak_entity();
             let dismiss_ver = release.version.clone();
-            let toast_msg = i18n.fmt_shared(AppSettingsKey::updates_toast_message(&release.version));
+            let toast_msg =
+                i18n.fmt_shared(AppSettingsKey::updates_toast_message(&release.version));
             let update_btn_label = i18n.msg_shared(AppSettingsKey::UpdatesToastAction);
             let update_toast = Toast::new("pawsh-update-toast", toast_msg, &self.theme.components)
                 .tone(Tone::Accent)

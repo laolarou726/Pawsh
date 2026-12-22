@@ -293,10 +293,13 @@ fn render_wallpaper_section(
             .icon(IconName::Check)
             .size(ControlSize::Xs)
     } else {
-        Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperStatusMissing), ct)
-            .tone(Tone::Warning)
-            .icon(IconName::ShieldAlert)
-            .size(ControlSize::Xs)
+        Badge::new(
+            i18n.msg_shared(WindowEffectsKey::WallpaperStatusMissing),
+            ct,
+        )
+        .tone(Tone::Warning)
+        .icon(IconName::ShieldAlert)
+        .size(ControlSize::Xs)
     };
 
     let path_sel_sink = Rc::clone(sink);
@@ -644,20 +647,17 @@ fn render_wallpaper_blur_control(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(
-                i18n.msg_shared(WindowEffectsKey::WallpaperBlurTitle),
-                ct,
-            )
-            .trailing_element(
-                Badge::new(format!("{rounded:.0} px"), ct)
-                    .size(ControlSize::Sm)
-                    .monospace(true)
-                    .tone(if disabled {
-                        Tone::Neutral
-                    } else {
-                        Tone::Accent
-                    }),
-            ),
+            SectionHeader::new(i18n.msg_shared(WindowEffectsKey::WallpaperBlurTitle), ct)
+                .trailing_element(
+                    Badge::new(format!("{rounded:.0} px"), ct)
+                        .size(ControlSize::Sm)
+                        .monospace(true)
+                        .tone(if disabled {
+                            Tone::Neutral
+                        } else {
+                            Tone::Accent
+                        }),
+                ),
         )
         .child(slider)
         .child(chip_row)
@@ -720,8 +720,10 @@ fn render_shader_section(
     if shader.enabled {
         let preset_name = i18n.msg(shader.preset.message_key());
         let intensity_pct = (shader.intensity * 100.0).round() as u32;
-        let header_text =
-            i18n.fmt_shared(WindowEffectsKey::shader_preview_active(&preset_name, intensity_pct));
+        let header_text = i18n.fmt_shared(WindowEffectsKey::shader_preview_active(
+            &preset_name,
+            intensity_pct,
+        ));
         let metric_text = match shader.preset {
             VisualShaderPreset::SubtleCrt => {
                 let s_pct = (shader.scanline_opacity * 100.0).round() as u32;
@@ -731,11 +733,9 @@ fn render_shader_section(
                 let r_s = format!("{:.1}", shader.bloom_radius_px);
                 i18n.fmt_shared(WindowEffectsKey::shader_preview_bloom(&r_s))
             }
-            VisualShaderPreset::CursorTrail => {
-                i18n.fmt_shared(WindowEffectsKey::shader_preview_trail(
-                    shader.cursor_trail_decay_ms,
-                ))
-            }
+            VisualShaderPreset::CursorTrail => i18n.fmt_shared(
+                WindowEffectsKey::shader_preview_trail(shader.cursor_trail_decay_ms),
+            ),
             VisualShaderPreset::None => SharedString::new_static(""),
         };
 
@@ -1020,11 +1020,8 @@ fn render_blur_radius_control(
         .flex_col()
         .gap(px(6.0))
         .child(
-            SectionHeader::new(
-                i18n.msg_shared(WindowEffectsKey::SectionBlurRadius),
-                ct,
-            )
-            .trailing_element(header_right),
+            SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionBlurRadius), ct)
+                .trailing_element(header_right),
         )
         .child(
             div()

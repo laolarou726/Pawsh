@@ -236,122 +236,117 @@ pub fn render_settings_tab(
     };
     let sink_scope = Rc::clone(sink);
 
-    root = root
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(view.msg(RecorderKey::SectionExport), ct))
-        .child(
-            Card::new(ct)
-                .gap(10.0)
-                .motion(motion)
-                .child(labeled_field(
-                    view.msg(RecorderKey::FieldExportDir),
-                    build_text_field(
-                        "recorder-input-export-dir",
-                        RecorderInputFocus::ExportDir,
-                        &snap.inputs,
-                        view.msg(RecorderKey::PlaceholderExportDir),
-                        ct,
-                        motion,
-                        sink,
-                    ),
-                    ct,
-                ))
-                .child(labeled_field(
-                    view.msg(RecorderKey::FieldExportTemplate),
-                    build_text_field(
-                        "recorder-input-export-tpl",
-                        RecorderInputFocus::ExportTemplate,
-                        &snap.inputs,
-                        SharedString::new_static("{host}_{date}_{time}"),
-                        ct,
-                        motion,
-                        sink,
-                    ),
-                    ct,
-                ))
-                .child(labeled_field(
-                    view.msg(RecorderKey::FieldCastTemplate),
-                    build_text_field(
-                        "recorder-input-cast-tpl",
-                        RecorderInputFocus::CastTemplate,
-                        &snap.inputs,
-                        SharedString::new_static("{host}_{timestamp}.cast"),
-                        ct,
-                        motion,
-                        sink,
-                    ),
-                    ct,
-                ))
-                .child(labeled_field(
-                    view.msg(RecorderKey::FieldLogTemplate),
-                    build_text_field(
-                        "recorder-input-log-tpl",
-                        RecorderInputFocus::LogTemplate,
-                        &snap.inputs,
-                        SharedString::new_static("{host}_{date}.log"),
-                        ct,
-                        motion,
-                        sink,
-                    ),
-                    ct,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(ct.text_muted)
-                                .child(view.fmt(RecorderKey::hint_template_vars(
-                                    "{host}, {user}, {session}, {date}, {time}, {timestamp}",
-                                ))),
-                        )
-                        .child(
-                            div().text_size(px(11.0)).text_color(ct.accent).child(
-                                view.fmt(RecorderKey::hint_template_preview(&export_preview)),
-                            ),
+    root =
+        root.child(Divider::horizontal(ct))
+            .child(SectionHeader::new(view.msg(RecorderKey::SectionExport), ct))
+            .child(
+                Card::new(ct)
+                    .gap(10.0)
+                    .motion(motion)
+                    .child(labeled_field(
+                        view.msg(RecorderKey::FieldExportDir),
+                        build_text_field(
+                            "recorder-input-export-dir",
+                            RecorderInputFocus::ExportDir,
+                            &snap.inputs,
+                            view.msg(RecorderKey::PlaceholderExportDir),
+                            ct,
+                            motion,
+                            sink,
                         ),
-                )
-                .child(
-                    SettingRow::new(
-                        "recorder-scope-row",
-                        view.msg(RecorderKey::FieldDefaultScope),
                         ct,
+                    ))
+                    .child(labeled_field(
+                        view.msg(RecorderKey::FieldExportTemplate),
+                        build_text_field(
+                            "recorder-input-export-tpl",
+                            RecorderInputFocus::ExportTemplate,
+                            &snap.inputs,
+                            SharedString::new_static("{host}_{date}_{time}"),
+                            ct,
+                            motion,
+                            sink,
+                        ),
+                        ct,
+                    ))
+                    .child(labeled_field(
+                        view.msg(RecorderKey::FieldCastTemplate),
+                        build_text_field(
+                            "recorder-input-cast-tpl",
+                            RecorderInputFocus::CastTemplate,
+                            &snap.inputs,
+                            SharedString::new_static("{host}_{timestamp}.cast"),
+                            ct,
+                            motion,
+                            sink,
+                        ),
+                        ct,
+                    ))
+                    .child(labeled_field(
+                        view.msg(RecorderKey::FieldLogTemplate),
+                        build_text_field(
+                            "recorder-input-log-tpl",
+                            RecorderInputFocus::LogTemplate,
+                            &snap.inputs,
+                            SharedString::new_static("{host}_{date}.log"),
+                            ct,
+                            motion,
+                            sink,
+                        ),
+                        ct,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                                view.fmt(RecorderKey::hint_template_vars(
+                                    "{host}, {user}, {session}, {date}, {time}, {timestamp}",
+                                )),
+                            ))
+                            .child(div().text_size(px(11.0)).text_color(ct.accent).child(
+                                view.fmt(RecorderKey::hint_template_preview(&export_preview)),
+                            )),
                     )
-                    .control(
-                        SegmentedControl::new(
-                            "recorder-scope-seg",
-                            vec![
-                                SegmentedItem::new(view.msg(RecorderKey::ScopeAll)),
-                                SegmentedItem::new(view.msg(RecorderKey::ScopeViewport)),
-                            ],
-                            scope_idx,
+                    .child(
+                        SettingRow::new(
+                            "recorder-scope-row",
+                            view.msg(RecorderKey::FieldDefaultScope),
                             ct,
                         )
-                        .size(ControlSize::Sm)
-                        .compact()
-                        .motion(motion)
-                        .on_change(move |idx, window, cx| {
-                            let scope = if idx == 0 {
-                                ExportScopeConfig::All
-                            } else {
-                                ExportScopeConfig::Viewport
-                            };
-                            sink_scope(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    RecorderMessage::SetDefaultScope(scope),
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .motion(motion),
-                ),
-        );
+                        .control(
+                            SegmentedControl::new(
+                                "recorder-scope-seg",
+                                vec![
+                                    SegmentedItem::new(view.msg(RecorderKey::ScopeAll)),
+                                    SegmentedItem::new(view.msg(RecorderKey::ScopeViewport)),
+                                ],
+                                scope_idx,
+                                ct,
+                            )
+                            .size(ControlSize::Sm)
+                            .compact()
+                            .motion(motion)
+                            .on_change(move |idx, window, cx| {
+                                let scope = if idx == 0 {
+                                    ExportScopeConfig::All
+                                } else {
+                                    ExportScopeConfig::Viewport
+                                };
+                                sink_scope(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        RecorderMessage::SetDefaultScope(scope),
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .motion(motion),
+                    ),
+            );
 
     // Section 2: Real-Time Auto-Logging & Per-Host Policies
     let fmt_idx = match cfg.auto_log_format {
@@ -432,7 +427,10 @@ pub fn render_settings_tab(
     }
 
     root = root
-        .child(SectionHeader::new(view.msg(RecorderKey::SectionAutolog), ct))
+        .child(SectionHeader::new(
+            view.msg(RecorderKey::SectionAutolog),
+            ct,
+        ))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)

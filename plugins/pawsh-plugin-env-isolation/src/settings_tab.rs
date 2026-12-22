@@ -513,15 +513,9 @@ fn render_guard_rule_row(
     let ct = &view.theme.components;
     let motion = view.effective_motion();
     let (sev_key, sev_tone) = match rule.severity {
-        GuardSeverity::Critical => (
-            EnvIsolationKey::SettingsGuardSeverityCritical,
-            Tone::Danger,
-        ),
+        GuardSeverity::Critical => (EnvIsolationKey::SettingsGuardSeverityCritical, Tone::Danger),
         GuardSeverity::High => (EnvIsolationKey::SettingsGuardSeverityHigh, Tone::Warning),
-        GuardSeverity::Warning => (
-            EnvIsolationKey::SettingsGuardSeverityWarning,
-            Tone::Neutral,
-        ),
+        GuardSeverity::Warning => (EnvIsolationKey::SettingsGuardSeverityWarning, Tone::Neutral),
     };
     let mode_key = if rule.is_regex {
         EnvIsolationKey::SettingsGuardModeRegex
@@ -877,28 +871,24 @@ fn render_inline_editor(
                 .flex_row()
                 .items_stretch()
                 .gap(px(8.0))
-                .child(
-                    div().flex_1().min_w(px(0.0)).child(render_text_field(
-                        format!("env-edit-name-{}", rule.id),
-                        view.msg(EnvIsolationKey::SettingsRuleFieldName),
-                        &editor.name_edit,
-                        editor.focused_field == EditField::Name,
-                        EditField::Name,
-                        view,
-                        sink,
-                    )),
-                )
-                .child(
-                    div().flex_1().min_w(px(0.0)).child(render_text_field(
-                        format!("env-edit-badge-{}", rule.id),
-                        view.msg(EnvIsolationKey::SettingsRuleFieldBadge),
-                        &editor.badge_edit,
-                        editor.focused_field == EditField::BadgeLabel,
-                        EditField::BadgeLabel,
-                        view,
-                        sink,
-                    )),
-                ),
+                .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                    format!("env-edit-name-{}", rule.id),
+                    view.msg(EnvIsolationKey::SettingsRuleFieldName),
+                    &editor.name_edit,
+                    editor.focused_field == EditField::Name,
+                    EditField::Name,
+                    view,
+                    sink,
+                )))
+                .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                    format!("env-edit-badge-{}", rule.id),
+                    view.msg(EnvIsolationKey::SettingsRuleFieldBadge),
+                    &editor.badge_edit,
+                    editor.focused_field == EditField::BadgeLabel,
+                    EditField::BadgeLabel,
+                    view,
+                    sink,
+                ))),
         )
         .child(render_text_field(
             format!("env-edit-tags-{}", rule.id),

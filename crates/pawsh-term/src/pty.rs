@@ -9,8 +9,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -275,7 +275,8 @@ impl SessionTransport for LocalPtyTransport {
         };
 
         // Dedicated single-hop FIFO writer thread coalescing back-to-back writes.
-        let (write_tx, write_rx) = std_mpsc::sync_channel::<PtyWriteChunk>(PTY_WRITE_QUEUE_CAPACITY);
+        let (write_tx, write_rx) =
+            std_mpsc::sync_channel::<PtyWriteChunk>(PTY_WRITE_QUEUE_CAPACITY);
         let session_id = self.session_id;
         let writer_closed = Arc::clone(&self.closed);
         if let Err(err) = std::thread::Builder::new()

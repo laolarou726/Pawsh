@@ -473,8 +473,8 @@ pub async fn run_copy_id(
                     .await
                     .map_err(|e| e.to_string());
             }
-            let profile = target_profile
-                .ok_or_else(|| localize(SshKey::KeymgrCopyidErrProfileGone))?;
+            let profile =
+                target_profile.ok_or_else(|| localize(SshKey::KeymgrCopyidErrProfileGone))?;
             let sftp = SftpClient::connect_standalone(profile, connect_opts)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -666,16 +666,16 @@ pub fn render_key_manager_modal(
         .gap(px(8.0))
         .child(
             Button::new("ssh-keymgr-close", view.msg(SshKey::TooltipClose), ct)
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Md)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                close_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CloseKeyManager),
-                    window,
-                    cx,
-                );
-            }),
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Md)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    close_sink(
+                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CloseKeyManager),
+                        window,
+                        cx,
+                    );
+                }),
         );
 
     match km.active_tab {
@@ -835,25 +835,21 @@ fn render_keys_tab(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    Chip::new(
-                        "ssh-keymgr-toggle-md5",
-                        view.msg(SshKey::KeymgrShowMd5),
-                        ct,
-                    )
-                    .active(km.show_md5)
-                    .bordered(true)
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        md5_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ToggleKeyManagerShowMd5,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Chip::new("ssh-keymgr-toggle-md5", view.msg(SshKey::KeymgrShowMd5), ct)
+                        .active(km.show_md5)
+                        .bordered(true)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            md5_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::ToggleKeyManagerShowMd5,
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
                     IconButton::new("ssh-keymgr-refresh", IconName::RefreshCw, ct)
@@ -879,13 +875,9 @@ fn render_keys_tab(
 
     if runtime.scanning && runtime.keys.is_empty() {
         col = col.child(
-            Banner::new(
-                "ssh-keymgr-scanning",
-                view.msg(SshKey::KeymgrScanning),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .motion(motion),
+            Banner::new("ssh-keymgr-scanning", view.msg(SshKey::KeymgrScanning), ct)
+                .tone(Tone::Neutral)
+                .motion(motion),
         );
         return col.into_any_element();
     }
@@ -947,8 +939,8 @@ fn render_keys_tab(
                 .child(Badge::new(view.msg(SshKey::KeymgrBadgeEncrypted), ct).tone(Tone::Warning));
         }
         if info.certificate_path.is_some() {
-            badges = badges
-                .child(Badge::new(view.msg(SshKey::KeymgrBadgeCert), ct).tone(Tone::Success));
+            badges =
+                badges.child(Badge::new(view.msg(SshKey::KeymgrBadgeCert), ct).tone(Tone::Success));
         }
 
         let mut card_body = div().w_full().flex().flex_col().gap(px(6.0)).child(
@@ -1153,10 +1145,7 @@ fn render_generate_tab(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(SectionHeader::new(
-            view.msg(SshKey::KeymgrGenAlgorithm),
-            ct,
-        ))
+        .child(SectionHeader::new(view.msg(SshKey::KeymgrGenAlgorithm), ct))
         .child(alg_selector)
         .child(render_km_text_field(
             view.msg(SshKey::KeymgrGenFilename),

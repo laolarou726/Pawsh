@@ -768,23 +768,22 @@ pub fn render_host_editor_modal(
     // Footer
     let left_footer: AnyElement = if let Some(edit_id) = draft.editing_profile_id.clone() {
         let del_sink = Rc::clone(sink);
-        Button::new(
-            "ssh-host-editor-delete",
-            view.msg(SshKey::EditorDelete),
-            ct,
-        )
-        .variant(ButtonVariant::DangerOutline)
-        .size(ControlSize::Md)
-        .icon(IconName::Trash)
-        .motion(motion)
-        .on_click(move |window, cx| {
-            del_sink(
-                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::DeleteProfile(edit_id.clone())),
-                window,
-                cx,
-            );
-        })
-        .into_any_element()
+        Button::new("ssh-host-editor-delete", view.msg(SshKey::EditorDelete), ct)
+            .variant(ButtonVariant::DangerOutline)
+            .size(ControlSize::Md)
+            .icon(IconName::Trash)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                del_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::DeleteProfile(edit_id.clone()),
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element()
     } else {
         div()
             .flex_1()
@@ -813,21 +812,20 @@ pub fn render_host_editor_modal(
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    Button::new(
-                        "ssh-host-editor-cancel",
-                        view.msg(SshKey::EditorCancel),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Md)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        cancel_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Button::new("ssh-host-editor-cancel", view.msg(SshKey::EditorCancel), ct)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Md)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            cancel_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::CancelHostEditor,
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
                 )
                 .child(
                     Button::new(

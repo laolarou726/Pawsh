@@ -409,9 +409,8 @@ fn render_recent_recordings_rail(
         .gap(px(4.0));
 
     if snap.recent.is_empty() {
-        list = list.child(
-            EmptyState::new(view.msg(RecorderKey::ReplayNoRecordings), ct).motion(motion),
-        );
+        list = list
+            .child(EmptyState::new(view.msg(RecorderKey::ReplayNoRecordings), ct).motion(motion));
     } else {
         for (idx, item) in snap.recent.iter().enumerate() {
             let selected = snap.active_path.as_ref() == Some(&item.path);
@@ -511,9 +510,12 @@ fn render_replay_stage(
                         .size(ControlSize::Xs),
                 )
                 .child(
-                    Badge::new(view.fmt(RecorderKey::replay_events_count(snap.event_count)), ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs),
+                    Badge::new(
+                        view.fmt(RecorderKey::replay_events_count(snap.event_count)),
+                        ct,
+                    )
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
                 ),
         )
         .child(

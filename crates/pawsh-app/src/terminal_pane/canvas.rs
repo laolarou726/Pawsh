@@ -458,12 +458,8 @@ impl Element for TerminalCanvas {
                     .abs_top_line
                     .saturating_add(self.snapshot.display_offset as u64);
                 let oldest_abs = abs_line_zero.saturating_sub(self.snapshot.history_size as u64);
-                let _ = cache.ensure_search_tick_offsets(
-                    search_snap,
-                    total_lines,
-                    oldest_abs,
-                    track_h,
-                );
+                let _ =
+                    cache.ensure_search_tick_offsets(search_snap, total_lines, oldest_abs, track_h);
             } else {
                 cache.clear_search_ticks();
             }
@@ -483,12 +479,8 @@ impl Element for TerminalCanvas {
                     .min(max_by_height)
                     .max(12.0);
                 let font_bundle = &self.font_bundle;
-                let line = cache.get_or_build_watermark(
-                    text,
-                    *color,
-                    font_bundle.font_gen,
-                    wm_px,
-                    || {
+                let line =
+                    cache.get_or_build_watermark(text, *color, font_bundle.font_gen, wm_px, || {
                         let mut wm_font = font_bundle.font_for(true, false).clone();
                         wm_font.weight = FontWeight::BOLD;
                         let run = TextRun {
@@ -502,8 +494,7 @@ impl Element for TerminalCanvas {
                         window
                             .text_system()
                             .shape_line(text.clone(), px(wm_px), &[run], None)
-                    },
-                );
+                    });
                 let line_h = px(wm_px * 1.15);
                 let line_w = f32::from(line.width);
                 let wm_x = origin_x + ((bounds_w - line_w) * 0.5).max(8.0);

@@ -16,8 +16,7 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, HostAction, NotificationUrgency, ObserverInterest, SyncContributor,
-    SyncScopeDescriptor, TerminalLineEvent, TerminalOutputObserver,
-    TerminalOutputObserverRegistry,
+    SyncScopeDescriptor, TerminalLineEvent, TerminalOutputObserver, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};

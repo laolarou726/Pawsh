@@ -355,32 +355,30 @@ pub const PLUGINS_META_OOBE_BUNDLES: &[TranslationBundle] =
 /// 32 built-in plugins and stack-assembled `get_parts` lookup for third-party plugins.
 #[inline]
 #[must_use]
-pub fn localized_plugin_name(
-    plugin_id: &str,
-    fallback: &str,
-    i18n: &I18nSnapshot,
-) -> SharedString {
+pub fn localized_plugin_name(plugin_id: &str, fallback: &str, i18n: &I18nSnapshot) -> SharedString {
     if let Some(entry) = plugin_meta(plugin_id) {
         return SharedString::new_static(entry.name(i18n.locale()));
     }
     i18n.get_parts(&["core.plugins.meta.", plugin_id, ".name"])
-        .map_or_else(|| SharedString::new(fallback), LocalizedTextExt::into_shared)
+        .map_or_else(
+            || SharedString::new(fallback),
+            LocalizedTextExt::into_shared,
+        )
 }
 
 /// Resolves the localized short description for `plugin_id` with zero heap allocation for all
 /// 32 built-in plugins and stack-assembled `get_parts` lookup for third-party plugins.
 #[inline]
 #[must_use]
-pub fn localized_plugin_desc(
-    plugin_id: &str,
-    fallback: &str,
-    i18n: &I18nSnapshot,
-) -> SharedString {
+pub fn localized_plugin_desc(plugin_id: &str, fallback: &str, i18n: &I18nSnapshot) -> SharedString {
     if let Some(entry) = plugin_meta(plugin_id) {
         return SharedString::new_static(entry.desc(i18n.locale()));
     }
     i18n.get_parts(&["core.plugins.meta.", plugin_id, ".desc"])
-        .map_or_else(|| SharedString::new(fallback), LocalizedTextExt::into_shared)
+        .map_or_else(
+            || SharedString::new(fallback),
+            LocalizedTextExt::into_shared,
+        )
 }
 
 #[cfg(test)]

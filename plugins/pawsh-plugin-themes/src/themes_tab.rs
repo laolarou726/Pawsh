@@ -511,14 +511,10 @@ fn render_community_import_section(
         );
 
         if fb.adjusted_slots_count > 0 {
-            card = card.child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(ct.text_muted)
-                    .child(
-                        i18n.fmt_shared(ThemesKey::import_adjusted_slots(fb.adjusted_slots_count)),
-                    ),
-            );
+            card =
+                card.child(div().text_size(px(10.5)).text_color(ct.text_muted).child(
+                    i18n.fmt_shared(ThemesKey::import_adjusted_slots(fb.adjusted_slots_count)),
+                ));
         }
 
         for (w_idx, warn) in fb.warnings.iter().enumerate() {
@@ -572,9 +568,8 @@ fn render_follow_system_section(
 
     let mut header = SectionHeader::new(i18n.msg_shared(ThemesKey::FollowSystemSection), ct);
     if shared.follow_system {
-        header = header.trailing(i18n.fmt_shared(ThemesKey::follow_system_active_hint(
-            tone_label.as_str(),
-        )));
+        header = header
+            .trailing(i18n.fmt_shared(ThemesKey::follow_system_active_hint(tone_label.as_str())));
     }
 
     let mut follow_group = SettingsGroup::new(ct).motion(motion).child(

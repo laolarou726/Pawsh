@@ -551,14 +551,14 @@ fn render_saved_profile_row(
                 )
                 .child(
                     Button::new(("mosh-go", idx), view.msg(MoshKey::ModalBtnConnect), ct)
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::Wifi)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        connect_sink(HostAction::CloseOverlay, window, cx);
-                        connect_sink(HostAction::OpenTab(connect_target.clone()), window, cx);
-                    }),
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::Wifi)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            connect_sink(HostAction::CloseOverlay, window, cx);
+                            connect_sink(HostAction::OpenTab(connect_target.clone()), window, cx);
+                        }),
                 ),
         )
         .into_any_element()

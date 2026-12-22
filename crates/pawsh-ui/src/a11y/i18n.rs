@@ -407,10 +407,7 @@ mod tests {
             ),
             "命令已退出，退出码 127"
         );
-        assert_eq!(
-            A11yKey::ModalGuardExecute.resolve(Locale::ZhCn),
-            "仍要执行"
-        );
+        assert_eq!(A11yKey::ModalGuardExecute.resolve(Locale::ZhCn), "仍要执行");
         assert_eq!(
             A11yKey::announce_command_exit(127i32).format_static(Locale::ZhCn),
             "命令已退出，退出码 127"

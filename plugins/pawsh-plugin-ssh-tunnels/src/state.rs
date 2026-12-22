@@ -1020,22 +1020,21 @@ impl TunnelsSharedState {
         let pending = self.pending_ops.read().clone();
 
         // Collect all currently running local binds so stopped tunnels see Pawsh-owned conflicts too.
-        let active_local_binds: Vec<(String, String, u16)> = if allow_stopped_conflict_probe
-            && cfg.proactive_conflict_probe
-        {
-            cfg.tunnels
-                .iter()
-                .filter_map(|t| {
-                    let TunnelState::Active { bound_port } = self.manager.state(&t.id) else {
-                        return None;
-                    };
-                    let (bh, _) = t.spec.local_bind()?;
-                    Some((t.name.clone(), bh.to_string(), bound_port))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let active_local_binds: Vec<(String, String, u16)> =
+            if allow_stopped_conflict_probe && cfg.proactive_conflict_probe {
+                cfg.tunnels
+                    .iter()
+                    .filter_map(|t| {
+                        let TunnelState::Active { bound_port } = self.manager.state(&t.id) else {
+                            return None;
+                        };
+                        let (bh, _) = t.spec.local_bind()?;
+                        Some((t.name.clone(), bh.to_string(), bound_port))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         let mut next_traffic: HashMap<TunnelId, TunnelTrafficView> =
             HashMap::with_capacity(cfg.tunnels.len());

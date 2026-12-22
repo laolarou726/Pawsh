@@ -173,9 +173,7 @@ where
 /// (e.g. from macOS `CFLocaleCopyPreferredLanguages()`).
 #[cfg(any(target_os = "macos", test))]
 fn parse_preferred_languages<S: AsRef<str>>(languages: &[S]) -> Option<Locale> {
-    languages
-        .iter()
-        .find_map(|tag| Locale::parse(tag.as_ref()))
+    languages.iter().find_map(|tag| Locale::parse(tag.as_ref()))
 }
 
 #[cfg(target_os = "macos")]
@@ -254,7 +252,8 @@ fn detect_macos_system_locale() -> Option<Locale> {
         // SAFETY: `item` has been verified to be a non-null `CFStringRef`.
         let len = unsafe { CFStringGetLength(item) };
         // SAFETY: `len` is the UTF-16 code unit length of `item`.
-        let max_bytes = unsafe { CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) };
+        let max_bytes =
+            unsafe { CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) };
         let Some(buf_size) = max_bytes.checked_add(1).filter(|&n| n > 0) else {
             continue;
         };

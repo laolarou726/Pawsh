@@ -1851,10 +1851,8 @@ impl SftpSharedState {
             self.set_banner(
                 source_key,
                 false,
-                pawsh_core::global_i18n().fmt(SftpKey::notice_drag_download_started(
-                    &name,
-                    &dir_label,
-                )),
+                pawsh_core::global_i18n()
+                    .fmt(SftpKey::notice_drag_download_started(&name, &dir_label)),
             );
         }
         for entry in entries {

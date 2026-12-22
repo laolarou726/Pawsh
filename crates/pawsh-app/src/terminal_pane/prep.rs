@@ -18,7 +18,9 @@
 
 use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, ResolvedFontBundle};
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, is_vector_geometry_char};
-use gpui::{Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black};
+use gpui::{
+    Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black,
+};
 use lru::LruCache;
 use pawsh_core::{
     CellFlags, CompactCell, HighlightSpan, PackedColor, RowFlags, RowHighlighter,
@@ -2831,30 +2833,36 @@ mod tests {
         let mut builds = 0usize;
         let text = SharedString::from("PROD");
         let color = gpui::white();
-        let wm1 = prep.cache.get_or_build_watermark(&text, color, 1, 48.0, || {
-            builds += 1;
-            bench_prep::HeadlessLine {
-                run_count: 1,
-                byte_len: 4,
-            }
-        });
-        let wm2 = prep.cache.get_or_build_watermark(&text, color, 1, 48.0, || {
-            builds += 1;
-            bench_prep::HeadlessLine {
-                run_count: 1,
-                byte_len: 4,
-            }
-        });
+        let wm1 = prep
+            .cache
+            .get_or_build_watermark(&text, color, 1, 48.0, || {
+                builds += 1;
+                bench_prep::HeadlessLine {
+                    run_count: 1,
+                    byte_len: 4,
+                }
+            });
+        let wm2 = prep
+            .cache
+            .get_or_build_watermark(&text, color, 1, 48.0, || {
+                builds += 1;
+                bench_prep::HeadlessLine {
+                    run_count: 1,
+                    byte_len: 4,
+                }
+            });
         assert_eq!(builds, 1);
         assert!(Arc::ptr_eq(&wm1, &wm2));
 
-        let wm3 = prep.cache.get_or_build_watermark(&text, color, 1, 64.0, || {
-            builds += 1;
-            bench_prep::HeadlessLine {
-                run_count: 1,
-                byte_len: 4,
-            }
-        });
+        let wm3 = prep
+            .cache
+            .get_or_build_watermark(&text, color, 1, 64.0, || {
+                builds += 1;
+                bench_prep::HeadlessLine {
+                    run_count: 1,
+                    byte_len: 4,
+                }
+            });
         assert_eq!(builds, 2);
         assert!(!Arc::ptr_eq(&wm1, &wm3));
     }

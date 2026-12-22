@@ -312,10 +312,7 @@ pub fn paint_vector_glyph_row(
             let mut prev_col = start_col;
             while end_idx < len {
                 let next = vector_glyphs[end_idx];
-                if next.col == prev_col.saturating_add(1)
-                    && next.ch == vg.ch
-                    && next.fg == vg.fg
-                {
+                if next.col == prev_col.saturating_add(1) && next.ch == vg.ch && next.fg == vg.fg {
                     prev_col = next.col;
                     end_idx += 1;
                 } else {
@@ -367,7 +364,9 @@ pub fn paint_vector_glyph_row(
         }
 
         let gx = grid_left + f32::from(vg.col) * cell_width;
-        paint_vector_glyph_with_scratch(vg.ch, gx, row_y, cell_width, cell_h, vg.fg, scratch, window);
+        paint_vector_glyph_with_scratch(
+            vg.ch, gx, row_y, cell_width, cell_h, vg.fg, scratch, window,
+        );
         if vg.underline_kind != 0 || vg.strikeout {
             paint_vector_cell_decorations(
                 &vg,

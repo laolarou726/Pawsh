@@ -817,16 +817,16 @@ pub fn render_host_importer_modal(
         .gap(px(8.0))
         .child(
             Button::new("ssh-import-close", view.msg(SshKey::EditorCancel), ct)
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Md)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                close_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CloseHostImporter),
-                    window,
-                    cx,
-                );
-            }),
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Md)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    close_sink(
+                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CloseHostImporter),
+                        window,
+                        cx,
+                    );
+                }),
         )
         .child(
             Button::new("ssh-import-commit", merge_label, ct)
@@ -1275,9 +1275,8 @@ fn render_preview_section(
             }
         }
         if entry.is_duplicate {
-            badges = badges.child(
-                Badge::new(view.msg(SshKey::ImportBadgeDuplicate), ct).tone(Tone::Warning),
-            );
+            badges = badges
+                .child(Badge::new(view.msg(SshKey::ImportBadgeDuplicate), ct).tone(Tone::Warning));
         }
 
         host_list = host_list.child(

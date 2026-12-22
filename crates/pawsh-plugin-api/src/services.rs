@@ -626,7 +626,10 @@ impl TerminalOutputObserverRegistry {
     }
 }
 
-fn observer_interest_safe(owner: &PluginId, observer: &dyn TerminalOutputObserver) -> ObserverInterest {
+fn observer_interest_safe(
+    owner: &PluginId,
+    observer: &dyn TerminalOutputObserver,
+) -> ObserverInterest {
     if let Ok(mask) = catch_unwind(AssertUnwindSafe(|| observer.interest())) {
         mask
     } else {

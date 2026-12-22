@@ -358,9 +358,8 @@ pub fn render_ssh_sidebar(
             .trailing(format!("{}", imported_indices.len()))
             .trailing_element(reload_btn);
         if sync_enabled {
-            ssh_header = ssh_header.badge(
-                Badge::new(view.msg(SshKey::SidebarSyncBadge), ct).tone(Tone::Accent),
-            );
+            ssh_header = ssh_header
+                .badge(Badge::new(view.msg(SshKey::SidebarSyncBadge), ct).tone(Tone::Accent));
         }
 
         let mut sec = div()
@@ -1349,16 +1348,13 @@ fn render_empty_hosts_state(
             EmptyState::new(view.msg(SshKey::SidebarEmptyTitle), ct)
                 .icon(IconName::Server)
                 .description(view.msg(SshKey::SidebarEmptySubtitle))
-                .action(
-                    view.msg(SshKey::SidebarAddHost),
-                    move |window, cx| {
-                        add_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
-                            window,
-                            cx,
-                        );
-                    },
-                )
+                .action(view.msg(SshKey::SidebarAddHost), move |window, cx| {
+                    add_sink(
+                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
+                        window,
+                        cx,
+                    );
+                })
                 .motion(motion),
         )
         .child(
