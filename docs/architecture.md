@@ -1,6 +1,6 @@
 # Pawsh Architecture
 
-Pawsh is a high-performance, cross-platform (macOS, Windows, Linux) GPU terminal emulator and multi-protocol workstation built in **Rust + GPUI 0.3** around three foundational invariants:
+Pawsh is a high-performance, cross-platform (macOS, Windows, Linux) GPU terminal emulator and multi-protocol workstation built in **Rust + GPUI Kit 1.1 (GPUI 0.3)** around three foundational invariants:
 
 1. **Strict Microkernel Core + Universal Plugin Platform:** Every non-core capability (all **31 built-in Layer-3 plugins** plus the optional Layer-2 **WASM / Lua external plugin runtime**) is cleanly decoupled behind explicit contracts and feature flags. Disabling all plugins—either live at runtime (`Preferences -> Plugins` / `--no-plugins`) or at compile time (`--no-default-features`)—reduces Pawsh to a minimal, opaque native GPU terminal with **zero** plugin overhead and **zero** compile-time coupling to non-core crates. Opt-in plugins (`pawsh.ai`, `enabled_by_default: false`) stay completely dormant with zero background tasks, observers, or network I/O until explicitly enabled.
 2. **Zero-Stall Terminal Hot Path:** VTE parsing, PTY/SSH/multi-protocol I/O, inline graphics decoding, output observer fan-out, and bounded flow-control backpressure run strictly off the GPUI thread (`SessionWorkerHandle`), publishing incremental copy-on-write snapshots (`ArcSwap<TerminalSnapshot>`) to isolated per-pane GPUI entities (`Entity<TerminalPaneView>`) painted via a two-tier GPU renderer (zero-shaping Tier 1 ASCII direct glyph atlas + cached Tier 2 CJK/emoji/icon/ligature shaper + cell-aligned vector geometry + bounded `RenderImage` inline graphics compositing).
@@ -54,19 +54,19 @@ Layer 1 (Core Runtime, Config & Plugin Contracts — Zero UI — 4 crates)
         Xshell, PuTTY, FinalShell), pipelined resumable SFTP v3 + remote search/edit/conflict,
         SCP, -L/-R/-D tunnels, remote SSH IntelliSense helpers, remote telemetry parser
 
-Layer 2 (Reusable GPUI 0.3 Libraries, UI Facade & External Plugin Runtime — 4 crates)
-  ├── Layer 2a: crates/pawsh-motion      ──► gpui, serde   [ZERO pawsh-* deps]
+Layer 2 (Reusable GPUI Kit 1.1 / GPUI 0.3 Libraries, UI Facade & External Plugin Runtime — 4 crates)
+  ├── Layer 2a: crates/pawsh-motion      ──► gpui-kit, serde   [ZERO pawsh-* deps]
   │     Pure easing curves & cubic-bezier solver, analytic velocity-preserving springs,
   │     MotionTokens, MotionSettings (Ultra/Balanced/LowEnd/Minimal/Off), global MotionPolicy,
   │     OS reduced-motion detection, PrepaintMotionElement, HoverMotionElement,
   │     MotionValueElement, PresenceController, PageTransitionController, sub-pixel smooth scroll
-  ├── Layer 2b: crates/pawsh-components  ──► gpui, pawsh-motion   [ZERO pawsh-* domain/plugin deps]
-  │     Standalone GPUI 0.3 component kit driven by ComponentTheme & MotionPolicy: buttons,
+  ├── Layer 2b: crates/pawsh-components  ──► gpui-kit, pawsh-motion   [ZERO pawsh-* domain/plugin deps]
+  │     Standalone GPUI Kit 1.1 (`gpui-component`) component kit driven by ComponentTheme & MotionPolicy: buttons,
   │     switches, segmented controls, sliders, TextEditState inputs, cards/badges/toasts,
   │     modals/popovers/drawers, linear-light dual-scale vibrant acrylic blur, and additive
   │     accessibility props (a11y.rs: A11yProps, FocusableControl, high-contrast focus rings)
   ├── Layer 2c: crates/pawsh-ui          ──► pawsh-core, pawsh-config, pawsh-plugin-api,
-  │                                          pawsh-motion, pawsh-components, gpui
+  │                                          pawsh-motion, pawsh-components, gpui-kit
   │     ResolvedTheme (O(1) [Hsla; 256] LUT + precomputed ComponentTheme), GlassTokens,
   │     PawshAssets + 41 embedded SVG icons (IconName -> IconSource), window_chrome (app_id:
   │     "pawsh", frameless CSD), authoritative system accent tracking (WinRT / XDG / macOS),
@@ -109,7 +109,7 @@ Layer 4 (Thin Composition Root & Core Application Shell — 1 crate)
 | Layer | Crates (`Count`) | Compile-Time Invariant |
 | :--- | :--- | :--- |
 | **Layer 0** | `pawsh-core` (1) | Zero UI, zero async runtime, zero plugin or transport implementation deps. |
-| **Layer 1** | `pawsh-config`, `pawsh-plugin-api`, `pawsh-term`, `pawsh-ssh` (4) | Zero `gpui` deps; `pawsh-ssh` is never depended on by Core. |
+| **Layer 1** | `pawsh-config`, `pawsh-plugin-api`, `pawsh-term`, `pawsh-ssh` (4) | Zero `gpui-kit` / `gpui` deps; `pawsh-ssh` is never depended on by Core. |
 | **Layer 2** | `pawsh-motion`, `pawsh-components`, `pawsh-ui`, `pawsh-plugin-runtime` (4) | `pawsh-motion` has zero `pawsh-*` deps; `pawsh-components` depends only on `pawsh-motion`; `pawsh-plugin-runtime` has zero UI deps. |
 | **Layer 3** | `plugins/pawsh-plugin-*` (31) | Zero cross-plugin dependencies; peer integration happens solely through `ServiceRegistry`, `HostEvent`, and `HostAction`. |
 | **Layer 4** | `crates/pawsh-app` (1) | Thin composition root; `--no-default-features` excludes all 31 plugins, `pawsh-ssh`, and `pawsh-plugin-runtime`. |
@@ -117,7 +117,7 @@ Layer 4 (Thin Composition Root & Core Application Shell — 1 crate)
 > **Compile-Time Isolation Proofs:**
 > - `cargo tree -p pawsh-motion` has **zero** `pawsh-*` dependencies.
 > - `cargo tree -p pawsh-components` depends only on `pawsh-motion` among workspace crates.
-> - `cargo tree -p pawsh-config` and `cargo tree -p pawsh-plugin-runtime` have **zero** `gpui` dependencies.
+> - `cargo tree -p pawsh-config` and `cargo tree -p pawsh-plugin-runtime` have **zero** `gpui-kit` / `gpui` dependencies.
 > - `cargo tree -p pawsh-app --no-default-features` contains **zero** references to `pawsh-ssh`, `russh`, `pawsh-plugin-runtime`, or any `pawsh-plugin-*` crate.
 
 ---

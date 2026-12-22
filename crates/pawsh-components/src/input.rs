@@ -17,7 +17,7 @@ use crate::icon::{IconSource, render_svg_icon};
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, ContentMask, Corners, CursorStyle, DispatchPhase,
     Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, InteractiveElement, IntoElement, Keystroke, LayoutId, MouseButton,
@@ -2251,7 +2251,7 @@ impl RenderOnce for SecretInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
+    use gpui_kit::{
         AppContext as _, Context, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
         TestAppContext,
     };
@@ -2330,7 +2330,7 @@ mod tests {
         assert_eq!(mask_byte_to_source_byte(secret, end_mb), secret.len());
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn text_edit_state_clipboard_shortcuts_and_masked_guard(cx: &mut TestAppContext) {
         let mut state = TextEditState::new("alpha beta gamma");
 
@@ -2427,9 +2427,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn text_input_supports_click_drag_double_and_triple_click_selection(cx: &mut TestAppContext) {
-        use gpui::PlatformInput;
+        use gpui_kit::PlatformInput;
 
         let edit = Rc::new(RefCell::new(TextEditState::new("hello pawsh world")));
         let focused = Rc::new(Cell::new(false));

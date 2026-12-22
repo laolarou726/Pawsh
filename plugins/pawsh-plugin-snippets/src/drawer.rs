@@ -10,7 +10,7 @@ use crate::state::{
 };
 use crate::template::{TemplateToken, extract_interactive_vars, parse_template};
 use crate::{ICON_SNIPPETS_ASSET_PATH, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div, px, relative,
     transparent_black,
@@ -118,7 +118,7 @@ fn build_command_preview_text(command: &str, theme: &ResolvedTheme) -> StyledTex
 fn dispatch(
     sink: &HostActionSink,
     msg: SnippetsMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -674,7 +674,7 @@ fn render_root_folder_pill(
     selected: bool,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let base_bg = if selected {
         theme.accent_subtle_bg

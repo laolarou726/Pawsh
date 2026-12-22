@@ -358,7 +358,7 @@ mod macos_watcher {
         if refcon.is_null() {
             return;
         }
-        let ctx = unsafe { &*(refcon as *const MacCtx) };
+        let ctx = unsafe { &*refcon.cast::<MacCtx>() };
         match message_type {
             K_IO_MESSAGE_CAN_SYSTEM_SLEEP | K_IO_MESSAGE_SYSTEM_WILL_SLEEP => {
                 let port = ctx.root_port.load(std::sync::atomic::Ordering::Acquire);
@@ -379,7 +379,7 @@ mod macos_watcher {
 
     extern "C" fn net_cb(_store: SCDynamicStoreRef, _changed_keys: CFArrayRef, info: *mut c_void) {
         if !info.is_null() {
-            let inner = unsafe { &*(info as *const MonitorInner) };
+            let inner = unsafe { &*info.cast::<MonitorInner>() };
             inner.emit(SystemResumeEvent::NetworkChanged);
         }
     }
@@ -397,7 +397,7 @@ mod macos_watcher {
                 let mut notify_port: IONotificationPortRef = ptr::null_mut();
                 let mut notifier: u32 = 0;
                 let root_port = IORegisterForSystemPower(
-                    mac_ctx as *mut c_void,
+                    mac_ctx.cast::<c_void>(),
                     &mut notify_port,
                     power_cb,
                     &mut notifier,
@@ -422,7 +422,7 @@ mod macos_watcher {
                 );
                 let mut sc_ctx = SCDynamicStoreContext {
                     version: 0,
-                    info: Arc::into_raw(inner) as *mut c_void,
+                    info: Arc::into_raw(inner).cast_mut().cast::<c_void>(),
                     retain: None,
                     release: None,
                     copy_description: None,
@@ -489,7 +489,7 @@ mod linux_watcher {
 
                 if libc::bind(
                     fd,
-                    (&addr as *const libc::sockaddr_nl).cast::<libc::sockaddr>(),
+                    (&raw const addr).cast::<libc::sockaddr>(),
                     size_of::<libc::sockaddr_nl>() as libc::socklen_t,
                 ) < 0
                 {

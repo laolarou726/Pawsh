@@ -88,8 +88,7 @@ arc-swap.workspace = true
 bytes.workspace = true
 dirs.workspace = true
 flate2.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
+gpui-kit.workspace = true
 hex.workspace = true
 image.workspace = true
 lru.workspace = true
@@ -155,7 +154,7 @@ pawsh-plugin-runtime = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
 
 [[bench]]
 name = "render_prep_bench"

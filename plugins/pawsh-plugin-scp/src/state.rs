@@ -727,8 +727,8 @@ impl ScpSharedState {
 
     pub fn handle_fallback_dir_keystroke(
         &self,
-        keystroke: &gpui::Keystroke,
-        cx: &mut gpui::App,
+        keystroke: &gpui_kit::Keystroke,
+        cx: &mut gpui_kit::App,
     ) -> TextEditOutcome {
         if !self.is_editing_fallback_dir() {
             return TextEditOutcome::Ignored;

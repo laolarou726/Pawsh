@@ -10,7 +10,7 @@ use crate::icon::IconSource;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
     IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -931,11 +931,11 @@ mod tests {
         assert_eq!(hit.size.height, track.size.height);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn slider_lays_out_with_22px_height_and_positive_width_in_row_and_col(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
-        use gpui::{AppContext as _, Context, Render, div};
+        use gpui_kit::{AppContext as _, Context, Render, div};
         use std::cell::RefCell;
 
         struct SliderLayoutHarness {

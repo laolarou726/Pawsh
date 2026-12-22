@@ -18,7 +18,9 @@ use engine::{
     CompletionItem, IntelliSenseConfig, IntelliSenseEngine, compute_replacement_bytes,
     should_chain_after_accept,
 };
-use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px};
+use gpui_kit::{
+    AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px,
+};
 use history::HistoryStore;
 use i18n::IntellisenseKey;
 use parking_lot::{Mutex, RwLock};
@@ -1382,7 +1384,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
 mod tests {
     use super::*;
     use crate::engine::CompletionKind;
-    use gpui::{Bounds, Modifiers, point, px, size};
+    use gpui_kit::{Bounds, Modifiers, point, px, size};
     use pawsh_config::PluginsConfig;
     use pawsh_core::Locale;
     use pawsh_plugin_api::PluginHost;

@@ -8,7 +8,7 @@ description = "Session logging, secret redaction, one-click transcript export, a
 
 [dependencies]
 dirs.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 jiff.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true

@@ -7,7 +7,7 @@ use crate::terminal_pane::font_plan::{
     build_effective_font_plan, build_font_features, font_from_plan_with_features,
     parse_font_features_list,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, BorrowAppContext, Font, FontWeight, Global, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
@@ -1563,7 +1563,7 @@ fn render_font_fallback_section(
                     .px(px(8.0))
                     .py(px(6.0))
                     .bg(lerp_hsla(
-                        gpui::transparent_black(),
+                        gpui_kit::transparent_black(),
                         font_row_hover_bg,
                         hover_t,
                     ))

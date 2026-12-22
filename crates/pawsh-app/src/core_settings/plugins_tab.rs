@@ -5,7 +5,7 @@
 //! without restarting, or switch between Full and Core-Only modes with one click.
 
 use crate::i18n::{AppSettingsKey, localized_plugin_desc, localized_plugin_name};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, SectionHeader,
     Switch, Tone,
@@ -207,7 +207,7 @@ fn render_plugin_card(
             use std::fmt::Write as _;
             let _ = write!(line, " +{extra}");
         }
-        gpui::SharedString::from(line)
+        gpui_kit::SharedString::from(line)
     };
 
     let mut title_row = div()

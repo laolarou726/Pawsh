@@ -5,7 +5,7 @@
 //! disabled or reduced motion is active, all offsets snap instantaneously to `0.0` with **zero**
 //! `window.request_animation_frame()` calls.
 
-use gpui::Window;
+use gpui_kit::Window;
 use pawsh_core::TabId;
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset, SpringValue};
 use std::collections::HashMap;

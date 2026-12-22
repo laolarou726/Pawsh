@@ -6,7 +6,7 @@ use crate::argv::MoshEnvironmentStatus;
 use crate::i18n::MoshKey;
 use crate::model::{MoshPluginConfig, MoshPredictMode, MoshProfile};
 use crate::ui_plugin::{MoshDraftField, MoshUiMsg, MoshUiState};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     div, px,
 };

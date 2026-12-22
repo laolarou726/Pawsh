@@ -18,7 +18,7 @@ pub use rules::{
     parse_csv_list,
 };
 
-use gpui::{AnyElement, App, Keystroke, Window};
+use gpui_kit::{AnyElement, App, Keystroke, Window};
 use parking_lot::RwLock;
 use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionTarget};
 use pawsh_plugin_api::{
@@ -864,7 +864,7 @@ impl UiPlugin for EnvIsolationUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
     use pawsh_core::{LocalShellConfig, Locale};
     use pawsh_plugin_api::PluginHost;
     use std::collections::HashSet;

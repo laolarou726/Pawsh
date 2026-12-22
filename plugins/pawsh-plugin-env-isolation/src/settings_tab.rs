@@ -8,7 +8,7 @@ use crate::rules::{
     COLOR_SWATCHES, DangerousCommandRule, EditField, EnvIsolationConfig, EnvIsolationMessage,
     EnvIsolationState, EnvironmentRule, RuleEditorState,
 };
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::{GuardSeverity, HostAction};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, IconButton,
@@ -26,7 +26,7 @@ const WATERMARK_TIER_SCALES: [f32; 4] = [0.50, 1.00, 1.50, 2.00];
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: EnvIsolationMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

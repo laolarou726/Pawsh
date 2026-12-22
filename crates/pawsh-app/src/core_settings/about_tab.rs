@@ -9,7 +9,7 @@ use crate::release_notes::{
 use crate::updater::{
     UpdateSnapshot, UpdateStatus, format_bytes, format_epoch_utc, select_best_asset,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };

@@ -303,10 +303,9 @@ impl PredictiveEchoEngine {
                 continue;
             }
 
-            if let Some(front) = self.pending.front()
-                && front.ch == ch
+            if self.pending.front().is_some_and(|front| front.ch == ch)
+                && let Some(confirmed) = self.pending.pop_front()
             {
-                let confirmed = self.pending.pop_front().unwrap();
                 self.confirmed_epochs = self.confirmed_epochs.saturating_add(1);
                 let sample_ms = now_ms.saturating_sub(confirmed.sent_at_ms).min(60_000) as u32;
                 self.update_rtt(sample_ms);

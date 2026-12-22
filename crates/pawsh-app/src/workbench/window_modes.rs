@@ -7,9 +7,11 @@
 //!
 //! Pure-Rust supply chain: zero external C dependencies or extra crate dependencies.
 
-use gpui::{Bounds, Pixels, Window, point, px, size};
+use gpui_kit::{Bounds, Pixels, Window, point, px, size};
 use pawsh_config::{AudioBellMode, QuakeEdge, QuakeSettings, WindowBoundsState};
-use pawsh_plugin_api::{TerminalProgressState, TerminalProgressUpdate};
+#[cfg(target_os = "windows")]
+use pawsh_plugin_api::TerminalProgressState;
+use pawsh_plugin_api::TerminalProgressUpdate;
 use std::path::Path;
 
 /// Per-window Quake / drop-down visor state.

@@ -8,7 +8,7 @@ description = "VSCode-like cursor-anchored command, flag, history, and path Inte
 
 [dependencies]
 dirs.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 memchr.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true

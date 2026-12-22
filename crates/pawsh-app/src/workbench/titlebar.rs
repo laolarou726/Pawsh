@@ -3,7 +3,7 @@
 //! cross-platform window controls and brand emblem (`IconName::Pawsh`).
 
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
-use gpui::{
+use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgba,
 };
@@ -862,7 +862,7 @@ fn render_tab_pill(
                 .child(
                     div()
                         .h_full()
-                        .w(gpui::relative(f32::from(fill_pct) / 100.0))
+                        .w(gpui_kit::relative(f32::from(fill_pct) / 100.0))
                         .rounded_full()
                         .bg(bar_color),
                 ),
@@ -1129,8 +1129,8 @@ fn render_right_platform_controls(
         let close_sink = sink.clone();
         let hover_bg = glass.control_hover_bg;
         let active_bg = glass.control_active_bg;
-        let close_hover_bg: gpui::Hsla = rgba(0xE81123FF).into();
-        let close_active_bg: gpui::Hsla = rgba(0xC50F1FFF).into();
+        let close_hover_bg: gpui_kit::Hsla = rgba(0xE81123FF).into();
+        let close_active_bg: gpui_kit::Hsla = rgba(0xC50F1FFF).into();
         let icon_fg = if view.window_focused {
             theme.text_muted
         } else {
@@ -1221,7 +1221,7 @@ fn render_right_platform_controls(
                 &policy,
                 move |hover_t| {
                     let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                    let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                    let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                     div()
                         .id("win-ctrl-close")
                         .w(px(46.0))
@@ -1347,7 +1347,7 @@ fn render_right_platform_controls(
                 &policy,
                 move |hover_t| {
                     let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                    let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                    let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                     div()
                         .id("linux-ctrl-close")
                         .w(px(28.0))

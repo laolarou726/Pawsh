@@ -7,7 +7,7 @@ authors.workspace = true
 description = "Multi-window, multi-pane command broadcast plugin for Pawsh"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true

@@ -12,7 +12,7 @@ use crate::{
     CMD_ATTACH_TMUX_CC, CMD_DETACH, CMD_OPEN_PANEL, OVERLAY_MUX_PANEL, PLUGIN_ID, SCHEME_MUX,
     SCHEME_TMUX_CC, TAB_MUX,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
@@ -605,7 +605,7 @@ mod tests {
             zoomed_pane: None,
             font_zoom_percent: None,
             window_focused: true,
-            viewport_size: gpui::size(px(1200.0), px(800.0)),
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
             active_overlay: None,
             active_popover: None,
             settings_open: false,

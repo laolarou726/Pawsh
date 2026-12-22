@@ -6,7 +6,7 @@ use crate::i18n::MuxKey;
 use crate::plugin::MuxSessionRuntimeInfo;
 use crate::transport::{MuxMode, MuxPluginConfig};
 use crate::ui_plugin::{MuxDraftField, MuxUiMsg, MuxUiState};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     div, px,
 };

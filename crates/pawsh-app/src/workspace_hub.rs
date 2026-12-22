@@ -9,7 +9,7 @@ use crate::ipc::IpcServerHandle;
 use crate::logging_init::LogRuntime;
 use crate::updater::UpdateManager;
 use crate::workbench::state::{CoreSessionMeta, WorkspaceTab};
-use gpui::Global;
+use gpui_kit::Global;
 use parking_lot::RwLock;
 use pawsh_config::{
     AppConfig, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle, PersistedWindowState,

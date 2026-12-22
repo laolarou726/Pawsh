@@ -4,7 +4,7 @@
 use crate::i18n::BroadcastKey;
 use crate::state::{BroadcastMessage, BroadcastState, collect_targets, is_prod_env_tag};
 use crate::{CMD_TOGGLE_BROADCAST, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, point, px,
@@ -254,7 +254,7 @@ fn build_broadcast_bar_div(
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);

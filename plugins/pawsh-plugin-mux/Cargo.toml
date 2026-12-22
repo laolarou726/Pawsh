@@ -9,7 +9,7 @@ description = "Toggleable tmux -CC control mode integration and headless persist
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true

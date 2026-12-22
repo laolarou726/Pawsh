@@ -7,7 +7,7 @@ use crate::i18n::CloudSyncKey;
 use crate::state::{CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SyncOp, SyncStatus};
 use crate::team::TeamSyncedItemRecord;
 use crate::team_ui::{TeamVaultsRenderSnapshot, render_team_vaults_section};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::{HostAction, SyncScopeDescriptor};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ControlSize, Divider, SecretInput, SectionHeader,

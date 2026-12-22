@@ -4,7 +4,7 @@
 //! `pawsh-plugin-window-effects` so `--no-default-features` builds remain 100% plugin-free
 //! and incur **0 ns** overhead when no wallpaper or visual shader preset is active.
 
-use gpui::{
+use gpui_kit::{
     AnyElement, Bounds, Corners, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled,
     StyledImage, Window, div, fill, hsla, img, linear_color_stop, linear_gradient, point, px, size,
     transparent_black,

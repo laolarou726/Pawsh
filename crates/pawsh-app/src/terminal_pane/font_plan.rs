@@ -2,7 +2,7 @@
 //! monospace cell metric calculation, and cached `ResolvedFontBundle` with pre-populated
 //! 4-style printable ASCII glyph atlases for zero-shaping Tier 1 terminal painting.
 
-use gpui::{
+use gpui_kit::{
     Font, FontFallbacks, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Pixels, Point,
     SharedString, TextRun, Window, WindowTextSystem, px,
 };
@@ -380,7 +380,7 @@ pub fn resolve_window_font_plan(
             }
         },
         |family| {
-            let probe = gpui::font(family.to_string());
+            let probe = gpui_kit::font(family.to_string());
             let id = text_system.resolve_font(&probe);
             if let Some(resolved) = text_system.get_font_for_id(id)
                 && !resolved.family.eq_ignore_ascii_case(family)
@@ -656,7 +656,7 @@ impl ResolvedFontBundle {
             let run = TextRun {
                 len: ascii_probe.len(),
                 font: probe_font,
-                color: gpui::white(),
+                color: gpui_kit::white(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -738,7 +738,7 @@ impl ResolvedFontBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::point;
+    use gpui_kit::point;
 
     #[test]
     fn multi_font_plan_handles_icon_first_english_cjk_and_missing_fonts() {

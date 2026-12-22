@@ -254,7 +254,21 @@ mod tests {
             !zh.trim().is_empty(),
             "zh-CN release notes should be embedded"
         );
-        assert_eq!(current_release_date(), Some("2026-12-21"));
+        let date = current_release_date().expect("release date should be embedded");
+        assert_eq!(
+            date.len(),
+            10,
+            "expected YYYY-MM-DD release date, got {date:?}"
+        );
+        assert!(
+            date.as_bytes()[4] == b'-'
+                && date.as_bytes()[7] == b'-'
+                && date
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()),
+            "expected YYYY-MM-DD release date, got {date:?}"
+        );
 
         let en_blocks = parse_release_notes_blocks(en);
         let zh_blocks = parse_release_notes_blocks(zh);

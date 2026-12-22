@@ -8,12 +8,12 @@
   <h1>Pawsh</h1>
 
   <p>
-    <strong>A high-performance, modular, cross-platform GPU terminal emulator &amp; pure-Rust multi-protocol SSH workstation built with Rust + GPUI 0.3.</strong>
+    <strong>A high-performance, modular, cross-platform GPU terminal emulator &amp; pure-Rust multi-protocol SSH workstation built with Rust + GPUI Kit 1.1 (GPUI 0.3).</strong>
   </p>
 
   <p>
     <img alt="Rust 1.100.1+" src="https://img.shields.io/badge/Rust-1.100.1%2B%20(Edition%202024)-orange?logo=rust" />
-    <img alt="GPUI 0.3" src="https://img.shields.io/badge/UI-GPUI%200.3-3b82f6" />
+    <img alt="GPUI Kit 1.1 (GPUI 0.3)" src="https://img.shields.io/badge/UI-GPUI%20Kit%201.1%20(GPUI%200.3)-3b82f6" />
     <img alt="Platforms" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-64748b" />
     <img alt="31 Built-in Plugins + WASM/Lua" src="https://img.shields.io/badge/Plugins-31%20Built--in%20%2B%20WASM%2FLua-10b981" />
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue" /></a>
@@ -218,7 +218,7 @@ Strict 5-layer acyclic Cargo workspace (**41 crates total**: 10 `crates/*` core/
 | :--- | :--- | :--- |
 | **0 — Domain Core** | `crates/pawsh-core` | Zero-UI kernel: `CompactCell` (16B `Copy`), `TerminalRow`, `TerminalSnapshot`, `LayoutNode` (incl. spatial ops), `InlineImageData` / `VisibleImagePlacement`, `ThemePalette`, `SurfaceStyle`, `SessionTarget`, `SessionTransport`, lock-free `I18nRegistry` (`en` / `zh-CN`), non-blocking rotating logging primitives, `EnvironmentVisualStyle`, and `RowHighlighter` contracts. |
 | **1 — Runtime & Contracts** | `crates/pawsh-config`, `crates/pawsh-plugin-api`, `crates/pawsh-term`, `crates/pawsh-ssh` | Atomic TOML config + `[keybindings]` + `[window]` + `[workspace]` + external hot-reload watcher + legacy v0 migration; fault-isolated `PluginHost` + typed `ServiceRegistry` + `WorkspaceHub` + observer/sync/snippet/command-guard contracts; high-speed VTE + modern protocols + inline graphics parsers + Vi/Hints + `ObserverHub` + transcript/Asciinema export + `SessionWorkerHandle`; pure-Rust SSH stack (`russh`, `ProxyJump`/`ProxyCommand`/`Match`/certs/X11, OS Credential Vault, agents/FIDO2, Key Manager, 6 importers, resumable SFTP v3, SCP, tunnels, remote IntelliSense & telemetry). |
-| **2 — GPUI Libraries, UI Facade & External Runtime** | `crates/pawsh-motion`, `crates/pawsh-components`, `crates/pawsh-ui`, `crates/pawsh-plugin-runtime` | Analytic spring/easing motion & smooth scroll engine (`pawsh-motion`); standalone GPUI 0.3 component kit with acrylic blur & additive accessibility props (`pawsh-components`); `ResolvedTheme` (`[Hsla; 256]` LUT), 41 embedded SVG icons, window chrome, system accent tracking, `UiPlugin`/`UiExtensionRegistry` & native Windows UIA / macOS NSAccessibility / Linux AT-SPI accessibility tree (`pawsh-ui`); pure-Rust sandboxed WASM + Lua external plugin runtime (`pawsh-plugin-runtime`, zero UI deps). |
+| **2 — GPUI Libraries, UI Facade & External Runtime** | `crates/pawsh-motion`, `crates/pawsh-components`, `crates/pawsh-ui`, `crates/pawsh-plugin-runtime` | Analytic spring/easing motion & smooth scroll engine (`pawsh-motion`); standalone GPUI Kit 1.1 (`gpui-component`) component kit with acrylic blur & additive accessibility props (`pawsh-components`); `ResolvedTheme` (`[Hsla; 256]` LUT), 41 embedded SVG icons, window chrome, system accent tracking, `UiPlugin`/`UiExtensionRegistry` & native Windows UIA / macOS NSAccessibility / Linux AT-SPI accessibility tree (`pawsh-ui`); pure-Rust sandboxed WASM + Lua external plugin runtime (`pawsh-plugin-runtime`, zero UI deps). |
 | **3 — Built-in Plugins** | `plugins/pawsh-plugin-*` (**31 crates**) | Self-contained, independently toggleable plugin crates covering transports (SSH, SFTP, SCP, Tunnels, Serial, Containers, Mosh, Telnet, Mux), layout/navigation (Split Panes, Command Palette, Tabs, Shortcuts HUD), productivity/automation (Snippets, Triggers, Recorder, Search, Broadcast, Command Blocks, IntelliSense, Telemetry, Notifications, Cloud Sync, opt-in AI), appearance (Themes, Window Effects, Env Isolation, Highlighter, Minimap, Motion), and chrome (Status Bar). |
 | **4 — Application Shell** | `crates/pawsh-app` | Thin composition root (`main.rs` + feature-gated `bootstrap.rs`), authenticated single-instance IPC server/client (`ipc/`) & `pawsh cli`, `ExternalPluginHost` bridge, `SessionObserverBridge`, multi-window `WorkspaceHub`, `TerminalPaneView` (two-tier canvas + vector glyphs + inline graphics compositing + wallpaper/shaders + hyperlinks + Vi/Hints + paste guard), `CommandGuard`, window modes (Quake/Always-on-Top/Tray/Audio Bell), Core Preferences modal (`Terminal`, `Keybindings`, `Workspace`, `Plugins`, `About`), OOBE, auto-updater, and lean `PawshWorkbench`. |
 
@@ -283,16 +283,17 @@ cargo run -p pawsh-app --no-default-features --bin pawsh
 # Custom compile-time plugin subset (e.g. only split panes, themes, and status bar)
 cargo run -p pawsh-app --no-default-features --features "plugin-split-panes,plugin-themes,plugin-status-bar" --bin pawsh
 
-# Run full 41-crate workspace test suite & clippy lints
-cargo test --workspace
-cargo test -p pawsh-app --no-default-features
+# Run full 41-crate workspace test suite (requires `cargo-nextest`: `cargo install cargo-nextest --locked` or prebuilt binary), doctests & clippy lints
+cargo nextest run --workspace                  # alias: cargo test-all
+cargo nextest run -p pawsh-app --no-default-features  # alias: cargo test-core
+cargo test --doc --workspace
 cargo lint        # alias: cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo lint-core   # alias: cargo clippy -p pawsh-app --no-default-features --all-targets -- -D warnings
 
 # Run Criterion benchmarks & release PTY stress tests (see docs/benchmarks.md)
 cargo bench -p pawsh-term --bench engine_bench
 cargo bench -p pawsh-app --bench render_prep_bench
-cargo test --release -p pawsh-term --test stress_tests -- --nocapture --test-threads=1
+cargo nextest run --release -p pawsh-term --test stress_tests --no-capture --test-threads=1
 ```
 
 #### Packaging & Platform Icons
@@ -353,6 +354,8 @@ pawsh cli set-theme tokyo-night
 | `--open-quick-connect` | `pawsh.command_palette` | Open the Command Palette / Quick Connect modal on startup. |
 | `-V`, `--version` / `-h`, `--help` | Core + Plugins | Print version or Core + registered plugin CLI options and exit. |
 | `PAWSH_LOCALE` | Core (Env) | Override system locale detection when `ui.locale` is set to Follow System (`en`, `zh-CN`). |
+| `PAWSH_LOG_FORMAT` | Core (Env) | Structured log encoding (`text` \| `json`; defaults to `text`). JSON includes current span and span list metadata. |
+| `PAWSH_LOG_STDERR` | Core (Env) | Override mirroring logs to `stderr` (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`; defaults to `true` in debug builds, `false` in release). |
 
 ---
 

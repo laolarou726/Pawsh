@@ -5,7 +5,7 @@ use crate::discovery::DiscoverySnapshot;
 use crate::i18n::ContainersKey;
 use crate::model::{ContainersPluginConfig, DiscoverySource};
 use crate::ui_plugin::ContainersUiMsg;
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;

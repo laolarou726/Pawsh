@@ -8,7 +8,7 @@ use crate::plugin::{MoshSharedState, mosh_capabilities};
 use crate::prediction::RoamingState;
 use crate::settings_tab::render_mosh_settings_tab;
 use crate::{CMD_CONNECT, CMD_SETTINGS, OVERLAY_MOSH_CONNECT, PLUGIN_ID, SCHEME_MOSH, TAB_MOSH};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, Styled,
     Window, div, px,
 };

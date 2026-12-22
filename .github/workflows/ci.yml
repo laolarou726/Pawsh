@@ -154,6 +154,11 @@ jobs:
           targets: ${{ matrix.target }}
           components: clippy
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -165,8 +170,9 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --all-features --target "${{ matrix.target }}" -- -D warnings
           cargo clippy -p pawsh-app --no-default-features --all-targets --target "${{ matrix.target }}" -- -D warnings
-          cargo test --workspace --target "${{ matrix.target }}"
-          cargo test -p pawsh-app --no-default-features --target "${{ matrix.target }}"
+          cargo nextest run --profile ci --workspace --target "${{ matrix.target }}"
+          cargo nextest run --profile ci -p pawsh-app --no-default-features --target "${{ matrix.target }}"
+          cargo test --doc --workspace --target "${{ matrix.target }}"
 
       - name: Clippy & Test (Windows)
         if: runner.os == 'Windows'
@@ -176,7 +182,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy -p pawsh-app --no-default-features --all-targets --target "${{ matrix.target }}" -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --workspace --target "${{ matrix.target }}"
+          cargo nextest run --profile ci --workspace --target "${{ matrix.target }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p pawsh-app --no-default-features --target "${{ matrix.target }}"
+          cargo nextest run --profile ci -p pawsh-app --no-default-features --target "${{ matrix.target }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --doc --workspace --target "${{ matrix.target }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

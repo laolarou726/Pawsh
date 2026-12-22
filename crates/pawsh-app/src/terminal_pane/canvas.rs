@@ -26,7 +26,7 @@ use crate::terminal_pane::prep::{
     TerminalCanvasCache,
 };
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, paint_vector_glyph_row};
-use gpui::{
+use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseUpEvent, PaintQuad,
     Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,

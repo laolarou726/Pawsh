@@ -985,7 +985,9 @@ pub async fn import_vault_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
+    #[cfg(target_os = "windows")]
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn credential_key_normalizes_hosts_ports_and_paths() {

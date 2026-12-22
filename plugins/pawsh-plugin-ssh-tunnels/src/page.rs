@@ -7,7 +7,7 @@ use crate::state::{
     TunnelsSharedState, TunnelsUiState, format_bytes, format_endpoint_diagram, format_rate,
 };
 use crate::{PLUGIN_ID, TunnelsUiMsg, VIEW_TUNNELS};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -48,7 +48,7 @@ const fn platform_mono_font() -> &'static str {
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: TunnelsUiMsg,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -88,7 +88,7 @@ pub fn render_titlebar_button(
     let rest_bg = if tab_active {
         theme.accent_subtle_bg
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let hover_bg = if tab_active {
         theme.components.accent_subtle_hover()
@@ -224,7 +224,7 @@ pub fn render_status_segment(
                 .h(px(22.0))
                 .px(px(7.0))
                 .rounded(px(5.0))
-                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                 .flex_shrink_0()
                 .flex()
                 .items_center()

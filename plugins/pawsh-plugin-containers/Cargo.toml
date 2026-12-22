@@ -9,7 +9,7 @@ description = "Toggleable Docker, Podman, and Kubernetes container discovery, in
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true

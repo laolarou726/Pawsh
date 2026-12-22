@@ -734,28 +734,36 @@ fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
 
         group.bench_function(BenchmarkId::new("warm_literal_cs", label), |b| {
             b.iter(|| {
-                let snap = warm.execute_query(black_box(&q_cs), &cancel, 1).unwrap();
+                let snap = warm
+                    .execute_query(black_box(&q_cs), &cancel, 1)
+                    .expect("warm search query should complete");
                 black_box(snap.matches.len())
             });
         });
 
         group.bench_function(BenchmarkId::new("warm_literal_ci", label), |b| {
             b.iter(|| {
-                let snap = warm.execute_query(black_box(&q_ci), &cancel, 1).unwrap();
+                let snap = warm
+                    .execute_query(black_box(&q_ci), &cancel, 1)
+                    .expect("warm search query should complete");
                 black_box(snap.matches.len())
             });
         });
 
         group.bench_function(BenchmarkId::new("warm_whole_word", label), |b| {
             b.iter(|| {
-                let snap = warm.execute_query(black_box(&q_ww), &cancel, 1).unwrap();
+                let snap = warm
+                    .execute_query(black_box(&q_ww), &cancel, 1)
+                    .expect("warm search query should complete");
                 black_box(snap.matches.len())
             });
         });
 
         group.bench_function(BenchmarkId::new("warm_regex", label), |b| {
             b.iter(|| {
-                let snap = warm.execute_query(black_box(&q_re), &cancel, 1).unwrap();
+                let snap = warm
+                    .execute_query(black_box(&q_re), &cancel, 1)
+                    .expect("warm search query should complete");
                 black_box(snap.matches.len())
             });
         });
@@ -781,7 +789,7 @@ fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
                     let start = Instant::now();
                     let snap = warm
                         .execute_query(black_box(&q_narrow), &cancel, 1)
-                        .unwrap();
+                        .expect("warm search query should complete");
                     total += start.elapsed();
                     black_box(snap.matches.len());
                 }

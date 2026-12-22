@@ -45,6 +45,8 @@ impl NativeWindowHandle {
         match raw {
             RawWindowHandle::Win32(h) => Self::Win32(h.hwnd.get()),
             RawWindowHandle::AppKit(h) => Self::AppKit(h.ns_view.as_ptr() as usize),
+            // `c_ulong` is `u32` on Windows and `u64` on 64-bit Unix.
+            #[allow(clippy::useless_conversion)]
             RawWindowHandle::Xlib(h) => Self::X11(u64::from(h.window)),
             RawWindowHandle::Xcb(h) => Self::X11(u64::from(h.window.get())),
             RawWindowHandle::Wayland(_) => Self::Wayland,
@@ -52,9 +54,9 @@ impl NativeWindowHandle {
         }
     }
 
-    /// Extracts a [`NativeWindowHandle`] from a live GPUI [`gpui::Window`].
+    /// Extracts a [`NativeWindowHandle`] from a live GPUI [`gpui_kit::Window`].
     #[must_use]
-    pub fn from_gpui_window(window: &gpui::Window) -> Self {
+    pub fn from_gpui_window(window: &gpui_kit::Window) -> Self {
         HasWindowHandle::window_handle(window).map_or(Self::None, |h| Self::from_raw(h.as_raw()))
     }
 }

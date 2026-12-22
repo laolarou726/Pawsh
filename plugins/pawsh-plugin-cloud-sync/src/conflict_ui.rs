@@ -9,7 +9,7 @@ use crate::PLUGIN_ID;
 use crate::conflict::{ConflictCategory, ConflictSession, FieldChoice, FieldConflict};
 use crate::i18n::CloudSyncKey;
 use crate::state::CloudSyncMessage;
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     div, px,
 };
@@ -24,7 +24,7 @@ use std::rc::Rc;
 fn dispatch(
     sink: &HostActionSink,
     msg: CloudSyncMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

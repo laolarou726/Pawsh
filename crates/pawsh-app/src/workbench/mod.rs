@@ -56,9 +56,9 @@ use command_guard::{
     CommandGuardAction, CommandGuardCallback, PendingCommandGuard, SessionCommandLineTracker,
     render_command_guard_modal,
 };
-use gpui::{
-    AnimationExt, AnyElement, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context,
-    ElementId, ElementInputHandler, Entity, FocusHandle, Focusable, InteractiveElement,
+use gpui_kit::{
+    AnimationExt, AnyElement, AnyWindowHandle, AppContext, BorrowAppContext, Bounds, ClipboardItem,
+    Context, ElementId, ElementInputHandler, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement, Render, Styled,
     Subscription, Task, Window, canvas, div, point, px, size,
 };
@@ -695,6 +695,33 @@ fn resolve_effective_row_highlighter(
 }
 
 /// Root GPUI view assembling Core chrome and any active plugin contributions.
+/// Resolves the [`PawshWorkbench`] entity mounted inside `handle`, whether hosted under
+/// `gpui_kit::base::Root` (production windows) or mounted directly (headless tests).
+pub fn workbench_from_window(
+    handle: AnyWindowHandle,
+    cx: &gpui_kit::App,
+) -> Option<Entity<PawshWorkbench>> {
+    if let Some(root_handle) = handle.downcast::<gpui_kit::base::Root>() {
+        return root_handle
+            .read_with(cx, |root, _| {
+                root.view().clone().downcast::<PawshWorkbench>().ok()
+            })
+            .ok()
+            .flatten();
+    }
+    handle
+        .downcast::<PawshWorkbench>()
+        .and_then(|wb_handle| wb_handle.entity(cx).ok())
+}
+
+/// Returns all live [`PawshWorkbench`] windows paired with their root workbench entity.
+pub fn all_workbench_windows(cx: &gpui_kit::App) -> Vec<(AnyWindowHandle, Entity<PawshWorkbench>)> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|handle| workbench_from_window(handle, cx).map(|wb| (handle, wb)))
+        .collect()
+}
+
 pub struct PawshWorkbench {
     pub state: CoreState,
     pub sessions: SessionManager,
@@ -1030,6 +1057,13 @@ impl PawshWorkbench {
         );
         cx.set_global(motion);
         cx.set_reduce_motion(motion.effective_reduced_motion);
+        pawsh_ui::sync_gpui_kit_theme(&theme, Some(motion), cx);
+        pawsh_ui::sync_root_backdrop_deferred(
+            theme.surface_style.backdrop_mode == BackdropMode::Opaque,
+            theme.window_bg,
+            window,
+            cx,
+        );
         let active_highlighter = resolve_effective_row_highlighter(&ui_extensions, &plugin_host);
         highlighter_mirror.write().clone_from(&active_highlighter);
         ui_extensions.apply_window_surface(window, theme.palette.is_light);
@@ -1966,26 +2000,32 @@ impl PawshWorkbench {
         self.discover_local_profiles_in_background(true, cx);
     }
 
-    pub(crate) fn ensure_terminal_advanced_action_handler(cx: &mut gpui::App) {
+    pub(crate) fn ensure_terminal_advanced_action_handler(cx: &mut gpui_kit::App) {
         if !cx.has_global::<TerminalAdvancedActionHandler>() {
             cx.set_global(TerminalAdvancedActionHandler(Rc::new(
                 |action, window, cx| {
-                    if let Some(wb_handle) = window.window_handle().downcast::<PawshWorkbench>() {
-                        // Use `cx.defer` instead of `window.defer`: `window.defer` already takes
-                        // the window slot out of `cx.windows`, so `wb_handle.update` inside it
-                        // always fails with "window not found".
-                        cx.defer(move |cx| {
-                            if let Err(err) = wb_handle.update(cx, |wb, window, cx| {
+                    let handle = window.window_handle();
+                    // Use `cx.defer` instead of `window.defer`: `window.defer` already takes
+                    // the window slot out of `cx.windows`, so `handle.update` inside it
+                    // always fails with "window not found". Looking up the workbench entity
+                    // inside `cx.defer` also avoids reading `handle` while `window` is still
+                    // borrowed on the stack.
+                    cx.defer(move |cx| {
+                        let Some(wb_entity) = workbench_from_window(handle, cx) else {
+                            return;
+                        };
+                        if let Err(err) = handle.update(cx, |_, window, cx| {
+                            wb_entity.update(cx, |wb, cx| {
                                 wb.handle_terminal_advanced_action(&action, window, cx);
-                            }) {
-                                tracing::warn!(
-                                    error = %err,
-                                    ?action,
-                                    "failed to dispatch terminal advanced action"
-                                );
-                            }
-                        });
-                    }
+                            });
+                        }) {
+                            tracing::warn!(
+                                error = %err,
+                                ?action,
+                                "failed to dispatch terminal advanced action"
+                            );
+                        }
+                    });
                 },
             )));
         }
@@ -2107,7 +2147,7 @@ impl PawshWorkbench {
     ) -> crate::terminal_pane::ResizeNotifyCallback {
         let weak_wb = cx.weak_entity();
         Rc::new(
-            move |sid: SessionId, new_size: TerminalSize, cx: &mut gpui::App| {
+            move |sid: SessionId, new_size: TerminalSize, cx: &mut gpui_kit::App| {
                 let weak_wb = weak_wb.clone();
                 cx.defer(move |cx| {
                     let _ = weak_wb.update(cx, |wb, cx| {
@@ -2135,7 +2175,7 @@ impl PawshWorkbench {
                   hovering: bool,
                   count: usize,
                   window: &mut Window,
-                  cx: &mut gpui::App| {
+                  cx: &mut gpui_kit::App| {
                 let hover_wb = hover_wb.clone();
                 window.defer(cx, move |window, cx| {
                     let _ = hover_wb.update(cx, |wb, cx| {
@@ -2163,7 +2203,7 @@ impl PawshWorkbench {
 
     fn make_overlay_sync_callback(cx: &Context<Self>) -> OverlaySyncCallback {
         let overlay_wb = cx.weak_entity();
-        Rc::new(move |cx: &mut gpui::App| {
+        Rc::new(move |cx: &mut gpui_kit::App| {
             let overlay_wb = overlay_wb.clone();
             cx.defer(move |cx| {
                 let _ = overlay_wb.update(cx, |_wb, cx| {
@@ -2176,7 +2216,7 @@ impl PawshWorkbench {
     fn make_a11y_event_callback(cx: &Context<Self>) -> A11yEventCallback {
         let a11y_wb = cx.weak_entity();
         Rc::new(
-            move |pane_id: PaneId, event: PaneA11yEvent, cx: &mut gpui::App| {
+            move |pane_id: PaneId, event: PaneA11yEvent, cx: &mut gpui_kit::App| {
                 let a11y_wb = a11y_wb.clone();
                 cx.defer(move |cx| {
                     let _ = a11y_wb.update(cx, |wb, cx| {
@@ -2221,7 +2261,7 @@ impl PawshWorkbench {
     /// modes (Vi / Hints / hovered hyperlink), and bounds into [`Self::a11y`] when active.
     ///
     /// Zero overhead when `!self.a11y.is_active()`. Never calls `cx.notify()`.
-    pub fn sync_active_terminal_a11y(&mut self, cx: &gpui::App) {
+    pub fn sync_active_terminal_a11y(&mut self, cx: &gpui_kit::App) {
         if !self.refresh_a11y_active_hint() {
             return;
         }
@@ -2322,7 +2362,7 @@ impl PawshWorkbench {
     }
 
     /// Builds [`ActiveCursorContext`] for the currently focused terminal pane (lock-free).
-    fn build_active_cursor_context(&self, cx: &gpui::App) -> Option<ActiveCursorContext> {
+    fn build_active_cursor_context(&self, cx: &gpui_kit::App) -> Option<ActiveCursorContext> {
         let (pane_id, session_id) = self.state.active_pane_and_session()?;
         let pane_entity = self.pane_views.get(&pane_id)?;
         let pane = pane_entity.read(cx);
@@ -2468,7 +2508,7 @@ impl PawshWorkbench {
             &mut UiExtensionRegistry,
             &WorkspaceRenderView<'_>,
             &mut Window,
-            &mut gpui::App,
+            &mut gpui_kit::App,
         ) -> R,
     ) -> R {
         self.refresh_i18n_snapshot();
@@ -2541,7 +2581,7 @@ impl PawshWorkbench {
             &mut UiExtensionRegistry,
             &WorkspaceRenderView<'_>,
             &mut Window,
-            &mut gpui::App,
+            &mut gpui_kit::App,
         ) -> R,
     ) -> R {
         self.refresh_i18n_snapshot();
@@ -2599,7 +2639,7 @@ impl PawshWorkbench {
         view_id: &str,
         bound_session: Option<SessionId>,
         window: &Window,
-        cx: &gpui::App,
+        cx: &gpui_kit::App,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
         let fresh_i18n =
@@ -2684,6 +2724,13 @@ impl PawshWorkbench {
         self.close_confirm_motion.sync_overlay_policy(&self.motion);
         self.ui_extensions
             .apply_window_surface(window, self.theme.palette.is_light);
+        pawsh_ui::sync_gpui_kit_theme(&self.theme, Some(self.motion), cx);
+        pawsh_ui::sync_root_backdrop_deferred(
+            self.theme.surface_style.backdrop_mode == BackdropMode::Opaque,
+            self.theme.window_bg,
+            window,
+            cx,
+        );
         self.visual_effects = resolve_visual_effects_from_host(&self.plugin_host);
         self.push_appearance_to_all_panes(cx);
         cx.notify();
@@ -3074,7 +3121,7 @@ impl PawshWorkbench {
         let options = pawsh_window_options(bounds, bg_appearance);
         let owner = cx.weak_entity();
 
-        let opening = cx.open_window(options, move |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 PluginWindowView::new(owner, plugin_id, view_id, title, bound_session, window, cx)
             })
@@ -3245,7 +3292,7 @@ impl PawshWorkbench {
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
         let options = pawsh_window_options(bounds, bg_appearance);
 
-        let opening = cx.open_window(options, move |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 PawshWorkbench::new(
                     config_store,
@@ -3259,7 +3306,7 @@ impl PawshWorkbench {
             })
         });
         cx.spawn(async move |_this, cx| match opening.await {
-            Ok(handle) => {
+            Ok((handle, _)) => {
                 let _ = handle.update(cx, |_, new_win, _| {
                     new_win.activate_window();
                 });
@@ -4572,7 +4619,7 @@ impl PawshWorkbench {
         let token = self.workspace_hub.stage_detached_tab(transfer);
         let hub_for_spawn = Arc::clone(&self.workspace_hub);
 
-        let opening = cx.open_window(options, move |new_window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |new_window, cx| {
             let mode = hub_for_spawn.take_staged_tab(token).map_or(
                 WorkbenchStartupMode::Default,
                 WorkbenchStartupMode::AdoptedTab,
@@ -4591,7 +4638,7 @@ impl PawshWorkbench {
             })
         });
         cx.spawn(async move |_this, cx| {
-            if let Ok(handle) = opening.await {
+            if let Ok((handle, _)) = opening.await {
                 let _ = handle.update(cx, |_, new_win, _| {
                     new_win.activate_window();
                 });
@@ -4996,7 +5043,7 @@ impl PawshWorkbench {
         &mut self,
         window: &mut Window,
         visible: bool,
-        cx: &gpui::App,
+        cx: &gpui_kit::App,
     ) {
         let display_bounds = window.display(cx).map_or_else(
             || Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))),
@@ -6050,7 +6097,7 @@ impl PawshWorkbench {
 }
 
 impl Focusable for PawshWorkbench {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
@@ -6770,6 +6817,7 @@ impl Render for PawshWorkbench {
         let opaque_mode = self.theme.surface_style.backdrop_mode == BackdropMode::Opaque;
         let mut root = div()
             .id("pawsh-root")
+            .key_context("PawshWorkbench")
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()
@@ -7254,9 +7302,9 @@ mod motion_policy_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn app_chrome_settings_popover_and_toast_animate_and_snap_cleanly_across_policies(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         // 1. Ultra policy: modal enter/exit, vertical page transition, popover & toast slots work.
         let ultra = MotionPolicy::ultra();
@@ -7615,9 +7663,9 @@ mod motion_policy_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn clicking_split_pane_from_leased_terminal_pane_does_not_double_lease(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let mut ids = None;
         let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
@@ -7685,8 +7733,8 @@ mod motion_policy_tests {
         .unwrap();
     }
 
-    #[gpui::test]
-    fn pane_callbacks_defer_without_double_leasing_workbench(cx: &mut gpui::TestAppContext) {
+    #[gpui_kit::test]
+    fn pane_callbacks_defer_without_double_leasing_workbench(cx: &mut gpui_kit::TestAppContext) {
         let mut ids = None;
         let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
             let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
@@ -7717,9 +7765,9 @@ mod motion_policy_tests {
         .unwrap();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn terminal_advanced_actions_dispatch_from_active_window_and_sync_panes(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         use crate::core_settings::terminal_tab::{
             TerminalAdvancedAction, dispatch_advanced_action,

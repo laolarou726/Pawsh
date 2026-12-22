@@ -34,7 +34,7 @@ use crate::{
     OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS, OVERLAY_KEY_MANAGER,
     PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
     ParentElement, Styled, Window, div, px,
 };
@@ -178,7 +178,7 @@ pub struct SshUiPlugin {
     filter_cache: SidebarFilterCache,
     pending_vault_tasks: Vec<VaultTask>,
     pending_bg_tasks: Vec<SshBgTask>,
-    ui_refresh_task: Option<gpui::Task<()>>,
+    ui_refresh_task: Option<gpui_kit::Task<()>>,
 }
 
 impl SshUiPlugin {

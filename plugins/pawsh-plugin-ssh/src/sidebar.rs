@@ -12,7 +12,7 @@ use crate::quick_connect::parse_quick_connect_target;
 use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -53,7 +53,7 @@ pub fn render_ssh_sidebar(
     sync_error: Option<&str>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme;
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
@@ -687,7 +687,7 @@ fn render_ssh_tree_group_header(
                 .px(px(7.0))
                 .py(px(4.0))
                 .rounded(px(radius_sm))
-                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -806,7 +806,7 @@ fn render_tree_tab_branch(
                 .px(px(7.0))
                 .py(px(3.0))
                 .rounded(px(radius_sm))
-                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1082,7 +1082,11 @@ fn render_profile_row(
                     .w(px(20.0))
                     .h(px(20.0))
                     .rounded(px(4.0))
-                    .bg(lerp_hsla(gpui::transparent_black(), fav_hover_bg, hover_t))
+                    .bg(lerp_hsla(
+                        gpui_kit::transparent_black(),
+                        fav_hover_bg,
+                        hover_t,
+                    ))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1302,7 +1306,7 @@ fn resolve_env_pill_colors(
     env: &SshEnvironmentTag,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
-) -> (gpui::Hsla, gpui::Hsla) {
+) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
     let is_light = theme.components.is_light;
     if let Some(hex) = env.effective_top_bar_color()
         && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
@@ -1335,7 +1339,7 @@ fn render_empty_hosts_state(
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
-) -> gpui::Div {
+) -> gpui_kit::Div {
     let ct = &view.theme.components;
     let add_sink = Rc::clone(sink);
     let import_sink = Rc::clone(sink);
@@ -1383,7 +1387,7 @@ fn render_zero_match_state(
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
-) -> gpui::Div {
+) -> gpui_kit::Div {
     let ct = &view.theme.components;
     let mut box_el = div()
         .mx(px(10.0))

@@ -1,6 +1,7 @@
-//! Standalone, reusable GPUI 0.3 UI component library (`pawsh-components`).
+//! Standalone, reusable GPUI 0.3 UI component library (`pawsh-components`) built on `gpui-kit`
+//! and `gpui-component`.
 //!
-//! Zero application or domain coupling — depends strictly on `gpui` and `pawsh-motion`.
+//! Zero application or domain coupling — depends strictly on `gpui-kit` and `pawsh-motion`.
 //! Every component consumes explicit [`ComponentTheme`] design tokens and automatically adapts
 //! to the active [`pawsh_motion::MotionPolicy`] (via [`pawsh_motion::MotionPolicy::from_cx`] or
 //! per-component `.motion(policy)` overrides), degrading cleanly across `Ultra`, `Balanced`,
@@ -11,6 +12,7 @@ pub mod acrylic;
 pub mod button;
 pub mod icon;
 pub mod input;
+pub mod kit_theme;
 pub mod navigation;
 pub mod overlay;
 pub mod segmented;
@@ -32,10 +34,21 @@ pub use acrylic::{
     build_vibrant_backdrop_image_padded,
 };
 pub use button::{Button, ButtonVariant, Chip, IconButton, SplitButton};
+pub use gpui_kit::component::input::{
+    Input as KitInput, InputEvent as KitInputEvent, InputState as KitInputState,
+};
+pub use gpui_kit::component::slider::{
+    Slider as KitSlider, SliderEvent as KitSliderEvent, SliderState as KitSliderState,
+};
+pub use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar};
 pub use icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
 pub use input::{
     SearchInput, SecretInput, TextEditOutcome, TextEditState, TextInput, TextSelectionHandler,
     word_range_at,
+};
+pub use kit_theme::{
+    apply_component_theme_to_kit, ensure_kit_theme_initialized, sync_kit_motion,
+    sync_kit_theme_from_component_theme,
 };
 pub use navigation::{
     BreadcrumbBar, IndexClickHandler, NavGroupHeader, NavRailItem, StepDots, StepItem, Stepper,
@@ -65,7 +78,9 @@ pub use tokens::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Hsla, Render, TestAppContext, Window, div, prelude::*, px, rgba, size};
+    use gpui_kit::{
+        Context, Hsla, Render, TestAppContext, Window, div, prelude::*, px, rgba, size,
+    };
     use pawsh_motion::{MotionPolicy, PopoverEdge, PresencePhase};
     use std::cell::Cell;
     use std::rc::Rc;
@@ -130,14 +145,14 @@ mod tests {
     struct DrawerBoundsHarness {
         dock: DrawerDock,
         progress: f32,
-        inner_bounds: Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        inner_bounds: Rc<std::cell::RefCell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     }
 
     impl Render for DrawerBoundsHarness {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             let captured = Rc::clone(&self.inner_bounds);
-            let probe = gpui::canvas(
+            let probe = gpui_kit::canvas(
                 move |bounds, _window, _cx| {
                     *captured.borrow_mut() = Some(bounds);
                 },
@@ -165,7 +180,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn drawer_container_paints_inner_flush_with_sliding_edge_for_both_docks(
         cx: &mut TestAppContext,
     ) {
@@ -356,7 +371,7 @@ mod tests {
                         "gslider-1",
                         self.slider_val,
                         accent_swatch,
-                        |x| gpui::hsla(x, 0.8, 0.55, 1.0),
+                        |x| gpui_kit::hsla(x, 0.8, 0.55, 1.0),
                         t,
                         pick,
                     )
@@ -511,7 +526,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn full_component_gallery_renders_cleanly_across_ultra_low_end_and_off(
         cx: &mut TestAppContext,
     ) {
@@ -604,7 +619,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn controls_animate_on_ultra_and_schedule_zero_frames_on_low_end_and_off(
         cx: &mut TestAppContext,
     ) {
@@ -665,7 +680,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn acrylic_backdrop_renders_overlays_and_panels_cleanly_across_policies(
         cx: &mut TestAppContext,
     ) {
@@ -745,8 +760,8 @@ mod tests {
                     window.window_handle().window_id(),
                     BackdropBlurLayer {
                         image: Some(img_clone),
-                        viewport_bounds: gpui::Bounds::new(
-                            gpui::point(px(0.0), px(0.0)),
+                        viewport_bounds: gpui_kit::Bounds::new(
+                            gpui_kit::point(px(0.0), px(0.0)),
                             size(px(800.0), px(600.0)),
                         ),
                         blur_radius: 24.0,
@@ -804,11 +819,11 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn control_size_outer_heights_match_across_sibling_controls_and_slider_is_flex_col_safe(
         cx: &mut TestAppContext,
     ) {
-        use gpui::{Bounds, Pixels, canvas};
+        use gpui_kit::{Bounds, Pixels, canvas};
         use std::cell::RefCell;
 
         struct SizeParityView {
@@ -827,7 +842,7 @@ mod tests {
                 let t = ComponentTheme::dark_default();
                 let p = MotionPolicy::instant();
                 let sz = self.ctrl_size;
-                let probe_wrap = |idx: usize, el: gpui::AnyElement| {
+                let probe_wrap = |idx: usize, el: gpui_kit::AnyElement| {
                     let h = Rc::clone(&self.heights);
                     div().relative().child(el).child(
                         canvas(
@@ -1014,7 +1029,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn buttons_animate_hover_on_ultra_and_snap_with_zero_frames_on_low_end_and_off(
         cx: &mut TestAppContext,
     ) {
@@ -1055,7 +1070,7 @@ mod tests {
         cx.run_until_parked();
         ultra_win
             .update(cx, |_, window, cx| {
-                window.simulate_mouse_move(gpui::point(px(35.0), px(35.0)), cx);
+                window.simulate_mouse_move(gpui_kit::point(px(35.0), px(35.0)), cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -1075,7 +1090,7 @@ mod tests {
             });
             cx.run_until_parked();
             win.update(cx, |_, window, cx| {
-                window.simulate_mouse_move(gpui::point(px(35.0), px(35.0)), cx);
+                window.simulate_mouse_move(gpui_kit::point(px(35.0), px(35.0)), cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -1174,9 +1189,9 @@ mod tests {
         assert_eq!(chk.a11y_props().role, Some(ComponentA11yRole::Checkbox));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn components_handle_keyboard_activation_escape_and_roving_arrows(cx: &mut TestAppContext) {
-        use gpui::{FocusHandle, KeyDownEvent, Keystroke, Modifiers, PlatformInput};
+        use gpui_kit::{FocusHandle, KeyDownEvent, Keystroke, Modifiers, PlatformInput};
 
         struct KeyboardA11yHarness {
             btn_focus: FocusHandle,
@@ -1341,9 +1356,9 @@ mod tests {
         assert_eq!(modal_dismisses.get(), 1);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn setting_row_with_compact_segmented_control_preserves_label_width(cx: &mut TestAppContext) {
-        use gpui::{Bounds, Pixels, canvas};
+        use gpui_kit::{Bounds, Pixels, canvas};
         use std::cell::RefCell;
 
         struct RowHarness {
@@ -1443,9 +1458,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn compact_segmented_control_aligns_pill_to_variable_width_segments(cx: &mut TestAppContext) {
-        use gpui::{Bounds, Pixels};
+        use gpui_kit::{Bounds, Pixels};
         use std::cell::RefCell;
 
         struct SegHarness {
@@ -1542,9 +1557,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn modal_max_height_clamps_card_and_keeps_header_and_footer_intact(cx: &mut TestAppContext) {
-        use gpui::{Bounds, Pixels, canvas};
+        use gpui_kit::{Bounds, Pixels, canvas};
         use std::cell::RefCell;
 
         struct ModalClampHarness {

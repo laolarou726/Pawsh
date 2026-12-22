@@ -5,7 +5,7 @@
 //! Wave 1 [`WorkspaceState`] / [`PersistedWindowState`] / [`ClosedTabEntry`] structs and back.
 
 use crate::workbench::state::{CoreSessionMeta, CoreState, WorkspaceTab};
-use gpui::{Bounds, Pixels, Window, point, px, size};
+use gpui_kit::{Bounds, Pixels, Window, point, px, size};
 use pawsh_config::{
     ClosedTabEntry, PersistedLayoutNode, PersistedSessionRef, PersistedTab, PersistedTabGroup,
     PersistedWindowState, WindowBoundsState,

@@ -2504,7 +2504,7 @@ mod tests {
             symlink(&outside, &top_link).unwrap();
             symlink(&outside, &nested_link).unwrap();
 
-            let sym_plan = build_sftp_upload_plan(&[top_link, nested.clone()], &cancel).unwrap();
+            let sym_plan = build_sftp_upload_plan(&[top_link, nested], &cancel).unwrap();
             assert_eq!(sym_plan.total_files, 2); // top_link.txt + b.bin; nested skip_me.txt skipped
             let _ = std::fs::remove_file(&outside);
         }

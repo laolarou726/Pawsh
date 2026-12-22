@@ -59,7 +59,7 @@ pub use vault::{
     open_vault_bundle, seal_vault_bundle,
 };
 
-use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
+use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId, PawshPlugin,

@@ -1,6 +1,6 @@
 //! Pure easing functions, cubic-bezier solver, and scalar/color interpolation helpers.
 
-use gpui::{Hsla, Pixels, Rgba};
+use gpui_kit::{Hsla, Pixels, Rgba};
 use serde::{Deserialize, Serialize};
 
 /// Identity linear easing clamped to `0.0..=1.0`.
@@ -207,7 +207,7 @@ impl EasingCurve {
         }
     }
 
-    /// Converts this curve into a `'static` closure compatible with `gpui::Animation::with_easing`.
+    /// Converts this curve into a `'static` closure compatible with `gpui_kit::Animation::with_easing`.
     #[inline]
     pub fn as_fn(self) -> impl Fn(f32) -> f32 + Copy + 'static {
         move |t| self.evaluate(t)
@@ -273,7 +273,7 @@ pub fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::px;
+    use gpui_kit::px;
 
     #[test]
     fn all_easing_curves_hit_exact_endpoints_and_stay_finite() {
@@ -378,8 +378,8 @@ mod tests {
     fn lerp_hsla_avoids_rainbow_flash_from_tinted_neutrals_to_warm_accent() {
         // Cool slate `text_muted` (#8492AA) -> warm amber accent (#A2661D).
         // Polar HSL previously swept through purple/magenta/red (~#AA2B30) mid-transition.
-        let muted: Hsla = gpui::rgba(0x8492_AAFF).into();
-        let accent: Hsla = gpui::rgba(0xA266_1DFF).into();
+        let muted: Hsla = gpui_kit::rgba(0x8492_AAFF).into();
+        let accent: Hsla = gpui_kit::rgba(0xA266_1DFF).into();
         let muted_rgb = muted.to_rgb();
         let accent_rgb = accent.to_rgb();
 
@@ -413,7 +413,7 @@ mod tests {
 
         // Cool off-white `text` (#E6EDF7) blended 35% toward warm amber (#A2661D) must stay warm
         // sand/cream (R >= G >= B), never swinging to purple (B > R > G).
-        let text: Hsla = gpui::rgba(0xE6ED_F7FF).into();
+        let text: Hsla = gpui_kit::rgba(0xE6ED_F7FF).into();
         let tinted_title = lerp_hsla(text, accent, 0.35).to_rgb();
         assert!(
             tinted_title.r >= tinted_title.g && tinted_title.g >= tinted_title.b,
@@ -426,8 +426,8 @@ mod tests {
 
     #[test]
     fn lerp_hsla_premultiplied_alpha_preserves_target_color_from_transparent() {
-        let transparent = gpui::transparent_black();
-        let accent_subtle: Hsla = gpui::rgba(0xA266_1D26).into();
+        let transparent = gpui_kit::transparent_black();
+        let accent_subtle: Hsla = gpui_kit::rgba(0xA266_1D26).into();
         let mid = lerp_hsla(transparent, accent_subtle, 0.5);
         let mid_rgb = mid.to_rgb();
         let target_rgb = accent_subtle.to_rgb();
@@ -438,7 +438,7 @@ mod tests {
         assert!((mid_rgb.b - target_rgb.b).abs() < 1e-4);
 
         // Both fully transparent stays finite with zero alpha.
-        let both_clear = lerp_hsla(transparent, gpui::transparent_white(), 0.5);
+        let both_clear = lerp_hsla(transparent, gpui_kit::transparent_white(), 0.5);
         assert!(both_clear.h.is_finite() && both_clear.s.is_finite() && both_clear.l.is_finite());
         assert_eq!(both_clear.a, 0.0);
     }

@@ -3,7 +3,7 @@
 use crate::PLUGIN_ID;
 use crate::i18n::SearchKey;
 use crate::state::{PaneSearchSession, SearchMessage, format_match_counter};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -210,7 +210,7 @@ pub fn render_search_bar(
         .absolute()
         .top(px(8.0))
         .right(px(12.0 + right_inset_px))
-        .max_w(gpui::relative(0.94))
+        .max_w(gpui_kit::relative(0.94))
         .px(px(8.0))
         .py(px(5.0))
         .rounded(px(8.0))
@@ -287,7 +287,7 @@ fn render_option_toggle(
     let bg = if active {
         theme.accent_subtle_bg
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let hover_bg = if active {
         comp.accent_subtle_hover()
@@ -302,7 +302,7 @@ fn render_option_toggle(
     let border = if active {
         theme.accent
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let comp_copy = *comp;
 

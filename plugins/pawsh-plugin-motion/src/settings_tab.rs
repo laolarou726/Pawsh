@@ -4,7 +4,7 @@
 
 use crate::i18n::MotionKey;
 use crate::{MotionMessage, MotionPreviewState, PLUGIN_ID};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::{
     MAX_DURATION_SCALE, MIN_DURATION_SCALE, MotionExt, MotionPolicy, MotionPreset, MotionSettings,
@@ -25,7 +25,7 @@ const SPEED_CHIPS: [f32; 5] = [0.5, 0.75, 1.0, 1.25, 1.5];
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: MotionMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);

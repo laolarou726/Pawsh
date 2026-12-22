@@ -5,7 +5,7 @@ use crate::state::{
     CommandBlocksConfig, current_unix_ms, format_duration_ms, format_exit_code, format_hms_in_tz,
     format_running_duration_ms,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
     Pixels, SharedString, Styled, Task, Window, div, px,
@@ -793,7 +793,7 @@ fn render_block_action_pill(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext, size};
+    use gpui_kit::{Context, Render, TestAppContext, size};
     use pawsh_core::CommandBlockId;
     use std::cell::Cell;
     use std::sync::Arc;
@@ -1115,14 +1115,14 @@ mod tests {
                 root = root.child(LiveElapsedDuration::new(
                     "test-live-elapsed",
                     self.started_at_unix_ms,
-                    gpui::white(),
+                    gpui_kit::white(),
                 ));
             }
             root
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn live_elapsed_duration_ticks_while_running_and_stops_when_finished(cx: &mut TestAppContext) {
         let renders = Rc::new(Cell::new(0));
         let started = current_unix_ms().saturating_sub(2_500);

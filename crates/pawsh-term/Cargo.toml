@@ -9,7 +9,6 @@ description = "VT/ANSI terminal emulation engine (alacritty_terminal) and cross-
 [dependencies]
 aho-corasick.workspace = true
 alacritty_terminal.workspace = true
-anyhow.workspace = true
 arc-swap.workspace = true
 async-trait.workspace = true
 bytes.workspace = true

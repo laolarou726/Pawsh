@@ -25,7 +25,7 @@ pub use state::{
     format_bytes, format_endpoint_diagram, format_rate, load_saved_ssh_profiles_from_config_root,
 };
 
-use gpui::{AnyElement, App, Keystroke, Task, Window};
+use gpui_kit::{AnyElement, App, Keystroke, Task, Window};
 use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,

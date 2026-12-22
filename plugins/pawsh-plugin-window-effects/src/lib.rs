@@ -29,7 +29,7 @@ pub use state::{
     format_backdrop_badge_shared, normalize_tint_hex, parse_backdrop_mode, sanitize_image_path,
 };
 
-use gpui::{
+use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
@@ -1215,11 +1215,11 @@ terminal_padding = 99.0
         tab_id: pawsh_core::TabId,
     }
 
-    impl gpui::Render for WindowEffectsRenderHarness {
+    impl gpui_kit::Render for WindowEffectsRenderHarness {
         fn render(
             &mut self,
             _window: &mut Window,
-            _cx: &mut gpui::Context<Self>,
+            _cx: &mut gpui_kit::Context<Self>,
         ) -> impl IntoElement {
             let sink = pawsh_ui::host_action_sink(|_, _, _| {});
             let view = WorkspaceRenderView {
@@ -1240,7 +1240,7 @@ terminal_padding = 99.0
                 zoomed_pane: None,
                 font_zoom_percent: None,
                 window_focused: true,
-                viewport_size: gpui::size(px(1024.0), px(720.0)),
+                viewport_size: gpui_kit::size(px(1024.0), px(720.0)),
                 active_overlay: None,
                 active_popover: None,
                 settings_open: true,
@@ -1263,9 +1263,9 @@ terminal_padding = 99.0
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn migrated_window_effects_popover_and_tab_render_cleanly_across_modes_and_policies(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let (domain, _) = create_plugin();
         let mut host = PluginHost::new();
@@ -1279,7 +1279,7 @@ terminal_padding = 99.0
             (MotionPolicy::ultra(), true),
         ] {
             let i18n_clone = Arc::clone(&i18n);
-            let window = cx.open_window(gpui::size(px(1024.0), px(720.0)), move |_, _| {
+            let window = cx.open_window(gpui_kit::size(px(1024.0), px(720.0)), move |_, _| {
                 WindowEffectsRenderHarness {
                     config: WindowEffectsConfig {
                         backdrop_mode: BackdropMode::Acrylic,

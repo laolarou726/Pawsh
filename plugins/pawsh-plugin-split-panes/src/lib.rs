@@ -12,7 +12,7 @@ pub use layout::{
     resize_pane_in_direction, swap_pane_in_direction, swap_pane_next,
 };
 
-use gpui::{AnyElement, App, Window};
+use gpui_kit::{AnyElement, App, Window};
 use pawsh_core::{LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, KeybindingSpec, PawshPlugin,
@@ -509,7 +509,7 @@ impl UiPlugin for SplitPanesUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, point, px, size};
+    use gpui_kit::{Bounds, point, px, size};
     use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SpatialDirection};
     use pawsh_plugin_api::{KeybindingPlatform, KeybindingsConfig, PluginHost};
     use std::path::PathBuf;

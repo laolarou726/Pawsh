@@ -6,7 +6,7 @@ use crate::workbench::a11y::{
     A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
     A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
 };
-use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui_kit::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
 use pawsh_components::{Badge, Button, ButtonVariant, Checkbox, ControlSize, Modal, Tone};
 use pawsh_core::{I18nSnapshot, PaneId, SessionId, TabId};
 use pawsh_motion::{MotionPolicy, PresencePhase};

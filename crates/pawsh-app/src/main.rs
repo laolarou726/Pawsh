@@ -6,8 +6,8 @@
 
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
-use gpui::{
-    AnyWindowHandle, App, AppContext, BorrowAppContext, Bounds, QuitMode,
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, BorrowAppContext, Bounds, Entity, QuitMode,
     WindowBackgroundAppearance, px, size,
 };
 use pawsh_app::bootstrap::{create_builtin_plugins, start_app_ipc_server};
@@ -22,7 +22,7 @@ use pawsh_app::session_manager::create_shared_io_runtime;
 use pawsh_app::updater::UpdateManager;
 use pawsh_app::workbench::ipc_handler::handle_ipc_request_in_app;
 use pawsh_app::workbench::workspace_persistence::gpui_bounds_from_persisted;
-use pawsh_app::workbench::{PawshWorkbench, WorkbenchStartupMode};
+use pawsh_app::workbench::{PawshWorkbench, WorkbenchStartupMode, all_workbench_windows};
 use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
 use pawsh_config::{AppConfig, ConfigStore, ConfigWatchOptions, PersistedWindowState};
 use pawsh_core::{BackdropMode, ThemeTone};
@@ -95,11 +95,7 @@ fn handle_system_notification_response(tag: &str, cx: &mut App) {
     };
     cx.activate(true);
 
-    let windows: Vec<_> = cx
-        .windows()
-        .into_iter()
-        .filter_map(|handle| handle.downcast::<PawshWorkbench>())
-        .collect();
+    let windows: Vec<(AnyWindowHandle, Entity<PawshWorkbench>)> = all_workbench_windows(cx);
 
     match target {
         NotificationFocusTarget::Session {
@@ -108,44 +104,45 @@ fn handle_system_notification_response(tag: &str, cx: &mut App) {
             pane_u64,
         } => {
             let mut matched = false;
-            for handle in &windows {
-                let is_target_window = handle
-                    .read_with(cx, |wb, _| wb.state.window_id.as_u64() == window_u64)
-                    .unwrap_or(false);
+            for (handle, wb_entity) in &windows {
+                let is_target_window = wb_entity.read(cx).state.window_id.as_u64() == window_u64;
                 if !is_target_window {
                     continue;
                 }
                 matched = true;
-                let _ = handle.update(cx, |wb, window, cx| {
+                let wb_entity = wb_entity.clone();
+                let _ = handle.update(cx, |_, window, cx| {
                     window.activate_window();
-                    if let Some((tab_id, pane_id)) = wb.state.tabs.iter().find_map(|tab| {
-                        if tab.id.as_u64() != tab_u64 {
-                            return None;
+                    wb_entity.update(cx, |wb, cx| {
+                        if let Some((tab_id, pane_id)) = wb.state.tabs.iter().find_map(|tab| {
+                            if tab.id.as_u64() != tab_u64 {
+                                return None;
+                            }
+                            let pane_id = tab
+                                .terminal_leaves()
+                                .into_iter()
+                                .find_map(|(pid, _)| (pid.as_u64() == pane_u64).then_some(pid))
+                                .unwrap_or(tab.focused_pane);
+                            Some((tab.id, pane_id))
+                        }) {
+                            wb.dispatch_host_action(
+                                HostAction::FocusSession { tab_id, pane_id },
+                                window,
+                                cx,
+                            );
                         }
-                        let pane_id = tab
-                            .terminal_leaves()
-                            .into_iter()
-                            .find_map(|(pid, _)| (pid.as_u64() == pane_u64).then_some(pid))
-                            .unwrap_or(tab.focused_pane);
-                        Some((tab.id, pane_id))
-                    }) {
-                        wb.dispatch_host_action(
-                            HostAction::FocusSession { tab_id, pane_id },
-                            window,
-                            cx,
-                        );
-                    }
+                    });
                 });
                 break;
             }
-            if !matched && let Some(first) = windows.first() {
+            if !matched && let Some((first, _)) = windows.first() {
                 let _ = first.update(cx, |_, window, _| {
                     window.activate_window();
                 });
             }
         }
         NotificationFocusTarget::ActivateApp => {
-            if let Some(first) = windows.first() {
+            if let Some((first, _)) = windows.first() {
                 let _ = first.update(cx, |_, window, _| {
                     window.activate_window();
                 });
@@ -278,7 +275,7 @@ fn spawn_main_workbench_window(
     let config_extra = config.clone();
     let cli_extra = cli_opts.clone();
 
-    let opening = cx.open_window(options, move |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             PawshWorkbench::new_with_startup(
                 config_store,
@@ -294,7 +291,7 @@ fn spawn_main_workbench_window(
     });
 
     cx.spawn(async move |cx| match opening.await {
-        Ok(main_handle) => {
+        Ok((main_handle, _)) => {
             let _ = main_handle.update(cx, |_, main_window, _| {
                 main_window.activate_window();
             });
@@ -342,7 +339,7 @@ fn spawn_main_workbench_window(
         }
         extra_ui.register_batch(ui_plugins);
 
-        let extra_opening = cx.open_window(extra_options, move |window, cx| {
+        let extra_opening = gpui_kit::open_window(extra_options, cx, move |window, cx| {
             cx.new(|cx| {
                 PawshWorkbench::new_with_startup(
                     store_clone,
@@ -596,14 +593,24 @@ fn main() {
     let shared_cli_opts = cli_opts.clone();
     let log_runtime_for_exit = Arc::clone(&log_runtime);
 
-    gpui_platform::application()
+    gpui_kit::application()
         .with_assets(assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            // Initialize gpui-kit layers FIRST (registers component notification handler),
+            // then register Pawsh's own system notification click handler so it takes precedence.
+            gpui_kit::init(cx);
+            pawsh_app::workbench::actions::capture_kit_baseline_keybindings(cx);
             cx.set_app_identity(PAWSH_APP_IDENTIFIER, PAWSH_APP_NAME);
             cx.on_system_notification_response(|response, cx| {
                 handle_system_notification_response(&response.tag, cx);
             });
+            pawsh_ui::sync_gpui_kit_theme(
+                &pawsh_ui::ResolvedTheme::core_default(),
+                Some(MotionPolicy::instant()),
+                cx,
+            );
+            gpui_kit::component::set_locale(pawsh_core::global_i18n().snapshot().locale().code());
 
             let startup_os_reduce = detect_os_reduce_motion_cached();
             let startup_reduce = config.ui.reduce_motion.unwrap_or(startup_os_reduce);

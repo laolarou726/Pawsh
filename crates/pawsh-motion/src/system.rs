@@ -1,6 +1,6 @@
 //! Cross-platform operating system reduced-motion preference detection.
 //!
-//! GPUI 0.3 initializes [`gpui::App::reduce_motion`] to `false` and expects host applications
+//! GPUI 0.3 initializes [`gpui_kit::App::reduce_motion`] to `false` and expects host applications
 //! to synchronize it via `cx.set_reduce_motion(...)`. This module queries native OS settings
 //! with zero extra external crate dependencies:
 //! - **Windows**: `user32::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)` (the same Win32

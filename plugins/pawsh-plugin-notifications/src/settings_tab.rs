@@ -9,7 +9,7 @@ use crate::state::{
     urgency_from_index, urgency_index,
 };
 use crate::{ICON_BELL_ASSET_PATH, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -25,7 +25,7 @@ use std::rc::Rc;
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: NotificationsMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

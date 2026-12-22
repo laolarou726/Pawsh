@@ -75,8 +75,19 @@ pub struct ShellProfileEnv {
 impl ShellProfileEnv {
     /// Probes the live host environment (call lazily on settings open or user action).
     pub fn detect_host() -> Self {
-        let path_dirs =
+        #[cfg(not(target_os = "windows"))]
+        let mut path_dirs: Vec<PathBuf> =
             std::env::var_os("PATH").map_or_default(|p| std::env::split_paths(&p).collect());
+        #[cfg(target_os = "windows")]
+        let path_dirs: Vec<PathBuf> =
+            std::env::var_os("PATH").map_or_default(|p| std::env::split_paths(&p).collect());
+        #[cfg(not(target_os = "windows"))]
+        for fallback in ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"] {
+            let dir = PathBuf::from(fallback);
+            if !path_dirs.contains(&dir) {
+                path_dirs.push(dir);
+            }
+        }
         let non_empty_path = |key: &str| {
             std::env::var_os(key)
                 .filter(|v| !v.is_empty())
@@ -259,11 +270,6 @@ fn discover_bash_targets(env: &ShellProfileEnv) -> Vec<ShellProfileTarget> {
     let bash_profile = home.join(".bash_profile");
 
     let mut detected = env.has_executable_on_path(&["bash", "bash.exe"]) || bashrc.is_file();
-    if !detected && !env.is_windows {
-        detected = ["/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash"]
-            .iter()
-            .any(|p| Path::new(p).is_file());
-    }
     if !detected && env.is_windows {
         let git_bash_candidates = [
             env.program_files
@@ -322,12 +328,7 @@ fn discover_zsh_targets(env: &ShellProfileEnv) -> Vec<ShellProfileTarget> {
         return Vec::new();
     };
 
-    let mut detected = env.has_executable_on_path(&["zsh", "zsh.exe"]) || path.is_file();
-    if !detected && !env.is_windows {
-        detected = ["/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh"]
-            .iter()
-            .any(|p| Path::new(p).is_file());
-    }
+    let detected = env.has_executable_on_path(&["zsh", "zsh.exe"]) || path.is_file();
 
     vec![ShellProfileTarget {
         shell: ShellKind::Zsh,
@@ -353,16 +354,7 @@ fn discover_fish_targets(env: &ShellProfileEnv) -> Vec<ShellProfileTarget> {
         return Vec::new();
     };
 
-    let mut detected = env.has_executable_on_path(&["fish", "fish.exe"]) || path.is_file();
-    if !detected && !env.is_windows {
-        detected = [
-            "/usr/bin/fish",
-            "/usr/local/bin/fish",
-            "/opt/homebrew/bin/fish",
-        ]
-        .iter()
-        .any(|p| Path::new(p).is_file());
-    }
+    let detected = env.has_executable_on_path(&["fish", "fish.exe"]) || path.is_file();
 
     vec![ShellProfileTarget {
         shell: ShellKind::Fish,
@@ -445,15 +437,7 @@ fn discover_powershell_targets(env: &ShellProfileEnv) -> Vec<ShellProfileTarget>
         let path = base
             .join("powershell")
             .join("Microsoft.PowerShell_profile.ps1");
-        let detected = env.has_executable_on_path(&["pwsh"])
-            || [
-                "/usr/local/bin/pwsh",
-                "/opt/homebrew/bin/pwsh",
-                "/usr/bin/pwsh",
-            ]
-            .iter()
-            .any(|p| Path::new(p).is_file())
-            || path.is_file();
+        let detected = env.has_executable_on_path(&["pwsh"]) || path.is_file();
         vec![ShellProfileTarget {
             shell: ShellKind::PowerShell,
             label: "PowerShell (pwsh)".to_string(),
@@ -635,14 +619,20 @@ pub fn write_profile_atomic(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        #[cfg(windows)]
-        Err(_) if to.exists() => {
-            std::fs::remove_file(to)?;
-            std::fs::rename(from, to)
+    #[cfg(windows)]
+    {
+        match std::fs::rename(from, to) {
+            Ok(()) => Ok(()),
+            Err(_) if to.exists() => {
+                std::fs::remove_file(to)?;
+                std::fs::rename(from, to)
+            }
+            Err(err) => Err(err),
         }
-        Err(err) => Err(err),
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
     }
 }
 

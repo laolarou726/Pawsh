@@ -6,7 +6,7 @@
 //! font family and DPI scale while avoiding text-shaping overhead on box/graph heavy frames.
 
 use crate::terminal_pane::prep::VectorGlyphDraw;
-use gpui::{
+use gpui_kit::{
     Bounds, Hsla, PathBuilder, Pixels, StrikethroughStyle, UnderlineStyle, Window, fill, point, px,
     size,
 };

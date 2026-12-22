@@ -2,7 +2,7 @@
 //! and incremental diff updates (`A11yTreeUpdate`).
 
 use crate::a11y::i18n::a11y_text;
-use gpui::{Bounds, Pixels};
+use gpui_kit::{Bounds, Pixels};
 use pawsh_components::{A11yProps, ComponentA11yRole};
 use pawsh_core::Locale;
 use std::collections::{HashMap, HashSet};

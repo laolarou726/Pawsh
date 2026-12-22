@@ -7,7 +7,7 @@ use crate::host_importer::{
 use crate::i18n::{SshKey, localize};
 use crate::key_manager::{CopyIdTarget, KeyManagerField, KeyManagerTab, KeyManagerUiState};
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
-use gpui::{App, Keystroke, SharedString};
+use gpui_kit::{App, Keystroke, SharedString};
 use pawsh_core::SessionId;
 use pawsh_ssh::{
     AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, KeyAlgorithmSpec,
@@ -2445,7 +2445,7 @@ impl SshUiState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
 
     fn ks(key: &str, key_char: Option<&str>) -> Keystroke {
         Keystroke {

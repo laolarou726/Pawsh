@@ -8,7 +8,7 @@ description = "Toggleable SSH transport, ~/.ssh/config importer, sidebar, host e
 
 [dependencies]
 async-trait.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true

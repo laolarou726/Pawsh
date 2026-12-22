@@ -50,7 +50,7 @@ pub use template::{
 };
 
 use crate::i18n::RecorderKey;
-use gpui::{
+use gpui_kit::{
     AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };

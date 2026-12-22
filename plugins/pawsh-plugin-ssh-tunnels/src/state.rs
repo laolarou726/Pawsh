@@ -373,8 +373,8 @@ impl TunnelEditorDraft {
 
     pub fn handle_keystroke(
         &mut self,
-        keystroke: &gpui::Keystroke,
-        cx: &mut gpui::App,
+        keystroke: &gpui_kit::Keystroke,
+        cx: &mut gpui_kit::App,
     ) -> TextEditOutcome {
         let Some(field) = self.focused_field else {
             return TextEditOutcome::Ignored;

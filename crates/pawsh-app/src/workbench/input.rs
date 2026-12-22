@@ -18,7 +18,7 @@ use crate::workbench::a11y::{
     A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
 };
 use crate::workbench::command_guard::{CommandGuardAction, SessionCommandLineTracker};
-use gpui::{
+use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div,
     point, px, size,
@@ -1317,7 +1317,7 @@ impl EntityInputHandler for PawshWorkbench {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
 
     fn key_down(
         key: &str,
@@ -1602,12 +1602,12 @@ mod tests {
         assert_eq!(tracker.current_line(sid), None);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn workbench_entity_input_handler_tracks_preedit_bounds_and_commits_text(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         use crate::core_settings::TAB_TERMINAL;
-        use gpui::AppContext as _;
+        use gpui_kit::AppContext as _;
 
         #[cfg(feature = "plugin-themes")]
         let themes_tmp_dir = {
@@ -1734,13 +1734,13 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn core_font_input_supports_selection_clipboard_and_isolates_ctrl_c(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         use crate::core_settings::TAB_TERMINAL;
         use crate::workbench::actions::{CopySelection, PasteClipboard};
-        use gpui::{AppContext as _, ClipboardItem};
+        use gpui_kit::{AppContext as _, ClipboardItem};
 
         let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
             let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
@@ -1873,5 +1873,142 @@ mod tests {
     #[test]
     fn on_intellisense_hook_bit_matches_pawsh_term_worker_constant() {
         assert_eq!(HookFlags::ON_INTELLISENSE.bits(), 1 << 17);
+    }
+
+    #[gpui_kit::test]
+    fn root_keybindings_route_tab_and_ctrl_c_to_workbench_while_preserving_dialog_bindings(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::{AppContext as _, FocusHandle, InteractiveElement as _, Render};
+        use pawsh_config::KeybindingsConfig;
+        use pawsh_plugin_api::CommandRegistry;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct RootKeyHost {
+            focus_handle: FocusHandle,
+            sibling_a: FocusHandle,
+            sibling_b: FocusHandle,
+            seen_keys: Rc<RefCell<Vec<String>>>,
+        }
+
+        impl Render for RootKeyHost {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let seen = Rc::clone(&self.seen_keys);
+                div()
+                    .id("test-pawsh-root")
+                    .key_context("PawshWorkbench")
+                    .track_focus(&self.focus_handle)
+                    .size_full()
+                    .on_key_down(move |ev: &KeyDownEvent, _window, cx| {
+                        seen.borrow_mut().push(ev.keystroke.key.clone());
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .id("sibling-a")
+                            .track_focus(&self.sibling_a)
+                            .tab_index(0),
+                    )
+                    .child(
+                        div()
+                            .id("sibling-b")
+                            .track_focus(&self.sibling_b)
+                            .tab_index(0),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::workbench::actions::capture_kit_baseline_keybindings(cx);
+            crate::workbench::actions::sync_keybindings(
+                &CommandRegistry::new(),
+                &KeybindingsConfig::default(),
+                None,
+                cx,
+            );
+        });
+
+        let seen_keys = Rc::new(RefCell::new(Vec::new()));
+        let (window, cx) = cx.add_window_view({
+            let seen_keys = Rc::clone(&seen_keys);
+            move |window, cx| {
+                let focus_handle = cx.focus_handle();
+                let sibling_a = cx.focus_handle().tab_stop(true);
+                let sibling_b = cx.focus_handle().tab_stop(true);
+                let host = cx.new(|_| RootKeyHost {
+                    focus_handle: focus_handle.clone(),
+                    sibling_a,
+                    sibling_b,
+                    seen_keys,
+                });
+                focus_handle.focus(window, cx);
+                gpui_kit::base::Root::new(host, window, cx)
+            }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+
+        let host_focus = window.read_with(cx, |root, cx| {
+            root.view()
+                .clone()
+                .downcast::<RootKeyHost>()
+                .unwrap()
+                .read(cx)
+                .focus_handle
+                .clone()
+        });
+
+        // 1. Tab, Shift+Tab, and (non-macOS) Ctrl+C must reach PawshWorkbench instead of Root.
+        #[cfg(not(target_os = "macos"))]
+        let (expected, strokes) = (
+            vec!["tab".to_string(), "tab".to_string(), "c".to_string()],
+            vec!["tab", "shift-tab", "ctrl-c"],
+        );
+        #[cfg(target_os = "macos")]
+        let (expected, strokes) = (
+            vec!["tab".to_string(), "tab".to_string()],
+            vec!["tab", "shift-tab"],
+        );
+        for stroke in strokes {
+            cx.update(|window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(stroke).unwrap(), cx);
+            });
+            cx.executor().run_until_parked();
+        }
+        assert_eq!(*seen_keys.borrow(), expected);
+        cx.update(|window, _| {
+            assert!(
+                host_focus.is_focused(window),
+                "Root must not steal focus away from PawshWorkbench on Tab/Shift+Tab"
+            );
+        });
+
+        // 2. gpui-component dialog keybindings (Escape to close) must remain intact after sync_keybindings.
+        cx.update(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| dialog.title("Test").child("Body"));
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+        cx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+        cx.update(|window, cx| {
+            assert!(
+                !window.has_active_dialog(cx),
+                "Escape should close gpui-component dialog after sync_keybindings"
+            );
+        });
     }
 }

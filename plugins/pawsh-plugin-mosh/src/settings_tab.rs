@@ -5,7 +5,7 @@ use crate::argv::MoshEnvironmentStatus;
 use crate::i18n::MoshKey;
 use crate::model::{MoshPluginConfig, MoshPredictMode};
 use crate::ui_plugin::MoshUiMsg;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,

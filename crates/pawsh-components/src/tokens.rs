@@ -4,7 +4,7 @@
 //! Zero coupling to `pawsh-core`, `pawsh-config`, or `pawsh-plugin-api` — depends strictly
 //! on GPUI color/geometry primitives and [`pawsh_motion::MotionPolicy`].
 
-use gpui::{BoxShadow, Global, Hsla, Rgba, point, px, rgba};
+use gpui_kit::{BoxShadow, Global, Hsla, Rgba, point, px, rgba};
 use pawsh_motion::MotionPolicy;
 use std::rc::Rc;
 
@@ -37,7 +37,7 @@ pub fn contrast_fg_for(bg: Hsla) -> Hsla {
 }
 
 /// Shared click callback type used by interactive components.
-pub type ClickHandler = Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
+pub type ClickHandler = Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 /// Fluent `.when(cond, f)` and `.when_some(opt, f)` helper for GPUI builder chains.
 pub trait WhenExt: Sized {
@@ -163,7 +163,7 @@ pub enum Tone {
 
 /// Pure, app-agnostic UI color, radius, and elevation token sheet consumed by all components.
 ///
-/// Implements [`gpui::Global`] for standalone applications that want a global theme, while all
+/// Implements [`gpui_kit::Global`] for standalone applications that want a global theme, while all
 /// component constructors accept `&ComponentTheme` explicitly so multi-theme windows (such as a
 /// live theme-preview OOBE wizard) work simultaneously without global state collisions.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -577,8 +577,8 @@ impl ComponentTheme {
 /// component instance never triggers `.group_hover(...)` styles on sibling instances.
 #[inline]
 #[must_use]
-pub(crate) fn element_group_name(prefix: &str, id: &gpui::ElementId) -> gpui::SharedString {
-    gpui::SharedString::from(format!("{prefix}-{id:?}"))
+pub(crate) fn element_group_name(prefix: &str, id: &gpui_kit::ElementId) -> gpui_kit::SharedString {
+    gpui_kit::SharedString::from(format!("{prefix}-{id:?}"))
 }
 
 /// Resolves the effective [`MotionPolicy`] for a component: explicit override if set,
@@ -587,7 +587,7 @@ pub(crate) fn element_group_name(prefix: &str, id: &gpui::ElementId) -> gpui::Sh
 #[must_use]
 pub(crate) fn resolve_motion(
     override_policy: Option<MotionPolicy>,
-    cx: &gpui::App,
+    cx: &gpui_kit::App,
 ) -> MotionPolicy {
     match override_policy {
         Some(policy) => {

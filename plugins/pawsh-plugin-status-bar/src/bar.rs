@@ -2,7 +2,7 @@
 //! OSC 9;4 terminal progress pills, and plugin-contributed left/right status segments.
 
 use crate::i18n::StatusBarKey;
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };

@@ -10,7 +10,7 @@ use crate::catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog_wi
 use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, HudMode, ShortcutsHudShared};
 use crate::{CMD_TOGGLE_HUD, ICON_SHORTCUTS_HUD, OVERLAY_HUD, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, div, point, px,
 };
@@ -32,7 +32,7 @@ use std::sync::Arc;
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: HudMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -749,7 +749,7 @@ fn render_shortcut_row(
             true,
             &motion,
             move |hover_t| {
-                row.bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                row.bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                     .cursor_pointer()
                     .active(move |s| s.bg(active_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

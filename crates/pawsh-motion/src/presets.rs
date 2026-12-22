@@ -7,7 +7,9 @@ use crate::elements::{
 use crate::policy::MotionPolicy;
 use crate::spring::SpringPreset;
 use crate::tokens::MotionTokens;
-use gpui::{AnimationExt, AnyElement, ElementId, IntoElement, Pixels, Point, Styled, point, px};
+use gpui_kit::{
+    AnimationExt, AnyElement, ElementId, IntoElement, Pixels, Point, Styled, point, px,
+};
 use std::time::Duration;
 
 /// Directional travel axis hint for sequential page/step transitions (OOBE, Settings tabs).

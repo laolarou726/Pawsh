@@ -15,7 +15,7 @@ use crate::state::{
     SftpInstanceSnapshot, SftpUiMsg,
 };
 use crate::transfers::{TransferDirection, format_bytes, format_mtime, format_permissions_octal};
-use gpui::{
+use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
     div, img, px,
@@ -52,7 +52,7 @@ const fn platform_mono_font() -> &'static str {
 fn dispatch(
     sink: &HostActionSink,
     msg: SftpUiMsg,
-) -> impl Fn(&mut Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -68,10 +68,10 @@ pub struct RemoteDragPreviewView {
     label: String,
     size_label: String,
     is_dir: bool,
-    bg: gpui::Hsla,
-    border: gpui::Hsla,
-    fg: gpui::Hsla,
-    accent: gpui::Hsla,
+    bg: gpui_kit::Hsla,
+    border: gpui_kit::Hsla,
+    fg: gpui_kit::Hsla,
+    accent: gpui_kit::Hsla,
 }
 
 impl RemoteDragPreviewView {

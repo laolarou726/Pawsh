@@ -2,7 +2,7 @@
 //! connected to different environments (e.g. Prod next to Dev) are immediately distinguishable.
 
 use crate::rules::EnvIsolationConfig;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_ui::components::{Icon, StatusDot};
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla};

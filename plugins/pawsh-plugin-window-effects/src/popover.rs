@@ -4,7 +4,7 @@ use crate::acrylic_tab::{backdrop_mode_index, render_opacity_control};
 use crate::i18n::WindowEffectsKey;
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{
+use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div, px,
 };
 use pawsh_core::{BackdropMode, CoreKey, SurfaceStyle};
@@ -33,7 +33,7 @@ pub fn render_acrylic_popover(
 
     let make_mode = |mode: BackdropMode| {
         let sink = Rc::clone(sink);
-        move |window: &mut gpui::Window, cx: &mut gpui::App| {
+        move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
             sink(
                 HostAction::plugin_message(PLUGIN_ID, WindowEffectsMessage::SetBackdropMode(mode)),
                 window,

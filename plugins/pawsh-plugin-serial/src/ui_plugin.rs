@@ -17,7 +17,7 @@ use crate::{
     CMD_OPEN_PANEL, CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS,
     ICON_SERIAL_PATH, OVERLAY_SERIAL_PANEL, PLUGIN_ID, TAB_SERIAL,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
     ParentElement, SharedString, Styled, Window, div, px,
 };

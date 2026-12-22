@@ -5,7 +5,7 @@
 //! and OOBE Step 3 (`oobe.plugin.<slug>.{name,desc}`) translation bundles from one canonical
 //! compile-time table—eliminating cross-catalog drift and per-frame `format!()` allocations.
 
-use gpui::SharedString;
+use gpui_kit::SharedString;
 use pawsh_core::{I18nSnapshot, Locale, TranslationBundle};
 use pawsh_ui::LocalizedTextExt;
 

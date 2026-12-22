@@ -4,7 +4,7 @@ use crate::PLUGIN_ID;
 use crate::config::SearchPluginConfig;
 use crate::i18n::SearchKey;
 use crate::state::SearchMessage;
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ControlSize, SectionHeader, SettingRow, SettingsGroup, ToggleRow,

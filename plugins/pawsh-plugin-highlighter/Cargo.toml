@@ -9,7 +9,7 @@ description = "High-performance Aho-Corasick + RegexSet custom output highlighti
 [dependencies]
 aho-corasick.workspace = true
 arc-swap.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true

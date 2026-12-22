@@ -49,13 +49,13 @@ use tokio::net::{TcpListener, TcpStream};
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .expect("system clock after UNIX_EPOCH")
         .as_nanos();
     let d = std::env::temp_dir().join(format!(
         "pawsh-ssh-int-{label}-{}-{nanos}",
         std::process::id()
     ));
-    fs::create_dir_all(&d).unwrap();
+    fs::create_dir_all(&d).expect("create temp test dir");
     d
 }
 
@@ -266,7 +266,10 @@ impl server::Handler for FullMockConn {
         let Ok(listener) = TcpListener::bind((bind_host, *port as u16)).await else {
             return Ok(false);
         };
-        let actual_port = listener.local_addr().unwrap().port();
+        let actual_port = listener
+            .local_addr()
+            .expect("bound listener has local_addr")
+            .port();
         *port = u32::from(actual_port);
 
         let handle = session.handle();
@@ -479,8 +482,13 @@ async fn spawn_server_with_certs(
         auth_rejection_time: Duration::from_millis(5),
         ..Default::default()
     });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock SSH TcpListener");
+    let port = listener
+        .local_addr()
+        .expect("mock SSH listener has local_addr")
+        .port();
     let handle = tokio::spawn(async move {
         let mut srv = mock;
         let _ = srv.run_on_socket(config, &listener).await;
@@ -777,7 +785,8 @@ fn status_pkt(req_id: u32, code: u32, msg: &str) -> Vec<u8> {
 fn build_trusted_store(dir: &Path, entries: &[(u16, &PublicKey)]) -> KnownHostsStore {
     let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
     for (port, pubkey) in entries {
-        kh.trust_and_append("127.0.0.1", *port, pubkey).unwrap();
+        kh.trust_and_append("127.0.0.1", *port, pubkey)
+            .expect("trust mock SSH host key");
     }
     kh
 }

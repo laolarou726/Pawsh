@@ -11,7 +11,7 @@
 
 use crate::terminal_pane::TerminalPaneView;
 use crate::workbench::state::{WorkspaceTab, layout_leaves};
-use gpui::{App, Bounds, Entity, Pixels, RenderImage, Window, point, px, size};
+use gpui_kit::{App, Bounds, Entity, Pixels, RenderImage, Window, point, px, size};
 use pawsh_components::acrylic::{AcrylicBlurScratch, fill_rgb_rect, fill_rgb_vertical_gradient};
 use pawsh_core::{
     BackdropMode, CellFlags, PackedColor, PaneId, RgbColor, RowFlags, TerminalRow,

@@ -10,7 +10,7 @@ use crate::{
     CMD_RESIZE_DOWN, CMD_RESIZE_LEFT, CMD_RESIZE_RIGHT, CMD_RESIZE_UP, CMD_SPLIT_DOWN,
     CMD_SPLIT_RIGHT, CMD_SWAP_DOWN, CMD_SWAP_LEFT, CMD_SWAP_NEXT, CMD_SWAP_RIGHT, CMD_SWAP_UP,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, AppContext, Bounds, BoxShadow, Context, Empty, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
@@ -144,7 +144,7 @@ fn titlebar_icon_button(
     shortcut: Option<&str>,
     components: &pawsh_ui::ComponentTheme,
     policy: MotionPolicy,
-    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let mut btn = IconButton::new(id, icon, components)
         .variant(ButtonVariant::Ghost)
@@ -901,7 +901,7 @@ fn pane_micro_btn(
     tooltip: SharedString,
     components: &pawsh_ui::ComponentTheme,
     policy: MotionPolicy,
-    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     // Stop mouse-down and click propagation so pane micro actions never fire FocusPane on the
     // header or enclosing leaf container.

@@ -1040,7 +1040,7 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
 
-            let mut pipe_fds = [-1 as c_int; 2];
+            let mut pipe_fds: [c_int; 2] = [-1; 2];
             if unsafe { pipe(pipe_fds.as_mut_ptr()) } < 0 {
                 let err = io::Error::last_os_error();
                 unsafe {

@@ -3,12 +3,12 @@
 //! `pawsh-components` has no hardcoded application icon catalog — host apps pass any asset path
 //! via [`IconSource`] (e.g., `pawsh_ui::IconName` implements `Into<IconSource>`).
 
-use gpui::{
+use gpui_kit::{
     App, Hsla, InteractiveElement, IntoElement, RenderOnce, SharedString, Styled, Svg,
     Transformation, Window, px, radians, size, svg,
 };
 
-/// Asset path identifying an SVG icon loaded through the host's [`gpui::AssetSource`].
+/// Asset path identifying an SVG icon loaded through the host's [`gpui_kit::AssetSource`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IconSource(SharedString);
 
@@ -58,8 +58,8 @@ impl From<SharedString> for IconSource {
 
 /// Renders a crisp square vector SVG icon explicitly tinted with `color`.
 ///
-/// GPUI 0.3's `Svg::paint` skips painting unless `text_color` is set directly on the `Svg`
-/// element itself, so every rendered icon MUST specify an explicit color.
+/// Backed by `gpui_kit::component::Icon` while ensuring `text_color` is set directly on the
+/// element so GPUI 0.3's `Svg::paint` always paints the glyph.
 #[inline]
 #[must_use]
 pub fn render_svg_icon(source: impl Into<IconSource>, size_px: f32, color: Hsla) -> Svg {
@@ -69,6 +69,22 @@ pub fn render_svg_icon(source: impl Into<IconSource>, size_px: f32, color: Hsla)
         .w(px(size_px))
         .h(px(size_px))
         .flex_shrink_0()
+        .text_color(color)
+}
+
+/// Converts an [`IconSource`] into a `gpui-component` [`gpui_kit::component::Icon`] tinted with
+/// `color` and sized to `size_px`.
+#[inline]
+#[must_use]
+pub fn kit_icon(
+    source: impl Into<IconSource>,
+    size_px: f32,
+    color: Hsla,
+) -> gpui_kit::component::Icon {
+    let source = source.into();
+    gpui_kit::component::Icon::empty()
+        .path(source.0)
+        .size(px(size_px))
         .text_color(color)
 }
 
@@ -196,7 +212,7 @@ impl RenderOnce for Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::rgba;
+    use gpui_kit::rgba;
 
     #[test]
     fn rendered_svgs_always_set_explicit_text_color_for_gpui_paint() {

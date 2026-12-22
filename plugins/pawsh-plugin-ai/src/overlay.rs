@@ -16,7 +16,7 @@ use crate::state::{
     ActiveSessionContext, AiFeedback, AiInputFocus, AiMessage, AiOverlayMode, AiUiState,
     FailedCommandRecord,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -88,7 +88,7 @@ impl AiOverlaySnapshot {
 fn dispatch(
     sink: &HostActionSink,
     msg: AiMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);

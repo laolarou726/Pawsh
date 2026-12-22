@@ -7,7 +7,7 @@ use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -24,7 +24,7 @@ use std::rc::Rc;
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: ThemesMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -37,7 +37,7 @@ fn dispatch_msg(
 
 /// Computes a contrast-aware hairline border for circular color swatches so bright white/yellow
 /// accents stay visible on Light surfaces and deep dark accents stay visible on Dark surfaces.
-pub(crate) fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> gpui::Hsla {
+pub(crate) fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> gpui_kit::Hsla {
     let lum = relative_luminance(swatch_rgb);
     if theme.palette.is_light {
         let alpha = if lum > 0.65 { 0.34 } else { 0.16 };

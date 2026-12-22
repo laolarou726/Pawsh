@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::template::extract_interactive_vars;
 use crate::{ICON_SNIPPETS_ASSET_PATH, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -46,7 +46,7 @@ const fn platform_mono_font() -> &'static str {
 fn dispatch(
     sink: &HostActionSink,
     msg: SnippetsMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

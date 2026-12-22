@@ -17,7 +17,7 @@ use crate::transfers::{
     TransferDirection, TransferItem, TransferStatus, format_bytes, format_mtime,
     format_permissions_octal, format_permissions_rwx, format_rate, remote_breadcrumbs,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -63,7 +63,7 @@ const fn platform_mono_font() -> &'static str {
 fn dispatch(
     sink: &HostActionSink,
     msg: SftpUiMsg,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -82,7 +82,7 @@ fn row_action_button(
     tooltip: impl Into<SharedString>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let hover_bg = theme.control_hover_bg;
     let active_bg = theme.control_active_bg;
@@ -95,7 +95,7 @@ fn row_action_button(
             .w(px(20.0))
             .h(px(20.0))
             .rounded(px(5.0))
-            .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+            .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
             .flex()
             .items_center()
             .justify_center()
@@ -2539,7 +2539,7 @@ fn render_transfer_queue(
                         .py(px(2.0))
                         .rounded(px(radius_sm))
                         .bg(lerp_hsla(
-                            gpui::transparent_black(),
+                            gpui_kit::transparent_black(),
                             toggle_hover_bg,
                             hover_t,
                         ))
@@ -2778,7 +2778,7 @@ fn sort_header_cell(
     active_col: SortColumn,
     ascending: bool,
     theme: &ResolvedTheme,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     flex_grow: bool,
 ) -> AnyElement {
     let active = col == active_col;

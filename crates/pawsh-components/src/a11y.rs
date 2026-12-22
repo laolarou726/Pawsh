@@ -6,7 +6,7 @@
 //! into the platform accessibility tree (`A11yTree`).
 
 use crate::tokens::{ComponentTheme, contrast_fg_for, hsla_relative_luminance};
-use gpui::{App, BoxShadow, Hsla, Keystroke, Styled, Window, point, px};
+use gpui_kit::{App, BoxShadow, Hsla, Keystroke, Styled, Window, point, px};
 use std::rc::Rc;
 
 /// Minimum WCAG 2.1 SC 1.4.11 non-text contrast ratio for keyboard focus indicators (`3.0:1`).
@@ -93,9 +93,9 @@ impl ComponentA11yRole {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct A11yProps {
     /// Primary accessible name announced by screen readers.
-    pub label: Option<gpui::SharedString>,
+    pub label: Option<gpui_kit::SharedString>,
     /// Secondary descriptive hint (e.g. subtitle, tooltip, or validation text).
-    pub description: Option<gpui::SharedString>,
+    pub description: Option<gpui_kit::SharedString>,
     /// Semantic UI role.
     pub role: Option<ComponentA11yRole>,
     /// Whether the control is currently selected (tabs, list items, segmented options).
@@ -113,7 +113,7 @@ pub struct A11yProps {
     /// Optional explicit roving tab index (`0` = reachable via Tab, `-1` = programmatic/arrow only).
     pub tab_index: Option<i32>,
     /// Optional keyboard shortcut hint (e.g. `"Ctrl+S"`).
-    pub shortcut: Option<gpui::SharedString>,
+    pub shortcut: Option<gpui_kit::SharedString>,
 }
 
 impl A11yProps {
@@ -123,12 +123,12 @@ impl A11yProps {
         Self::default()
     }
 
-    pub fn label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+    pub fn label(mut self, label: impl Into<gpui_kit::SharedString>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    pub fn description(mut self, description: impl Into<gpui::SharedString>) -> Self {
+    pub fn description(mut self, description: impl Into<gpui_kit::SharedString>) -> Self {
         self.description = Some(description.into());
         self
     }
@@ -173,7 +173,7 @@ impl A11yProps {
         self
     }
 
-    pub fn shortcut(mut self, shortcut: impl Into<gpui::SharedString>) -> Self {
+    pub fn shortcut(mut self, shortcut: impl Into<gpui_kit::SharedString>) -> Self {
         self.shortcut = Some(shortcut.into());
         self
     }
@@ -447,7 +447,7 @@ pub const fn default_clear_label(zh_cn: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Modifiers, rgba};
+    use gpui_kit::{Modifiers, rgba};
 
     fn key(name: &str) -> Keystroke {
         Keystroke {

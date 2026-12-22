@@ -18,7 +18,7 @@
 
 use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, ResolvedFontBundle};
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, is_vector_geometry_char};
-use gpui::{
+use gpui_kit::{
     Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black,
 };
 use lru::LruCache;
@@ -379,7 +379,7 @@ impl RunStyleKey {
             && self.strikeout == other.strikeout
     }
 
-    fn to_text_run(self, len: usize, fonts: &[gpui::Font; 4]) -> TextRun {
+    fn to_text_run(self, len: usize, fonts: &[gpui_kit::Font; 4]) -> TextRun {
         let underline = match self.underline_kind {
             0 => None,
             1 => Some(UnderlineStyle {
@@ -619,11 +619,14 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         Self {
             row_slots: Vec::with_capacity(64),
             shaped_row_lru: LruCache::with_hasher(
-                NonZeroUsize::new(SHAPED_ROW_LRU_CAP).unwrap(),
+                const {
+                    NonZeroUsize::new(SHAPED_ROW_LRU_CAP)
+                        .expect("SHAPED_ROW_LRU_CAP must be non-zero")
+                },
                 FxBuildHasher,
             ),
             grapheme_lru: LruCache::with_hasher(
-                NonZeroUsize::new(GRAPHEME_LRU_CAP).unwrap(),
+                const { NonZeroUsize::new(GRAPHEME_LRU_CAP).expect("GRAPHEME_LRU_CAP must be non-zero") },
                 FxBuildHasher,
             ),
             blank_row: Arc::new(CachedRowVisual::Blank),
@@ -785,7 +788,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         snapshot: &TerminalSnapshot,
         visible_rows: usize,
         theme: &ResolvedTheme,
-        fonts: &[gpui::Font; 4],
+        fonts: &[gpui_kit::Font; 4],
         font_gen: u64,
         bold_as_bright: bool,
         allow_tier1: bool,
@@ -994,7 +997,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         row: &TerminalRow,
         snapshot: &TerminalSnapshot,
         theme: &ResolvedTheme,
-        fonts: &[gpui::Font; 4],
+        fonts: &[gpui_kit::Font; 4],
         font_gen: u64,
         bold_as_bright: bool,
         allow_tier1: bool,
@@ -1348,7 +1351,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         row: &TerminalRow,
         sel_range: Option<(u16, u16)>,
         theme: &ResolvedTheme,
-        fonts: &[gpui::Font; 4],
+        fonts: &[gpui_kit::Font; 4],
         font_gen: u64,
         bold_as_bright: bool,
         highlighter: Option<&dyn RowHighlighter>,
@@ -1625,7 +1628,7 @@ fn flush_active_segment<TLine, S: RowTextShaper<TLine>>(
     scratch_run_plans: &mut Vec<(RunStyleKey, usize)>,
     scratch_text_runs: &mut Vec<TextRun>,
     scratch_segments: &mut Vec<CachedShapedSegment<TLine>>,
-    fonts: &[gpui::Font; 4],
+    fonts: &[gpui_kit::Font; 4],
     shaper: &mut S,
     stats: &mut FramePrepStats,
 ) {
@@ -1804,7 +1807,7 @@ pub mod bench_prep {
     /// Headless per-pane cache + 4-style font array used by `benches/render_prep_bench.rs`.
     pub struct HeadlessPanePrep {
         pub cache: TerminalCanvasCache<HeadlessLine>,
-        pub fonts: [gpui::Font; 4],
+        pub fonts: [gpui_kit::Font; 4],
         pub font_gen: u64,
     }
 
@@ -2832,7 +2835,7 @@ mod tests {
         // Watermark cache reuses Arc on identical key and rebuilds on size/text change.
         let mut builds = 0usize;
         let text = SharedString::from("PROD");
-        let color = gpui::white();
+        let color = gpui_kit::white();
         let wm1 = prep
             .cache
             .get_or_build_watermark(&text, color, 1, 48.0, || {

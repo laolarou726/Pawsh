@@ -19,7 +19,7 @@ pub use element::{
 };
 pub use state::{MinimapMessage, MinimapState};
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div, px};
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, ScrollbarMode};
 use pawsh_plugin_api::{

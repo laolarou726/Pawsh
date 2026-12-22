@@ -11,7 +11,7 @@ use crate::search::{
     lookup_command_category, lookup_command_title, resolve_snippet_provider,
 };
 use crate::{CMD_TOGGLE_PALETTE, OVERLAY_ID, PLUGIN_ID, PaletteMsg};
-use gpui::{
+use gpui_kit::{
     AnimationExt, AnyElement, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div, point, px,
 };
@@ -520,7 +520,7 @@ fn render_split_action_button(
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
-    on_split: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_split: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     // Stop mouse-down and click propagation so clicking the trailing split icon never triggers
     // the parent `ListRow`'s open-in-tab click handler.

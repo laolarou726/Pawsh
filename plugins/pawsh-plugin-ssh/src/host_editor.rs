@@ -11,7 +11,7 @@ use crate::state::{
     SshInputFocus, SshUiMessage, SshUiState, parse_certificate_files, parse_send_env,
     parse_set_env,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -1322,7 +1322,7 @@ fn render_color_tag_picker(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
-    let swatches: [(Option<&'static str>, gpui::Hsla); 6] = [
+    let swatches: [(Option<&'static str>, gpui_kit::Hsla); 6] = [
         (None, rgb_to_hsla(theme.palette.colors.text_muted, 0.45)),
         (Some("accent"), theme.accent),
         (Some("success"), theme.success),

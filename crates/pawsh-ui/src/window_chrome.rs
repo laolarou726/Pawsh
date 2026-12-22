@@ -2,7 +2,7 @@
 //! `app_id: Some("pawsh")`), cross-platform titlebar dragging, 8-edge CSD resize handles,
 //! and backdrop surface helpers.
 
-use gpui::{
+use gpui_kit::{
     AnyElement, Bounds, CursorStyle, Decorations, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, Pixels, ResizeEdge, Styled, TitlebarOptions, Window, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, point, px,

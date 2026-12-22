@@ -8,7 +8,7 @@ use crate::state::{
     ContextMenuState, RenameDialogState, RenameTarget, TabsMessage, TabsState,
     WatermarkDialogState, WatermarkField, strip_running_command_from_title,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px, transparent_black,
 };
@@ -37,7 +37,7 @@ const WATERMARK_SCALE_PRESETS: [f32; 4] = [0.75, 1.0, 1.4, 1.8];
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: TabsMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -929,7 +929,7 @@ fn menu_row(
     label: impl Into<SharedString>,
     danger: bool,
     ct: &pawsh_ui::ComponentTheme,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let label = label.into();
     let fg = if danger { ct.danger } else { ct.text };

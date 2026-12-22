@@ -502,7 +502,7 @@ mod tests {
     use super::*;
     use crate::workbench::PawshWorkbench;
     use crate::workbench::close_confirm::CloseConfirmIntent;
-    use gpui::{AppContext as _, Keystroke, px, size};
+    use gpui_kit::{AppContext as _, Keystroke, px, size};
     use parking_lot::Mutex;
     use pawsh_core::{
         CommandBlockId, EnvironmentVisualStyle, LocalShellConfig, NotificationProtocol,
@@ -627,9 +627,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn live_workbench_wires_a11y_terminal_sync_announcements_and_modal_focus_traps(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let probe = Arc::new(TestA11yBridge::new());
         let mut ids = None;

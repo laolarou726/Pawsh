@@ -22,7 +22,7 @@ use crate::surface::ProgressBar;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, px, transparent_black,
@@ -212,10 +212,13 @@ impl RenderOnce for Modal {
             return div().into_any_element();
         }
 
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
         let dismiss_for_header = self.on_dismiss.clone();
         let dismiss_for_escape = self.on_dismiss.clone();
+        let trap_id = element_group_name("modal-trap", &self.id);
+        let modal_focus_trap = self.focus_handle.clone();
         let show_focus_ring = self.a11y.focus_ring
             || self
                 .focus_handle
@@ -391,23 +394,36 @@ impl RenderOnce for Modal {
             );
         }
 
-        let (scrim_alpha, card_el): (f32, AnyElement) = if let Some((_phase, progress)) =
-            self.presence
-        {
-            let p = progress.clamp(0.0, 1.0);
-            let travel_y = if policy.should_animate_overlay() && policy.page_slide_motion {
-                MotionTokens::DEFAULT.slide_md * (1.0 - p)
-            } else {
-                0.0
-            };
-            let el =
-                PrepaintMotionElement::new(card.opacity(p), point(px(0.0), px(travel_y)), false)
-                    .into_any_element();
-            (p, el)
+        let card_for_motion: AnyElement = if let Some(ref fh) = modal_focus_trap {
+            use gpui_kit::base::FocusTrapElement as _;
+            card.focus_trap(trap_id, fh).into_any_element()
         } else {
-            let el = card.motion_enter(self.id.clone(), &policy, TransitionPreset::ModalEnter);
-            (1.0, el)
+            card.into_any_element()
         };
+
+        let (scrim_alpha, card_el): (f32, AnyElement) =
+            if let Some((_phase, progress)) = self.presence {
+                let p = progress.clamp(0.0, 1.0);
+                let travel_y = if policy.should_animate_overlay() && policy.page_slide_motion {
+                    MotionTokens::DEFAULT.slide_md * (1.0 - p)
+                } else {
+                    0.0
+                };
+                let el = PrepaintMotionElement::new(
+                    div().opacity(p).child(card_for_motion),
+                    point(px(0.0), px(travel_y)),
+                    false,
+                )
+                .into_any_element();
+                (p, el)
+            } else {
+                let el = div().child(card_for_motion).motion_enter(
+                    self.id.clone(),
+                    &policy,
+                    TransitionPreset::ModalEnter,
+                );
+                (1.0, el)
+            };
 
         let mut backdrop = div()
             .id(self.id)
@@ -587,6 +603,7 @@ impl Tooltip {
 
 impl RenderOnce for Tooltip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let mut pill = div()
             .relative()
@@ -620,7 +637,7 @@ impl RenderOnce for Tooltip {
 
         if let Some(key) = self.shortcut {
             pill = pill.child(
-                div()
+                gpui_kit::component::kbd::Kbd::label(key)
                     .px(px(4.5))
                     .py(px(1.0))
                     .rounded(px(self.theme.radius_xs))
@@ -630,8 +647,7 @@ impl RenderOnce for Tooltip {
                     .whitespace_nowrap()
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(self.theme.text_muted)
-                    .child(key),
+                    .text_color(self.theme.text_muted),
             );
         }
 
@@ -821,6 +837,7 @@ impl RenderOnce for Toast {
         if let Some((PresencePhase::Hidden, _)) = self.presence {
             return div().into_any_element();
         }
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let (_tint, accent_fg, border) = self.theme.tone_colors(self.tone);
         let border_color = match self.tone {
@@ -882,6 +899,8 @@ impl RenderOnce for Toast {
         }
 
         let mut card = div()
+            .id(element_group_name("toast-card", &self.id))
+            .role(gpui_kit::Role::Alert)
             .relative()
             .overflow_hidden()
             .when(self.full_width, |d| d.w_full().min_w(px(0.0)))
@@ -1119,7 +1138,9 @@ impl ParentElement for CollapsibleSection {
 
 impl RenderOnce for CollapsibleSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        crate::kit_theme::sync_kit_motion(policy, cx);
         let hover_bg = self.theme.control_hover;
         let chevron_ic = self.chevron_icon;
         let chevron_fg = self.theme.text_muted;
@@ -1196,17 +1217,10 @@ impl RenderOnce for CollapsibleSection {
                 })
         });
 
-        let mut root = div()
-            .id(self.id)
-            .w_full()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(header);
-
-        if self.open {
-            root = root.child(
+        let collapsible_id = self.id.clone();
+        let mut collapsible = gpui_kit::component::collapsible::Collapsible::new()
+            .open(self.open)
+            .content(
                 div()
                     .w_full()
                     .min_w(px(0.0))
@@ -1214,12 +1228,21 @@ impl RenderOnce for CollapsibleSection {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .children(self.children)
-                    .motion_enter("collapsible-body-enter", &policy, TransitionPreset::Fade),
+                    .children(self.children),
             );
+        if policy.enabled && policy.control_transitions && policy.allows_springs() {
+            collapsible = collapsible.motion_id(collapsible_id);
         }
 
-        root
+        div()
+            .id(self.id)
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(header)
+            .child(collapsible)
     }
 }
 

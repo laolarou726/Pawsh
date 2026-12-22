@@ -10,7 +10,7 @@ use crate::state::{
     DropHoverState, ScpSharedState, ScpTransferId, ScpTransferRecord, ScpTransferStatus, ScpUiMsg,
     format_bytes, format_rate,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, SharedString,
     Styled, Window, div, point, px,

@@ -10,7 +10,7 @@ use crate::i18n::ThemesKey;
 use crate::state::{ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::themes_tab::{render_system_accent_card, render_toast_banner, swatch_dot_border};
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -32,7 +32,7 @@ use std::rc::Rc;
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: ThemesMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

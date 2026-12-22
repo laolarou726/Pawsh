@@ -4,7 +4,7 @@ use crate::PLUGIN_ID;
 use crate::config::{HOLD_DELAY_PRESETS_MS, HoldTriggerKey};
 use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, ShortcutsHudShared};
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Button, ButtonVariant, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
@@ -16,7 +16,7 @@ use std::rc::Rc;
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: HudMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

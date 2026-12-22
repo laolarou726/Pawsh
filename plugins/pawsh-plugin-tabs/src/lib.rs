@@ -27,7 +27,7 @@ pub use state::{
 };
 
 use animation::TabMotionState;
-use gpui::{
+use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
     Styled, Task, Window, div,
 };
@@ -1519,19 +1519,19 @@ mod tests {
     }
 
     struct EmptyView;
-    impl gpui::Render for EmptyView {
+    impl gpui_kit::Render for EmptyView {
         fn render(
             &mut self,
             _window: &mut Window,
-            _cx: &mut gpui::Context<Self>,
+            _cx: &mut gpui_kit::Context<Self>,
         ) -> impl IntoElement {
             div()
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn cancelled_drag_watcher_clears_indicator_without_panicking_across_repeated_drags(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let shared = Arc::new(RwLock::new(TabsState::default()));
         let mut ui = TabsUiPlugin {
@@ -1542,9 +1542,10 @@ mod tests {
             last_sink: None,
         };
 
-        let win = cx.open_window(gpui::size(gpui::px(400.0), gpui::px(240.0)), |_, _| {
-            EmptyView
-        });
+        let win = cx.open_window(
+            gpui_kit::size(gpui_kit::px(400.0), gpui_kit::px(240.0)),
+            |_, _| EmptyView,
+        );
         let tab1 = TabId::new();
         let tab2 = TabId::new();
 

@@ -14,18 +14,25 @@ use crate::workbench::input::{
     slice_utf16_range,
 };
 use crate::workspace_hub::AppSharedContext;
-use gpui::{
+use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Subscription,
-    UTF16Selection, WeakEntity, Window, WindowControlArea, canvas, div, px, rgba,
+    ParentElement, Pixels, Point, Render, Styled, Subscription, UTF16Selection, WeakEntity, Window,
+    WindowControlArea, canvas, div, px,
 };
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::{StatefulInteractiveElement, rgba};
 use pawsh_components::{Card, EmptyState};
 use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
-use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset, lerp_hsla, with_hover_motion};
+use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
+#[cfg(not(target_os = "macos"))]
+use pawsh_motion::{lerp_hsla, with_hover_motion};
 use pawsh_plugin_api::HostAction;
+#[cfg(not(target_os = "macos"))]
 use pawsh_ui::components::TooltipView;
-use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon};
+use pawsh_ui::icons::IconName;
+#[cfg(not(target_os = "macos"))]
+use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, render_icon};
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 use pawsh_ui::theme_runtime::rgb_to_hsla;
 use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme};
@@ -277,7 +284,7 @@ impl EntityInputHandler for PluginWindowView {
 }
 
 impl Focusable for PluginWindowView {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
@@ -336,13 +343,20 @@ impl Render for PluginWindowView {
             );
 
         let mode = theme.surface_style.backdrop_mode;
+        let policy = MotionPolicy::from_cx(cx);
         if self.last_backdrop != Some(mode) {
             apply_surface_backdrop(window, &theme.surface_style, theme.palette.is_light);
+            pawsh_ui::sync_gpui_kit_theme(&theme, Some(policy), cx);
+            pawsh_ui::sync_root_backdrop_deferred(
+                mode == BackdropMode::Opaque,
+                theme.window_bg,
+                window,
+                cx,
+            );
             self.last_backdrop = Some(mode);
         }
 
         let glass = GlassTokens::from_theme(&theme);
-        let policy = MotionPolicy::from_cx(cx);
         let titlebar = render_standalone_titlebar(
             &self.title,
             window.is_window_active(),
@@ -513,7 +527,7 @@ fn render_standalone_titlebar(
                     .w_full()
                     .min_w(px(0.0))
                     .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .text_color(title_fg)
                     .whitespace_nowrap()
                     .truncate()
@@ -525,8 +539,8 @@ fn render_standalone_titlebar(
     {
         let hover_bg = glass.control_hover_bg;
         let active_bg = glass.control_active_bg;
-        let close_hover_bg: gpui::Hsla = rgba(0xE81123FF).into();
-        let close_active_bg: gpui::Hsla = rgba(0xC50F1FFF).into();
+        let close_hover_bg: gpui_kit::Hsla = rgba(0xE81123FF).into();
+        let close_active_bg: gpui_kit::Hsla = rgba(0xC50F1FFF).into();
         let icon_fg = if window_focused {
             theme.text_muted
         } else {
@@ -614,7 +628,7 @@ fn render_standalone_titlebar(
                     &policy,
                     move |hover_t| {
                         let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                        let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                         div()
                             .id("plugin-win-close")
                             .w(px(46.0))
@@ -732,7 +746,7 @@ fn render_standalone_titlebar(
                     &policy,
                     move |hover_t| {
                         let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                        let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                         div()
                             .id("plugin-win-close")
                             .w(px(28.0))

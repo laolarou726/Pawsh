@@ -6,9 +6,9 @@
 use crate::ipc::{
     IpcError, IpcRequest, IpcResponse, IpcResponseData, SessionSummary, SplitPaneDirection,
 };
-use crate::workbench::PawshWorkbench;
 use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
-use gpui::{App, WindowHandle};
+use crate::workbench::{PawshWorkbench, all_workbench_windows, workbench_from_window};
+use gpui_kit::{AnyWindowHandle, App, Entity};
 use pawsh_core::{
     ConnectionState, LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId, ThemePalette,
     WindowId,
@@ -21,7 +21,8 @@ use std::time::Duration;
 
 #[derive(Clone)]
 struct LocatedSession {
-    window_handle: WindowHandle<PawshWorkbench>,
+    window_handle: AnyWindowHandle,
+    workbench: Entity<PawshWorkbench>,
     window_id: WindowId,
     tab_id: TabId,
     pane_id: PaneId,
@@ -215,55 +216,55 @@ pub fn matches_theme_query(palette: &ThemePalette, query: &str) -> bool {
 }
 
 fn collect_all_sessions(
-    windows: &[WindowHandle<PawshWorkbench>],
-    active_window: Option<WindowHandle<PawshWorkbench>>,
+    windows: &[(AnyWindowHandle, Entity<PawshWorkbench>)],
+    active_window: Option<&(AnyWindowHandle, Entity<PawshWorkbench>)>,
     cx: &App,
 ) -> Vec<LocatedSession> {
     let mut out = Vec::new();
-    for handle in windows {
-        let is_active_window = active_window.is_some_and(|a| a == *handle);
-        let _ = handle.read_with(cx, |wb, _| {
-            let window_id = wb.state.window_id;
-            for tab in &wb.state.tabs {
-                let is_active_tab = tab.id == wb.state.active_tab;
-                for (pane_id, session_id) in tab.terminal_leaves() {
-                    let Some(meta) = wb.state.sessions.get(&session_id) else {
-                        continue;
-                    };
-                    let focused = is_active_window && is_active_tab && pane_id == tab.focused_pane;
-                    let summary = SessionSummary {
-                        session_id: session_id.to_string(),
-                        window_id: window_id.to_string(),
-                        tab_id: tab.id.to_string(),
-                        pane_id: pane_id.to_string(),
-                        title: meta.title.clone(),
-                        tab_title: tab.title.clone(),
-                        transport_id: meta.target.transport_id.clone(),
-                        cwd: meta.cwd.clone(),
-                        env_tag: meta.target.env_tag.clone(),
-                        connected: matches!(meta.connection_state, ConnectionState::Connected),
-                        focused,
-                        cols: meta.size.cols,
-                        rows: meta.size.rows,
-                    };
-                    out.push(LocatedSession {
-                        window_handle: *handle,
-                        window_id,
-                        tab_id: tab.id,
-                        pane_id,
-                        session_id,
-                        summary,
-                    });
-                }
+    for (handle, wb_entity) in windows {
+        let is_active_window = active_window.is_some_and(|(a, _)| a == handle);
+        let wb = wb_entity.read(cx);
+        let window_id = wb.state.window_id;
+        for tab in &wb.state.tabs {
+            let is_active_tab = tab.id == wb.state.active_tab;
+            for (pane_id, session_id) in tab.terminal_leaves() {
+                let Some(meta) = wb.state.sessions.get(&session_id) else {
+                    continue;
+                };
+                let focused = is_active_window && is_active_tab && pane_id == tab.focused_pane;
+                let summary = SessionSummary {
+                    session_id: session_id.to_string(),
+                    window_id: window_id.to_string(),
+                    tab_id: tab.id.to_string(),
+                    pane_id: pane_id.to_string(),
+                    title: meta.title.clone(),
+                    tab_title: tab.title.clone(),
+                    transport_id: meta.target.transport_id.clone(),
+                    cwd: meta.cwd.clone(),
+                    env_tag: meta.target.env_tag.clone(),
+                    connected: matches!(meta.connection_state, ConnectionState::Connected),
+                    focused,
+                    cols: meta.size.cols,
+                    rows: meta.size.rows,
+                };
+                out.push(LocatedSession {
+                    window_handle: *handle,
+                    workbench: wb_entity.clone(),
+                    window_id,
+                    tab_id: tab.id,
+                    pane_id,
+                    session_id,
+                    summary,
+                });
             }
-        });
+        }
     }
     out
 }
 
 fn resolve_target_session(
-    windows: &[WindowHandle<PawshWorkbench>],
-    active_window: Option<WindowHandle<PawshWorkbench>>,
+    windows: &[(AnyWindowHandle, Entity<PawshWorkbench>)],
+    active_window: Option<&(AnyWindowHandle, Entity<PawshWorkbench>)>,
     session_query: Option<&str>,
     cx: &App,
 ) -> Result<LocatedSession, IpcError> {
@@ -282,8 +283,8 @@ fn resolve_target_session(
         return Ok(focused.clone());
     }
 
-    if let Some(active) = active_window
-        && let Some(in_active) = all.iter().find(|s| s.window_handle == active)
+    if let Some((active_handle, _)) = active_window
+        && let Some(in_active) = all.iter().find(|s| s.window_handle == *active_handle)
     {
         return Ok(in_active.clone());
     }
@@ -315,15 +316,11 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
         });
     }
 
-    let windows: Vec<WindowHandle<PawshWorkbench>> = cx
-        .windows()
-        .into_iter()
-        .filter_map(|h| h.downcast::<PawshWorkbench>())
-        .collect();
-    let active_window = cx
+    let windows: Vec<(AnyWindowHandle, Entity<PawshWorkbench>)> = all_workbench_windows(cx);
+    let active_window: Option<(AnyWindowHandle, Entity<PawshWorkbench>)> = cx
         .active_window()
-        .and_then(|h| h.downcast::<PawshWorkbench>())
-        .or_else(|| windows.first().copied());
+        .and_then(|h| workbench_from_window(h, cx).map(|wb| (h, wb)))
+        .or_else(|| windows.first().cloned());
 
     match request {
         IpcRequest::Ping => IpcResponse::ok(IpcResponseData::Pong {
@@ -331,7 +328,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             version: env!("CARGO_PKG_VERSION").to_string(),
         }),
         IpcRequest::ListSessions => {
-            let sessions = collect_all_sessions(&windows, active_window, cx)
+            let sessions = collect_all_sessions(&windows, active_window.as_ref(), cx)
                 .into_iter()
                 .map(|s| s.summary)
                 .collect();
@@ -342,14 +339,16 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 Ok(dir) => dir,
                 Err(err) => return IpcResponse::err(err),
             };
-            let Some(target_win) = active_window else {
+            let Some((target_handle, target_wb)) = active_window else {
                 return IpcResponse::err(IpcError::unavailable(
                     "no active Pawsh workbench window available",
                 ));
             };
             cx.activate(true);
-            let res = target_win.update(cx, |wb, _window, cx| {
-                wb.open_new_workbench_window_with_cwd(validated_cwd, cx);
+            let res = target_handle.update(cx, |_, _window, cx| {
+                target_wb.update(cx, |wb, cx| {
+                    wb.open_new_workbench_window_with_cwd(validated_cwd, cx);
+                });
             });
             match res {
                 Ok(()) => IpcResponse::ok(IpcResponseData::WindowOpened {
@@ -370,51 +369,53 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 Ok(dir) => dir,
                 Err(err) => return IpcResponse::err(err),
             };
-            let Some(target_win) = active_window else {
+            let Some((target_handle, target_wb)) = active_window else {
                 return IpcResponse::err(IpcError::unavailable(
                     "no active Pawsh workbench window available",
                 ));
             };
             cx.activate(true);
-            let update_res = target_win.update(cx, |wb, window, cx| {
-                let mut target = if let Some(ref prof_name) = profile {
-                    match wb.resolve_local_profile_target(prof_name) {
-                        Some(t) => t,
-                        None => {
-                            return Err(IpcError::not_found(format!(
-                                "local terminal profile '{prof_name}' not found"
-                            )));
+            let update_res = target_handle.update(cx, |_, window, cx| {
+                target_wb.update(cx, |wb, cx| {
+                    let mut target = if let Some(ref prof_name) = profile {
+                        match wb.resolve_local_profile_target(prof_name) {
+                            Some(t) => t,
+                            None => {
+                                return Err(IpcError::not_found(format!(
+                                    "local terminal profile '{prof_name}' not found"
+                                )));
+                            }
                         }
+                    } else {
+                        wb.state.default_local_target()
+                    };
+                    if let Some(ref dir) = validated_cwd {
+                        target = apply_cwd_to_local_target(&target, dir, true);
                     }
-                } else {
-                    wb.state.default_local_target()
-                };
-                if let Some(ref dir) = validated_cwd {
-                    target = apply_cwd_to_local_target(&target, dir, true);
-                }
 
-                let (tab_id, pane_id, session_id) =
-                    wb.open_new_tab_returning_ids(&target, window, cx);
-                window.activate_window();
+                    let (tab_id, pane_id, session_id) =
+                        wb.open_new_tab_returning_ids(&target, window, cx);
+                    window.activate_window();
 
-                if let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    let bytes = format_send_text_bytes(cmd, true);
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(220))
-                            .await;
-                        let _ = this.update(cx, |wb, _cx| {
-                            wb.sessions.write_bytes(session_id, bytes);
-                        });
+                    if let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let bytes = format_send_text_bytes(cmd, true);
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(220))
+                                .await;
+                            let _ = this.update(cx, |wb, _cx| {
+                                wb.sessions.write_bytes(session_id, bytes);
+                            });
+                        })
+                        .detach();
+                    }
+
+                    Ok(IpcResponseData::TabOpened {
+                        window_id: wb.state.window_id.to_string(),
+                        tab_id: tab_id.to_string(),
+                        pane_id: pane_id.to_string(),
+                        session_id: session_id.to_string(),
                     })
-                    .detach();
-                }
-
-                Ok(IpcResponseData::TabOpened {
-                    window_id: wb.state.window_id.to_string(),
-                    tab_id: tab_id.to_string(),
-                    pane_id: pane_id.to_string(),
-                    session_id: session_id.to_string(),
                 })
             });
 
@@ -435,42 +436,49 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 Ok(dir) => dir,
                 Err(err) => return IpcResponse::err(err),
             };
-            let located =
-                match resolve_target_session(&windows, active_window, session_id.as_deref(), cx) {
-                    Ok(loc) => loc,
-                    Err(err) => return IpcResponse::err(err),
-                };
+            let located = match resolve_target_session(
+                &windows,
+                active_window.as_ref(),
+                session_id.as_deref(),
+                cx,
+            ) {
+                Ok(loc) => loc,
+                Err(err) => return IpcResponse::err(err),
+            };
             cx.activate(true);
-            let update_res = located.window_handle.update(cx, |wb, window, cx| {
-                let mut target = wb.state.default_local_target();
-                if let Some(ref dir) = validated_cwd {
-                    target = apply_cwd_to_local_target(&target, dir, true);
-                } else if let Some(ref existing_cwd) = located.summary.cwd {
-                    let existing_path = Path::new(existing_cwd);
-                    if existing_path.is_dir() {
-                        target = apply_cwd_to_local_target(&target, existing_path, true);
+            let wb_entity = located.workbench.clone();
+            let update_res = located.window_handle.update(cx, |_, window, cx| {
+                wb_entity.update(cx, |wb, cx| {
+                    let mut target = wb.state.default_local_target();
+                    if let Some(ref dir) = validated_cwd {
+                        target = apply_cwd_to_local_target(&target, dir, true);
+                    } else if let Some(ref existing_cwd) = located.summary.cwd {
+                        let existing_path = Path::new(existing_cwd);
+                        if existing_path.is_dir() {
+                            target = apply_cwd_to_local_target(&target, existing_path, true);
+                        }
                     }
-                }
-                let Some((tab_id, new_pane, new_session)) = wb
-                    .split_pane_directional_returning_ids(
-                        located.pane_id,
-                        direction,
-                        &target,
-                        window,
-                        cx,
-                    )
-                else {
-                    return Err(IpcError::not_found(format!(
-                        "pane '{}' could not be split",
-                        located.pane_id
-                    )));
-                };
-                window.activate_window();
-                Ok(IpcResponseData::PaneSplit {
-                    window_id: wb.state.window_id.to_string(),
-                    tab_id: tab_id.to_string(),
-                    pane_id: new_pane.to_string(),
-                    session_id: new_session.to_string(),
+                    let Some((tab_id, new_pane, new_session)) = wb
+                        .split_pane_directional_returning_ids(
+                            located.pane_id,
+                            direction,
+                            &target,
+                            window,
+                            cx,
+                        )
+                    else {
+                        return Err(IpcError::not_found(format!(
+                            "pane '{}' could not be split",
+                            located.pane_id
+                        )));
+                    };
+                    window.activate_window();
+                    Ok(IpcResponseData::PaneSplit {
+                        window_id: wb.state.window_id.to_string(),
+                        tab_id: tab_id.to_string(),
+                        pane_id: new_pane.to_string(),
+                        session_id: new_session.to_string(),
+                    })
                 })
             });
             match update_res {
@@ -486,22 +494,29 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             text,
             append_newline,
         } => {
-            let located =
-                match resolve_target_session(&windows, active_window, session_id.as_deref(), cx) {
-                    Ok(loc) => loc,
-                    Err(err) => return IpcResponse::err(err),
-                };
+            let located = match resolve_target_session(
+                &windows,
+                active_window.as_ref(),
+                session_id.as_deref(),
+                cx,
+            ) {
+                Ok(loc) => loc,
+                Err(err) => return IpcResponse::err(err),
+            };
             let bytes = format_send_text_bytes(&text, append_newline);
             let bytes_written = bytes.len();
-            let update_res = located.window_handle.update(cx, |wb, window, cx| {
-                wb.dispatch_host_action(
-                    HostAction::SendSessionInput {
-                        session_id: located.session_id,
-                        bytes,
-                    },
-                    window,
-                    cx,
-                );
+            let wb_entity = located.workbench.clone();
+            let update_res = located.window_handle.update(cx, |_, window, cx| {
+                wb_entity.update(cx, |wb, cx| {
+                    wb.dispatch_host_action(
+                        HostAction::SendSessionInput {
+                            session_id: located.session_id,
+                            bytes,
+                        },
+                        window,
+                        cx,
+                    );
+                });
             });
             match update_res {
                 Ok(()) => IpcResponse::ok(IpcResponseData::TextSent {
@@ -518,16 +533,21 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             include_scrollback,
             lines,
         } => {
-            let located =
-                match resolve_target_session(&windows, active_window, session_id.as_deref(), cx) {
-                    Ok(loc) => loc,
-                    Err(err) => return IpcResponse::err(err),
-                };
+            let located = match resolve_target_session(
+                &windows,
+                active_window.as_ref(),
+                session_id.as_deref(),
+                cx,
+            ) {
+                Ok(loc) => loc,
+                Err(err) => return IpcResponse::err(err),
+            };
             let worker = located
-                .window_handle
-                .read_with(cx, |wb, _| wb.sessions.get(located.session_id).cloned())
-                .ok()
-                .flatten();
+                .workbench
+                .read(cx)
+                .sessions
+                .get(located.session_id)
+                .cloned();
             let Some(worker) = worker else {
                 return IpcResponse::err(IpcError::not_found(format!(
                     "session '{}' worker is not running",
@@ -548,22 +568,29 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             })
         }
         IpcRequest::FocusSession { session_id } => {
-            let located =
-                match resolve_target_session(&windows, active_window, Some(&session_id), cx) {
-                    Ok(loc) => loc,
-                    Err(err) => return IpcResponse::err(err),
-                };
+            let located = match resolve_target_session(
+                &windows,
+                active_window.as_ref(),
+                Some(&session_id),
+                cx,
+            ) {
+                Ok(loc) => loc,
+                Err(err) => return IpcResponse::err(err),
+            };
             cx.activate(true);
-            let update_res = located.window_handle.update(cx, |wb, window, cx| {
+            let wb_entity = located.workbench.clone();
+            let update_res = located.window_handle.update(cx, |_, window, cx| {
                 window.activate_window();
-                wb.dispatch_host_action(
-                    HostAction::FocusSession {
-                        tab_id: located.tab_id,
-                        pane_id: located.pane_id,
-                    },
-                    window,
-                    cx,
-                );
+                wb_entity.update(cx, |wb, cx| {
+                    wb.dispatch_host_action(
+                        HostAction::FocusSession {
+                            tab_id: located.tab_id,
+                            pane_id: located.pane_id,
+                        },
+                        window,
+                        cx,
+                    );
+                });
             });
             match update_res {
                 Ok(()) => IpcResponse::ok(IpcResponseData::SessionFocused {
@@ -582,81 +609,86 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             if trimmed.is_empty() {
                 return IpcResponse::err(IpcError::invalid_request("theme name cannot be empty"));
             }
-            let Some(primary) = active_window else {
+            let Some((primary_handle, primary_wb)) = active_window else {
                 return IpcResponse::err(IpcError::unavailable(
                     "no active Pawsh workbench window available",
                 ));
             };
 
-            let primary_res = primary.update(cx, |wb, window, cx| {
-                if !wb.plugin_host.is_active(&PluginId::new("pawsh.themes")) {
-                    return Err(IpcError::unavailable(
-                        "theme plugin 'pawsh.themes' is not active",
-                    ));
-                }
+            let primary_res = primary_handle.update(cx, |_, window, cx| {
+                primary_wb.update(cx, |wb, cx| {
+                    if !wb.plugin_host.is_active(&PluginId::new("pawsh.themes")) {
+                        return Err(IpcError::unavailable(
+                            "theme plugin 'pawsh.themes' is not active",
+                        ));
+                    }
 
-                let ev = HostEvent::CliFlag {
-                    flag: "--theme".to_string(),
-                    value: Some(trimmed.to_string()),
-                };
-                let mut follow = VecDeque::new();
-                wb.broadcast_host_event(&ev, &mut follow, window, cx);
-                if !follow.is_empty() {
-                    wb.dispatch_host_actions(follow.into(), window, cx);
-                }
-                wb.refresh_appearance(window, cx);
+                    let ev = HostEvent::CliFlag {
+                        flag: "--theme".to_string(),
+                        value: Some(trimmed.to_string()),
+                    };
+                    let mut follow = VecDeque::new();
+                    wb.broadcast_host_event(&ev, &mut follow, window, cx);
+                    if !follow.is_empty() {
+                        wb.dispatch_host_actions(follow.into(), window, cx);
+                    }
+                    wb.refresh_appearance(window, cx);
 
-                if !matches_theme_query(&wb.theme.palette, trimmed) {
-                    return Err(IpcError::not_found(format!(
-                        "theme '{trimmed}' was not found"
-                    )));
-                }
+                    if !matches_theme_query(&wb.theme.palette, trimmed) {
+                        return Err(IpcError::not_found(format!(
+                            "theme '{trimmed}' was not found"
+                        )));
+                    }
 
-                let resolved_id = wb.theme.palette.id.clone();
-                let mut tbl = wb
-                    .state
-                    .config
-                    .plugins
-                    .raw_settings("pawsh.themes")
-                    .and_then(toml::Value::as_table)
-                    .cloned()
-                    .unwrap_or_default();
-                tbl.insert(
-                    "active_theme".to_string(),
-                    toml::Value::String(resolved_id.clone()),
-                );
-                tbl.insert("follow_system".to_string(), toml::Value::Boolean(false));
-                wb.dispatch_host_action(
-                    HostAction::SavePluginConfig {
-                        plugin_id: PluginId::new("pawsh.themes"),
-                        config: toml::Value::Table(tbl),
-                    },
-                    window,
-                    cx,
-                );
-                wb.bump_shared_appearance_revision(cx);
-                Ok(resolved_id)
+                    let resolved_id = wb.theme.palette.id.clone();
+                    let mut tbl = wb
+                        .state
+                        .config
+                        .plugins
+                        .raw_settings("pawsh.themes")
+                        .and_then(toml::Value::as_table)
+                        .cloned()
+                        .unwrap_or_default();
+                    tbl.insert(
+                        "active_theme".to_string(),
+                        toml::Value::String(resolved_id.clone()),
+                    );
+                    tbl.insert("follow_system".to_string(), toml::Value::Boolean(false));
+                    wb.dispatch_host_action(
+                        HostAction::SavePluginConfig {
+                            plugin_id: PluginId::new("pawsh.themes"),
+                            config: toml::Value::Table(tbl),
+                        },
+                        window,
+                        cx,
+                    );
+                    wb.bump_shared_appearance_revision(cx);
+                    Ok(resolved_id)
+                })
             });
 
             match primary_res {
                 Ok(Ok(resolved_id)) => {
                     // Propagate theme switch immediately across any other open Pawsh windows.
-                    for win in &windows {
-                        if *win == primary {
+                    for (win_handle, win_wb) in &windows {
+                        if *win_handle == primary_handle {
                             continue;
                         }
                         let theme_arg = resolved_id.clone();
-                        let _ = win.update(cx, |wb, window, cx| {
-                            let ev = HostEvent::CliFlag {
-                                flag: "--theme".to_string(),
-                                value: Some(theme_arg),
-                            };
-                            let mut follow = VecDeque::new();
-                            wb.broadcast_host_event(&ev, &mut follow, window, cx);
-                            if !follow.is_empty() {
-                                wb.dispatch_host_actions(follow.into(), window, cx);
-                            }
-                            wb.refresh_appearance(window, cx);
+                        let win_wb = win_wb.clone();
+                        let _ = win_handle.update(cx, |_, window, cx| {
+                            win_wb.update(cx, |wb, cx| {
+                                let ev = HostEvent::CliFlag {
+                                    flag: "--theme".to_string(),
+                                    value: Some(theme_arg),
+                                };
+                                let mut follow = VecDeque::new();
+                                wb.broadcast_host_event(&ev, &mut follow, window, cx);
+                                if !follow.is_empty() {
+                                    wb.dispatch_host_actions(follow.into(), window, cx);
+                                }
+                                wb.refresh_appearance(window, cx);
+                            });
                         });
                     }
                     IpcResponse::ok(IpcResponseData::ThemeUpdated { theme: resolved_id })

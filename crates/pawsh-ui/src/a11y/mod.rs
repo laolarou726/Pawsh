@@ -74,8 +74,8 @@ impl A11yController {
         self.bridge.attach_window(handle);
     }
 
-    /// Extracts and attaches the native window handle from a live GPUI [`gpui::Window`].
-    pub fn attach_gpui_window(&self, window: &gpui::Window) {
+    /// Extracts and attaches the native window handle from a live GPUI [`gpui_kit::Window`].
+    pub fn attach_gpui_window(&self, window: &gpui_kit::Window) {
         self.bridge
             .attach_window(NativeWindowHandle::from_gpui_window(window));
     }

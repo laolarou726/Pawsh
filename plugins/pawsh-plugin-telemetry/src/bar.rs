@@ -8,7 +8,7 @@ use crate::types::{
     TelemetryStyle, format_mem_pair, format_rate_compact, format_uptime,
 };
 use crate::{PLUGIN_ID, TAB_TELEMETRY, TelemetryUiMsg};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
@@ -280,7 +280,7 @@ fn build_telemetry_bar_div(
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
@@ -615,7 +615,7 @@ pub fn render_status_bar_segments(
             .h(px(20.0))
             .px(px(6.0))
             .rounded(px(4.0))
-            .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+            .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
             .flex_shrink_0()
             .whitespace_nowrap()
             .cursor_pointer()
@@ -674,12 +674,12 @@ fn render_source_badge(
 }
 
 fn append_compact_metrics(
-    mut row: gpui::Div,
+    mut row: gpui_kit::Div,
     config: &TelemetryConfig,
     snap: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-) -> gpui::Div {
+) -> gpui_kit::Div {
     let ct = &theme.components;
     if config.show_cpu {
         let tone = usage_threshold_tone(snap.cpu_usage_pct);
@@ -746,14 +746,14 @@ fn append_compact_metrics(
 }
 
 fn append_bars_metrics(
-    mut row: gpui::Div,
+    mut row: gpui_kit::Div,
     config: &TelemetryConfig,
     snap: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     detailed: bool,
-) -> gpui::Div {
+) -> gpui_kit::Div {
     let ct = &theme.components;
     if config.show_cpu {
         let tone = usage_threshold_tone(snap.cpu_usage_pct);
@@ -834,12 +834,12 @@ fn append_bars_metrics(
 }
 
 fn append_minimal_metrics(
-    mut row: gpui::Div,
+    mut row: gpui_kit::Div,
     config: &TelemetryConfig,
     snap: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-) -> gpui::Div {
+) -> gpui_kit::Div {
     let mut parts: Vec<String> = Vec::with_capacity(5);
     if let TelemetrySource::Remote { host } = &snap.source
         && !host.is_empty()
@@ -886,11 +886,11 @@ fn append_minimal_metrics(
 }
 
 fn append_load_uptime(
-    mut row: gpui::Div,
+    mut row: gpui_kit::Div,
     snap: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
     ct: &ComponentTheme,
-) -> gpui::Div {
+) -> gpui_kit::Div {
     let mut parts: Vec<String> = Vec::with_capacity(2);
     if let Some((l1, l5, l15)) = snap.load_avg {
         let load_lbl = view.msg(TelemetryKey::MetricLoad);

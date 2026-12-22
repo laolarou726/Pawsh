@@ -9,7 +9,7 @@
 //!   - `{{var_name|prompt text|default_value}}` (and `{{var_name|prompt text}}`)
 //! - Literal escaping: `\{{` emits literal `{{`.
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use pawsh_core::SessionTarget;
 use std::collections::{BTreeMap, HashMap};
 
@@ -69,7 +69,7 @@ impl TemplateContext {
         session_title: Option<&str>,
         cwd: Option<&str>,
     ) -> Self {
-        let now = Zoned::now();
+        let now = ZonedDateTime::now();
         let date = now.strftime("%Y-%m-%d").to_string();
         let time = now.strftime("%H:%M:%S").to_string();
         Self::resolve_with_clock(target, session_title, cwd, date, time)

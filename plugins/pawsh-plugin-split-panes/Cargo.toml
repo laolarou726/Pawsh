@@ -7,7 +7,7 @@ authors.workspace = true
 description = "Toggleable recursive binary split-pane layout, pane headers, zoom, and dividers plugin for Pawsh"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
 pawsh-ui.workspace = true

@@ -44,7 +44,7 @@ pub use state::{
 };
 
 use crate::i18n::TriggersKey;
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled,
     SystemNotification, Window, div, px,
 };

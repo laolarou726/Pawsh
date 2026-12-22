@@ -12,7 +12,7 @@ use crate::PLUGIN_ID;
 use crate::i18n::{SshKey, localize, localize_fmt};
 use crate::plugin::SshSharedState;
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -697,7 +697,7 @@ pub fn render_host_importer_modal(
         .justify_between()
         .gap(px(8.0));
 
-    let mut left_btns = div()
+    let left_btns = div()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -723,9 +723,9 @@ pub fn render_host_importer_modal(
         );
 
     #[cfg(windows)]
-    {
+    let left_btns = {
         let reg_sink = Rc::clone(sink);
-        left_btns = left_btns.child(
+        left_btns.child(
             Button::new(
                 "ssh-import-putty-reg-btn",
                 view.msg(SshKey::ImportReadWindowsRegistry),
@@ -745,8 +745,8 @@ pub fn render_host_importer_modal(
                     cx,
                 );
             }),
-        );
-    }
+        )
+    };
 
     action_row = action_row.child(left_btns);
     if let Some(detected) = imp.live_detected_format() {

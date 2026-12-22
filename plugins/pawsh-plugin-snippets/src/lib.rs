@@ -38,7 +38,7 @@ pub use template::{
     extract_interactive_vars, parse_template, render_template,
 };
 
-use gpui::{AnyElement, App, Keystroke, Window};
+use gpui_kit::{AnyElement, App, Keystroke, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,

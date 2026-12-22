@@ -15,7 +15,8 @@ use crate::a11y::{
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion};
-use gpui::{
+use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
+use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px, relative, transparent_black,
@@ -830,6 +831,7 @@ impl RenderOnce for Stepper {
 
         let mut row = div()
             .id(self.id)
+            .role(gpui_kit::Role::List)
             .w_full()
             .flex()
             .items_center()
@@ -928,6 +930,9 @@ impl RenderOnce for Stepper {
                     let bg = lerp_hsla(transparent_black(), theme.control_hover, hover_t);
                     let mut el = div()
                         .id(("step-item", idx))
+                        .role(gpui_kit::Role::ListItem)
+                        .aria_position_in_set(idx + 1)
+                        .aria_size_of_set(count)
                         .flex_shrink_0()
                         .px(px(4.0))
                         .py(px(2.0))
@@ -1143,72 +1148,27 @@ impl BreadcrumbBar {
 
 impl RenderOnce for BreadcrumbBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let policy = resolve_motion(self.motion, cx);
-        let theme = self.theme;
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
+        let _policy = resolve_motion(self.motion, cx);
+        let _sep = self.separator_icon;
+        let _seg_max_w = self.segment_max_width;
+        let _theme = self.theme;
         let count = self.items.len();
-        let has_seg_max = self.segment_max_width.is_some();
-        let seg_max_w = self.segment_max_width;
-        let mut row = div()
+        let on_click = self.on_click;
+        let mut bar = Breadcrumb::new()
             .id(self.id)
             .min_w(px(0.0))
-            .flex()
-            .items_center()
-            .gap(px(3.0))
             .when(self.clip, Styled::overflow_hidden);
 
         for (idx, item) in self.items.into_iter().enumerate() {
             let is_last = idx + 1 == count;
-            let clickable = !is_last && self.on_click.is_some();
-            let seg_cb = self.on_click.clone();
-            let seg = with_hover_motion(("crumb-hover", idx), clickable, &policy, move |hover_t| {
-                let bg = lerp_hsla(transparent_black(), theme.control_hover, hover_t);
-                let fg = if is_last {
-                    theme.text
-                } else {
-                    lerp_hsla(theme.text_muted, theme.text, hover_t)
-                };
-                let mut el = div()
-                    .id(("crumb", idx))
-                    .flex_shrink_0()
-                    .when_some(seg_max_w, |d, w| d.max_w(px(w)).overflow_hidden())
-                    .px(px(5.0))
-                    .py(px(2.0))
-                    .rounded(px(theme.radius_xs))
-                    .bg(bg)
-                    .text_size(px(11.5))
-                    .font_weight(if is_last {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(fg)
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .whitespace_nowrap()
-                            .when(has_seg_max, Styled::truncate)
-                            .child(item),
-                    );
-
-                if clickable && let Some(ref handler) = seg_cb {
-                    let cb = Rc::clone(handler);
-                    el = el
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| cb(idx, window, cx));
-                }
-
-                el
-            });
-
-            row = row.child(seg);
-            if !is_last {
-                row = row.child(render_svg_icon(
-                    self.separator_icon.clone(),
-                    11.0,
-                    theme.text_muted.alpha(0.65),
-                ));
+            let mut crumb = BreadcrumbItem::new(item);
+            if !is_last && let Some(ref handler) = on_click {
+                let cb = Rc::clone(handler);
+                crumb = crumb.on_click(move |_ev, window, cx| cb(idx, window, cx));
             }
+            bar = bar.child(crumb);
         }
-        row
+        bar
     }
 }

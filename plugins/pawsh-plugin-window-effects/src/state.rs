@@ -2,7 +2,7 @@
 //! messages for `pawsh.window_effects`.
 
 use crate::i18n::WindowEffectsKey;
-use gpui::SharedString;
+use gpui_kit::SharedString;
 use pawsh_core::{BackdropMode, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_ui::I18nUiExt;
 use serde::{Deserialize, Serialize};

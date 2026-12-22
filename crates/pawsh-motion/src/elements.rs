@@ -4,7 +4,7 @@
 //!   `window.with_element_offset` (and optionally clips it via `window.with_content_mask`)
 //!   with **zero Taffy layout thrash**.
 //! - [`MotionValueElement`] / [`with_motion_value`]: animates a scalar `f32` keyed by
-//!   `ElementId` using `gpui::SpringConfig::step` when springs are enabled, falling back to
+//!   `ElementId` using `gpui_kit::SpringConfig::step` when springs are enabled, falling back to
 //!   eased duration interpolation when springs are disabled, capping redraws to
 //!   `MotionPolicy::max_fps`, and snapping instantaneously with zero frame requests when
 //!   disabled or reduced motion is active.
@@ -13,7 +13,7 @@ use crate::easing::{EasingCurve, lerp_f32};
 use crate::policy::MotionPolicy;
 use crate::spring::SpringPreset;
 use crate::tokens::MotionTokens;
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, GlobalElementId,
     Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseExitEvent,
     MouseMoveEvent, ParentElement, Pixels, Point, SpringState, Task, Window,
@@ -292,7 +292,7 @@ impl<E: ParentElement> ParentElement for MotionValueElement<E> {
 /// Wraps `element` in a retargetable per-`ElementId` animated scalar element driven by `policy`.
 ///
 /// - When `policy.allows_springs()` is `true`: uses analytic velocity-preserving
-///   [`SpringPreset`] physics (`gpui::SpringConfig::step`).
+///   [`SpringPreset`] physics (`gpui_kit::SpringConfig::step`).
 /// - When `policy.allows_springs()` is `false` and the policy/channel is enabled: uses
 ///   lightweight eased interpolation over `policy.scale_duration(duration)`.
 /// - When `policy.max_fps` is set: throttles redraws via timer wakeups rather than every vsync.

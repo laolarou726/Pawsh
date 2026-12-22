@@ -21,7 +21,7 @@ pub use pawsh_motion::{
     detect_os_reduce_motion, ease_in_out_cubic, ease_out_cubic, ease_out_quint,
 };
 
-use gpui::{AnyElement, App, Window};
+use gpui_kit::{AnyElement, App, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
@@ -965,12 +965,12 @@ smooth_cursor_breathing = false
         os_reduce_motion: bool,
     }
 
-    impl gpui::Render for MotionTabRenderHarness {
+    impl gpui_kit::Render for MotionTabRenderHarness {
         fn render(
             &mut self,
             _window: &mut Window,
-            _cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
             let reg = pawsh_core::I18nRegistry::new();
             reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
             let i18n_snap = reg.snapshot();
@@ -989,11 +989,11 @@ smooth_cursor_breathing = false
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn motion_settings_tab_renders_cleanly_across_presets_and_handles_messages(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
-        use gpui::{px, size};
+        use gpui_kit::{px, size};
 
         for (preset, os_reduced) in [
             (MotionPreset::Ultra, false),
@@ -1025,7 +1025,7 @@ smooth_cursor_breathing = false
         // Verify UiPlugin::handle_message emits SavePluginConfig + NotifyAppearanceChanged
         // for settings mutations and NotifyPluginUi-only for sandbox interactions.
         let (_domain, mut ui) = create_plugin();
-        let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| gpui::Empty);
+        let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| gpui_kit::Empty);
         let actions = window
             .update(cx, |_, window, cx| {
                 let mut out = ui.on_activate(None, Path::new("/tmp"), window, cx);
@@ -1126,11 +1126,11 @@ smooth_cursor_breathing = false
         assert!(overridden.effective_reduced_motion());
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn zh_cn_motion_tab_and_equal_height_preset_cards_render_cleanly(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
-        use gpui::{
+        use gpui_kit::{
             AppContext as _, Bounds, IntoElement, ParentElement, Pixels, Styled, canvas, div, px,
             size,
         };
@@ -1142,11 +1142,11 @@ smooth_cursor_breathing = false
         struct ZhMotionHarness {
             settings: MotionSettings,
         }
-        impl gpui::Render for ZhMotionHarness {
+        impl gpui_kit::Render for ZhMotionHarness {
             fn render(
                 &mut self,
                 _window: &mut Window,
-                _cx: &mut gpui::Context<Self>,
+                _cx: &mut gpui_kit::Context<Self>,
             ) -> impl IntoElement {
                 let reg = pawsh_core::I18nRegistry::new();
                 reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
@@ -1174,11 +1174,11 @@ smooth_cursor_breathing = false
             heights: Rc<RefCell<[f32; 3]>>,
             desc_ys: Rc<RefCell<[f32; 3]>>,
         }
-        impl gpui::Render for PresetHeightProbeView {
+        impl gpui_kit::Render for PresetHeightProbeView {
             fn render(
                 &mut self,
                 _window: &mut Window,
-                _cx: &mut gpui::Context<Self>,
+                _cx: &mut gpui_kit::Context<Self>,
             ) -> impl IntoElement {
                 let theme = pawsh_ui::ResolvedTheme::core_default();
                 let ct = &theme.components;

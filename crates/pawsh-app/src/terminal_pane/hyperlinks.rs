@@ -56,7 +56,7 @@ pub struct LinkOpenCommand {
 /// (`Cmd` on macOS; `Ctrl` on Windows and Linux).
 #[inline]
 #[must_use]
-pub const fn is_link_activation_modifier(mods: gpui::Modifiers) -> bool {
+pub const fn is_link_activation_modifier(mods: gpui_kit::Modifiers) -> bool {
     #[cfg(target_os = "macos")]
     {
         mods.platform && !mods.control && !mods.alt

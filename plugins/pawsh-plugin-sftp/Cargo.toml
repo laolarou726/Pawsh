@@ -8,7 +8,7 @@ description = "SFTP file browser and transfer queue plugin (standalone tab/windo
 
 [dependencies]
 dirs.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true

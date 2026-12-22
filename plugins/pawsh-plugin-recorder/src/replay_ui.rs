@@ -9,7 +9,7 @@ use crate::i18n::RecorderKey;
 use crate::replay::{RecordingFileEntry, ReplayMarker, ReplaySpeed, format_duration_mmss};
 use crate::state::{RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderState};
 use crate::{ICON_RECORDER_PATH, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -149,7 +149,7 @@ impl ReplayRenderSnapshot {
 fn dispatch(
     sink: &HostActionSink,
     msg: RecorderMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -754,7 +754,7 @@ fn render_snapshot_row(row_idx: usize, row: &TerminalRow, theme: &ResolvedTheme)
     let mut run_text = String::new();
     let mut run_style: Option<(Hsla, Option<Hsla>, bool, bool, bool)> = None;
 
-    let flush = |container: gpui::Stateful<gpui::Div>,
+    let flush = |container: gpui_kit::Stateful<gpui_kit::Div>,
                  text: &mut String,
                  style: Option<(Hsla, Option<Hsla>, bool, bool, bool)>| {
         if text.is_empty() {

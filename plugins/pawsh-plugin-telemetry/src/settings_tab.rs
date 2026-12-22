@@ -7,7 +7,7 @@ use crate::types::{
     TelemetryStyle, format_mem_pair, format_rate, format_uptime,
 };
 use crate::{PLUGIN_ID, TelemetryUiMsg};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Card, ControlSize, Divider, ProgressBar, SectionHeader, SegmentedControl,

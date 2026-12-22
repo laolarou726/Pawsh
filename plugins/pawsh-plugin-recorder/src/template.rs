@@ -53,7 +53,7 @@ pub fn render_filename_template_in_tz(
     tz: &TimeZone,
     required_ext: Option<&str>,
 ) -> String {
-    let zoned = ctx.timestamp.to_zoned(tz.clone());
+    let zoned = ctx.timestamp.to_zoned_datetime(tz.clone());
     let dt = zoned.datetime();
     let date = format!("{:04}-{:02}-{:02}", dt.year(), dt.month(), dt.day());
     let time = format!("{:02}-{:02}-{:02}", dt.hour(), dt.minute(), dt.second());

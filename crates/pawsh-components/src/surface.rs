@@ -9,7 +9,11 @@ use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
     hsla_relative_luminance, resolve_motion,
 };
-use gpui::{
+use gpui_kit::component::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
+use gpui_kit::component::separator::Separator;
+use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px, relative, rgba,
@@ -497,6 +501,7 @@ impl ParentElement for SettingsGroup {
 
 impl RenderOnce for SettingsGroup {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let _policy = resolve_motion(self.motion, cx);
         let bg = if self.theme.acrylic_blur {
             self.theme.control_bg
@@ -530,11 +535,9 @@ impl RenderOnce for SettingsGroup {
             if idx + 1 < child_count {
                 container = container.child(
                     div().w_full().px(px(divider_inset)).child(
-                        div()
-                            .w_full()
-                            .h(px(1.0))
-                            .flex_shrink_0()
-                            .bg(self.theme.border_divider),
+                        Separator::horizontal()
+                            .color(self.theme.border_divider)
+                            .flex_shrink_0(),
                     ),
                 );
             }
@@ -896,20 +899,17 @@ impl Divider {
 }
 
 impl RenderOnce for Divider {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         if self.vertical {
-            div()
-                .h_full()
-                .w(px(1.0))
+            Separator::vertical()
+                .color(self.color)
                 .flex_shrink_0()
-                .bg(self.color)
                 .mx(px(self.margin))
         } else {
-            div()
-                .w_full()
-                .h(px(1.0))
+            Separator::horizontal()
+                .color(self.color)
                 .flex_shrink_0()
-                .bg(self.color)
                 .my(px(self.margin))
         }
     }
@@ -983,7 +983,8 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let (bg, fg, border) = if self.solid {
             let solid_bg = match self.tone {
                 Tone::Neutral => self.theme.elevated,
@@ -1011,23 +1012,21 @@ impl RenderOnce for Badge {
             "monospace"
         };
 
-        div()
+        gpui_kit::component::tag::Tag::custom(bg, fg, if self.bordered { border } else { bg })
             .flex_shrink_0()
             .min_h(px(min_h))
             .px(px(px_pad))
             .py(px(1.5))
             .rounded(px(self.theme.radius_xs))
-            .bg(bg)
+            .when(!self.bordered, Styled::border_0)
             .flex()
             .items_center()
             .gap(px(4.0))
             .text_size(px(font_px))
             .line_height(relative(1.15))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg)
             .when(self.monospace, |d| d.font_family(mono_family))
             .when_some(self.max_width, |d, w| d.max_w(px(w)).overflow_hidden())
-            .when(self.bordered, |d| d.border_1().border_color(border))
             .when_some(self.icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
             .child(
                 div()
@@ -1208,7 +1207,9 @@ impl Banner {
 
 impl RenderOnce for Banner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        crate::kit_theme::sync_kit_motion(policy, cx);
         let (bg, fg, border) = self.theme.tone_colors(self.tone);
 
         let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
@@ -1234,6 +1235,7 @@ impl RenderOnce for Banner {
 
         let mut row = div()
             .id(self.id.clone())
+            .role(gpui_kit::Role::Alert)
             .w_full()
             .min_w(px(0.0))
             .px(px(10.0))
@@ -1324,57 +1326,40 @@ impl EmptyState {
 
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
-        let mut col = div()
-            .w_full()
-            .min_w(px(0.0))
-            .py(px(24.0))
-            .px(px(16.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.0));
-
-        if let Some(ic) = self.icon {
-            col = col.child(
-                div()
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .rounded_full()
-                    .bg(self.theme.control_bg)
-                    .border_1()
-                    .border_color(self.theme.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(render_svg_icon(ic, 20.0, self.theme.text_muted)),
-            );
-        }
-
-        col = col.child(
-            div()
-                .text_center()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+        let mut header = EmptyHeader::new().title(
+            EmptyTitle::new()
                 .text_color(self.theme.text)
                 .child(self.title),
         );
-
+        if let Some(ic) = self.icon {
+            header = header.media(
+                EmptyMedia::new()
+                    .with_variant(EmptyMediaVariant::Icon)
+                    .bg(self.theme.control_bg)
+                    .border_1()
+                    .border_color(self.theme.border_subtle)
+                    .child(render_svg_icon(ic, 20.0, self.theme.text_muted)),
+            );
+        }
         if let Some(desc) = self.description {
-            col = col.child(
-                div()
+            header = header.description(
+                EmptyDescription::new()
                     .max_w(px(280.0))
-                    .text_center()
-                    .text_size(px(11.5))
                     .text_color(self.theme.text_muted)
                     .child(desc),
             );
         }
-
+        let mut empty = Empty::new()
+            .w_full()
+            .min_w(px(0.0))
+            .py(px(24.0))
+            .px(px(16.0))
+            .header(header);
         if let Some((label, handler)) = self.action {
-            col = col.child(
-                div().pt(px(4.0)).child(
+            empty = empty.content(
+                EmptyContent::new().child(
                     Button::new("empty-state-action", label, &self.theme)
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
@@ -1383,8 +1368,7 @@ impl RenderOnce for EmptyState {
                 ),
             );
         }
-
-        col
+        empty
     }
 }
 
@@ -1680,7 +1664,9 @@ impl ProgressBar {
 
 impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        crate::kit_theme::sync_kit_motion(policy, cx);
         let fill_color = match self.tone {
             Tone::Neutral => self.theme.text_muted,
             Tone::Accent => self.theme.accent,
@@ -1691,6 +1677,7 @@ impl RenderOnce for ProgressBar {
         let track_bg = self.theme.control_active;
         let height_px = self.height_px;
         let target = self.progress.clamp(0.0, 1.0);
+        let prog_id = self.id.clone();
 
         with_motion_value(
             self.id,
@@ -1700,20 +1687,14 @@ impl RenderOnce for ProgressBar {
             SpringPreset::Smooth,
             MotionTokens::DEFAULT.normal,
             move |root, t| {
-                let frac = t.clamp(0.0, 1.0);
-                root.w_full()
-                    .min_w(px(0.0))
-                    .h(px(height_px))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(track_bg)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(frac))
-                            .rounded_full()
-                            .bg(fill_color),
-                    )
+                let pct = (t.clamp(0.0, 1.0)) * 100.0;
+                root.w_full().min_w(px(0.0)).child(
+                    gpui_kit::component::progress::Progress::new(prog_id.clone())
+                        .value(pct)
+                        .color(fill_color)
+                        .bg(track_bg)
+                        .h(px(height_px)),
+                )
             },
         )
         .channel(MotionChannel::Control)
@@ -1723,7 +1704,7 @@ impl RenderOnce for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, Context, Pixels, Render, TestAppContext, canvas, size};
+    use gpui_kit::{Bounds, Context, Pixels, Render, TestAppContext, canvas, size};
     use std::cell::RefCell;
 
     #[derive(Clone, Default)]
@@ -1828,7 +1809,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn selectable_cards_stretch_to_equal_heights_and_align_inner_anchors(cx: &mut TestAppContext) {
         let probes = Rc::new(RefCell::new([
             CardProbe::default(),
@@ -1879,7 +1860,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn card_row_and_fill_height_stretch_actual_card_bodies_to_equal_height(
         cx: &mut TestAppContext,
     ) {

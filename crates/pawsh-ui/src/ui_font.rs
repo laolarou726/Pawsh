@@ -5,9 +5,9 @@
 //! On macOS and Windows, [`resolve_ui_font`] returns `None` so native CoreText / DirectWrite
 //! `.SystemUIFont` behavior is left completely untouched.
 
-use gpui::{Font, WindowTextSystem};
+use gpui_kit::{Font, WindowTextSystem};
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use gpui::{FontFallbacks, FontFeatures, FontStyle, FontWeight, SharedString};
+use gpui_kit::{FontFallbacks, FontFeatures, FontStyle, FontWeight, SharedString};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use std::sync::OnceLock;

@@ -12,10 +12,28 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Registry, fmt, reload};
+
+/// Output encoding for formatted `tracing` records (`PAWSH_LOG_FORMAT`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+impl LogFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
 
 /// Wrapper around [`NonBlockingLogSink`] that gates file writes through a single relaxed
 /// [`AtomicBool`] so disabling file logging live drops to a 1ns no-op without tearing down
@@ -112,6 +130,8 @@ impl LogRuntime {
 
         let env_stderr = std::env::var("PAWSH_LOG_STDERR").ok();
         let stderr_enabled = resolve_stderr_enabled(env_stderr.as_deref(), cfg!(debug_assertions));
+        let env_format = std::env::var("PAWSH_LOG_FORMAT").ok();
+        let log_format = resolve_log_format(env_format.as_deref());
 
         let (sink_opt, guard_opt) = match NonBlockingLogSink::new(rot_cfg) {
             Ok((sink, guard)) => (Some(sink), Some(guard)),
@@ -131,15 +151,37 @@ impl LogRuntime {
                 enabled: Arc::clone(&enabled),
                 inner: sink,
             };
-            fmt::layer()
-                .with_ansi(false)
-                .with_target(true)
-                .with_thread_names(true)
-                .with_writer(toggleable)
+            match log_format {
+                LogFormat::Text => fmt::layer()
+                    .with_ansi(false)
+                    .with_target(true)
+                    .with_thread_names(true)
+                    .with_writer(toggleable)
+                    .boxed(),
+                LogFormat::Json => fmt::layer()
+                    .json()
+                    .with_current_span(true)
+                    .with_span_list(true)
+                    .with_target(true)
+                    .with_thread_names(true)
+                    .with_writer(toggleable)
+                    .boxed(),
+            }
         });
 
-        let stderr_layer =
-            stderr_enabled.then(|| fmt::layer().with_target(true).with_writer(io::stderr));
+        let stderr_layer = stderr_enabled.then(|| match log_format {
+            LogFormat::Text => fmt::layer()
+                .with_target(true)
+                .with_writer(io::stderr)
+                .boxed(),
+            LogFormat::Json => fmt::layer()
+                .json()
+                .with_current_span(true)
+                .with_span_list(true)
+                .with_target(true)
+                .with_writer(io::stderr)
+                .boxed(),
+        });
 
         let installed = Registry::default()
             .with(filter_layer)
@@ -152,6 +194,7 @@ impl LogRuntime {
             tracing::info!(
                 log_dir = %log_dir.display(),
                 level = %clamped.level,
+                format = log_format.as_str(),
                 file_logging = clamped.enabled,
                 stderr_logging = stderr_enabled,
                 "Pawsh logging initialized"
@@ -280,6 +323,20 @@ pub fn resolve_stderr_enabled(env_override: Option<&str>, is_debug: bool) -> boo
     is_debug
 }
 
+/// Resolves the structured log output format from `PAWSH_LOG_FORMAT`.
+///
+/// Only `"json"` (case-insensitive, trimmed) selects [`LogFormat::Json`]; all other values
+/// and `None` default to human-readable [`LogFormat::Text`].
+pub fn resolve_log_format(env_override: Option<&str>) -> LogFormat {
+    match env_override
+        .map(|raw| raw.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("json") => LogFormat::Json,
+        _ => LogFormat::Text,
+    }
+}
+
 /// Builds a quiet-by-default [`EnvFilter`] applying `level` to Pawsh crates while keeping
 /// noisy GPU/font dependencies at `warn` unless `Trace` is explicitly requested.
 pub fn build_filter_for_level(level: LogLevel) -> EnvFilter {
@@ -358,5 +415,69 @@ mod tests {
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_log_format_defaults_to_text_and_accepts_json() {
+        assert_eq!(resolve_log_format(None), LogFormat::Text);
+        assert_eq!(resolve_log_format(Some("")), LogFormat::Text);
+        assert_eq!(resolve_log_format(Some("text")), LogFormat::Text);
+        assert_eq!(resolve_log_format(Some("yaml")), LogFormat::Text);
+        assert_eq!(resolve_log_format(Some("json")), LogFormat::Json);
+        assert_eq!(resolve_log_format(Some(" JSON ")), LogFormat::Json);
+        assert_eq!(LogFormat::Text.as_str(), "text");
+        assert_eq!(LogFormat::Json.as_str(), "json");
+    }
+
+    #[test]
+    fn json_layer_emits_valid_json_with_fields_and_span_metadata() {
+        #[derive(Clone)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+        struct SharedBufWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for SharedBufWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for SharedBuf {
+            type Writer = SharedBufWriter;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                SharedBufWriter(Arc::clone(&self.0))
+            }
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = Registry::default().with(
+            fmt::layer()
+                .json()
+                .with_current_span(true)
+                .with_span_list(true)
+                .with_target(true)
+                .with_writer(SharedBuf(Arc::clone(&buf))),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("spawn_session", session_id = "sess-42");
+            let _enter = span.enter();
+            tracing::info!(transport = "local", "session ready");
+        });
+
+        let raw = String::from_utf8(buf.lock().clone()).expect("valid utf-8 json log");
+        let line = raw.lines().next().expect("json log line");
+        let parsed: serde_json::Value = serde_json::from_str(line).expect("valid json log object");
+        assert_eq!(parsed["fields"]["message"], "session ready");
+        assert_eq!(parsed["fields"]["transport"], "local");
+        assert_eq!(parsed["span"]["name"], "spawn_session");
+        assert_eq!(parsed["span"]["session_id"], "sess-42");
+        assert!(parsed["spans"].is_array());
     }
 }

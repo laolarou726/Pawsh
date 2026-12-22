@@ -1,7 +1,7 @@
 //! Analytic damped harmonic oscillator spring presets and GPUI 0.3 `SpringConfig` bridge.
 
 use crate::easing::EasingCurve;
-use gpui::{SpringConfig, SpringState};
+use gpui_kit::{SpringConfig, SpringState};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 /// cannot jump excessively in one step.
 pub const MAX_SPRING_DT_SECS: f32 = 0.1;
 
-/// Physical parameters of a damped harmonic oscillator compatible with [`gpui::SpringConfig`].
+/// Physical parameters of a damped harmonic oscillator compatible with [`gpui_kit::SpringConfig`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpringSpec {
     pub stiffness: f32,

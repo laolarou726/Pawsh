@@ -4,7 +4,7 @@
 use crate::color_math::{HslColor, hsl_to_rgb, parse_hex_lenient, rgb_to_hsl};
 use crate::importers::{ContrastWarningKind, ThemeImportFormat, ThemeImportReport};
 use crate::registry::ThemeRegistry;
-use gpui::{App, Keystroke};
+use gpui_kit::{App, Keystroke};
 use pawsh_core::{RgbColor, ThemePalette, ThemeTone};
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
@@ -210,7 +210,7 @@ impl ColorSlotId {
         Self::Ansi(15),
     ];
 
-    /// Stable numeric index (`0..32`) for zero-alloc GPUI tuple [`gpui::ElementId`]s.
+    /// Stable numeric index (`0..32`) for zero-alloc GPUI tuple [`gpui_kit::ElementId`]s.
     pub const fn as_index(self) -> usize {
         match self {
             Self::Bg => 0,
@@ -1083,7 +1083,7 @@ pub enum ThemesMessage {
 mod tests {
     use super::*;
     use crate::builtins::pawsh_obsidian;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
 
     #[test]
     fn color_slot_roundtrip_all_32_slots() {

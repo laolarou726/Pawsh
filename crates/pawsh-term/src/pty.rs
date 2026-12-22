@@ -85,6 +85,7 @@ fn unregister_local_pty_pid(session_id: SessionId) {
 }
 
 /// Looks up the active spawned shell PIDs for a batch of local PTY sessions under a single read lock.
+#[cfg(target_os = "windows")]
 pub(crate) fn lookup_local_pty_pids(session_ids: &[SessionId]) -> Vec<Option<u32>> {
     let guard = local_pty_pid_registry().read();
     session_ids

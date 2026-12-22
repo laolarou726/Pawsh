@@ -3,7 +3,7 @@
 use crate::engine::IntelliSenseConfig;
 use crate::i18n::IntellisenseKey;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Button, ButtonVariant, Divider, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
@@ -26,7 +26,7 @@ pub fn render_intellisense_settings_tab(
 
     let save_cfg = |updated: IntelliSenseConfig, sink: &HostActionSink| {
         let s = Rc::clone(sink);
-        move |window: &mut gpui::Window, cx: &mut gpui::App| {
+        move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
             s(
                 HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated)),
                 window,

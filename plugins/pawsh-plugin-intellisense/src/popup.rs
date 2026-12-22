@@ -3,7 +3,7 @@
 use crate::engine::{CompletionItem, CompletionKind};
 use crate::i18n::IntellisenseKey;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, ScrollHandle, StatefulInteractiveElement, Styled, div, point, px,
     transparent_black,
@@ -580,7 +580,7 @@ fn kind_visual_tokens(kind: CompletionKind) -> (IconName, Tone) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, size};
+    use gpui_kit::{point, size};
 
     #[test]
     fn anchor_places_below_cursor_and_flips_above_near_bottom_edge() {

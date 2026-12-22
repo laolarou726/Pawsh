@@ -7,7 +7,7 @@ authors.workspace = true
 description = "System info telemetry bar plugin (CPU, memory, network rx/tx, CPU model) for local and SSH sessions in Pawsh"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true

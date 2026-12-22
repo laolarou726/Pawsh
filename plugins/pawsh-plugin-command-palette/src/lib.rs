@@ -9,7 +9,7 @@ pub mod i18n;
 pub mod modal;
 pub mod search;
 
-use gpui::{AnyElement, App, Keystroke, ScrollHandle, Window};
+use gpui_kit::{AnyElement, App, Keystroke, ScrollHandle, Window};
 use pawsh_core::{I18nSnapshot, PluginId, SessionTarget, SplitDirection};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
@@ -778,7 +778,7 @@ impl UiPlugin for CommandPaletteUiPlugin {
 mod tests {
     use super::*;
     use crate::search::build_palette_items_i18n;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
     use pawsh_plugin_api::{PluginHost, QuickConnectEntry};
     use std::path::PathBuf;
 

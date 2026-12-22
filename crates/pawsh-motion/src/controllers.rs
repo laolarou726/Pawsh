@@ -6,7 +6,7 @@ use crate::elements::schedule_wake_at;
 use crate::policy::MotionPolicy;
 use crate::presets::TransitionDirection;
 use crate::spring::SpringPreset;
-use gpui::{App, SpringState, Task, Window};
+use gpui_kit::{App, SpringState, Task, Window};
 use std::time::{Duration, Instant};
 
 const PRESENCE_EPSILON: f32 = 0.002;
@@ -238,7 +238,7 @@ impl PresenceController {
     }
 
     /// Advances this controller using `cx.background_executor().now()` and true timer-based
-    /// `max_fps` throttling (preferred for views with `&App` access and `#[gpui::test]`).
+    /// `max_fps` throttling (preferred for views with `&App` access and `#[gpui_kit::test]`).
     pub fn tick_with_cx(
         &mut self,
         window: &Window,

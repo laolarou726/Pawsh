@@ -20,7 +20,7 @@ pub use state::{
     format_hms_in_tz, format_local_hms, format_running_duration_ms, format_utc_hms,
 };
 
-use gpui::{AnyElement, App, Window};
+use gpui_kit::{AnyElement, App, Window};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{

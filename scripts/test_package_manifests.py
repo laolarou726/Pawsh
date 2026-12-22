@@ -732,6 +732,15 @@ class PackageManifestGenerationTests(unittest.TestCase):
         cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
         cargo_ver = cargo["workspace"]["package"]["version"]
         zero_sha = "0" * 64
+        changelog_text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        date_match = re.search(
+            rf"^##\s+\[?{re.escape(cargo_ver)}\]?\s*[-–—]\s*(\d{{4}}-\d{{2}}-\d{{2}})\s*$",
+            changelog_text,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(date_match, f"CHANGELOG.md missing date for {cargo_ver}")
+        assert date_match is not None
+        expected_release_date = date_match.group(1)
 
         self._assert_valid_homebrew_cask(
             (REPO_ROOT / "packaging/homebrew/pawsh.rb").read_text(encoding="utf-8"),
@@ -745,7 +754,7 @@ class PackageManifestGenerationTests(unittest.TestCase):
             pkg_id="Pawsh.Pawsh",
             version=cargo_ver,
             repo="laolarou726/Pawsh",
-            release_date="2026-12-21",
+            release_date=expected_release_date,
             x64_sha=zero_sha,
             arm64_sha=zero_sha,
         )
@@ -842,7 +851,7 @@ class PackageManifestGenerationTests(unittest.TestCase):
 
         self.assertEqual(ver_doc["DefaultLocale"], "en-US")
         self.assertEqual(inst_doc["InstallerType"], "inno")
-        self.assertEqual(inst_doc["ReleaseDate"], release_date)
+        self.assertEqual(str(inst_doc["ReleaseDate"]), release_date)
         installers = {entry["Architecture"]: entry for entry in inst_doc["Installers"]}
         self.assertEqual(set(installers.keys()), {"x64", "arm64"})
         self.assertEqual(

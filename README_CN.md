@@ -8,12 +8,12 @@
   <h1>Pawsh</h1>
 
   <p>
-    <strong>基于 Rust + GPUI 0.3 构建的高性能、模块化、跨平台 GPU 终端模拟器与纯 Rust 多协议 SSH 工作台。</strong>
+    <strong>基于 Rust + GPUI Kit 1.1 (GPUI 0.3) 构建的高性能、模块化、跨平台 GPU 终端模拟器与纯 Rust 多协议 SSH 工作台。</strong>
   </p>
 
   <p>
     <img alt="Rust 1.100.1+" src="https://img.shields.io/badge/Rust-1.100.1%2B%20(Edition%202024)-orange?logo=rust" />
-    <img alt="GPUI 0.3" src="https://img.shields.io/badge/UI-GPUI%200.3-3b82f6" />
+    <img alt="GPUI Kit 1.1 (GPUI 0.3)" src="https://img.shields.io/badge/UI-GPUI%20Kit%201.1%20(GPUI%200.3)-3b82f6" />
     <img alt="Platforms" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-64748b" />
     <img alt="31 Built-in Plugins + WASM/Lua" src="https://img.shields.io/badge/Plugins-31%20Built--in%20%2B%20WASM%2FLua-10b981" />
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue" /></a>
@@ -218,7 +218,7 @@
 | :--- | :--- | :--- |
 | **0 — 领域核心** | `crates/pawsh-core` | 零 UI 内核：`CompactCell`（16B `Copy`）、`TerminalRow`、`TerminalSnapshot`、`LayoutNode`（含空间操作）、`InlineImageData` / `VisibleImagePlacement`、`ThemePalette`、`SurfaceStyle`、`SessionTarget`、`SessionTransport`、无锁 `I18nRegistry`（`en` / `zh-CN`）、非阻塞轮转日志原语、`EnvironmentVisualStyle` 与 `RowHighlighter` 契约。 |
 | **1 — 运行时与契约** | `crates/pawsh-config`、`crates/pawsh-plugin-api`、`crates/pawsh-term`、`crates/pawsh-ssh` | 原子 TOML 配置、`[keybindings]`/`[window]`/`[workspace]`、外部配置热重载监听与旧版 v0 自动迁移；故障隔离 `PluginHost` + 类型化 `ServiceRegistry` + `WorkspaceHub` + 观察器/同步/片段/命令拦截契约；高速 VTE + 现代协议 + 内联图形解析 + Vi/Hints + `ObserverHub` + 文本/Asciinema 导出 + `SessionWorkerHandle`；纯 Rust SSH 栈（`russh`、`ProxyJump`/`ProxyCommand`/`Match`/证书/X11、系统凭据库、Agent/FIDO2、密钥管理器、6 款导入器、断点续传 SFTP v3、SCP、隧道、远程智能补全与监控）。 |
-| **2 — GPUI 基础库、UI 外观层与外部插件运行时** | `crates/pawsh-motion`、`crates/pawsh-components`、`crates/pawsh-ui`、`crates/pawsh-plugin-runtime` | 解析式弹簧/缓动动效与平滑滚动引擎（`pawsh-motion`）；独立 GPUI 0.3 组件库、亚克力毛玻璃与无障碍扩展属性（`pawsh-components`）；`ResolvedTheme`（`[Hsla; 256]` 查找表）、41 个内嵌 SVG 图标、窗口框架、系统强调色监听、`UiPlugin`/`UiExtensionRegistry` 与原生 Windows UIA / macOS NSAccessibility / Linux AT-SPI 无障碍树（`pawsh-ui`）；纯 Rust 沙箱化 WASM + Lua 外部插件运行时（`pawsh-plugin-runtime`，零 UI 依赖）。 |
+| **2 — GPUI 基础库、UI 外观层与外部插件运行时** | `crates/pawsh-motion`、`crates/pawsh-components`、`crates/pawsh-ui`、`crates/pawsh-plugin-runtime` | 解析式弹簧/缓动动效与平滑滚动引擎（`pawsh-motion`）；独立 GPUI Kit 1.1（`gpui-component`）组件库、亚克力毛玻璃与无障碍扩展属性（`pawsh-components`）；`ResolvedTheme`（`[Hsla; 256]` 查找表）、41 个内嵌 SVG 图标、窗口框架、系统强调色监听、`UiPlugin`/`UiExtensionRegistry` 与原生 Windows UIA / macOS NSAccessibility / Linux AT-SPI 无障碍树（`pawsh-ui`）；纯 Rust 沙箱化 WASM + Lua 外部插件运行时（`pawsh-plugin-runtime`，零 UI 依赖）。 |
 | **3 — 内置插件层** | `plugins/pawsh-plugin-*`（**共 31 个**） | 完全自包含、可独立启停的插件 Crate，涵盖多协议传输（SSH、SFTP、SCP、隧道、串口、容器、Mosh、Telnet、复用器）、布局与导航（分屏、命令面板、标签分组、快捷键浮层）、效率与自动化（命令片段、输出触发器、会话录制、搜索、广播、命令块、智能补全、系统监控、通知、加密云同步、可选 AI）、外观（主题、窗口特效、环境隔离、输出高亮、小地图、动效）与外框（状态栏）。 |
 | **4 — 应用外壳** | `crates/pawsh-app` | 薄组合根（`main.rs` + feature-gated `bootstrap.rs`）、鉴权单实例 IPC 服务端/客户端（`ipc/`）与 `pawsh cli`、`ExternalPluginHost` 桥接、`SessionObserverBridge`、多窗口 `WorkspaceHub`、`TerminalPaneView`（双层画布 + 矢量字形 + 内联图形合成 + 壁纸/着色器 + 超链接 + Vi/Hints + 粘贴防护）、`CommandGuard`、窗口模式（Quake/置顶/托盘/铃声）、核心偏好设置弹窗（`终端`、`快捷键`、`工作区`、`插件`、`关于`）、OOBE、自动更新器与轻量 `PawshWorkbench`。 |
 
@@ -283,16 +283,17 @@ cargo run -p pawsh-app --no-default-features --bin pawsh
 # 自定义编译期插件子集（例如仅保留分屏、主题与状态栏）
 cargo run -p pawsh-app --no-default-features --features "plugin-split-panes,plugin-themes,plugin-status-bar" --bin pawsh
 
-# 运行全 41-Crate Workspace 测试与 Clippy 检查
-cargo test --workspace
-cargo test -p pawsh-app --no-default-features
+# 运行全 41-Crate Workspace 测试（需安装 `cargo-nextest`：`cargo install cargo-nextest --locked` 或预编译二进制）、文档测试与 Clippy 检查
+cargo nextest run --workspace                  # 别名：cargo test-all
+cargo nextest run -p pawsh-app --no-default-features  # 别名：cargo test-core
+cargo test --doc --workspace
 cargo lint        # 别名：cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo lint-core   # 别名：cargo clippy -p pawsh-app --no-default-features --all-targets -- -D warnings
 
 # 运行 Criterion 基准测试与 Release PTY 压测（详见 docs/benchmarks.md）
 cargo bench -p pawsh-term --bench engine_bench
 cargo bench -p pawsh-app --bench render_prep_bench
-cargo test --release -p pawsh-term --test stress_tests -- --nocapture --test-threads=1
+cargo nextest run --release -p pawsh-term --test stress_tests --no-capture --test-threads=1
 ```
 
 #### 打包与平台图标
@@ -353,6 +354,8 @@ pawsh cli set-theme tokyo-night
 | `--open-quick-connect` | `pawsh.command_palette` | 启动时打开命令面板 / 快速连接弹窗。 |
 | `-V`, `--version` / `-h`, `--help` | 核心 + 插件 | 打印版本号或核心及已注册插件的 CLI 选项并退出。 |
 | `PAWSH_LOCALE` | 核心（环境变量） | 当 `ui.locale` 设为“跟随系统”时，覆盖系统区域检测（`en`、`zh-CN`）。 |
+| `PAWSH_LOG_FORMAT` | 核心（环境变量） | 结构化日志输出格式（`text` \| `json`；默认为 `text`）。JSON 格式包含当前 span 与 span 列表元数据。 |
+| `PAWSH_LOG_STDERR` | 核心（环境变量） | 控制是否将日志同步输出到 `stderr`（`1`/`true`/`yes`/`on` 或 `0`/`false`/`no`/`off`；Debug 默认开启，Release 默认关闭）。 |
 
 ---
 

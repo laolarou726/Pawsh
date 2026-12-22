@@ -95,10 +95,10 @@ pawsh-plugin-containers = { path = "plugins/pawsh-plugin-containers" }
 pawsh-plugin-mosh = { path = "plugins/pawsh-plugin-mosh" }
 pawsh-plugin-mux = { path = "plugins/pawsh-plugin-mux" }
 
-# UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
-# runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+# UI framework & styled component kit (GPUI Kit 1.1.0 on official GPUI 0.3.0 `gpui-pre` backend;
+# default features enable `gpui-pre`, `component`, `assets`, `x11`, `web-threads`, plus
+# `gpui_platform` features `font-kit`, `wayland`, `runtime_shaders`)
+gpui-kit = "1.1.0"
 
 # Terminal emulation & cross-platform local PTY
 alacritty_terminal = "0.26.0"
@@ -125,7 +125,7 @@ russh = { version = "0.66.2", default-features = false, features = [
 ssh-key = { version = "0.7.1", features = ["alloc", "std", "ed25519", "rsa", "ecdsa", "encryption", "sha2"] }
 
 # Async runtime, concurrency & high-performance primitives
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
 async-trait = "0.1"
 parking_lot = "0.13"
 bytes = "1.12"
@@ -141,11 +141,11 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.2"
 dirs = "7.0"
-jiff = "0.2"
+jiff = "1.1"
 anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 bitflags = { version = "2.13", features = ["serde"] }
 uuid = { version = "1.29", features = ["v4", "serde"] }
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
@@ -156,7 +156,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "n
 
 # Pure-Rust / ring-backed auto-updater & encrypted cloud sync (no OpenSSL / aws-lc-sys / CMake dependency)
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
-base64 = "0.22.1"
+base64 = "0.23.1"
 flate2 = "1.1"
 hex = "0.4.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "gzip", "system-proxy"] }
@@ -195,6 +195,7 @@ rc_mutex = "warn"
 rest_pat_in_fully_bound_structs = "warn"
 todo = "warn"
 unimplemented = "warn"
+unwrap_used = "deny"
 
 # Selected cargo manifest lints
 negative_feature_names = "warn"

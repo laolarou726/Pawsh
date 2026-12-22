@@ -16,7 +16,7 @@
 //! - Card surfaces receive subtle rounded SDF inset glass bevels.
 
 use crate::tokens::ComponentTheme;
-use gpui::{
+use gpui_kit::{
     App, Bounds, BoxShadow, ColorSpace, Corners, Edges, Element, ElementId, Global,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Position, RenderImage, Style,
     Window, fill, linear_color_stop, linear_gradient, point, px, rgba, size,
@@ -45,10 +45,10 @@ pub struct BackdropBlurLayer {
     pub blur_radius: f32,
 }
 
-/// Multi-window global registry mapping [`gpui::WindowId`] to its current blurred workspace layer.
+/// Multi-window global registry mapping [`gpui_kit::WindowId`] to its current blurred workspace layer.
 #[derive(Default)]
 pub struct WindowBackdropBlurMap {
-    layers: HashMap<gpui::WindowId, BackdropBlurLayer>,
+    layers: HashMap<gpui_kit::WindowId, BackdropBlurLayer>,
 }
 
 impl Global for WindowBackdropBlurMap {}
@@ -58,7 +58,7 @@ impl WindowBackdropBlurMap {
     /// [`RenderImage`] (if any) so the caller can release it with `window.drop_image(...)`.
     pub fn set_window_layer(
         &mut self,
-        window_id: gpui::WindowId,
+        window_id: gpui_kit::WindowId,
         layer: BackdropBlurLayer,
     ) -> Option<Arc<RenderImage>> {
         self.layers
@@ -67,13 +67,16 @@ impl WindowBackdropBlurMap {
     }
 
     /// Removes and returns the blurred backdrop image associated with `window_id`.
-    pub fn remove_window_layer(&mut self, window_id: gpui::WindowId) -> Option<Arc<RenderImage>> {
+    pub fn remove_window_layer(
+        &mut self,
+        window_id: gpui_kit::WindowId,
+    ) -> Option<Arc<RenderImage>> {
         self.layers.remove(&window_id).and_then(|prev| prev.image)
     }
 
     /// Reads the blurred backdrop layer for `window_id`.
     #[must_use]
-    pub fn get_window_layer(&self, window_id: gpui::WindowId) -> Option<&BackdropBlurLayer> {
+    pub fn get_window_layer(&self, window_id: gpui_kit::WindowId) -> Option<&BackdropBlurLayer> {
         self.layers.get(&window_id)
     }
 }
@@ -1819,15 +1822,15 @@ mod tests {
         assert_eq!(bytes[3], 9);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn window_backdrop_blur_map_isolates_windows_and_returns_replaced_images(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let win_a = cx
-            .open_window(size(px(320.0), px(240.0)), |_, _| gpui::Empty)
+            .open_window(size(px(320.0), px(240.0)), |_, _| gpui_kit::Empty)
             .window_id();
         let win_b = cx
-            .open_window(size(px(320.0), px(240.0)), |_, _| gpui::Empty)
+            .open_window(size(px(320.0), px(240.0)), |_, _| gpui_kit::Empty)
             .window_id();
 
         let img1 = build_blurred_backdrop_image(4, 4, &[10u8; 4 * 4 * 3], 0.0, 1.0).unwrap();

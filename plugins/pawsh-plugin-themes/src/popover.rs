@@ -4,7 +4,7 @@ use crate::i18n::ThemesKey;
 use crate::state::{ThemesMessage, ThemesSharedState};
 use crate::themes_tab::swatch_dot_border;
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{
+use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, div, px,
 };

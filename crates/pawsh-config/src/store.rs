@@ -1040,14 +1040,20 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
 }
 
 fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        #[cfg(windows)]
-        Err(_) if to.exists() => {
-            std::fs::remove_file(to)?;
-            std::fs::rename(from, to)
+    #[cfg(windows)]
+    {
+        match std::fs::rename(from, to) {
+            Ok(()) => Ok(()),
+            Err(_) if to.exists() => {
+                std::fs::remove_file(to)?;
+                std::fs::rename(from, to)
+            }
+            Err(err) => Err(err),
         }
-        Err(err) => Err(err),
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
     }
 }
 

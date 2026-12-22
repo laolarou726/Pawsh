@@ -19,7 +19,7 @@ use crate::transfers::{
     TransferDirection, TransferId, TransferQueue, format_permissions_octal, normalize_remote_path,
     parse_octal_mode, parse_quick_connect_target, remote_parent_path, system_time_to_unix_secs,
 };
-use gpui::{App, Keystroke};
+use gpui_kit::{App, Keystroke};
 use parking_lot::RwLock;
 use pawsh_core::SessionId;
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};

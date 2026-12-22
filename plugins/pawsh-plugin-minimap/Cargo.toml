@@ -7,7 +7,7 @@ authors.workspace = true
 description = "Terminal scrollbar style switcher and GPU-painted scrollback minimap plugin for Pawsh"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true

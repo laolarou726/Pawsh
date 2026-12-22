@@ -10,7 +10,7 @@
 use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
 use crate::state::{HardwareKeyTouchPrompt, SshInputFocus, SshUiMessage, SshUiState};
-use gpui::{
+use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };

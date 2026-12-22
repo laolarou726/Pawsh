@@ -1,9 +1,11 @@
 //! PuTTY `.reg` Windows registry export parser (cross-platform, UTF-8 & UTF-16) and native
 //! Windows registry reader (`HKCU\Software\SimonTatham\PuTTY\Sessions`).
 
+#[cfg(windows)]
+use crate::importers::ImportError;
 use crate::importers::{
-    ImportError, ImportReport, ImportSourceFormat, ImportWarning, ImportedAuthHint, ImportedHost,
-    clean_opt_str, decode_text_with_bom,
+    ImportReport, ImportSourceFormat, ImportWarning, ImportedAuthHint, ImportedHost, clean_opt_str,
+    decode_text_with_bom,
 };
 use crate::types::{ProxyConfig, ProxyKind};
 use std::collections::HashMap;

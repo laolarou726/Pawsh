@@ -7,7 +7,7 @@ use crate::state::{
     RecorderFeedback, RecorderInputFocus, RecorderInputs, RecorderMessage, RecorderState,
 };
 use crate::template::{TemplateContext, render_filename_template};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use jiff::Timestamp;
 use pawsh_plugin_api::HostAction;
 use pawsh_term::ExportFormat;
@@ -52,7 +52,7 @@ impl SettingsRenderSnapshot {
 fn dispatch(
     sink: &HostActionSink,
     msg: RecorderMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

@@ -81,14 +81,15 @@ impl AgentDiscovery {
 
     /// Returns well-known 1Password Unix socket candidate paths for the current OS.
     pub fn one_password_unix_paths(home_dir: Option<&Path>) -> Vec<PathBuf> {
-        let Some(_home) = home_dir else {
+        let Some(home) = home_dir else {
             return Vec::new();
         };
+        #[cfg(not(unix))]
+        let _ = home;
         #[allow(unused_mut)]
         let mut paths = Vec::new();
         #[cfg(target_os = "macos")]
         {
-            let home = _home;
             paths.push(
                 home.join("Library")
                     .join("Group Containers")
@@ -100,7 +101,6 @@ impl AgentDiscovery {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let home = _home;
             paths.push(home.join(".1password").join("agent.sock"));
             paths.push(
                 home.join(".var")

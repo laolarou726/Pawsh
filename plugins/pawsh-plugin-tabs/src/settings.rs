@@ -4,7 +4,7 @@ use crate::PLUGIN_ID;
 use crate::config::{TAB_COLOR_PRESETS, UpdateHintStyle};
 use crate::i18n::TabsKey;
 use crate::state::{TabsMessage, TabsState};
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::SessionWatermark;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -21,7 +21,7 @@ const DEFAULT_SCALE_PRESETS: [f32; 4] = [0.75, 1.0, 1.4, 1.8];
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: TabsMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

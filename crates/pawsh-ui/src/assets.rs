@@ -1,14 +1,15 @@
-//! Embedded static asset source (`PawshAssets`) implementing [`gpui::AssetSource`]
-//! with support for dynamic plugin-contributed SVG icons.
+//! Embedded static asset source (`PawshAssets`) implementing [`gpui_kit::AssetSource`]
+//! with support for dynamic plugin-contributed SVG icons and fallback to
+//! [`gpui_kit::assets::Assets`] for bundled `gpui-component` icons.
 
 use crate::icons::IconName;
-use gpui::{AssetSource, Result, SharedString};
+use gpui_kit::{AssetSource, Result, SharedString};
 use parking_lot::RwLock;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Embedded asset provider registered on `gpui_platform::application().with_assets(...)`.
+/// Embedded asset provider registered on `gpui_kit::application().with_assets(...)`.
 #[derive(Clone, Debug, Default)]
 pub struct PawshAssets {
     plugin_svgs: Arc<RwLock<HashMap<String, &'static [u8]>>>,
@@ -46,21 +47,41 @@ impl AssetSource for PawshAssets {
         if let Some(&bytes) = self.plugin_svgs.read().get(normalized) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        Ok(None)
+        match gpui_kit::assets::Assets.load(path) {
+            Ok(Some(bytes)) => Ok(Some(bytes)),
+            Ok(None) | Err(_) => Ok(None),
+        }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let prefix = path.trim_start_matches('/');
-        let mut items: Vec<SharedString> = IconName::ALL
-            .iter()
-            .map(|icon| icon.asset_path())
-            .filter(|asset| prefix.is_empty() || asset.starts_with(prefix))
-            .map(SharedString::from)
-            .collect();
+        let mut seen: HashSet<SharedString> = HashSet::new();
+        let mut items: Vec<SharedString> = Vec::new();
+
+        for icon in IconName::ALL {
+            let asset = icon.asset_path();
+            if prefix.is_empty() || asset.starts_with(prefix) {
+                let s = SharedString::from(asset);
+                if seen.insert(s.clone()) {
+                    items.push(s);
+                }
+            }
+        }
 
         for key in self.plugin_svgs.read().keys() {
             if prefix.is_empty() || key.starts_with(prefix) {
-                items.push(SharedString::from(key.clone()));
+                let s = SharedString::from(key.clone());
+                if seen.insert(s.clone()) {
+                    items.push(s);
+                }
+            }
+        }
+
+        if let Ok(kit_items) = gpui_kit::assets::Assets.list(path) {
+            for s in kit_items {
+                if seen.insert(s.clone()) {
+                    items.push(s);
+                }
             }
         }
         Ok(items)
@@ -76,10 +97,19 @@ mod tests {
         const DEMO_SVG: &[u8] = b"<svg viewBox=\"0 0 24 24\"></svg>";
         let assets = PawshAssets::new();
         let listed = assets.list("icons/").unwrap();
-        assert_eq!(listed.len(), IconName::ALL.len());
+        assert!(
+            listed.len() >= IconName::ALL.len(),
+            "expected at least {} icons, got {}",
+            IconName::ALL.len(),
+            listed.len()
+        );
 
         for icon in IconName::ALL {
             let path = icon.asset_path();
+            assert!(
+                listed.iter().any(|item| item.as_ref() == path),
+                "listed icons missing {path}"
+            );
             let loaded = assets
                 .load(path)
                 .unwrap()
@@ -92,6 +122,10 @@ mod tests {
             );
             assert!(xml.ends_with("</svg>"), "{path} missing </svg> close tag");
         }
+
+        // Bundled gpui-kit icon fallback must also resolve cleanly.
+        assert!(assets.load("icons/check.svg").unwrap().is_some());
+        assert!(assets.load("icons/close.svg").unwrap().is_some());
 
         assets.register_svg("icons/plugin-demo.svg", DEMO_SVG);
         assert_eq!(

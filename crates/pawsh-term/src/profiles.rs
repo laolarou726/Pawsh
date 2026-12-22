@@ -302,17 +302,16 @@ impl WindowsDiscoveryContext {
             env_vars.insert(k, v);
         }
 
-        let mut ctx = Self {
-            env_vars,
-            wsl_distros: Vec::new(),
-            vs_instances: Vec::new(),
-            pwsh_path: None,
-            git_bash_path: None,
-            fragment_files: Vec::new(),
-        };
-
         #[cfg(target_os = "windows")]
         {
+            let mut ctx = Self {
+                env_vars,
+                wsl_distros: Vec::new(),
+                vs_instances: Vec::new(),
+                pwsh_path: None,
+                git_bash_path: None,
+                fragment_files: Vec::new(),
+            };
             ctx.pwsh_path = find_pwsh_windows(&ctx);
             ctx.git_bash_path = find_git_bash_windows(&ctx);
             ctx.fragment_files = read_windows_terminal_fragments(&ctx);
@@ -320,13 +319,20 @@ impl WindowsDiscoveryContext {
                 ctx.vs_instances = probe_vs_instances_windows(&ctx);
                 ctx.wsl_distros = probe_wsl_distros_windows();
             }
+            ctx
         }
         #[cfg(not(target_os = "windows"))]
         {
             let _ = include_subprocesses;
+            Self {
+                env_vars,
+                wsl_distros: Vec::new(),
+                vs_instances: Vec::new(),
+                pwsh_path: None,
+                git_bash_path: None,
+                fragment_files: Vec::new(),
+            }
         }
-
-        ctx
     }
 }
 

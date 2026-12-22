@@ -14,7 +14,7 @@
 //!    (with a 600-character command string + long pattern + reason) modals across
 //!    `640×480` and `1100×760` in EN & ZH-CN under Dark Acrylic and Light Opaque themes.
 
-use gpui::{
+use gpui_kit::{
     AppContext as _, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Styled,
     TestAppContext, Window, canvas, div, px, size,
 };
@@ -117,7 +117,7 @@ fn temp_config_dir(tag: &str) -> PathBuf {
     dir
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(cx: &mut TestAppContext) {
     struct RowProbeHarness {
         locale: Locale,
@@ -327,7 +327,7 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(cx: &mut
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(cx: &mut TestAppContext) {
     struct PrefsHarness {
         active_tab: String,
@@ -548,7 +548,7 @@ fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(cx: &mut 
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn oobe_all_four_steps_render_at_default_and_min_sizes_in_en_and_zh(cx: &mut TestAppContext) {
     ensure_oobe_i18n_registered();
     for (win_w, win_h) in [
@@ -592,7 +592,7 @@ fn oobe_all_four_steps_render_at_default_and_min_sizes_in_en_and_zh(cx: &mut Tes
     }
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut TestAppContext) {
     struct ModalsHarness {
         mode_guard: bool,
@@ -734,7 +734,7 @@ fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut
 }
 
 #[cfg(feature = "plugin-snippets")]
-#[gpui::test]
+#[gpui_kit::test]
 fn snippets_drawer_renders_cleanly_across_locales_themes_and_widths(cx: &mut TestAppContext) {
     use pawsh_core::PluginId;
     use pawsh_plugin_snippets::drawer::{render_snippet_card, render_snippets_drawer};

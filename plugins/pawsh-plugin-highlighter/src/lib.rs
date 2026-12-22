@@ -20,7 +20,7 @@ pub use engine::{
 };
 pub use i18n::{BUNDLE_EN, BUNDLE_ZH_CN, HighlighterCmdKey, HighlighterKey, TRANSLATION_BUNDLES};
 
-use gpui::{AnyElement, App, Keystroke, Window};
+use gpui_kit::{AnyElement, App, Keystroke, Window};
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, RgbColor, RowHighlighter, global_i18n};
 use pawsh_plugin_api::{

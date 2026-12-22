@@ -44,7 +44,7 @@ pub use transfers::{
     remote_parent_path,
 };
 
-use gpui::{
+use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
@@ -877,7 +877,7 @@ impl UiPlugin for SftpUiPlugin {
         }
 
         // Event-driven GPUI refresh driven by `SftpSharedState::notify_handle()` (0% idle CPU,
-        // zero periodic polling, TestScheduler-safe under `#[gpui::test]`). Refreshes ALL open
+        // zero periodic polling, TestScheduler-safe under `#[gpui_kit::test]`). Refreshes ALL open
         // windows so standalone SFTP OS windows (`PluginWindowView`) repaint live alongside the
         // workbench.
         let shared = Arc::clone(&self.shared);
@@ -1153,7 +1153,7 @@ impl UiPlugin for SftpUiPlugin {
         let bg = if open {
             theme.accent_subtle_bg
         } else {
-            gpui::transparent_black()
+            gpui_kit::transparent_black()
         };
         let hover_bg = theme.control_hover_bg;
         let active_bg = theme.control_active_bg;
@@ -1387,7 +1387,7 @@ mod tests {
             zoomed_pane: None,
             font_zoom_percent: None,
             window_focused: true,
-            viewport_size: gpui::size(px(1200.0), px(800.0)),
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
             active_overlay: None,
             active_popover: None,
             settings_open,

@@ -137,6 +137,10 @@ impl SessionManager {
     ///
     /// Wraps `dirty_notify` inside a switchable slot so the session can later be detached and
     /// adopted by another window without killing the underlying PTY/SSH process.
+    #[tracing::instrument(
+        skip_all,
+        fields(session_id = %session_id, transport = %target.transport_id)
+    )]
     pub fn spawn_session(
         &mut self,
         session_id: SessionId,
@@ -190,6 +194,7 @@ impl SessionManager {
 
     /// Detaches a live session from this window WITHOUT terminating its worker or transport,
     /// returning `(worker, dirty_slot)` ready for adoption by another Pawsh window (`P0.6`).
+    #[tracing::instrument(skip_all, fields(session_id = %session_id))]
     pub fn detach_session(
         &mut self,
         session_id: SessionId,
@@ -201,6 +206,7 @@ impl SessionManager {
 
     /// Adopts a live detached session into this window, swapping its dirty notifier to
     /// `new_dirty_notify` and re-routing future control events to this window's control pump.
+    #[tracing::instrument(skip_all, fields(session_id = %session_id))]
     pub fn adopt_session(
         &mut self,
         session_id: SessionId,
@@ -218,6 +224,10 @@ impl SessionManager {
 
     /// Hot-swaps the underlying [`SessionTransport`] for an existing live or parked worker
     /// without losing any terminal scrollback, screen grid, CWD, or OSC 133 command blocks.
+    #[tracing::instrument(
+        skip_all,
+        fields(session_id = %session_id, transport = %target.transport_id)
+    )]
     pub fn replace_transport(
         &self,
         session_id: SessionId,

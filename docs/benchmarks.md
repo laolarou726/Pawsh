@@ -142,7 +142,7 @@ cargo bench -p pawsh-app --bench render_prep_bench
 cargo bench -p pawsh-app --bench render_prep_bench -- --baseline before
 
 # Run Release Concurrency & E2E PTY Flood Stress Tests (Suite D)
-cargo test --release -p pawsh-term --test stress_tests -- --nocapture --test-threads=1
+cargo nextest run --release -p pawsh-term --test stress_tests --no-capture --test-threads=1
 ```
 
 ### 2. Live Metal / DirectX / Vulkan Frame-Time Telemetry (`PAWSH_PERF_LOG=1`)

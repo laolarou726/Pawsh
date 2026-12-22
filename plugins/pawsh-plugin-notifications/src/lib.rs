@@ -26,7 +26,7 @@ pub use state::{
     urgency_rank,
 };
 
-use gpui::{AnyElement, App, Keystroke, SharedString, SystemNotification, Window};
+use gpui_kit::{AnyElement, App, Keystroke, SharedString, SystemNotification, Window};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
@@ -841,7 +841,7 @@ impl UiPlugin for NotificationsUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext, div, px, size};
+    use gpui_kit::{Context, Render, TestAppContext, div, px, size};
     use pawsh_core::{Locale, PaneId, SessionId, TabId, global_i18n};
     use pawsh_plugin_api::{
         NotificationUrgency, PluginHost, TerminalNotificationPayload, TerminalNotificationSource,
@@ -1353,12 +1353,12 @@ osc_cooldown_ms = 999999
             &mut self,
             _window: &mut Window,
             _cx: &mut Context<Self>,
-        ) -> impl gpui::IntoElement {
+        ) -> impl gpui_kit::IntoElement {
             div()
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn gpui_end_to_end_dispatch_and_auto_dismiss_system_notifications(cx: &mut TestAppContext) {
         register_test_translations();
         cx.update(|cx| {

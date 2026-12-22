@@ -7,11 +7,11 @@ authors.workspace = true
 description = "Reusable GPUI 0.3 motion library: easing curves, analytic springs, zero-relayout prepaint transforms, presence/page transition controllers, OS reduced-motion detection, and low-end PC motion policies"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
 toml.workspace = true
 
 [lints]

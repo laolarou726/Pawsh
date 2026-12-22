@@ -12,7 +12,7 @@
 
 use crate::i18n::AppSettingsKey;
 use crate::workbench::actions::{CoreActionDefault, core_default_keybindings};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, div, px,
 };
 use pawsh_components::{
@@ -90,7 +90,7 @@ pub enum CoreKeybindingsAction {
 }
 
 pub type CoreKeybindingsCallback =
-    Rc<dyn Fn(CoreKeybindingsAction, &mut gpui::Window, &mut gpui::App)>;
+    Rc<dyn Fn(CoreKeybindingsAction, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 /// Converts a GPUI [`Keystroke`] into canonical GPUI chord syntax (e.g. `"ctrl-shift-k"`,
 /// `"cmd-alt-p"`, `"f3"`). Returns `None` for bare modifier keys or empty keys.
@@ -790,7 +790,7 @@ fn render_keybinding_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
 
     #[test]
     fn keystroke_formats_as_canonical_gpui_chord_and_ignores_bare_modifiers() {

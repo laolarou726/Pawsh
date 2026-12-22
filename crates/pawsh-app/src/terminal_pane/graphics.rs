@@ -10,7 +10,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use gpui::{Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
+use gpui_kit::{Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use lru::LruCache;
 use pawsh_core::{

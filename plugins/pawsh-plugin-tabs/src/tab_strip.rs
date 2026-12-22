@@ -12,7 +12,7 @@ use crate::animation::TabMotionState;
 use crate::config::UpdateHintStyle;
 use crate::i18n::TabsKey;
 use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, TabsState};
-use gpui::{
+use gpui_kit::{
     AnyElement, AppContext, Context, DragMoveEvent, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, px,
@@ -864,7 +864,7 @@ fn render_compact_pinned_pill(
     let bg = if tab.is_active {
         glass.tab_active_bg
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let hover_bg = glass.control_hover_bg;
     let border = if has_unread && matches!(hint_style, UpdateHintStyle::Ring) {
@@ -872,7 +872,7 @@ fn render_compact_pinned_pill(
     } else if tab.is_active {
         glass.subtle_border
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let icon_color = if tab.is_active {
         accent
@@ -1057,14 +1057,14 @@ fn render_tab_progress_bar(
     let fill = if is_indeterminate {
         div()
             .h_full()
-            .w(gpui::relative(0.45))
-            .ml(gpui::relative(0.28))
+            .w(gpui_kit::relative(0.45))
+            .ml(gpui_kit::relative(0.28))
             .rounded_full()
             .bg(color.alpha(0.90))
     } else {
         div()
             .h_full()
-            .w(gpui::relative(pct.clamp(0.05, 1.0)))
+            .w(gpui_kit::relative(pct.clamp(0.05, 1.0)))
             .rounded_full()
             .bg(color.alpha(0.92))
     };

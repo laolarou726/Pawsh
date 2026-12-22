@@ -19,7 +19,7 @@ use crate::state::{
     TriggersRuntime, TriggersSharedState,
 };
 use crate::{ICON_TRIGGERS_ASSET_PATH, PLUGIN_ID};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::RgbColor;
 use pawsh_plugin_api::{HostAction, NotificationUrgency};
 use pawsh_ui::components::{
@@ -57,7 +57,7 @@ const ENV_PRESET_CHOICES: &[(&str, &str)] = &[
 fn dispatch(
     sink: &HostActionSink,
     msg: TriggersMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -71,7 +71,7 @@ fn dispatch(
 fn dispatch_selection(
     sink: &HostActionSink,
     field: TriggerEditField,
-) -> impl Fn(Option<usize>, usize, &mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(Option<usize>, usize, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |anchor, cursor, window, cx| {
         sink(

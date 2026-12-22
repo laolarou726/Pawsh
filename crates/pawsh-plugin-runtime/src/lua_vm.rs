@@ -452,8 +452,7 @@ fn tokenize(src: &str) -> Result<Vec<Token>, RuntimeError> {
             i += 1;
             let mut s = String::new();
             let mut closed = false;
-            while i < bytes.len() {
-                let ch = src[i..].chars().next().unwrap();
+            while let Some(ch) = src[i..].chars().next() {
                 if ch as u32 == u32::from(quote) {
                     i += ch.len_utf8();
                     closed = true;
@@ -461,10 +460,9 @@ fn tokenize(src: &str) -> Result<Vec<Token>, RuntimeError> {
                 }
                 if ch == '\\' {
                     i += 1;
-                    if i >= bytes.len() {
+                    let Some(esc) = src[i..].chars().next() else {
                         break;
-                    }
-                    let esc = src[i..].chars().next().unwrap();
+                    };
                     i += esc.len_utf8();
                     match esc {
                         'n' => s.push('\n'),

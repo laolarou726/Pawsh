@@ -12,7 +12,7 @@ use crate::workbench::a11y::{
     A11Y_NODE_COMMAND_GUARD_CANCEL, A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_EXECUTE,
     A11Y_NODE_COMMAND_GUARD_INPUT,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
@@ -79,7 +79,7 @@ pub enum CommandGuardAction {
     },
 }
 
-pub type CommandGuardCallback = Rc<dyn Fn(CommandGuardAction, &mut Window, &mut gpui::App)>;
+pub type CommandGuardCallback = Rc<dyn Fn(CommandGuardAction, &mut Window, &mut gpui_kit::App)>;
 
 /// Lightweight per-session fallback command-line buffer for shells/SSH sessions that do not emit
 /// OSC 133 semantic prompt markers.

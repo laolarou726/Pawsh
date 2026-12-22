@@ -17,7 +17,7 @@ use crate::i18n::WorkbenchKey;
 use canvas::{SelectionEndCallback, TerminalCanvas};
 use effects::{CursorTrailTracker, TerminalVisualEffects, render_wallpaper_layer};
 use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
-use gpui::{
+use gpui_kit::{
     Bounds, ClipboardItem, Context, ElementId, ExternalPaths, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
@@ -168,15 +168,15 @@ pub fn compute_scrollbar_target(
 }
 
 /// Optional callback notifying the workbench only when a pane's committed grid size changes.
-pub type ResizeNotifyCallback = Rc<dyn Fn(SessionId, TerminalSize, &mut gpui::App)>;
+pub type ResizeNotifyCallback = Rc<dyn Fn(SessionId, TerminalSize, &mut gpui_kit::App)>;
 
 /// Optional callback notifying the workbench when external files hover or leave a remote pane.
 pub type FileHoverCallback =
-    Rc<dyn Fn(PaneId, SessionId, bool, usize, &mut Window, &mut gpui::App)>;
+    Rc<dyn Fn(PaneId, SessionId, bool, usize, &mut Window, &mut gpui_kit::App)>;
 
 /// Lightweight callback requesting a workbench chrome/overlay repaint when pane-anchored
 /// overlays (OSC 133 Command Blocks or IntelliSense cursor prompt) change.
-pub type OverlaySyncCallback = Rc<dyn Fn(&mut gpui::App)>;
+pub type OverlaySyncCallback = Rc<dyn Fn(&mut gpui_kit::App)>;
 
 /// Lightweight accessibility notification emitted by [`TerminalPaneView`] toward its owning
 /// workbench without ever triggering a root workbench re-render (`cx.notify()`).
@@ -196,7 +196,7 @@ pub enum PaneA11yEvent {
 }
 
 /// Optional callback forwarding pane accessibility events to [`pawsh_ui::a11y::A11yController`].
-pub type A11yEventCallback = Rc<dyn Fn(PaneId, PaneA11yEvent, &mut gpui::App)>;
+pub type A11yEventCallback = Rc<dyn Fn(PaneId, PaneA11yEvent, &mut gpui_kit::App)>;
 
 /// Fast O(N) fingerprint over visible OSC 133 block spans (`0` when empty) used to detect
 /// block scroll, appearance, disappearance, or collapse transitions with zero allocations.
@@ -224,7 +224,7 @@ pub fn visible_blocks_fingerprint(blocks: &[CommandBlockVisualSpan]) -> u64 {
 }
 
 #[inline]
-fn gpui_to_term_modifiers(m: gpui::Modifiers) -> pawsh_core::Modifiers {
+fn gpui_to_term_modifiers(m: gpui_kit::Modifiers) -> pawsh_core::Modifiers {
     let mut mods = pawsh_core::Modifiers::empty();
     if m.shift {
         mods |= pawsh_core::Modifiers::SHIFT;
@@ -381,7 +381,7 @@ pub struct TerminalPaneView {
     font_bundle: Option<Arc<ResolvedFontBundle>>,
 
     // Cached resolved background watermark (recomputed only when watermark/env/theme changes)
-    resolved_watermark: Option<(SharedString, gpui::Hsla)>,
+    resolved_watermark: Option<(SharedString, gpui_kit::Hsla)>,
     resolved_watermark_scale: f32,
 
     // Per-pane two-tier render cache, GPU inline graphics texture cache, viewport bounds & cursor anchor geometry
@@ -625,7 +625,7 @@ impl TerminalPaneView {
                 + cursor.row as f32 * metrics.line_height;
             return Bounds::new(
                 point(px(cx_px), px(cy_px)),
-                gpui::size(px(metrics.cell_width), px(metrics.line_height)),
+                gpui_kit::size(px(metrics.cell_width), px(metrics.line_height)),
             );
         }
         self.cursor_rect_cell.get()
@@ -3283,7 +3283,7 @@ impl TerminalPaneView {
         &self,
         local_pos: Point<Pixels>,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let i18n = global_i18n().snapshot();
         let bounds = self.bounds_cell.get();
@@ -3516,7 +3516,7 @@ impl TerminalPaneView {
             .into_any_element()
     }
 
-    fn render_hovered_link_tooltip(&self, hovered: &HoveredLink) -> gpui::AnyElement {
+    fn render_hovered_link_tooltip(&self, hovered: &HoveredLink) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
@@ -3582,7 +3582,7 @@ impl TerminalPaneView {
         wrapper.child(pill).into_any_element()
     }
 
-    fn render_osc52_prompt_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_osc52_prompt_banner(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
@@ -3694,7 +3694,7 @@ impl TerminalPaneView {
         &self,
         prompt: &PendingPastePrompt,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
@@ -3946,7 +3946,7 @@ impl TerminalPaneView {
             .into_any_element()
     }
 
-    fn render_vi_status_overlay(&self, state: &ViModeState) -> gpui::AnyElement {
+    fn render_vi_status_overlay(&self, state: &ViModeState) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
@@ -4061,7 +4061,7 @@ impl TerminalPaneView {
         session: &HintSession,
         scroll_offset_y: f32,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
@@ -4188,7 +4188,7 @@ impl TerminalPaneView {
         layer.into_any_element()
     }
 
-    fn render_feedback_banner(&self, message: SharedString) -> gpui::AnyElement {
+    fn render_feedback_banner(&self, message: SharedString) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         div()
@@ -4616,7 +4616,7 @@ impl Render for TerminalPaneView {
             (self.dragging_selection || self.scrollbar_dragging).then(|| {
                 let end_weak = cx.weak_entity();
                 let cb: SelectionEndCallback =
-                    Rc::new(move |_window: &mut Window, cx: &mut gpui::App| {
+                    Rc::new(move |_window: &mut Window, cx: &mut gpui_kit::App| {
                         let _ = end_weak.update(cx, |pane, cx| {
                             pane.finish_selection(cx);
                         });
@@ -4730,16 +4730,16 @@ impl Render for TerminalPaneView {
             .relative()
             .overflow_hidden()
             .cursor(if self.scrollbar_hovered || self.scrollbar_dragging {
-                gpui::CursorStyle::Arrow
+                gpui_kit::CursorStyle::Arrow
             } else if pointer_link_active {
-                gpui::CursorStyle::PointingHand
+                gpui_kit::CursorStyle::PointingHand
             } else {
-                gpui::CursorStyle::IBeam
+                gpui_kit::CursorStyle::IBeam
             })
             .can_drop(|value, _, _| value.is::<ExternalPaths>())
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drag_bg_tint))
             .on_drag_move::<ExternalPaths>(cx.listener(
-                |this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                |this, event: &gpui_kit::DragMoveEvent<ExternalPaths>, window, cx| {
                     let count = event.drag(cx).paths().len();
                     this.on_external_paths_hover(count, window, cx);
                 },
@@ -4870,7 +4870,7 @@ fn context_menu_item(
     shortcut: Option<&'static str>,
     enabled: bool,
     theme: &ResolvedTheme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
     let label: SharedString = label.into();
     let fg = if enabled {
@@ -4893,7 +4893,7 @@ fn context_menu_item(
             .px(px(8.0))
             .py(px(5.0))
             .rounded(px(5.0))
-            .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+            .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
             .flex()
             .items_center()
             .justify_between()
@@ -5187,11 +5187,11 @@ mod overlay_sync_tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn pane_handles_key_event_paste_modal_editing_and_vi_shifted_punctuation(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
-        use gpui::{Keystroke, size};
+        use gpui_kit::{Keystroke, size};
         use parking_lot::Mutex;
         use pawsh_core::{
             LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
@@ -5277,7 +5277,7 @@ mod overlay_sync_tests {
         fn key_down(key: &str, key_char: Option<&str>, ctrl: bool, shift: bool) -> KeyDownEvent {
             KeyDownEvent {
                 keystroke: Keystroke {
-                    modifiers: gpui::Modifiers {
+                    modifiers: gpui_kit::Modifiers {
                         control: ctrl,
                         alt: false,
                         shift,
@@ -5501,11 +5501,11 @@ mod overlay_sync_tests {
         worker.close();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn pane_handles_osc52_policies_paste_guard_vi_mode_and_hints_end_to_end(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
-        use gpui::size;
+        use gpui_kit::size;
         use parking_lot::Mutex;
         use pawsh_core::{
             ClipboardTarget, LocalShellConfig, SessionControlEvent, SessionTarget,
@@ -5741,11 +5741,11 @@ mod overlay_sync_tests {
         worker.close();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn set_window_active_scrollback_and_font_cache_gate_blink_and_bundle_rebuilds(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
-        use gpui::size;
+        use gpui_kit::size;
         use std::sync::atomic::AtomicUsize;
 
         let sid = SessionId::new();

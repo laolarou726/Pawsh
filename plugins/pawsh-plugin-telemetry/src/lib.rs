@@ -32,7 +32,7 @@ pub use types::{
     format_uptime_into,
 };
 
-use gpui::{AnyElement, App, Task, Window};
+use gpui_kit::{AnyElement, App, Task, Window};
 use parking_lot::Mutex;
 use pawsh_core::{ConnectionState, Locale, PluginId, SessionId};
 use pawsh_plugin_api::{

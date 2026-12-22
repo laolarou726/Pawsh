@@ -15,7 +15,7 @@ use crate::engine::{
 };
 use crate::i18n::HighlighterKey;
 use crate::{EditField, HighlighterMessage, HighlighterUiState, PLUGIN_ID};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -82,7 +82,7 @@ const BG_SWATCHES_LIGHT: &[RgbColor] = &[
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: HighlighterMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -96,7 +96,7 @@ fn dispatch_msg(
 fn dispatch_selection(
     sink: &HostActionSink,
     field: EditField,
-) -> impl Fn(Option<usize>, usize, &mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(Option<usize>, usize, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |anchor, cursor, window, cx| {
         sink(
@@ -594,7 +594,7 @@ fn render_rule_card(
                                 .px(px(4.0))
                                 .py(px(2.0))
                                 .rounded(px(radius_xs))
-                                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                                .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                                 .overflow_hidden()
                                 .cursor_pointer()
                                 .when(muted_card, |d| d.opacity(0.62))

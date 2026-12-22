@@ -5,7 +5,7 @@
 //! entries via [`SharedString::from`] (0 heap allocations, 1 `Arc<str>` refcount increment).
 
 use crate::extension::WorkspaceRenderView;
-use gpui::SharedString;
+use gpui_kit::SharedString;
 use pawsh_core::{FormatArg, FormattedMessage, I18nSnapshot, LocalizedText, MessageKey};
 use pawsh_plugin_api::SettingsTabDescriptor;
 

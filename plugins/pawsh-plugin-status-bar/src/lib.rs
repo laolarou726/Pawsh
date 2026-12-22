@@ -11,7 +11,7 @@ pub mod i18n;
 
 pub use bar::{ProgressDisplaySpec, build_progress_display, render_progress_pill};
 
-use gpui::{AnyElement, App, Window};
+use gpui_kit::{AnyElement, App, Window};
 use pawsh_core::{PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,

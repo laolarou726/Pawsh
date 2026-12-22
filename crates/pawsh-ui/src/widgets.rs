@@ -6,7 +6,7 @@
 
 use crate::icons::IconName;
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, BoxShadow, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
 use pawsh_components::{
@@ -168,7 +168,7 @@ pub fn segmented_option(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, point, px, size};
+    use gpui_kit::{Bounds, point, px, size};
     use pawsh_components::{
         SLIDER_THUMB_HIT_SLOP_PX, normalized_slider_position, slider_hit_bounds,
     };

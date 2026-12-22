@@ -145,11 +145,22 @@ mod tests {
     use std::sync::Arc;
 
     fn temp_ipc_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "pawsh-ipc-test-{label}-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let tag: String = label.chars().take(6).collect();
+        // Keep Unix domain socket paths well under macOS's 104-byte `sun_path` limit
+        // (`std::env::temp_dir()` on macOS expands to `/var/folders/.../T/`).
+        #[cfg(unix)]
+        let base = {
+            let tmp = PathBuf::from("/tmp");
+            if tmp.is_dir() {
+                tmp
+            } else {
+                std::env::temp_dir()
+            }
+        };
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let dir = base.join(format!("pw-ipc-{tag}-{}-{short_id}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp ipc dir");
         dir
     }

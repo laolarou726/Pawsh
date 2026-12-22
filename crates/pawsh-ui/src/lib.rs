@@ -1,4 +1,4 @@
-//! Shared GPUI 0.3 UI foundation & extension registry for Pawsh (Layer 2c).
+//! Shared GPUI 0.3 UI foundation & extension registry for Pawsh (Layer 2c), powered by `gpui-kit`.
 //!
 //! Re-exports the standalone [`pawsh_motion`] (`motion`) and [`pawsh_components`] (`components`)
 //! libraries alongside Pawsh's theme runtime, embedded icon catalog, window chrome, and
@@ -17,7 +17,101 @@ pub mod ui_font;
 pub mod widgets;
 pub mod window_chrome;
 
+pub use gpui_kit::base as kit_base;
+pub use gpui_kit::component as kit;
 pub use pawsh_components as components;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastSyncedKitTheme {
+    theme_gen: u64,
+    motion_key: Option<(bool, bool, bool, u128, u128)>,
+}
+
+impl gpui_kit::Global for LastSyncedKitTheme {}
+
+/// Synchronizes `gpui-kit`'s global component theme and motion tokens from Pawsh's
+/// resolved theme and active [`MotionPolicy`].
+///
+/// Memoized on `(resolved.theme_gen, motion_key)` so redundant calls are O(1) no-ops
+/// and never trigger unnecessary window refreshes.
+pub fn sync_gpui_kit_theme(
+    resolved: &ResolvedTheme,
+    policy: Option<MotionPolicy>,
+    cx: &mut gpui_kit::App,
+) {
+    let motion_key = policy.map(|p| {
+        (
+            p.enabled,
+            p.control_transitions,
+            p.allows_springs(),
+            p.fast_duration.as_nanos(),
+            p.normal_duration.as_nanos(),
+        )
+    });
+    let key = LastSyncedKitTheme {
+        theme_gen: resolved.theme_gen,
+        motion_key,
+    };
+    if cx.try_global::<LastSyncedKitTheme>().copied() == Some(key) {
+        return;
+    }
+
+    pawsh_components::ensure_kit_theme_initialized(cx);
+    let target_mode = if resolved.components.is_light {
+        gpui_kit::component::ThemeMode::Light
+    } else {
+        gpui_kit::component::ThemeMode::Dark
+    };
+    if gpui_kit::component::Theme::global(cx).mode != target_mode {
+        gpui_kit::component::Theme::change(target_mode, None, cx);
+    }
+    gpui_kit::component::Theme::update(cx, |theme| {
+        pawsh_components::apply_component_theme_to_kit(theme, &resolved.components, policy);
+        theme.colors.window_border = resolved.border;
+        theme.colors.title_bar = resolved.titlebar_bg;
+        theme.colors.title_bar_border = resolved.divider_hairline;
+        theme.colors.status_bar = resolved.status_bar_bg;
+        theme.colors.status_bar_border = resolved.divider_hairline;
+        theme.colors.scrollbar_thumb = resolved.scrollbar_thumb;
+        theme.colors.scrollbar_thumb_hover = resolved.scrollbar_thumb_hover;
+        // Keep `colors.background` solid so gpui-component dialogs/inputs/popovers stay legible.
+        theme.colors.background = resolved.components.bg;
+    });
+    cx.set_global(key);
+}
+
+/// Keeps `gpui_kit::base::Root`'s own background in sync with the window's backdrop mode
+/// so OS Acrylic/Vibrancy/Transparent backdrops are never obscured by an opaque `Root` fill.
+pub fn sync_root_backdrop(
+    opaque_mode: bool,
+    window_bg: gpui_kit::Hsla,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    if window.root::<gpui_kit::base::Root>().flatten().is_some() {
+        gpui_kit::base::Root::update(window, cx, |root, _, _| {
+            use gpui_kit::Styled as _;
+            root.style().background = Some(if opaque_mode {
+                window_bg.into()
+            } else {
+                gpui_kit::transparent_black().into()
+            });
+        });
+    }
+}
+
+/// Defers [`sync_root_backdrop`] to avoid re-entrant `Entity<Root>` borrows when called
+/// from inside a child view's `render` or state update.
+pub fn sync_root_backdrop_deferred(
+    opaque_mode: bool,
+    window_bg: gpui_kit::Hsla,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    window.defer(cx, move |window, cx| {
+        sync_root_backdrop(opaque_mode, window_bg, window, cx);
+    });
+}
 
 pub use a11y::{
     A11Y_BUNDLE_EN, A11Y_BUNDLE_ZH_CN, A11Y_BUNDLES, A11yAnnouncement, A11yBounds, A11yController,
@@ -48,7 +142,8 @@ pub use motion::{
 };
 pub use pawsh_components::{
     A11yProps, AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentA11yRole,
-    ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl, IconSource,
+    ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl, IconSource, KitInput,
+    KitInputEvent, KitInputState, KitSlider, KitSliderEvent, KitSliderState, KitTab, KitTabBar,
     MIN_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler, RovingOrientation, SettingRow,
     SettingsGroup, TextEditOutcome, TextEditState, TextSelectionHandler, Tone,
     WindowBackdropBlurMap, acrylic_noise_image, apply_focus_ring, apply_focus_ring_on_surface,

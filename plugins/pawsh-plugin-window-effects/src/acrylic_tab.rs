@@ -9,7 +9,7 @@ use crate::state::{
     MIN_SHADER_INTENSITY, VisualShaderPreset, WindowEffectsConfig, WindowEffectsMessage,
 };
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -34,7 +34,7 @@ pub struct AcrylicTabInputs<'a> {
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: WindowEffectsMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

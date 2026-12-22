@@ -9,7 +9,7 @@ use crate::state::{
     CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, TeamCategoryKind, TeamVaultEditorState,
 };
 use crate::team::TeamSyncedItemRecord;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, Modal, SecretInput,
@@ -23,7 +23,7 @@ use std::rc::Rc;
 fn dispatch(
     sink: &HostActionSink,
     msg: CloudSyncMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

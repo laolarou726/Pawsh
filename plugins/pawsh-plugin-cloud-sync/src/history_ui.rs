@@ -9,7 +9,7 @@ use crate::PLUGIN_ID;
 use crate::history::{RevisionHistoryStore, RevisionSnapshotEntry, SnapshotReason};
 use crate::i18n::CloudSyncKey;
 use crate::state::{CloudSyncMessage, SnapshotInspectionView};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, Modal, Tone,
@@ -20,7 +20,7 @@ use std::rc::Rc;
 fn dispatch(
     sink: &HostActionSink,
     msg: CloudSyncMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

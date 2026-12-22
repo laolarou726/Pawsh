@@ -957,7 +957,12 @@ fn bench_vector_glyphs_and_graphics(c: &mut Criterion) {
             BenchmarkId::new("rgba_to_render_image", label),
             &rgba,
             |b, buf| {
-                b.iter(|| black_box(rgba_to_render_image(w, h, black_box(buf)).unwrap()));
+                b.iter(|| {
+                    black_box(
+                        rgba_to_render_image(w, h, black_box(buf))
+                            .expect("valid RGBA benchmark dimensions"),
+                    )
+                });
             },
         );
     }

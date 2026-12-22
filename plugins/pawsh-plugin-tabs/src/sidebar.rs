@@ -10,7 +10,7 @@
 use crate::PLUGIN_ID;
 use crate::i18n::TabsKey;
 use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, TabsState};
-use gpui::{
+use gpui_kit::{
     AnyElement, DragMoveEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -31,7 +31,7 @@ pub fn render_tabs_sidebar(
     state: &TabsState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
@@ -318,12 +318,12 @@ fn render_sidebar_group_header(
     let rest_bg = if is_drop_into {
         group_color.alpha(0.24)
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let border_col = if is_drop_into {
         group_color
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let radius_sm = ct.radius_sm;
     let text_col = ct.text;
@@ -486,7 +486,7 @@ fn render_sidebar_tab_node(
     let row_bg = if tab.is_active {
         ct.elevated
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
 
     let select_sink = Rc::clone(sink);
@@ -558,7 +558,7 @@ fn render_sidebar_tab_node(
     let border_col = if tab.is_active {
         ct.border_subtle
     } else {
-        gpui::transparent_black()
+        gpui_kit::transparent_black()
     };
     let radius_sm = ct.radius_sm;
     let tab_color_dot = resolve_color_tag(tab.color_tag.as_deref(), theme);
@@ -702,7 +702,7 @@ fn render_sidebar_tab_node(
         let pane_bg = if pane.is_active {
             ct.elevated.alpha(0.75)
         } else {
-            gpui::transparent_black()
+            gpui_kit::transparent_black()
         };
         let pane_radius_sm = ct.radius_sm;
         let pane_icon = if pane.transport_id == LOCAL_TRANSPORT_ID {

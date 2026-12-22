@@ -1,7 +1,7 @@
 //! Terminal keyboard translation (Kitty Keyboard Protocol `CSI u`, xterm `modifyOtherKeys`,
 //! and legacy VT/xterm fallback) plus smooth trackpad/mouse scrollback accumulation.
 
-use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta, TouchPhase};
+use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta, TouchPhase};
 use pawsh_core::{KeyCode, KeyEventKind, Modifiers, TerminalInputEvent, TerminalKeyEvent};
 use std::time::{Duration, Instant};
 
@@ -316,7 +316,7 @@ pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInpu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px};
+    use gpui_kit::{point, px};
 
     fn gpui_keystroke(
         key: &str,
@@ -327,7 +327,7 @@ mod tests {
         platform: bool,
     ) -> Keystroke {
         Keystroke {
-            modifiers: gpui::Modifiers {
+            modifiers: gpui_kit::Modifiers {
                 control: ctrl,
                 alt,
                 shift,

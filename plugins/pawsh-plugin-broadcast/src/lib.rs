@@ -14,7 +14,7 @@ pub use state::{
     resolve_workspace_hub,
 };
 
-use gpui::{AnyElement, App, Keystroke, Window};
+use gpui_kit::{AnyElement, App, Keystroke, Window};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
@@ -704,7 +704,7 @@ impl UiPlugin for BroadcastUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use gpui_kit::Modifiers;
     use parking_lot::Mutex;
     use pawsh_core::{Locale, PaneId, SessionId, TabId, WindowId};
     use pawsh_plugin_api::{PluginHost, ServiceRegistry, WorkspaceHub};
@@ -988,9 +988,14 @@ mod tests {
         assert!(ui.process_paste("world").is_some());
         assert_eq!(shared.read().input_buffer, "echo world");
 
-        // Select all via Ctrl+A and replace with CJK IME commit
+        // Select all via Cmd+A (macOS) / Ctrl+A (Windows/Linux) and replace with CJK IME commit
+        let primary_mod = if cfg!(target_os = "macos") {
+            Modifiers::command()
+        } else {
+            Modifiers::control()
+        };
         assert!(
-            ui.process_key_down(&keystroke("a", None, Modifiers::control()), &targets)
+            ui.process_key_down(&keystroke("a", None, primary_mod), &targets)
                 .is_some()
         );
         assert_eq!(

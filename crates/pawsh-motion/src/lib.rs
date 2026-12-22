@@ -6,7 +6,7 @@
 //! - Analytic velocity-preserving spring presets bridged to GPUI 0.3 `SpringConfig` (`spring`)
 //! - Semantic duration & travel tokens (`tokens`)
 //! - Low-end PC performance presets & granular serializable settings (`settings`)
-//! - Runtime `Copy` + `gpui::Global` [`MotionPolicy`] (`policy`)
+//! - Runtime `Copy` + `gpui_kit::Global` [`MotionPolicy`] (`policy`)
 //! - Cross-platform OS reduced-motion detection (`system`)
 //! - Zero-relayout [`PrepaintMotionElement`] and retargetable per-`ElementId` [`MotionValueElement`] (`elements`)
 //! - Ergonomic [`MotionExt`] transition presets (`presets`)
@@ -62,7 +62,7 @@ pub use tokens::MotionTokens;
 #[cfg(test)]
 mod gpui_tests {
     use super::*;
-    use gpui::{
+    use gpui_kit::{
         Bounds, Context, InputEvent, Pixels, Render, TestAppContext, Window, canvas, div, point,
         prelude::*, px, size,
     };
@@ -71,7 +71,7 @@ mod gpui_tests {
     use std::time::Duration;
 
     struct PrepaintOffsetTestView {
-        offset: gpui::Point<Pixels>,
+        offset: gpui_kit::Point<Pixels>,
         painted_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     }
 
@@ -91,7 +91,7 @@ mod gpui_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn prepaint_motion_element_translates_without_mutating_layout(cx: &mut TestAppContext) {
         let painted = Rc::new(RefCell::new(None));
         let window = cx.open_window(size(px(200.0), px(120.0)), {
@@ -146,7 +146,7 @@ mod gpui_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn motion_value_element_retargets_with_spring_caps_fps_on_low_end_and_snaps_off(
         cx: &mut TestAppContext,
     ) {
@@ -290,7 +290,7 @@ mod gpui_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn controllers_step_deterministically_and_degrade_under_low_end_and_off(
         cx: &mut TestAppContext,
     ) {
@@ -374,7 +374,7 @@ mod gpui_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn global_motion_policy_and_motion_ext_honor_reduce_motion(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(MotionPolicy::ultra());
@@ -467,9 +467,9 @@ mod gpui_tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn hover_motion_animates_enter_exit_retarget_and_mouse_exit(cx: &mut TestAppContext) {
-        use gpui::MouseExitEvent;
+        use gpui_kit::MouseExitEvent;
 
         let recorded = Rc::new(RefCell::new(Vec::new()));
         let window = cx.open_window(size(px(200.0), px(120.0)), {
@@ -575,7 +575,7 @@ mod gpui_tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn hover_motion_snaps_with_zero_frames_on_low_end_off_and_reduce_motion_and_throttles_max_fps(
         cx: &mut TestAppContext,
     ) {

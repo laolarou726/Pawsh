@@ -29,7 +29,9 @@ pub use config::{
 };
 pub use state::{HudMessage, HudMode, ShortcutsHudShared};
 
-use gpui::{AnyElement, AnyWindowHandle, App, Keystroke, Modifiers, Subscription, Task, Window};
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, Keystroke, Modifiers, Subscription, Task, Window,
+};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
@@ -728,7 +730,7 @@ impl UiPlugin for ShortcutsHudUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{IntoElement, ParentElement, Render, Styled, div, px, size};
+    use gpui_kit::{IntoElement, ParentElement, Render, Styled, div, px, size};
     use pawsh_config::TerminalSettings;
     use pawsh_core::{I18nRegistry, TabId, ThemeTone, WindowId};
     use pawsh_plugin_api::{CommandRegistry, PluginHost, PluginsConfig, ServiceRegistry};
@@ -741,7 +743,7 @@ mod tests {
         fn render(
             &mut self,
             _window: &mut Window,
-            _cx: &mut gpui::Context<Self>,
+            _cx: &mut gpui_kit::Context<Self>,
         ) -> impl IntoElement {
             div()
         }
@@ -841,9 +843,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn hold_trigger_opens_hud_pin_persists_across_release_and_cancels_on_keystroke_or_blur(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let shared = Arc::new(RwLock::new(ShortcutsHudShared::default()));
         {
@@ -1089,9 +1091,9 @@ mod tests {
         assert_eq!(shared.read().mode, HudMode::Closed);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn overlay_and_settings_render_cleanly_with_zero_frames_on_instant_motion(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         struct HudRenderHarness {
             ui: ShortcutsHudUiPlugin,
@@ -1103,7 +1105,7 @@ mod tests {
             fn render(
                 &mut self,
                 _window: &mut Window,
-                _cx: &mut gpui::Context<Self>,
+                _cx: &mut gpui_kit::Context<Self>,
             ) -> impl IntoElement {
                 let hud_id = OverlayId::new(OVERLAY_HUD);
                 let view = self.fixture.view(Some(&hud_id));

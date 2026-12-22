@@ -1,7 +1,7 @@
 //! GPU-painted GPUI 0.3 [`Element`] rendering the terminal scrollback minimap overview,
 //! interactive viewport thumb indicator, click/drag scrubbing, and search match markers.
 
-use gpui::{
+use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, outline, point, px,

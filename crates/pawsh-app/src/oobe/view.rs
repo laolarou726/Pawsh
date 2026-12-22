@@ -2,7 +2,9 @@
 //! (`880 × 620`, calm custom drag titlebar, single quiet top step indicator, live locale &
 //! side-by-side theme preview, directional zero-reflow step transitions, and low-end PC presets).
 
-use crate::i18n::{WorkbenchKey, plugins_meta};
+#[cfg(not(target_os = "macos"))]
+use crate::i18n::WorkbenchKey;
+use crate::i18n::plugins_meta;
 use crate::oobe::i18n::{OobeKey, ensure_oobe_i18n_registered};
 use crate::oobe::state::{
     OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_MOTION_PRESETS,
@@ -13,20 +15,20 @@ use crate::oobe::state::{
 use crate::terminal_pane::font_plan::{font_from_plan, resolve_window_font_plan};
 use crate::workspace_hub::AppSharedContext;
 #[cfg(test)]
-use gpui::Pixels;
-#[cfg(test)]
-use gpui::canvas;
-use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Focusable, Font,
+use gpui_kit::canvas;
+use gpui_kit::{
+    AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable, Font,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowControlArea, WindowHandle, WindowOptions, div, point,
-    px, rgba, size,
+    Window, WindowBackgroundAppearance, WindowControlArea, WindowOptions, div, point, px, rgba,
+    size,
 };
+#[cfg(test)]
+use gpui_kit::{Pixels, WindowHandle};
 use pawsh_config::default_font_fallbacks;
 use pawsh_core::{
-    CursorBlinkStyle, I18nSnapshot, Locale, RgbColor, ThemePalette, ThemeTone, global_i18n,
-    relative_luminance,
+    BackdropMode, CursorBlinkStyle, I18nSnapshot, Locale, RgbColor, ThemePalette, ThemeTone,
+    global_i18n, relative_luminance,
 };
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, CardRow, ControlSize, EmptyState, Icon, SectionHeader,
@@ -34,11 +36,13 @@ use pawsh_ui::components::{
     Stepper, SwatchPill, Switch, Tone,
 };
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, IconName, render_icon};
+#[cfg(not(test))]
+use pawsh_ui::motion::detect_os_reduce_motion;
 use pawsh_ui::motion::{
     EasingCurve, MotionChannel, MotionExt, MotionPolicy, MotionPreset, MotionTokens,
     PageTransitionController, PrepaintMotionElement, PresenceController, SmoothScrollExt,
-    SpringPreset, TransitionDirection, TransitionPreset, detect_os_reduce_motion, lerp_f32,
-    lerp_hsla, with_hover_motion, with_motion_value,
+    SpringPreset, TransitionDirection, TransitionPreset, lerp_f32, lerp_hsla, with_hover_motion,
+    with_motion_value,
 };
 #[cfg(not(test))]
 use pawsh_ui::spawn_system_accent_watcher;
@@ -110,10 +114,10 @@ pub fn open_oobe_window_async(
     launch: OobeLaunchConfig,
     on_finish: OobeFinishCallback,
     cx: &mut App,
-) -> Task<anyhow::Result<WindowHandle<OobeWindowView>>> {
+) -> Task<anyhow::Result<(gpui_kit::AnyWindowHandle, Entity<OobeWindowView>)>> {
     ensure_oobe_i18n_registered();
     let options = oobe_window_options(cx);
-    let opening = cx.open_window(options, move |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| OobeWindowView::new(launch, on_finish, window, cx))
     });
     cx.activate(true);
@@ -389,6 +393,13 @@ impl OobeWindowView {
         let motion = state.effective_motion_policy();
         cx.set_global(motion);
         cx.set_reduce_motion(motion.effective_reduced_motion());
+        pawsh_ui::sync_gpui_kit_theme(&theme, Some(motion), cx);
+        pawsh_ui::sync_root_backdrop_deferred(
+            theme.surface_style.backdrop_mode == BackdropMode::Opaque,
+            theme.window_bg,
+            window,
+            cx,
+        );
 
         let page_transition = PageTransitionController::new(state.step);
         let back_presence = PresenceController::new(!state.step.is_first(), &motion)
@@ -405,25 +416,29 @@ impl OobeWindowView {
 
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             let next_tone = appearance_tone(window.appearance());
-            let next_accent = detect_system_accent();
-            let next_os_reduce = detect_os_reduce_motion();
             let mut theme_changed = false;
-            let mut motion_changed = false;
 
             if this.state.system_tone != next_tone {
                 this.state.set_system_tone(next_tone);
                 theme_changed = true;
             }
-            if this.state.system_accent != next_accent {
-                this.state.set_system_accent(next_accent);
-                theme_changed = true;
-            }
-            if this.state.set_os_reduce_motion(next_os_reduce) {
-                motion_changed = true;
-            }
-            if motion_changed {
-                this.sync_motion(cx);
-            }
+            #[cfg(not(test))]
+            let motion_changed = {
+                let next_accent = detect_system_accent();
+                let next_os_reduce = detect_os_reduce_motion();
+                if this.state.system_accent != next_accent {
+                    this.state.set_system_accent(next_accent);
+                    theme_changed = true;
+                }
+                let changed = this.state.set_os_reduce_motion(next_os_reduce);
+                if changed {
+                    this.sync_motion(cx);
+                }
+                changed
+            };
+            #[cfg(test)]
+            let motion_changed = false;
+
             if theme_changed {
                 this.refresh_theme(cx);
             }
@@ -436,27 +451,32 @@ impl OobeWindowView {
             if !window.is_window_active() {
                 return;
             }
-            let next_accent = detect_system_accent();
-            let next_os_reduce = detect_os_reduce_motion();
-            let mut theme_changed = false;
-            let mut motion_changed = false;
+            #[cfg(not(test))]
+            {
+                let next_accent = detect_system_accent();
+                let next_os_reduce = detect_os_reduce_motion();
+                let mut theme_changed = false;
+                let mut motion_changed = false;
 
-            if this.state.system_accent != next_accent {
-                this.state.set_system_accent(next_accent);
-                theme_changed = true;
+                if this.state.system_accent != next_accent {
+                    this.state.set_system_accent(next_accent);
+                    theme_changed = true;
+                }
+                if this.state.set_os_reduce_motion(next_os_reduce) {
+                    motion_changed = true;
+                }
+                if motion_changed {
+                    this.sync_motion(cx);
+                }
+                if theme_changed {
+                    this.refresh_theme(cx);
+                }
+                if theme_changed || motion_changed {
+                    cx.notify();
+                }
             }
-            if this.state.set_os_reduce_motion(next_os_reduce) {
-                motion_changed = true;
-            }
-            if motion_changed {
-                this.sync_motion(cx);
-            }
-            if theme_changed {
-                this.refresh_theme(cx);
-            }
-            if theme_changed || motion_changed {
-                cx.notify();
-            }
+            #[cfg(test)]
+            let _ = (this, cx);
         });
 
         #[cfg(not(test))]
@@ -612,6 +632,7 @@ impl OobeWindowView {
 
     fn refresh_theme(&mut self, cx: &mut Context<Self>) {
         self.theme = self.state.resolve_preview_theme();
+        pawsh_ui::sync_gpui_kit_theme(&self.theme, Some(self.motion), cx);
         let now = cx.background_executor().now();
         self.preview_blend
             .retarget(&self.state.preview_palette(), &self.motion, now);
@@ -956,8 +977,6 @@ impl OobeWindowView {
 
     fn render_titlebar(&self, i18n: &I18nSnapshot, glass: &GlassTokens) -> AnyElement {
         let theme = self.theme.as_ref();
-        let ct = &theme.components;
-        let policy = self.motion;
 
         let mut bar = div()
             .id("oobe-titlebar")
@@ -1042,6 +1061,8 @@ impl OobeWindowView {
         // Non-macOS Window Close button
         #[cfg(not(target_os = "macos"))]
         {
+            let ct = &theme.components;
+            let policy = self.motion;
             let close_hover_bg: Hsla = if cfg!(target_os = "windows") {
                 rgba(0xE81123FF).into()
             } else {
@@ -3691,9 +3712,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn oobe_window_view_renders_all_steps_transitions_motion_presets_and_exit_handoff(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         use crate::oobe::state::{default_theme_options, full_catalog_plugin_options};
         use pawsh_ui::motion::MotionSettings;
@@ -3840,9 +3861,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn oobe_all_four_steps_layout_cleanly_at_default_and_min_sizes_in_en_and_zh(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         use crate::oobe::state::{default_theme_options, full_catalog_plugin_options};
         use pawsh_ui::motion::MotionSettings;
@@ -3880,7 +3901,7 @@ mod tests {
                 let draw_and_check =
                     |step_label: &str,
                      win: &mut WindowHandle<OobeWindowView>,
-                     cx: &mut gpui::TestAppContext| {
+                     cx: &mut gpui_kit::TestAppContext| {
                         probe.borrow_mut().clear();
                         cx.update_window((*win).into(), |_, window, cx| window.draw(cx).clear(cx))
                             .unwrap();

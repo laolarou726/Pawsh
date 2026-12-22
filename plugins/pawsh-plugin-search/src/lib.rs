@@ -18,7 +18,7 @@ pub use state::{
     step_match_index,
 };
 
-use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
+use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,

@@ -13,7 +13,7 @@ use crate::a11y::{
 use crate::icon::{IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, AppContext, BorderStyle, Bounds, BoxShadow, Corners, Edges, Element,
     ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels, RenderOnce,
@@ -99,17 +99,19 @@ impl Element for MeasuredPillTrack {
                 .iter()
                 .all(|slot| slot.is_some_and(|b| b.size.width > px(0.5)));
 
-        let pill_bounds = if all_valid {
-            let i0 = (pos.floor() as usize).min(n - 1);
-            let i1 = (i0 + 1).min(n - 1);
+        let i0 = (pos.floor() as usize).min(n - 1);
+        let i1 = (i0 + 1).min(n - 1);
+        let pill_bounds = if all_valid
+            && let (Some(b0), Some(b1)) = (
+                measured.get(i0).copied().flatten(),
+                measured.get(i1).copied().flatten(),
+            ) {
             let frac = (pos - i0 as f32).clamp(0.0, 1.0);
-            let b0 = measured[i0].unwrap();
-            let b1 = measured[i1].unwrap();
             let left = lerp_f32(f32::from(b0.origin.x), f32::from(b1.origin.x), frac);
             let width = lerp_f32(f32::from(b0.size.width), f32::from(b1.size.width), frac);
             Bounds::new(
-                gpui::point(px(left), bounds.origin.y),
-                gpui::size(px(width), bounds.size.height),
+                gpui_kit::point(px(left), bounds.origin.y),
+                gpui_kit::size(px(width), bounds.size.height),
             )
         } else {
             // Fallback to equal 1/n fractions before segment bounds are measured.
@@ -117,8 +119,8 @@ impl Element for MeasuredPillTrack {
             let total_w = f32::from(bounds.size.width);
             let seg_w = total_w / n_f;
             Bounds::new(
-                gpui::point(bounds.origin.x + px(seg_w * pos), bounds.origin.y),
-                gpui::size(px(seg_w), bounds.size.height),
+                gpui_kit::point(bounds.origin.x + px(seg_w * pos), bounds.origin.y),
+                gpui_kit::size(px(seg_w), bounds.size.height),
             )
         };
 

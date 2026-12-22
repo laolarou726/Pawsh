@@ -12,7 +12,7 @@ use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
 use crate::plugin::{SshConfigSyncSettings, SshConfigSyncStatus, SshCredentialSettings};
 use crate::state::SshUiMessage;
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
@@ -45,7 +45,7 @@ const fn platform_mono_font() -> &'static str {
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: SshUiMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

@@ -787,6 +787,20 @@ fn apply_windows_portable(prepared: &PreparedUpdate) -> Result<ApplyOutcome, Upd
 }
 
 #[cfg(target_os = "macos")]
+struct MacOsDmgDetachGuard(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for MacOsDmgDetachGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.0)
+            .status();
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn apply_macos_dmg(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
     let exe_path = std::env::current_exe().map_err(|err| UpdateError::Install(err.to_string()))?;
     let Some(app_bundle) = exe_path
@@ -849,17 +863,7 @@ fn apply_macos_dmg(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateErro
         return Err(UpdateError::Install("failed to mount DMG image".into()));
     }
 
-    struct DetachGuard(PathBuf);
-    impl Drop for DetachGuard {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("hdiutil")
-                .args(["detach", "-force"])
-                .arg(&self.0)
-                .status();
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _detach = DetachGuard(mount_dir.clone());
+    let detach = MacOsDmgDetachGuard(mount_dir.clone());
 
     let src_app = mount_dir.join("Pawsh.app");
     if !src_app.is_dir() {
@@ -878,7 +882,7 @@ fn apply_macos_dmg(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateErro
             "failed to copy Pawsh.app from DMG image".into(),
         ));
     }
-    drop(_detach);
+    drop(detach);
 
     // Best-effort clear quarantine flag on the staged bundle
     let _ = std::process::Command::new("xattr")

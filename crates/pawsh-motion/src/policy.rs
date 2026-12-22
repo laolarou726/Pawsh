@@ -1,6 +1,6 @@
 //! Runtime motion policy resolved from [`MotionSettings`] and OS reduced-motion state.
 //!
-//! [`MotionPolicy`] is `Copy`, implements [`gpui::Global`], and provides zero-allocation
+//! [`MotionPolicy`] is `Copy`, implements [`gpui_kit::Global`], and provides zero-allocation
 //! capability queries so UI components, OOBE pages, overlays, and terminal cursors adapt
 //! instantaneously across `Ultra`, `Balanced`, `LowEnd`, `Minimal`, and `Off` presets.
 
@@ -9,7 +9,7 @@ use crate::elements::PrepaintMotionElement;
 use crate::presets::{PopoverEdge, TransitionPreset};
 use crate::settings::{MotionPreset, MotionSettings};
 use crate::tokens::MotionTokens;
-use gpui::{
+use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ElementId, Global, IntoElement, Styled, point, px,
 };
 use std::f32::consts::TAU;
@@ -41,7 +41,7 @@ pub fn binary_cursor_blink(phase_secs: f32) -> f32 {
     if slot.is_multiple_of(2) { 1.0 } else { 0.0 }
 }
 
-/// Immutable, `Copy` runtime motion policy shared via [`gpui::Global`] and render views.
+/// Immutable, `Copy` runtime motion policy shared via [`gpui_kit::Global`] and render views.
 ///
 /// When `enabled == false` or `effective_reduced_motion == true` (such as [`MotionPolicy::instant`]
 /// or `MotionPreset::Off`), all transitions snap instantaneously with zero animation frames.

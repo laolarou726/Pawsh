@@ -8,12 +8,12 @@ use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, is_activation_key,
 };
 use crate::icon::{Icon, IconSource, render_svg_icon};
-use crate::overlay::TooltipView;
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
-use gpui::{
-    App, AppContext, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, transparent_black,
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::{
+    App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, SharedString, Styled, Window, div, px, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
@@ -334,6 +334,7 @@ impl FocusableControl for Button {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let palette =
             resolve_button_palette(self.variant, self.selected, self.disabled, &self.theme);
@@ -361,66 +362,72 @@ impl RenderOnce for Button {
         let motion_override = self.motion;
         let on_click = self.on_click;
         let focus_handle = self.focus_handle;
+        let selected = self.selected;
+        let a11y_label = self.a11y.label.unwrap_or_else(|| label.clone());
         let show_focus_ring = !disabled
             && (self.a11y.focus_ring
                 || focus_handle
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
 
+        let kit_size = match size {
+            ControlSize::Xs => gpui_kit::component::Size::XSmall,
+            ControlSize::Sm => gpui_kit::component::Size::Small,
+            ControlSize::Md => gpui_kit::component::Size::Medium,
+            ControlSize::Lg => gpui_kit::component::Size::Large,
+        };
+        let base_bg = gpui_kit::component::ActiveTheme::theme(cx).background;
+        let _ = base_bg;
+
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(palette.bg, palette.hover_bg, hover_t);
             let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
             let border = lerp_hsla(palette.border, palette.hover_border, hover_t);
 
-            let mut el = div()
-                .id("btn-body")
+            let mut btn = gpui_kit::component::button::Button::new("btn-body")
+                .with_variant(gpui_kit::component::button::ButtonVariant::Ghost)
+                .with_size(kit_size)
+                .accessibility_label(a11y_label)
                 .h(px(size.height_px()))
                 .px(px(size.padding_x_px()))
                 .rounded(px(size.radius_px()))
                 .bg(bg)
-                .flex()
-                .items_center()
-                .justify_center()
+                .text_color(fg)
                 .gap(px(gap_px))
                 .text_size(px(size.font_size_px()))
                 .font_weight(font_weight)
-                .text_color(fg)
-                .when(full_width, |d| d.w_full().min_w(px(0.0)).overflow_hidden())
+                .disabled(disabled)
+                .when(full_width, |b| b.w_full().min_w(px(0.0)).overflow_hidden())
                 .when(!full_width, Styled::flex_shrink_0)
-                .when(palette.has_border, |d| d.border_1().border_color(border))
-                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
-
-            if let Some(ic) = icon {
-                el = el.child(render_svg_icon(ic, icon_px, fg));
-            }
-
-            el = el.child(
-                div()
-                    .min_w(px(0.0))
-                    .whitespace_nowrap()
-                    .when(full_width, Styled::truncate)
-                    .child(label),
-            );
-
-            if let Some(ic) = trailing_icon {
-                el = el.child(render_svg_icon(ic, icon_px, fg));
-            }
+                .when(palette.has_border, |b| b.border_1().border_color(border))
+                .when(show_focus_ring, |b| apply_focus_ring(b, true, &theme))
+                .when(selected, |b| b.aria_selected(true))
+                .when_some(icon, |b, ic| b.child(render_svg_icon(ic, icon_px, fg)))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .when(full_width, Styled::truncate)
+                        .child(label),
+                )
+                .when_some(trailing_icon, |b, ic| {
+                    b.child(render_svg_icon(ic, icon_px, fg))
+                });
 
             if let Some((tip_text, tip_shortcut)) = tooltip {
-                el = el.tooltip(move |_window, cx| {
-                    let p = resolve_motion(motion_override, cx);
-                    cx.new(|_| TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p))
-                        .into()
+                btn = btn.tooltip(if let Some(sc) = tip_shortcut {
+                    format!("{tip_text} ({sc})").into()
+                } else {
+                    tip_text
                 });
             }
 
             if !disabled {
                 let active_bg = palette.active_bg;
                 let key_click = on_click.clone();
-                el = el
-                    .cursor_pointer()
-                    .when_some(focus_handle, |d, fh| {
-                        d.track_focus(&fh)
+                btn = btn
+                    .when_some(focus_handle, |b, fh| {
+                        b.track_focus(&fh)
                             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                                 if is_activation_key(&ev.keystroke) {
                                     cx.stop_propagation();
@@ -438,12 +445,12 @@ impl RenderOnce for Button {
                             styled
                         }
                     })
-                    .when_some(on_click, |d, handler| {
-                        d.on_click(move |_, window, cx| handler(window, cx))
+                    .when_some(on_click, |b, handler| {
+                        b.on_click(move |_, window, cx| handler(window, cx))
                     });
             }
-
-            el
+            let _ = motion_override;
+            btn
         })
     }
 }
@@ -628,6 +635,7 @@ impl FocusableControl for IconButton {
 
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let palette = resolve_button_palette(self.variant, self.active, self.disabled, &self.theme);
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
@@ -661,9 +669,10 @@ impl RenderOnce for IconButton {
         let rotate_deg = self.rotate_deg;
         let tooltip = self.tooltip;
         let theme = self.theme;
-        let motion_override = self.motion;
         let on_click = self.on_click;
         let focus_handle = self.focus_handle;
+        let a11y_label = self.a11y.label;
+        let active = self.active;
         let show_focus_ring = !disabled
             && (self.a11y.focus_ring
                 || focus_handle
@@ -675,22 +684,26 @@ impl RenderOnce for IconButton {
             let cur_fg = lerp_hsla(fg, hover_fg, hover_t);
             let border = lerp_hsla(palette.border, palette.hover_border, hover_t);
 
-            let mut el = div()
-                .id("ibtn-body")
+            let mut btn = gpui_kit::component::button::Button::new("ibtn-body")
+                .with_variant(gpui_kit::component::button::ButtonVariant::Ghost)
                 .w(px(box_size))
                 .h(px(box_size))
+                .p_0()
                 .flex_shrink_0()
                 .rounded(px(radius))
                 .bg(bg)
                 .text_color(cur_fg)
-                .flex()
-                .items_center()
-                .justify_center()
+                .disabled(disabled)
                 .when(palette.has_border, |d| d.border_1().border_color(border))
-                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
+                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                .when_some(
+                    a11y_label,
+                    gpui_kit::component::button::Button::accessibility_label,
+                )
+                .when(active, |d| d.aria_selected(true));
 
             if animate_rotation {
-                el = el.child(
+                btn = btn.child(
                     with_motion_value(
                         "icon-btn-rot",
                         div().flex().items_center().justify_center(),
@@ -705,21 +718,20 @@ impl RenderOnce for IconButton {
                     .channel(MotionChannel::Control),
                 );
             } else {
-                el = el.child(Icon::new(icon, icon_size, cur_fg).rotate_deg(rotate_deg));
+                btn = btn.child(Icon::new(icon, icon_size, cur_fg).rotate_deg(rotate_deg));
             }
 
             if let Some((tip_text, tip_shortcut)) = tooltip {
-                el = el.tooltip(move |_window, cx| {
-                    let p = resolve_motion(motion_override, cx);
-                    cx.new(|_| TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p))
-                        .into()
+                btn = btn.tooltip(if let Some(sc) = tip_shortcut {
+                    format!("{tip_text} ({sc})").into()
+                } else {
+                    tip_text
                 });
             }
 
             if !disabled {
                 let key_click = on_click.clone();
-                el = el
-                    .cursor_pointer()
+                btn = btn
                     .when_some(focus_handle, |d, fh| {
                         d.track_focus(&fh)
                             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -743,8 +755,7 @@ impl RenderOnce for IconButton {
                         d.on_click(move |_, window, cx| handler(window, cx))
                     });
             }
-
-            el
+            btn
         })
     }
 }
@@ -833,6 +844,7 @@ impl SplitButton {
 
 impl RenderOnce for SplitButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let palette = resolve_button_palette(self.variant, false, self.disabled, &self.theme);
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
@@ -863,23 +875,22 @@ impl RenderOnce for SplitButton {
             with_hover_motion("split-primary-hover", !disabled, &policy, move |hover_t| {
                 let bg = lerp_hsla(palette.bg, palette.hover_bg, hover_t);
                 let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
-                let mut el = div()
-                    .id("split-primary")
+                let mut el = gpui_kit::component::button::Button::new("split-primary")
+                    .with_variant(gpui_kit::component::button::ButtonVariant::Ghost)
                     .h_full()
                     .px(px(padding_x))
+                    .rounded_none()
                     .bg(bg)
-                    .flex()
-                    .items_center()
                     .gap(px(5.0))
                     .text_size(px(font_size))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
+                    .disabled(disabled)
                     .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
                     .child(div().min_w(px(0.0)).whitespace_nowrap().child(label));
                 if !disabled {
                     let active_bg = palette.active_bg;
                     el = el
-                        .cursor_pointer()
                         .active(move |s| {
                             let styled = s.bg(active_bg);
                             if allow_detent {
@@ -898,15 +909,14 @@ impl RenderOnce for SplitButton {
         let menu_btn = with_hover_motion("split-menu-hover", !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(menu_rest_bg, palette.hover_bg, hover_t);
             let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
-            let mut el = div()
-                .id("split-menu")
+            let mut el = gpui_kit::component::button::Button::new("split-menu")
+                .with_variant(gpui_kit::component::button::ButtonVariant::Ghost)
                 .h_full()
                 .px(px(7.0))
+                .rounded_none()
                 .bg(bg)
                 .text_color(fg)
-                .flex()
-                .items_center()
-                .justify_center()
+                .disabled(disabled)
                 .child(
                     with_motion_value(
                         "split-chevron",
@@ -924,7 +934,6 @@ impl RenderOnce for SplitButton {
             if !disabled {
                 let active_bg = palette.active_bg;
                 el = el
-                    .cursor_pointer()
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
@@ -1117,6 +1126,7 @@ impl FocusableControl for Chip {
 
 impl RenderOnce for Chip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let active = self.active;
@@ -1187,16 +1197,14 @@ impl RenderOnce for Chip {
                             lerp_hsla(fg, target_hover_fg, hover_t)
                         };
 
-                        let mut el = root
-                            .id("chip-body")
+                        let mut el = gpui_kit::component::button::Button::new("chip-body")
+                            .with_variant(gpui_kit::component::button::ButtonVariant::Ghost)
                             .h(px(height_px))
                             .flex_shrink_0()
                             .px(px(px_pad))
                             .rounded(px(radius_px))
                             .bg(final_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                            .text_color(final_fg)
                             .gap(px(5.0))
                             .text_size(px(font_px))
                             .font_weight(if active {
@@ -1204,41 +1212,33 @@ impl RenderOnce for Chip {
                             } else {
                                 FontWeight::MEDIUM
                             })
-                            .text_color(final_fg)
+                            .disabled(disabled || !interactive)
                             .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
                             .when(bordered, |d| d.border_1().border_color(border))
-                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
-
-                        if let Some(ic) = icon {
-                            el = el.child(render_svg_icon(ic, icon_px, final_fg));
-                        }
-                        el = el.child(
-                            div()
-                                .min_w(px(0.0))
-                                .whitespace_nowrap()
-                                .when(has_max_w, Styled::truncate)
-                                .child(label),
-                        );
+                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                            .when(active, |d| d.aria_selected(true))
+                            .when_some(icon, |d, ic| {
+                                d.child(render_svg_icon(ic, icon_px, final_fg))
+                            })
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .whitespace_nowrap()
+                                    .when(has_max_w, Styled::truncate)
+                                    .child(label),
+                            );
 
                         if let Some((tip_text, tip_shortcut)) = tooltip {
-                            el = el.tooltip(move |_window, cx| {
-                                let p = resolve_motion(motion_override, cx);
-                                cx.new(|_| {
-                                    TooltipView::new(
-                                        tip_text.clone(),
-                                        tip_shortcut.clone(),
-                                        &theme,
-                                        p,
-                                    )
-                                })
-                                .into()
+                            el = el.tooltip(if let Some(sc) = tip_shortcut {
+                                format!("{tip_text} ({sc})").into()
+                            } else {
+                                tip_text
                             });
                         }
 
                         if interactive {
                             let key_click = on_click.clone();
                             el = el
-                                .cursor_pointer()
                                 .when_some(focus_handle, |d, fh| {
                                     d.track_focus(&fh).on_key_down(
                                         move |ev: &KeyDownEvent, window, cx| {
@@ -1263,7 +1263,8 @@ impl RenderOnce for Chip {
                                     d.on_click(move |_, window, cx| handler(window, cx))
                                 });
                         }
-                        el
+                        let _ = motion_override;
+                        root.child(el)
                     });
 
                 div().flex_shrink_0().child(chip_el)

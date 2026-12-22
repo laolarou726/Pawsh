@@ -7,7 +7,7 @@
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
 use crate::i18n::AppSettingsKey;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
     ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
     SettingsGroup, ToggleRow,
@@ -41,7 +41,8 @@ pub enum CoreWorkspaceAction {
     SetAudioBellSystem(bool),
 }
 
-pub type CoreWorkspaceCallback = Rc<dyn Fn(CoreWorkspaceAction, &mut gpui::Window, &mut gpui::App)>;
+pub type CoreWorkspaceCallback =
+    Rc<dyn Fn(CoreWorkspaceAction, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 fn nearest_idx_usize(presets: &[usize], val: usize) -> usize {
     presets

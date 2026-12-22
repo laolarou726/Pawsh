@@ -426,7 +426,7 @@ fn run_log_writer_loop(
 fn format_hms_prefix(timestamp_ms: u64, tz: &TimeZone) -> String {
     let secs = (timestamp_ms / 1000).min(i64::MAX as u64) as i64;
     let ts = Timestamp::from_second(secs).unwrap_or_else(|_| Timestamp::now());
-    let dt = ts.to_zoned(tz.clone()).datetime();
+    let dt = ts.to_zoned_datetime(tz.clone()).datetime();
     format!("[{:02}:{:02}:{:02}]", dt.hour(), dt.minute(), dt.second())
 }
 

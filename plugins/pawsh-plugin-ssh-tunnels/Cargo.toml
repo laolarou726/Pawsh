@@ -7,7 +7,7 @@ authors.workspace = true
 description = "SSH port forwarding and tunnels (-L / -R / -D) management plugin for Pawsh"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true

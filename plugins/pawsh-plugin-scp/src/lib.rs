@@ -20,7 +20,7 @@ pub use state::{
     ScpUiMsg, format_bytes, format_rate,
 };
 
-use gpui::{AnyElement, App, Keystroke, ParentElement, Styled, Task, Window, div};
+use gpui_kit::{AnyElement, App, Keystroke, ParentElement, Styled, Task, Window, div};
 use parking_lot::Mutex;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
@@ -664,7 +664,7 @@ mod tests {
                 zoomed_pane: None,
                 font_zoom_percent: None,
                 window_focused: true,
-                viewport_size: gpui::size(gpui::px(1200.0), gpui::px(800.0)),
+                viewport_size: gpui_kit::size(gpui_kit::px(1200.0), gpui_kit::px(800.0)),
                 active_overlay: None,
                 active_popover: None,
                 settings_open,

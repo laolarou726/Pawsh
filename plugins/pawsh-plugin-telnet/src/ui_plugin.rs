@@ -17,7 +17,7 @@ use crate::{
     CMD_CONNECT, CMD_CONNECT_RAW_TCP, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_LOCAL_ECHO, ICON_TELNET_PATH,
     OVERLAY_TELNET_CONNECT, PLUGIN_ID, TAB_TELNET,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
     ParentElement, SharedString, Styled, Window, div, px,
 };

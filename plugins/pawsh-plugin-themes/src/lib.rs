@@ -43,7 +43,7 @@ pub use state::{
 };
 
 use crate::i18n::ThemesKey;
-use gpui::{
+use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
@@ -1878,11 +1878,11 @@ mod tests {
         scroll_pending: Cell<bool>,
     }
 
-    impl gpui::Render for ThemesRenderHarness {
+    impl gpui_kit::Render for ThemesRenderHarness {
         fn render(
             &mut self,
             _window: &mut Window,
-            _cx: &mut gpui::Context<Self>,
+            _cx: &mut gpui_kit::Context<Self>,
         ) -> impl IntoElement {
             let sink = pawsh_ui::host_action_sink(|_, _, _| {});
             let view = WorkspaceRenderView {
@@ -1903,7 +1903,7 @@ mod tests {
                 zoomed_pane: None,
                 font_zoom_percent: None,
                 window_focused: true,
-                viewport_size: gpui::size(px(1024.0), px(720.0)),
+                viewport_size: gpui_kit::size(px(1024.0), px(720.0)),
                 active_overlay: None,
                 active_popover: None,
                 settings_open: true,
@@ -1942,9 +1942,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn migrated_themes_popover_and_tabs_render_cleanly_across_motion_policies(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut gpui_kit::TestAppContext,
     ) {
         let dir = TempDir::new().unwrap();
         let mut shared = ThemesSharedState::new(dir.path().join("themes"));
@@ -1968,7 +1968,7 @@ mod tests {
             let mut ui_state = ThemesUiState::default();
             ui_state.set_toast("Saved theme", false);
 
-            let window = cx.open_window(gpui::size(px(1024.0), px(720.0)), move |_, _| {
+            let window = cx.open_window(gpui_kit::size(px(1024.0), px(720.0)), move |_, _| {
                 ThemesRenderHarness {
                     shared: shared_clone,
                     ui: ui_state,
@@ -2024,9 +2024,11 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn hex_input_supports_selection_copy_cut_paste_and_handle_copy(cx: &mut gpui::TestAppContext) {
-        use gpui::{ClipboardItem, Keystroke, Modifiers, px, size};
+    #[gpui_kit::test]
+    fn hex_input_supports_selection_copy_cut_paste_and_handle_copy(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{ClipboardItem, Keystroke, Modifiers, px, size};
 
         let dir = TempDir::new().unwrap();
         let (domain, mut ui) = create_plugin(dir.path().join("themes"));
@@ -2083,7 +2085,7 @@ mod tests {
             }
         };
 
-        let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| gpui::Empty);
+        let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| gpui_kit::Empty);
         window
             .update(cx, |_, window, cx| {
                 ui.on_activate(None, dir.path(), window, cx);

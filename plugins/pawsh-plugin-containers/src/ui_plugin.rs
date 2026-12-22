@@ -9,7 +9,7 @@ use crate::plugin::{
 use crate::settings_tab::render_containers_settings_tab;
 use crate::sidebar::render_containers_sidebar;
 use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, TAB_CONTAINERS};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
     Styled, Task, Window, div,
 };
@@ -947,7 +947,7 @@ mod tests {
             zoomed_pane: None,
             font_zoom_percent: None,
             window_focused: true,
-            viewport_size: gpui::size(gpui::px(1200.0), gpui::px(800.0)),
+            viewport_size: gpui_kit::size(gpui_kit::px(1200.0), gpui_kit::px(800.0)),
             active_overlay: None,
             active_popover: None,
             settings_open,

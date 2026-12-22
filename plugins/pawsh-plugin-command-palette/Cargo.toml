@@ -7,7 +7,7 @@ authors.workspace = true
 description = "Toggleable Command Palette & Quick Connect omni-search modal plugin for Pawsh"
 
 [dependencies]
-gpui.workspace = true
+gpui-kit.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
 pawsh-ui.workspace = true

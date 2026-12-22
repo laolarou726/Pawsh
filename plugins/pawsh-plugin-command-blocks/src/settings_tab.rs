@@ -7,7 +7,7 @@ use crate::shell_config::ProfileIntegrationStatus;
 use crate::state::{
     AutoConfigFeedback, AutoConfigFeedbackKind, CommandBlocksMessage, CommandBlocksState, ShellKind,
 };
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -24,7 +24,7 @@ use std::rc::Rc;
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: CommandBlocksMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(

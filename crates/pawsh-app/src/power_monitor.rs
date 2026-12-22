@@ -98,7 +98,10 @@ async fn run_monitor_loop(tx: broadcast::Sender<PowerNetEvent>) {
     let mut last_mono = Instant::now();
     let mut last_wall = SystemTime::now();
     let mut last_route = probe_local_route_ip();
-    let mut last_emit = Instant::now().checked_sub(DEBOUNCE_WINDOW).unwrap();
+    let mut last_emit: Option<Instant> = None;
+    let debounce_elapsed = |last: Option<Instant>, now: Instant| {
+        last.is_none_or(|prev| now.saturating_duration_since(prev) >= DEBOUNCE_WINDOW)
+    };
 
     loop {
         tokio::time::sleep(MONITOR_INTERVAL).await;
@@ -115,8 +118,8 @@ async fn run_monitor_loop(tx: broadcast::Sender<PowerNetEvent>) {
 
         let wake_detected =
             detect_sleep_wake(mono_dt, wall_dt, MONITOR_INTERVAL, WAKE_JUMP_THRESHOLD);
-        if wake_detected && now_mono.saturating_duration_since(last_emit) >= DEBOUNCE_WINDOW {
-            last_emit = now_mono;
+        if wake_detected && debounce_elapsed(last_emit, now_mono) {
+            last_emit = Some(now_mono);
             tracing::info!(
                 mono_ms = mono_dt.as_millis() as u64,
                 wall_ms = wall_dt.as_millis() as u64,
@@ -131,8 +134,8 @@ async fn run_monitor_loop(tx: broadcast::Sender<PowerNetEvent>) {
         if current_route != last_route {
             let online = current_route.is_some();
             last_route = current_route;
-            if now_mono.saturating_duration_since(last_emit) >= DEBOUNCE_WINDOW || !wake_detected {
-                last_emit = now_mono;
+            if debounce_elapsed(last_emit, now_mono) || !wake_detected {
+                last_emit = Some(now_mono);
                 tracing::info!(online, route = ?current_route, "host network route changed");
                 if tx.send(PowerNetEvent::NetworkChanged { online }).is_err() {
                     break;

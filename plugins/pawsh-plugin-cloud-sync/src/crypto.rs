@@ -1065,14 +1065,16 @@ pub fn write_private_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), Cryp
         return Err(CryptoError::Io(err.to_string()));
     }
 
+    #[cfg(windows)]
     let rename_res = match std::fs::rename(&tmp_path, target) {
         Ok(()) => Ok(()),
-        #[cfg(windows)]
         Err(_) if target.exists() => {
             std::fs::remove_file(target).and_then(|()| std::fs::rename(&tmp_path, target))
         }
         Err(err) => Err(err),
     };
+    #[cfg(not(windows))]
+    let rename_res = std::fs::rename(&tmp_path, target);
 
     if let Err(err) = rename_res {
         let _ = std::fs::remove_file(&tmp_path);

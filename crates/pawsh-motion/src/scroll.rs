@@ -10,7 +10,7 @@
 use crate::elements::schedule_frame_wake;
 use crate::policy::MotionPolicy;
 use crate::spring::{MAX_SPRING_DT_SECS, SpringSpec};
-use gpui::{
+use gpui_kit::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, ScrollEvent,
     ScrollHandle, ScrollSource, SharedString, SpringState, Stateful, StatefulInteractiveElement,
@@ -641,7 +641,7 @@ impl SmoothScrollExt for Stateful<Div> {
 mod tests {
     use super::*;
     use crate::settings::{MotionPreset, MotionSettings};
-    use gpui::{
+    use gpui_kit::{
         Context, InputEvent, Render, ScrollDelta, TestAppContext, div, point, prelude::*, size,
     };
     use std::time::Duration;
@@ -746,7 +746,7 @@ mod tests {
     }
 
     fn dispatch_scroll(
-        window: gpui::AnyWindowHandle,
+        window: gpui_kit::AnyWindowHandle,
         cx: &mut TestAppContext,
         position: Point<Pixels>,
         delta: ScrollDelta,
@@ -765,7 +765,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn smooth_scroll_glides_wheel_tracks_trackpad_and_snaps_on_low_end(cx: &mut TestAppContext) {
         // 1. Discrete wheel glides smoothly under Balanced policy.
         let handle = ScrollHandle::new();
@@ -893,7 +893,7 @@ mod tests {
         assert!(f32::from(h_handle.offset().x) < -2.0);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn smooth_scroll_respects_max_fps_cap_and_nested_edge_chaining(cx: &mut TestAppContext) {
         struct NestedScrollView {
             outer: ScrollHandle,

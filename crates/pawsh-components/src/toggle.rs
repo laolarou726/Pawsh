@@ -8,17 +8,15 @@
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, is_activation_key,
 };
-use crate::icon::{Icon, IconSource};
+use crate::icon::IconSource;
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
-use gpui::{
-    App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::{
+    App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    rgba, transparent_black,
+    transparent_black,
 };
-use pawsh_motion::{
-    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_f32, lerp_hsla,
-    with_hover_motion, with_motion_value,
-};
+use pawsh_motion::{MotionPolicy, lerp_hsla, with_hover_motion};
 use std::rc::Rc;
 
 /// Native pill switch with spring-animated sliding knob, subtle mid-flight liquid stretch
@@ -115,7 +113,9 @@ impl FocusableControl for Switch {
 
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        crate::kit_theme::sync_kit_motion(policy, cx);
         let theme = self.theme;
         let disabled = self.disabled;
         let interactive = self.interactive && !disabled;
@@ -126,120 +126,29 @@ impl RenderOnce for Switch {
                 || focus_handle
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
-        let allow_stretch = policy.allows_springs();
 
-        // Track & knob dimensions aligned to ControlSize.
-        let (track_w, track_h, knob_d, inset) = match self.size {
-            ControlSize::Xs | ControlSize::Sm => (34.0_f32, 19.0_f32, 14.0_f32, 1.5_f32),
-            ControlSize::Md => (36.0_f32, 20.0_f32, 15.0_f32, 1.5_f32),
-            ControlSize::Lg => (42.0_f32, 24.0_f32, 18.0_f32, 2.0_f32),
+        let kit_size = match self.size {
+            ControlSize::Xs | ControlSize::Sm => gpui_kit::component::Size::Small,
+            ControlSize::Md => gpui_kit::component::Size::Medium,
+            ControlSize::Lg => gpui_kit::component::Size::Large,
         };
-        // Account for 1px border on both sides (`track_w - 2.0`).
-        let inner_w = track_w - 2.0;
-        let inner_h = track_h - 2.0;
-        let travel = (inner_w - knob_d - inset * 2.0).max(0.0);
-        let top_offset = ((inner_h - knob_d) * 0.5).max(0.0);
 
-        let off_bg = if disabled {
-            theme
-                .track_off_bg()
-                .alpha(if theme.is_light { 0.45 } else { 0.55 })
-        } else {
-            theme.track_off_bg()
-        };
-        let on_bg = if disabled {
-            lerp_hsla(theme.track_off_bg(), theme.accent, 0.25).alpha(if theme.is_light {
-                0.65
-            } else {
-                0.60
-            })
-        } else {
-            theme.accent
-        };
-        let off_border = theme.border_subtle;
-        let on_border = if disabled {
-            theme.accent.alpha(if theme.is_light { 0.24 } else { 0.22 })
-        } else {
-            theme.accent.alpha(0.0)
-        };
-        let knob_bg: Hsla = if disabled {
-            rgba(0xFFFFFFB8).into()
-        } else {
-            rgba(0xFFFFFFFA).into()
-        };
-        let knob_shadow = theme.thumb_shadow();
-        let target = if self.checked { 1.0 } else { 0.0 };
+        let mut sw = gpui_kit::component::switch::Switch::new(self.id)
+            .checked(self.checked)
+            .with_size(kit_size)
+            .color(theme.accent)
+            .disabled(disabled || !self.interactive)
+            .when_some(
+                self.a11y.label,
+                gpui_kit::component::switch::Switch::accessibility_label,
+            )
+            .when(show_focus_ring, |s| apply_focus_ring(s, true, &theme));
 
-        with_motion_value(
-            self.id,
-            div(),
-            target,
-            &policy,
-            SpringPreset::Snappy,
-            MotionTokens::DEFAULT.fast,
-            move |root, t| {
-                let clamped = t.clamp(0.0, 1.0);
-                let track_bg = lerp_hsla(off_bg, on_bg, clamped);
-                let track_border = lerp_hsla(off_border, on_border, clamped);
+        if interactive && let Some(handler) = on_toggle {
+            sw = sw.on_change(move |_, window, cx| handler(window, cx));
+        }
 
-                // Subtle mid-flight pill stretch when springs are active (zero layout thrash).
-                let mid = (1.0 - (2.0 * clamped - 1.0).abs()).max(0.0);
-                let stretch = if allow_stretch { mid * 2.6 } else { 0.0 };
-                let knob_w = knob_d + stretch;
-                let max_left = (inner_w - knob_w - inset).max(inset);
-                let raw_left = inset + t.clamp(-0.06, 1.06) * travel - stretch * 0.5;
-                let knob_left = raw_left.clamp(inset * 0.5, max_left);
-
-                let hover_bg = lerp_hsla(theme.control_hover, theme.accent_hover(), clamped);
-                let track =
-                    with_hover_motion("switch-hover", interactive, &policy, move |hover_t| {
-                        let cur_bg = lerp_hsla(track_bg, hover_bg, hover_t);
-                        root.id("switch-track")
-                            .relative()
-                            .w(px(track_w))
-                            .h(px(track_h))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(cur_bg)
-                            .border_1()
-                            .border_color(track_border)
-                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
-                            .when(interactive, |d| {
-                                let key_toggle = on_toggle.clone();
-                                d.cursor_pointer()
-                                    .when_some(focus_handle, |el, fh| {
-                                        el.track_focus(&fh).on_key_down(
-                                            move |ev: &KeyDownEvent, window, cx| {
-                                                if is_activation_key(&ev.keystroke) {
-                                                    cx.stop_propagation();
-                                                    if let Some(ref handler) = key_toggle {
-                                                        handler(window, cx);
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    })
-                                    .when_some(on_toggle, |el, handler| {
-                                        el.on_click(move |_, window, cx| handler(window, cx))
-                                    })
-                            })
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(top_offset))
-                                    .left(px(knob_left))
-                                    .w(px(knob_w))
-                                    .h(px(knob_d))
-                                    .rounded_full()
-                                    .bg(knob_bg)
-                                    .shadow(knob_shadow),
-                            )
-                    });
-
-                div().flex_shrink_0().child(track)
-            },
-        )
-        .channel(MotionChannel::Control)
+        div().flex_shrink_0().child(sw)
     }
 }
 
@@ -606,10 +515,11 @@ impl FocusableControl for Checkbox {
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        crate::kit_theme::sync_kit_motion(policy, cx);
         let theme = self.theme;
         let disabled = self.disabled;
-        let check_icon = self.check_icon;
         let label = self.label;
         let on_toggle = self.on_toggle;
         let focus_handle = self.focus_handle;
@@ -618,120 +528,23 @@ impl RenderOnce for Checkbox {
                 || focus_handle
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
-        let allow_detent = !disabled && !policy.effective_reduced_motion();
+        let _ = self.check_icon;
 
-        let off_bg = transparent_black();
-        let on_bg = if disabled {
-            theme.accent.alpha(0.40)
-        } else {
-            theme.accent
-        };
-        let off_border = if disabled {
-            theme.border_subtle
-        } else {
-            theme.border_overlay
-        };
-        let on_border = on_bg;
-        let check_fg = theme.accent_fg;
-        let label_fg = if disabled {
-            theme.disabled_text()
-        } else {
-            theme.text
-        };
-        let target = if self.checked { 1.0 } else { 0.0 };
+        let mut cb = gpui_kit::component::checkbox::Checkbox::new(self.id)
+            .checked(self.checked)
+            .disabled(disabled)
+            .with_size(gpui_kit::component::Size::Small)
+            .when_some(label, gpui_kit::component::checkbox::Checkbox::label)
+            .when_some(
+                self.a11y.label,
+                gpui_kit::component::checkbox::Checkbox::accessibility_label,
+            )
+            .when(show_focus_ring, |c| apply_focus_ring(c, true, &theme));
 
-        with_motion_value(
-            self.id,
-            div(),
-            target,
-            &policy,
-            SpringPreset::Bouncy,
-            MotionTokens::DEFAULT.fast,
-            move |root, t| {
-                let clamped = t.clamp(0.0, 1.0);
-                let fill = lerp_hsla(off_bg, on_bg, clamped);
-                let border = lerp_hsla(off_border, on_border, clamped);
-                let check_scale = lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12));
+        if !disabled && let Some(handler) = on_toggle {
+            cb = cb.on_change(move |_, window, cx| handler(window, cx));
+        }
 
-                let hover_box_border = theme.accent;
-                let hover_box_bg = lerp_hsla(theme.control_hover, theme.accent_hover(), clamped);
-
-                let row = with_hover_motion("checkbox-hover", !disabled, &policy, move |hover_t| {
-                    let cur_fill = lerp_hsla(fill, hover_box_bg, hover_t);
-                    let cur_border = lerp_hsla(border, hover_box_border, hover_t);
-                    let mut box_el = div()
-                        .w(px(16.0))
-                        .h(px(16.0))
-                        .flex_shrink_0()
-                        .rounded(px(theme.radius_xs))
-                        .bg(cur_fill)
-                        .border_1()
-                        .border_color(cur_border)
-                        .flex()
-                        .items_center()
-                        .justify_center();
-
-                    if clamped > 0.02 {
-                        box_el = box_el.child(
-                            Icon::new(check_icon, 11.0, check_fg)
-                                .scale(check_scale)
-                                .alpha(clamped),
-                        );
-                    }
-
-                    let mut row = root
-                        .id("checkbox-root")
-                        .min_w(px(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .rounded(px(theme.radius_xs))
-                        .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
-                        .child(box_el)
-                        .when_some(label, |d, text| {
-                            d.child(
-                                div()
-                                    .min_w(px(0.0))
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(label_fg)
-                                    .child(text),
-                            )
-                        });
-
-                    if !disabled {
-                        let key_toggle = on_toggle.clone();
-                        row = row
-                            .cursor_pointer()
-                            .when_some(focus_handle, |d, fh| {
-                                d.track_focus(&fh).on_key_down(
-                                    move |ev: &KeyDownEvent, window, cx| {
-                                        if is_activation_key(&ev.keystroke) {
-                                            cx.stop_propagation();
-                                            if let Some(ref handler) = key_toggle {
-                                                handler(window, cx);
-                                            }
-                                        }
-                                    },
-                                )
-                            })
-                            .active(move |s| {
-                                if allow_detent {
-                                    s.relative().top(px(0.5))
-                                } else {
-                                    s
-                                }
-                            })
-                            .when_some(on_toggle, |d, handler| {
-                                d.on_click(move |_, window, cx| handler(window, cx))
-                            });
-                    }
-                    row
-                });
-
-                div().min_w(px(0.0)).child(row)
-            },
-        )
-        .channel(MotionChannel::Control)
+        div().min_w(px(0.0)).child(cb)
     }
 }

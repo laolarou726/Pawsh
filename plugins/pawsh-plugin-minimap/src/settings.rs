@@ -4,7 +4,7 @@ use crate::PLUGIN_ID;
 use crate::config::MinimapConfig;
 use crate::i18n::MinimapKey;
 use crate::state::MinimapMessage;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::ScrollbarMode;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{

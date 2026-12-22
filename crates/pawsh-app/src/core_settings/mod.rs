@@ -14,7 +14,7 @@ pub mod workspace_tab;
 use crate::i18n::AppSettingsKey;
 use crate::updater::{UpdateSnapshot, UpdateStatus};
 pub use about_tab::{CoreUpdateAction, CoreUpdateCallback};
-use gpui::{
+use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, point, px,
 };

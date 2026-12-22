@@ -1,7 +1,7 @@
 //! Persistent configuration model for `pawsh.shortcuts_hud`.
 
 use crate::i18n::ShortcutsHudKey;
-use gpui::Modifiers;
+use gpui_kit::Modifiers;
 use serde::{Deserialize, Serialize};
 
 /// Preset hold durations (in milliseconds) exposed in the Shortcuts HUD Preferences tab.

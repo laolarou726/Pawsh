@@ -3,7 +3,7 @@
 //! O(1) `[Hsla; 256]` xterm color lookup table tagged with a monotonic `theme_gen`.
 
 use crate::i18n::LocalizedTextExt;
-use gpui::{BoxShadow, Hsla, Rgba, SharedString, point, px, rgba, transparent_black};
+use gpui_kit::{BoxShadow, Hsla, Rgba, SharedString, point, px, rgba, transparent_black};
 use pawsh_core::{
     BackdropMode, ColorSpec, ConnectionState, CoreKey, I18nSnapshot, PackedColor, RgbColor,
     SurfaceStyle, ThemePalette, ThemeTone, relative_luminance, resolve_xterm_256,

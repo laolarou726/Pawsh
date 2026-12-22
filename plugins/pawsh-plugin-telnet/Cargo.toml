@@ -9,7 +9,7 @@ description = "Pure-Rust RFC 854 Telnet (IAC/NAWS/TTYPE/SGA/ECHO/BINARY) and Raw
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
-gpui.workspace = true
+gpui-kit.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true

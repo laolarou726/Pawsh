@@ -8,7 +8,7 @@ use crate::model::{
     DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
 };
 use crate::ui_plugin::{ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
-use gpui::{
+use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
@@ -38,7 +38,7 @@ pub fn render_containers_sidebar(
     ui_state: &ContainersUiState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme;
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
