@@ -926,7 +926,7 @@ pub fn render_hardware_key_touch_modal(
         .width(card_w)
         .max_width(420.0)
         .max_height(modal_max_h)
-        .icon(IconName::Key)
+        .icon(IconName::Fingerprint)
         .title(view.msg(SshKey::Fido2Title))
         .subtitle(view.fmt(SshKey::fido2_subtitle(prompt.host.as_str())))
         .motion(motion)

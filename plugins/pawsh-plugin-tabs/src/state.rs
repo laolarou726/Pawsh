@@ -8,8 +8,10 @@
 use crate::config::{TAB_COLOR_PRESETS, TabsConfig, UpdateHintStyle};
 use pawsh_core::{SessionId, SessionWatermark, TabId, WindowId, parse_hex_color};
 use pawsh_plugin_api::{
-    TabGroupSnapshot, TabOrgSnapshot, TerminalProgressState, TerminalProgressUpdate,
+    AdoptedTabOrgMetadata, TabGroupSnapshot, TabOrgSnapshot, TerminalProgressState,
+    TerminalProgressUpdate,
 };
+pub use pawsh_plugin_api::{TabDragPayload, TabDropIndicator as DragDropIndicator};
 use pawsh_ui::components::TextEditState;
 use pawsh_ui::{ActiveSessionSummary, TabSummary};
 use std::collections::{HashMap, HashSet};
@@ -135,35 +137,6 @@ impl WatermarkDialogState {
     }
 }
 
-/// Drag-and-drop payload shared across tab strip, sidebar, and cross-window drag handlers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TabDragPayload {
-    Tab {
-        source_window_id: WindowId,
-        tab_id: TabId,
-        title: String,
-        color: Option<String>,
-        pinned: bool,
-    },
-    Group {
-        source_window_id: WindowId,
-        group_id: u64,
-        name: String,
-        color: String,
-        count: usize,
-    },
-}
-
-/// Live visual drop-slot indicator shown during drag-over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DragDropIndicator {
-    BeforeTab(TabId),
-    AfterTab(TabId),
-    IntoGroup(u64),
-    BeforeGroup(u64),
-    AfterGroup(u64),
-}
-
 /// Target descriptor for dropping a dragged tab group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupDropTarget {
@@ -202,6 +175,10 @@ pub enum TabsMessage {
     ResetTabTitle(TabId),
     DuplicateTab(TabId),
     DetachTabToNewWindow(TabId),
+    MoveTabToWindow {
+        tab_id: TabId,
+        target_window_id: WindowId,
+    },
     ReopenClosedTab,
     CloseOtherTabs(TabId),
     CloseTabsToRight(TabId),
@@ -1151,6 +1128,52 @@ impl TabsState {
             groups,
             unread_tabs,
             unread_sessions,
+        }
+    }
+
+    /// Restores pin, group, and watermark metadata for tabs adopted from another window.
+    pub fn apply_adopted_tab_metadata(&mut self, meta: AdoptedTabOrgMetadata) {
+        for tid in meta.pinned_tabs {
+            if !self.pinned_tabs.contains(&tid) {
+                self.pinned_tabs.push(tid);
+            }
+            if !self.known_tab_order.contains(&tid) {
+                self.known_tab_order.push(tid);
+            }
+        }
+        if let Some(group_info) = meta.group
+            && !meta.group_tabs.is_empty()
+        {
+            let group_id = self.next_group_id;
+            self.next_group_id = self.next_group_id.saturating_add(1);
+            let group_name = if group_info.name.trim().is_empty() {
+                format!("Group {group_id}")
+            } else {
+                group_info.name
+            };
+            let group_color = if group_info.color.trim().is_empty() {
+                let preset_idx = ((group_id as usize).saturating_sub(1)) % TAB_COLOR_PRESETS.len();
+                TAB_COLOR_PRESETS[preset_idx].hex.to_string()
+            } else {
+                group_info.color
+            };
+            self.groups.push(TabGroup {
+                id: group_id,
+                name: group_name,
+                color: group_color,
+                collapsed: group_info.collapsed,
+            });
+            for tid in meta.group_tabs {
+                if !self.pinned_tabs.contains(&tid) {
+                    self.tab_group.insert(tid, group_id);
+                }
+                if !self.known_tab_order.contains(&tid) {
+                    self.known_tab_order.push(tid);
+                }
+            }
+        }
+        for (tid, wm) in meta.tab_watermarks {
+            self.tab_watermarks.insert(tid, wm.clamped());
         }
     }
 

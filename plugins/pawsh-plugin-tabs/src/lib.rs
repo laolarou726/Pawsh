@@ -40,7 +40,7 @@ use pawsh_plugin_api::{
     SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
 };
 use pawsh_ui::components::{
-    ButtonVariant, DrawerContainer, DrawerDock, IconButton, IconSource, TextEditOutcome,
+    ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome,
     TextEditState,
 };
 use pawsh_ui::{
@@ -62,6 +62,7 @@ pub const OVERLAY_RENAME_MODAL: &str = "pawsh.tabs.rename_modal";
 pub const OVERLAY_WATERMARK_MODAL: &str = "pawsh.tabs.watermark_modal";
 
 pub const CMD_TOGGLE_SIDEBAR: &str = "tabs.toggle_sidebar";
+pub const CMD_OPEN_SIDEBAR: &str = "tabs.open_sidebar";
 pub const CMD_PIN_ACTIVE: &str = "tabs.pin_active";
 pub const CMD_RENAME_ACTIVE: &str = "tabs.rename_active";
 pub const CMD_NEW_GROUP_ACTIVE: &str = "tabs.new_group_active";
@@ -74,9 +75,9 @@ pub const ICON_TAB_PIN: &str = "icons/pawsh-tabs-pin.svg";
 pub const ICON_TAB_TREE: &str = "icons/pawsh-tabs-tree.svg";
 pub const ICON_TAB_WATERMARK: &str = "icons/pawsh-tabs-watermark.svg";
 
-const SVG_TAB_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"##;
-const SVG_TAB_TREE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6"/><path d="M3 12h4"/><path d="M3 19h4"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M7 5v14"/><rect x="11" y="3" width="10" height="4" rx="1"/></svg>"##;
-const SVG_TAB_WATERMARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15l10-6"/><path d="M9 9h.01"/><path d="M15 15h.01"/></svg>"##;
+const SVG_TAB_PIN: &[u8] = IconName::Pin.svg_bytes();
+const SVG_TAB_TREE: &[u8] = IconName::ListTree.svg_bytes();
+const SVG_TAB_WATERMARK: &[u8] = IconName::Stamp.svg_bytes();
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::TITLEBAR_UI
     .union(PluginCapabilities::SIDEBAR_UI)
@@ -153,7 +154,7 @@ impl PawshPlugin for TabsPlugin {
             CommandSpec::new(CMD_TOGGLE_SIDEBAR, PLUGIN_ID, "Toggle Tabs Tree Sidebar")
                 .with_description("Show or hide the collapsible Tabs & Groups tree sidebar")
                 .with_category("Navigation")
-                .with_icon(ICON_TAB_TREE)
+                .with_icon(IconName::ListTree.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-b", "alt-shift-b"))
                 .with_shortcut_hints("⌘⌥B", "Alt+Shift+B"),
         )?;
@@ -162,7 +163,7 @@ impl PawshPlugin for TabsPlugin {
             CommandSpec::new(CMD_PIN_ACTIVE, PLUGIN_ID, "Pin or Unpin Active Tab")
                 .with_description("Pin the focused tab to the left zone or unpin it")
                 .with_category("Navigation")
-                .with_icon(ICON_TAB_PIN)
+                .with_icon(IconName::Pin.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-p", "alt-shift-p"))
                 .with_shortcut_hints("⌥⇧P", "Alt+Shift+P"),
         )?;
@@ -182,7 +183,7 @@ impl PawshPlugin for TabsPlugin {
             )
             .with_description("Create a colored Chrome-like tab group for the focused tab")
             .with_category("Navigation")
-            .with_icon(IconName::Layers.asset_path()),
+            .with_icon(IconName::FolderPlus.asset_path()),
         )?;
 
         ctx.register_command(
@@ -195,7 +196,7 @@ impl PawshPlugin for TabsPlugin {
                 "Enable or disable the subtle background watermark for the focused session",
             )
             .with_category("Appearance")
-            .with_icon(ICON_TAB_WATERMARK),
+            .with_icon(IconName::Stamp.asset_path()),
         )?;
 
         ctx.register_command(
@@ -211,7 +212,7 @@ impl PawshPlugin for TabsPlugin {
             CommandSpec::new(CMD_DETACH_TAB, PLUGIN_ID, "Move Tab to New Window")
                 .with_description("Tear off the active tab into an independent Pawsh window without terminating sessions")
                 .with_category("Navigation")
-                .with_icon(IconName::Maximize.asset_path()),
+                .with_icon(IconName::ExternalLink.asset_path()),
         )?;
 
         ctx.register_command(
@@ -269,7 +270,6 @@ impl TabsUiPlugin {
         }
         let shared = Arc::clone(&self.shared);
         let guard = DragWatcherGuard(Arc::clone(&self.drag_watcher_active));
-        let sink = self.last_sink.clone();
         self.drag_clear_task = Some(window.spawn(cx, async move |cx| {
             let _guard = guard;
             loop {
@@ -287,44 +287,12 @@ impl TabsUiPlugin {
                         if cx.has_active_drag() {
                             false
                         } else {
-                            let (had_ind, tear_off_tab) = {
+                            let had_ind = {
                                 let mut st = shared.write();
                                 let had_ind = st.drag_indicator.take().is_some();
-                                let dragged = st.active_drag_tab.take();
-                                let tear_off = dragged.and_then(|(_, tab_id)| {
-                                    // Only tear off when cursor was dragged outside the window or
-                                    // well below the titlebar, and more than 1 tab remains open.
-                                    let pos = window.mouse_position();
-                                    let vp = window.viewport_size();
-                                    let mx = f32::from(pos.x);
-                                    let my = f32::from(pos.y);
-                                    let vw = f32::from(vp.width);
-                                    let vh = f32::from(vp.height);
-                                    let outside_window =
-                                        mx < -8.0 || mx > vw + 8.0 || my < -8.0 || my > vh + 8.0;
-                                    let torn_away_from_bar = my > 110.0;
-                                    let still_present = st.known_tab_order.contains(&tab_id);
-                                    let multiple_tabs = st.known_tab_order.len() > 1;
-                                    if still_present
-                                        && multiple_tabs
-                                        && (outside_window || torn_away_from_bar)
-                                    {
-                                        Some(tab_id)
-                                    } else {
-                                        None
-                                    }
-                                });
-                                (had_ind, tear_off)
+                                let _ = st.active_drag_tab.take();
+                                had_ind
                             };
-                            if let (Some(tab_id), Some(sink)) = (tear_off_tab, sink.as_ref()) {
-                                sink(
-                                    HostAction::InvokeCommand(CommandId::new(format!(
-                                        "core.tabs.detach:{tab_id}"
-                                    ))),
-                                    window,
-                                    cx,
-                                );
-                            }
                             if had_ind {
                                 window.refresh();
                             }
@@ -445,6 +413,19 @@ impl TabsUiPlugin {
                 vec![
                     HostAction::ClosePopover,
                     HostAction::InvokeCommand(CommandId::new(format!("core.tabs.detach:{tab_id}"))),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::MoveTabToWindow {
+                tab_id,
+                target_window_id,
+            } => {
+                st.context_menu = None;
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::InvokeCommand(CommandId::new(format!(
+                        "core.tabs.move_to_window:{tab_id}:{target_window_id}"
+                    ))),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -854,19 +835,47 @@ impl TabsUiPlugin {
             } => {
                 st.drag_indicator = None;
                 st.active_drag_tab = None;
-                if let TabDragPayload::Tab {
-                    source_window_id,
-                    tab_id,
-                    ..
-                } = payload
-                    && source_window_id != target_window_id
-                {
-                    return vec![
-                        HostAction::InvokeCommand(CommandId::new(format!(
-                            "core.tabs.adopt:{source_window_id}:{tab_id}:none:1",
-                        ))),
-                        HostAction::NotifyPluginUi,
-                    ];
+                match payload {
+                    TabDragPayload::Tab {
+                        source_window_id,
+                        tab_id,
+                        ..
+                    } if source_window_id != target_window_id => {
+                        return vec![
+                            HostAction::InvokeCommand(CommandId::new(format!(
+                                "core.tabs.adopt:{source_window_id}:{tab_id}:none:1",
+                            ))),
+                            HostAction::NotifyPluginUi,
+                        ];
+                    }
+                    TabDragPayload::Tab { tab_id, .. } => {
+                        if let Some(&last_tab_id) = st.known_tab_order.last()
+                            && last_tab_id != tab_id
+                        {
+                            let order = st.known_tab_order.clone();
+                            let next_order =
+                                st.drop_tab_relative(tab_id, last_tab_id, true, &order);
+                            return vec![
+                                HostAction::ReorderTabs(next_order),
+                                HostAction::NotifyPluginUi,
+                            ];
+                        }
+                    }
+                    TabDragPayload::Group { group_id, .. } => {
+                        if let Some(&last_tab_id) = st.known_tab_order.last() {
+                            let order = st.known_tab_order.clone();
+                            let next_order = st.drop_group_relative(
+                                group_id,
+                                GroupDropTarget::Tab(last_tab_id),
+                                true,
+                                &order,
+                            );
+                            return vec![
+                                HostAction::ReorderTabs(next_order),
+                                HostAction::NotifyPluginUi,
+                            ];
+                        }
+                    }
                 }
                 vec![HostAction::NotifyPluginUi]
             }
@@ -1167,6 +1176,15 @@ impl UiPlugin for TabsUiPlugin {
 
         match command_id.as_str() {
             CMD_TOGGLE_SIDEBAR => self.process_message(TabsMessage::ToggleSidebar),
+            CMD_OPEN_SIDEBAR => {
+                let mut st = self.shared.write();
+                if st.sidebar_open {
+                    Vec::new()
+                } else {
+                    st.sidebar_open = true;
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
             CMD_PIN_ACTIVE => self.process_message(TabsMessage::TogglePinTab(view.active_tab)),
             CMD_RENAME_ACTIVE => {
                 if let Some(tab) = view.tabs.iter().find(|t| t.id == view.active_tab) {
@@ -1315,7 +1333,7 @@ impl UiPlugin for TabsUiPlugin {
             .child(
                 IconButton::new(
                     "tabs-titlebar-toggle-tree-sidebar",
-                    IconSource::from(ICON_TAB_TREE),
+                    IconName::ListTree,
                     ct,
                 )
                 .variant(ButtonVariant::Ghost)
@@ -1359,6 +1377,9 @@ impl UiPlugin for TabsUiPlugin {
         self.shared
             .write()
             .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
+        if !view.active_sessions_display.shows_top_tabs() {
+            return None;
+        }
         let st = self.shared.read();
         Some(tab_strip::render_enhanced_tab_strip(
             &st,
@@ -1448,7 +1469,7 @@ impl UiPlugin for TabsUiPlugin {
             id: TAB_SETTINGS_SLUG.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: i18n::TabsKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            icon_path: Some(IconName::PanelTop.asset_path().to_string()),
             priority: 42,
         }]
     }
@@ -1594,5 +1615,234 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shared.read().drag_indicator, None);
         assert!(!ui.drag_watcher_active.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn tab_organization_provider_delegates_context_menus_grouping_and_dnd() {
+        let shared = Arc::new(RwLock::new(TabsState::default()));
+        let service = TabsOrganizationService::new(Arc::clone(&shared));
+        let ui = TabsUiPlugin {
+            shared: Arc::clone(&shared),
+            motion_state: TabMotionState::new(),
+            drag_clear_task: None,
+            drag_watcher_active: Arc::new(AtomicBool::new(false)),
+            last_sink: None,
+        };
+
+        let t1 = TabId::new();
+        let t2 = TabId::new();
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        {
+            let mut st = shared.write();
+            st.on_tab_opened(t1, s1);
+            st.on_tab_opened(t2, s2);
+            st.active_tab = Some(t1);
+        }
+
+        let dispatch = |actions: Vec<HostAction>| -> Vec<HostAction> {
+            let mut out = Vec::new();
+            for action in actions {
+                if let HostAction::PluginMessage { plugin_id, payload } = action {
+                    assert_eq!(plugin_id.as_str(), PLUGIN_ID);
+                    let msg = *payload
+                        .downcast::<TabsMessage>()
+                        .expect("expected TabsMessage payload");
+                    out.extend(ui.process_message(msg));
+                } else {
+                    out.push(action);
+                }
+            }
+            out
+        };
+
+        // Right-click tab context menu via provider
+        let tab_menu_actions = dispatch(service.open_tab_context_menu(t1, Some(s1), 42.0, 128.0));
+        assert!(tab_menu_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenPopover(id) if id.as_str() == OVERLAY_CONTEXT_MENU
+        )));
+        assert!(matches!(
+            shared.read().context_menu,
+            Some(ContextMenuState::Tab { tab_id, .. }) if tab_id == t1
+        ));
+
+        // Create group for t1 via provider
+        let grp_actions = dispatch(service.create_group_for_tab(t1));
+        assert!(
+            grp_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::ReorderTabs(_)))
+        );
+        let snap = service.snapshot();
+        assert_eq!(snap.groups.len(), 1);
+        let gid = snap.groups[0].id;
+        assert_eq!(snap.groups[0].tab_ids, vec![t1]);
+
+        // Right-click group context menu via provider
+        let grp_menu_actions = dispatch(service.open_group_context_menu(gid, 48.0, 96.0));
+        assert!(grp_menu_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenPopover(id) if id.as_str() == OVERLAY_GROUP_MENU
+        )));
+        assert!(matches!(
+            shared.read().context_menu,
+            Some(ContextMenuState::Group { group_id, .. }) if group_id == gid
+        ));
+
+        // Drag indicator + drop t2 into group via provider
+        let _ = dispatch(service.set_drag_indicator(Some(DragDropIndicator::IntoGroup(gid))));
+        assert_eq!(
+            service.drag_indicator(),
+            Some(DragDropIndicator::IntoGroup(gid))
+        );
+
+        let win_id = pawsh_core::WindowId::new();
+        let drop_actions = dispatch(service.drop_on_group(
+            TabDragPayload::Tab {
+                source_window_id: win_id,
+                tab_id: t2,
+                title: "Tab 2".to_string(),
+                color: None,
+                pinned: false,
+            },
+            win_id,
+            gid,
+            false,
+        ));
+        assert!(
+            drop_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::ReorderTabs(_)))
+        );
+        assert_eq!(service.drag_indicator(), None);
+        assert_eq!(service.snapshot().groups[0].tab_ids, vec![t1, t2]);
+
+        // Collapse / expand all groups via provider
+        let _ = dispatch(service.set_all_groups_collapsed(true));
+        assert!(service.snapshot().groups[0].collapsed);
+        let _ = dispatch(service.set_all_groups_collapsed(false));
+        assert!(!service.snapshot().groups[0].collapsed);
+
+        // Pin tab via provider
+        let _ = dispatch(service.toggle_pin_tab(t2));
+        assert!(service.is_pinned(t2));
+    }
+
+    #[gpui_kit::test]
+    fn render_tab_strip_hides_in_left_list_mode_while_syncing_workspace_state(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let shared = Arc::new(RwLock::new(TabsState::default()));
+        let mut ui = TabsUiPlugin {
+            shared: Arc::clone(&shared),
+            motion_state: TabMotionState::new(),
+            drag_clear_task: None,
+            drag_watcher_active: Arc::new(AtomicBool::new(false)),
+            last_sink: None,
+        };
+
+        let win = cx.open_window(
+            gpui_kit::size(gpui_kit::px(600.0), gpui_kit::px(400.0)),
+            |_, _| EmptyView,
+        );
+        let t1 = TabId::new();
+        let t2 = TabId::new();
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        let tabs = vec![
+            pawsh_ui::TabSummary {
+                id: t1,
+                title: "Shell 1".to_string(),
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                color_tag: None,
+                connection_state: pawsh_core::ConnectionState::Connected,
+                pane_count: 1,
+                is_active: true,
+                focused_session_id: Some(s1),
+                has_custom_title: false,
+                is_plugin_view: false,
+                running_command: None,
+            },
+            pawsh_ui::TabSummary {
+                id: t2,
+                title: "Shell 2".to_string(),
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                color_tag: None,
+                connection_state: pawsh_core::ConnectionState::Connected,
+                pane_count: 1,
+                is_active: false,
+                focused_session_id: Some(s2),
+                has_custom_title: false,
+                is_plugin_view: false,
+                running_command: None,
+            },
+        ];
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        #[allow(clippy::default_trait_access)]
+        let term_settings = Default::default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        win.update(cx, |_, window, _| {
+            let make_view = |display: pawsh_ui::ActiveSessionsDisplay| WorkspaceRenderView {
+                window_id: pawsh_core::WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: pawsh_core::ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term_settings,
+                active_sessions_display: display,
+                tabs: &tabs,
+                active_tab: t1,
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: window.viewport_size(),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+
+            let left_view = make_view(pawsh_ui::ActiveSessionsDisplay::LeftList);
+            let mut badges = Vec::new();
+            assert!(
+                ui.render_tab_strip(&left_view, &mut badges, window, &sink)
+                    .is_none(),
+                "top tab strip must stay hidden in LeftList mode"
+            );
+            assert_eq!(
+                shared.read().known_tab_order,
+                vec![t1, t2],
+                "workspace tab order must stay synchronized even when top tab strip is hidden"
+            );
+
+            let top_view = make_view(pawsh_ui::ActiveSessionsDisplay::TopTab);
+            let mut badges = vec![Vec::new(), Vec::new()];
+            assert!(
+                ui.render_tab_strip(&top_view, &mut badges, window, &sink)
+                    .is_some(),
+                "top tab strip must render in TopTab mode"
+            );
+        })
+        .unwrap();
     }
 }

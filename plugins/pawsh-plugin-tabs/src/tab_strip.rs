@@ -15,10 +15,13 @@ use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, Tab
 use gpui_kit::{
     AnyElement, AppContext, Context, DragMoveEvent, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, px,
+    StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, TabId};
-use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
+use pawsh_plugin_api::{
+    HostAction, TabDragVisualMode, TabSlotRect, TerminalProgressState, TerminalProgressUpdate,
+    WorkspaceHub,
+};
 use pawsh_ui::components::{IconSource, TabPill, TooltipView};
 use pawsh_ui::motion::{
     MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
@@ -27,18 +30,23 @@ use pawsh_ui::{
     GlassTokens, HostActionSink, IconName, ResolvedTheme, TabSummary, WorkspaceRenderView,
     render_icon, render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Floating translucent ghost preview displayed under the cursor while dragging a tab or group.
-struct TabDragPreview {
-    label: SharedString,
-    accent: Hsla,
-    bg: Hsla,
-    fg: Hsla,
-    border: Hsla,
-    is_group: bool,
-    count: Option<usize>,
+pub(crate) struct TabDragPreview {
+    pub(crate) label: SharedString,
+    pub(crate) accent: Hsla,
+    pub(crate) bg: Hsla,
+    pub(crate) fg: Hsla,
+    pub(crate) border: Hsla,
+    pub(crate) is_group: bool,
+    pub(crate) count: Option<usize>,
+    pub(crate) workspace_hub: Option<Arc<dyn WorkspaceHub>>,
+    pub(crate) detach_label: SharedString,
+    pub(crate) dock_label: SharedString,
 }
 
 impl Render for TabDragPreview {
@@ -89,6 +97,29 @@ impl Render for TabDragPreview {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .child(count.to_string()),
+            );
+        }
+
+        if let Some(badge_label) =
+            self.workspace_hub
+                .as_ref()
+                .and_then(|hub| match hub.active_tab_drag_visual_mode() {
+                    TabDragVisualMode::InWindow => None,
+                    TabDragVisualMode::DetachNewWindow => Some(self.detach_label.clone()),
+                    TabDragVisualMode::DockIntoWindow => Some(self.dock_label.clone()),
+                })
+        {
+            pill = pill.child(
+                div()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(self.accent.alpha(0.26))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .child(badge_label),
             );
         }
 
@@ -209,6 +240,37 @@ pub fn render_enhanced_tab_strip(
             });
     }
 
+    let workspace_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let slot_rects: Rc<RefCell<Vec<TabSlotRect>>> =
+        Rc::new(RefCell::new(Vec::with_capacity(view.tabs.len())));
+    let record_slot = |tab_id: TabId, child: AnyElement| -> AnyElement {
+        let slots = Rc::clone(&slot_rects);
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(child)
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        slots.borrow_mut().push(TabSlotRect {
+                            tab_id,
+                            left: f32::from(bounds.origin.x),
+                            top: f32::from(bounds.origin.y),
+                            right: f32::from(bounds.origin.x + bounds.size.width),
+                            bottom: f32::from(bounds.origin.y + bounds.size.height),
+                        });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    };
+
     let mut had_pinned = false;
     let mut inserted_pin_divider = false;
     let mut rendered_groups: HashMap<u64, bool> = HashMap::new();
@@ -220,9 +282,10 @@ pub fn render_enhanced_tab_strip(
 
         if is_pinned {
             had_pinned = true;
-            strip = strip.child(render_tab_item(
+            let item = render_tab_item(
                 tab, true, None, badges, state, flip_dx, view, &glass, &policy, sink,
-            ));
+            );
+            strip = strip.child(record_slot(tab.id, item));
             continue;
         }
 
@@ -281,13 +344,30 @@ pub fn render_enhanced_tab_strip(
                         .child(item)
                         .into_any_element();
                 }
-                strip = strip.child(item);
+                strip = strip.child(record_slot(tab.id, item));
             }
         } else {
-            strip = strip.child(render_tab_item(
+            let item = render_tab_item(
                 tab, false, None, badges, state, flip_dx, view, &glass, &policy, sink,
-            ));
+            );
+            strip = strip.child(record_slot(tab.id, item));
         }
+    }
+
+    if let Some(hub) = workspace_hub {
+        let flush_slots = Rc::clone(&slot_rects);
+        strip = strip.child(
+            canvas(
+                move |_, _, _| {
+                    let measured = std::mem::take(&mut *flush_slots.borrow_mut());
+                    hub.update_window_tab_slots(target_window_id, measured);
+                },
+                |_, (), _, _| {},
+            )
+            .w(px(0.0))
+            .h(px(0.0))
+            .flex_shrink_0(),
+        );
     }
 
     strip.smooth_scroll().into_any_element()
@@ -334,6 +414,12 @@ fn render_group_chip(
     let preview_bg = ct.popover_bg;
     let preview_fg = ct.text;
     let preview_border = group_color.alpha(0.65);
+    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
+    let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
 
     let chip_bg = if is_drop_into {
         group_color.alpha(0.32)
@@ -418,6 +504,9 @@ fn render_group_chip(
                         TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
                         TabDragPayload::Tab { title, .. } => (title.clone(), None),
                     };
+                    let hub = preview_hub.clone();
+                    let detach = detach_label.clone();
+                    let dock = dock_label.clone();
                     cx.new(|_| TabDragPreview {
                         label: SharedString::from(name),
                         accent: group_color,
@@ -426,11 +515,17 @@ fn render_group_chip(
                         border: preview_border,
                         is_group: true,
                         count,
+                        workspace_hub: hub,
+                        detach_label: detach,
+                        dock_label: dock,
                     })
                 })
                 .can_drop(|value, _, _| value.is::<TabDragPayload>())
                 .on_drag_move::<TabDragPayload>(
                     move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
                         let indicator = match ev.drag(cx) {
                             TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
                             TabDragPayload::Group {
@@ -613,6 +708,12 @@ fn render_tab_item(
     let preview_bg = ct.popover_bg;
     let preview_fg = ct.text;
     let preview_border = effective_accent.alpha(0.65);
+    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
+    let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
 
     let pill_el: AnyElement = if is_pinned && state.config.compact_pinned_tabs {
         render_compact_pinned_pill(
@@ -670,8 +771,8 @@ fn render_tab_item(
 
         if is_pinned {
             has_any_badge = true;
-            badge_row = badge_row.child(render_icon_path(
-                crate::ICON_TAB_PIN,
+            badge_row = badge_row.child(render_icon(
+                IconName::Pin,
                 11.0,
                 effective_accent,
             ));
@@ -779,6 +880,9 @@ fn render_tab_item(
                 TabDragPayload::Tab { title, .. } => title.clone(),
                 TabDragPayload::Group { name, .. } => name.clone(),
             };
+            let hub = preview_hub.clone();
+            let detach = detach_label.clone();
+            let dock = dock_label.clone();
             cx.new(|_| TabDragPreview {
                 label: SharedString::from(label),
                 accent: effective_accent,
@@ -787,10 +891,16 @@ fn render_tab_item(
                 border: preview_border,
                 is_group: false,
                 count: None,
+                workspace_hub: hub,
+                detach_label: detach,
+                dock_label: dock,
             })
         })
         .can_drop(|value, _, _| value.is::<TabDragPayload>())
         .on_drag_move::<TabDragPayload>(move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+            if !ev.bounds.contains(&ev.event.position) {
+                return;
+            }
             if let TabDragPayload::Tab {
                 tab_id: dragged, ..
             } = ev.drag(cx)

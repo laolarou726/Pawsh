@@ -13,13 +13,15 @@ use crate::state::{
 };
 use crate::{CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU, PLUGIN_ID};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, AppContext, Context, DragMoveEvent, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 use pawsh_core::{LOCAL_TRANSPORT_ID, TabId};
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, HostAction, QuickConnectEntry,
-    QuickConnectProvider, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider,
+    QuickConnectProvider, TabDragPayload, TabDragVisualMode, TabDropIndicator, TabGroupSnapshot,
+    TabOrgSnapshot, TabOrganizationProvider, WorkspaceHub,
 };
 use pawsh_ssh::{EnvironmentPreset, SSH_TRANSPORT_ID, SshEnvironmentTag, SshProfile};
 use pawsh_ui::components::{
@@ -32,7 +34,7 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, I18nUiExt, ICON_SM, ICON_TOOLBAR, IconName,
-    ResolvedTheme, TITLEBAR_HEIGHT, WorkspaceRenderView, hsla_relative_luminance,
+    ResolvedTheme, TITLEBAR_HEIGHT, TabSummary, WorkspaceRenderView, hsla_relative_luminance,
     looks_like_i18n_key, render_icon, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
 use std::collections::{HashMap, HashSet};
@@ -47,6 +49,111 @@ static ACTIVE_SESSIONS_TREE_MODE: AtomicBool = AtomicBool::new(true);
 const SECTION_ACTIVE_SESSIONS: &str = "active_sessions";
 const SECTION_SSH_SAVED: &str = "ssh_saved";
 const SECTION_SSH_CONFIG: &str = "ssh_config";
+
+/// Floating translucent ghost preview shown while dragging an active session tab or tab group
+/// inside the left sidebar.
+struct SidebarTabDragPreview {
+    label: SharedString,
+    accent: Hsla,
+    bg: Hsla,
+    fg: Hsla,
+    border: Hsla,
+    is_group: bool,
+    count: Option<usize>,
+    workspace_hub: Option<Arc<dyn WorkspaceHub>>,
+    detach_label: SharedString,
+    dock_label: SharedString,
+}
+
+impl Render for SidebarTabDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut pill = div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(7.0))
+            .bg(self.bg.alpha(0.92))
+            .border_1()
+            .border_color(self.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(self.accent),
+            )
+            .child(
+                div()
+                    .max_w(px(180.0))
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .font_weight(if self.is_group {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(self.label.clone()),
+            );
+
+        if let Some(count) = self.count {
+            pill = pill.child(
+                div()
+                    .px(px(4.5))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(self.accent.alpha(0.22))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.fg)
+                    .child(count.to_string()),
+            );
+        }
+
+        if let Some(badge_label) =
+            self.workspace_hub
+                .as_ref()
+                .and_then(|hub| match hub.active_tab_drag_visual_mode() {
+                    TabDragVisualMode::InWindow => None,
+                    TabDragVisualMode::DetachNewWindow => Some(self.detach_label.clone()),
+                    TabDragVisualMode::DockIntoWindow => Some(self.dock_label.clone()),
+                })
+        {
+            pill = pill.child(
+                div()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(self.accent.alpha(0.26))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .child(badge_label),
+            );
+        }
+
+        pill
+    }
+}
+
+#[inline]
+fn dispatch_actions(
+    actions: Vec<HostAction>,
+    sink: &HostActionSink,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    for action in actions {
+        sink(action, window, cx);
+    }
+}
 
 /// Computes the responsive effective sidebar width matching `render_sidebar` clamping rules.
 pub(crate) fn compute_sidebar_width(stored_width: f32, viewport_w: f32) -> f32 {
@@ -235,13 +342,7 @@ fn default_ssh_provider_meta() -> ConnectionProviderMeta {
 }
 
 fn transport_fallback_icon(transport_id: &str) -> IconName {
-    match transport_id {
-        "ssh" => IconName::Server,
-        "mosh" => IconName::Wifi,
-        "serial" => IconName::Sliders,
-        "docker" | "podman" | "k8s" | "tmux-cc" | "mux" => IconName::Layers,
-        _ => IconName::Terminal,
-    }
+    IconName::for_transport(transport_id)
 }
 
 fn transport_badge_label(transport_id: &str) -> Option<SharedString> {
@@ -492,23 +593,45 @@ pub fn render_ssh_sidebar(
             .find(|meta| meta.provider_id == fid)
     });
 
-    // Filter active sessions by search text AND active connection-type filter
-    let filtered_sessions: Vec<&ActiveSessionSummary> = view
-        .all_sessions
-        .iter()
-        .filter(|s| {
-            let matches_query = query_lower.is_empty()
-                || s.title.to_ascii_lowercase().contains(&query_lower)
-                || s.subtitle.to_ascii_lowercase().contains(&query_lower)
-                || s.transport_id.to_ascii_lowercase().contains(&query_lower);
-            let matches_type = active_filter_meta.is_none_or(|meta| {
-                meta.transport_schemes
-                    .iter()
-                    .any(|scheme| scheme.eq_ignore_ascii_case(&s.transport_id))
-            });
-            matches_query && matches_type
-        })
-        .collect();
+    // Filter active sessions & plugin view tabs only when left-list display is enabled
+    let show_active_sessions = view.active_sessions_display.shows_left_list();
+    let filtered_sessions: Vec<&ActiveSessionSummary> = if show_active_sessions {
+        view.all_sessions
+            .iter()
+            .filter(|s| {
+                let matches_query = query_lower.is_empty()
+                    || s.title.to_ascii_lowercase().contains(&query_lower)
+                    || s.subtitle.to_ascii_lowercase().contains(&query_lower)
+                    || s.transport_id.to_ascii_lowercase().contains(&query_lower);
+                let matches_type = active_filter_meta.is_none_or(|meta| {
+                    meta.transport_schemes
+                        .iter()
+                        .any(|scheme| scheme.eq_ignore_ascii_case(&s.transport_id))
+                });
+                matches_query && matches_type
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let filtered_plugin_tabs: Vec<&TabSummary> = if show_active_sessions {
+        view.tabs
+            .iter()
+            .filter(|t| {
+                if !t.is_plugin_view {
+                    return false;
+                }
+                let matches_query = query_lower.is_empty()
+                    || t.title.to_ascii_lowercase().contains(&query_lower)
+                    || t.transport_id.to_ascii_lowercase().contains(&query_lower);
+                let matches_type = active_filter_meta.is_none();
+                matches_query && matches_type
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let total_active_count = filtered_sessions.len() + filtered_plugin_tabs.len();
 
     let show_ssh = effective_filter.is_none() || effective_filter == Some(SSH_TRANSPORT_ID);
     let saved_indices = if show_ssh { cache.saved_indices() } else { &[] };
@@ -593,7 +716,7 @@ pub fn render_ssh_sidebar(
             );
         });
 
-    let import_btn = IconButton::new("ssh-sidebar-import-hosts", IconName::Download, ct)
+    let import_btn = IconButton::new("ssh-sidebar-import-hosts", IconName::FileInput, ct)
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Sm)
         .icon_size(ICON_SM)
@@ -640,7 +763,7 @@ pub fn render_ssh_sidebar(
             .w_full()
             .flex_shrink_0()
             .px(px(8.0))
-            .py(px(6.0))
+            .py(px(5.0))
             .border_b_1()
             .border_color(glass.divider)
             .flex()
@@ -681,6 +804,7 @@ pub fn render_ssh_sidebar(
             )
             .size(ControlSize::Xs)
             .bordered(true)
+            .max_width(112.0)
             .active(is_active)
             .motion(motion)
             .on_click(move |window, cx| {
@@ -736,12 +860,15 @@ pub fn render_ssh_sidebar(
         );
     }
 
-    // 1. Active Sessions section (supports Flat / Tree view when `pawsh.tabs` is active)
-    if !filtered_sessions.is_empty() {
+    // 1. Active Sessions section (shown only when `active_sessions_display` includes left list;
+    // supports Flat / Grouped Tree view, drag-and-drop, and full right-click menus via `pawsh.tabs`)
+    if show_active_sessions && total_active_count > 0 {
         let tab_org_provider = view
             .services
             .get::<Arc<dyn TabOrganizationProvider>>()
             .map(|outer| Arc::clone(&*outer));
+        let org_snapshot = tab_org_provider.as_ref().map(|p| p.snapshot());
+        let drag_indicator = tab_org_provider.as_ref().and_then(|p| p.drag_indicator());
         let tree_mode =
             tab_org_provider.is_some() && ACTIVE_SESSIONS_TREE_MODE.load(Ordering::Relaxed);
         let collapsed = query.is_empty()
@@ -749,35 +876,136 @@ pub fn render_ssh_sidebar(
                 .collapsed_sections
                 .contains(SECTION_ACTIVE_SESSIONS);
 
+        if let Some(ref provider) = tab_org_provider
+            && drag_indicator.is_some()
+        {
+            let clear_up_provider = Arc::clone(provider);
+            let clear_up_sink = Rc::clone(sink);
+            let clear_out_provider = Arc::clone(provider);
+            let clear_out_sink = Rc::clone(sink);
+            scroll = scroll
+                .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                    if !cx.has_active_drag() {
+                        dispatch_actions(
+                            clear_up_provider.set_drag_indicator(None),
+                            &clear_up_sink,
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                    if !cx.has_active_drag() {
+                        dispatch_actions(
+                            clear_out_provider.set_drag_indicator(None),
+                            &clear_out_sink,
+                            window,
+                            cx,
+                        );
+                    }
+                });
+        }
+
         let mut trailing_controls = Vec::new();
-        if tab_org_provider.is_some() {
+        if let Some(ref provider) = tab_org_provider {
+            if let Some(ref org) = org_snapshot
+                && tree_mode
+                && !org.groups.is_empty()
+            {
+                let all_collapsed = org.groups.iter().all(|g| g.collapsed);
+                let col_provider = Arc::clone(provider);
+                let col_sink = Rc::clone(sink);
+                let col_btn = IconButton::new(
+                    "ssh-sidebar-sessions-collapse-groups",
+                    if all_collapsed {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronUp
+                    },
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(if all_collapsed {
+                    view.tr("tabs.sidebar.expand_all")
+                } else {
+                    view.tr("tabs.sidebar.collapse_all")
+                })
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    dispatch_actions(
+                        col_provider.set_all_groups_collapsed(!all_collapsed),
+                        &col_sink,
+                        window,
+                        cx,
+                    );
+                });
+                trailing_controls.push(col_btn.into_any_element());
+            }
+
+            let grp_provider = Arc::clone(provider);
+            let grp_sink = Rc::clone(sink);
+            let active_tab_id = view.active_tab;
+            let grp_btn = IconButton::new("ssh-sidebar-sessions-new-group", IconName::FolderPlus, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.tr("tabs.sidebar.new_group"))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    ACTIVE_SESSIONS_TREE_MODE.store(true, Ordering::Relaxed);
+                    dispatch_actions(
+                        grp_provider.create_group_for_tab(active_tab_id),
+                        &grp_sink,
+                        window,
+                        cx,
+                    );
+                });
+            trailing_controls.push(grp_btn.into_any_element());
+
             let toggle_sink = Rc::clone(sink);
             let tooltip = if tree_mode {
                 view.tr("tabs.sidebar.view_flat")
             } else {
                 view.tr("tabs.sidebar.view_tree")
             };
-            let tree_btn =
-                IconButton::new("ssh-sidebar-sessions-tree-toggle", IconName::Layers, ct)
-                    .variant(ButtonVariant::Ghost)
-                    .box_size(22.0)
-                    .icon_size(ICON_SM)
-                    .active(tree_mode)
-                    .tooltip(tooltip)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
-                        toggle_sink(HostAction::NotifyPluginUi, window, cx);
-                    });
+            let tree_btn = IconButton::new(
+                "ssh-sidebar-sessions-tree-toggle",
+                IconName::ListTree,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM)
+            .active(tree_mode)
+            .tooltip(tooltip)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
+                toggle_sink(HostAction::NotifyPluginUi, window, cx);
+            });
             trailing_controls.push(tree_btn.into_any_element());
         }
+
+        let new_tab_sink = Rc::clone(sink);
+        let new_tab_btn = IconButton::new("ssh-sidebar-sessions-new-tab", IconName::Plus, ct)
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM)
+            .tooltip(view.msg(SshKey::TooltipNewLocalTab))
+            .motion(motion)
+            .on_click(move |window, cx| {
+                new_tab_sink(HostAction::OpenLocalTab, window, cx);
+            });
+        trailing_controls.push(new_tab_btn.into_any_element());
 
         let header = render_collapsible_section_header(
             "ssh-sec-active",
             SECTION_ACTIVE_SESSIONS,
             view.msg(SshKey::SidebarActiveSessions),
             None,
-            filtered_sessions.len(),
+            total_active_count,
             collapsed,
             None,
             trailing_controls,
@@ -786,23 +1014,70 @@ pub fn render_ssh_sidebar(
             sink,
         );
 
+        let tabs_by_id: HashMap<TabId, &TabSummary> =
+            view.tabs.iter().map(|t| (t.id, t)).collect();
         let mut sec = div().flex().flex_col().gap(px(2.0)).child(header);
         if !collapsed {
-            if let Some(provider) = tab_org_provider.filter(|_| tree_mode) {
-                let org = provider.snapshot();
+            if let (Some(provider), Some(org)) =
+                (tab_org_provider.as_ref().filter(|_| tree_mode), &org_snapshot)
+            {
                 sec = sec.child(render_active_sessions_tree(
                     &filtered_sessions,
-                    &org,
-                    &provider,
+                    &filtered_plugin_tabs,
+                    &tabs_by_id,
+                    org,
+                    provider,
+                    drag_indicator,
                     view,
                     theme,
                     motion,
                     sink,
                 ));
             } else {
+                let pinned_set: HashSet<TabId> = org_snapshot
+                    .as_ref()
+                    .map_or_default(|org| org.pinned_tabs.iter().copied().collect());
+                let unread_tabs: HashSet<TabId> = org_snapshot
+                    .as_ref()
+                    .map_or_default(|org| org.unread_tabs.iter().copied().collect());
+                let unread_sessions: HashSet<_> = org_snapshot
+                    .as_ref()
+                    .map_or_default(|org| org.unread_sessions.iter().copied().collect());
+
                 for session in &filtered_sessions {
+                    let tab_summary = tabs_by_id.get(&session.tab_id).copied();
+                    let is_pinned = pinned_set.contains(&session.tab_id);
+                    let has_unread = unread_tabs.contains(&session.tab_id)
+                        || unread_sessions.contains(&session.session_id);
                     sec = sec.child(render_active_session_row(
-                        session, view, theme, motion, sink,
+                        session,
+                        tab_summary,
+                        is_pinned,
+                        false,
+                        has_unread,
+                        false,
+                        tab_org_provider.as_ref(),
+                        drag_indicator,
+                        view,
+                        theme,
+                        motion,
+                        sink,
+                    ));
+                }
+                for &ptab in &filtered_plugin_tabs {
+                    let is_pinned = pinned_set.contains(&ptab.id);
+                    let has_unread = unread_tabs.contains(&ptab.id);
+                    sec = sec.child(render_plugin_tab_row(
+                        ptab,
+                        is_pinned,
+                        has_unread,
+                        false,
+                        tab_org_provider.as_ref(),
+                        drag_indicator,
+                        view,
+                        theme,
+                        motion,
+                        sink,
                     ));
                 }
             }
@@ -1044,7 +1319,7 @@ pub fn render_ssh_sidebar(
     // 5. Empty or Zero-Match State
     let no_ssh_profiles = saved_profiles.is_empty() && imported_profiles.is_empty();
     let no_matches = !query.is_empty()
-        && filtered_sessions.is_empty()
+        && total_active_count == 0
         && saved_indices.is_empty()
         && imported_indices.is_empty()
         && visible_non_ssh_entry_count == 0;
@@ -1111,7 +1386,7 @@ pub fn render_ssh_sidebar(
                 )
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
-                .icon(IconName::Folder)
+                .icon(IconName::FolderSync)
                 .full_width()
                 .motion(motion)
                 .on_click(move |window, cx| {
@@ -1138,7 +1413,7 @@ pub fn render_ssh_sidebar(
                 )
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
-                .icon(IconName::Wifi)
+                .icon(IconName::Route)
                 .full_width()
                 .motion(motion)
                 .on_click(move |window, cx| {
@@ -1496,10 +1771,14 @@ fn render_quick_connect_row(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_active_sessions_tree(
     filtered_sessions: &[&ActiveSessionSummary],
+    filtered_plugin_tabs: &[&TabSummary],
+    tabs_by_id: &HashMap<TabId, &TabSummary>,
     org: &TabOrgSnapshot,
     provider: &Arc<dyn TabOrganizationProvider>,
+    drag_indicator: Option<TabDropIndicator>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1510,6 +1789,11 @@ fn render_active_sessions_tree(
     for &sess in filtered_sessions {
         sessions_by_tab.entry(sess.tab_id).or_default().push(sess);
     }
+    let plugin_tabs_by_id: HashMap<TabId, &TabSummary> =
+        filtered_plugin_tabs.iter().map(|&t| (t.id, t)).collect();
+    let has_tab_content =
+        |id: TabId| sessions_by_tab.contains_key(&id) || plugin_tabs_by_id.contains_key(&id);
+
     let unread_tabs: HashSet<TabId> = org.unread_tabs.iter().copied().collect();
     let unread_sessions: HashSet<_> = org.unread_sessions.iter().copied().collect();
     let pinned_set: HashSet<TabId> = org.pinned_tabs.iter().copied().collect();
@@ -1525,7 +1809,7 @@ fn render_active_sessions_tree(
         .tabs
         .iter()
         .map(|t| t.id)
-        .filter(|id| pinned_set.contains(id) && sessions_by_tab.contains_key(id))
+        .filter(|&id| pinned_set.contains(&id) && has_tab_content(id))
         .collect();
     if !pinned_tabs.is_empty() {
         tree = tree.child(
@@ -1535,7 +1819,7 @@ fn render_active_sessions_tree(
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .child(render_icon(IconName::Star, 11.0, theme.accent))
+                .child(render_icon(IconName::Pin, 11.0, theme.accent))
                 .child(
                     div()
                         .text_size(px(10.5))
@@ -1545,19 +1829,26 @@ fn render_active_sessions_tree(
                 ),
         );
         for tab_id in pinned_tabs {
-            if let Some(items) = sessions_by_tab.get(&tab_id) {
-                tree = tree.child(render_tree_tab_branch(
-                    tab_id,
-                    items,
-                    unread_tabs.contains(&tab_id),
-                    &unread_sessions,
-                    false,
-                    view,
-                    theme,
-                    motion,
-                    sink,
-                ));
-            }
+            let items = sessions_by_tab.get(&tab_id).map_or(&[][..], Vec::as_slice);
+            let tab_summary = tabs_by_id
+                .get(&tab_id)
+                .copied()
+                .or_else(|| plugin_tabs_by_id.get(&tab_id).copied());
+            tree = tree.child(render_tree_tab_branch(
+                tab_id,
+                tab_summary,
+                items,
+                true,
+                unread_tabs.contains(&tab_id),
+                &unread_sessions,
+                false,
+                provider,
+                drag_indicator,
+                view,
+                theme,
+                motion,
+                sink,
+            ));
         }
     }
 
@@ -1567,7 +1858,7 @@ fn render_active_sessions_tree(
             .tab_ids
             .iter()
             .copied()
-            .filter(|id| !pinned_set.contains(id) && sessions_by_tab.contains_key(id))
+            .filter(|&id| !pinned_set.contains(&id) && has_tab_content(id))
             .collect();
         if member_tabs.is_empty() {
             continue;
@@ -1578,6 +1869,8 @@ fn render_active_sessions_tree(
             member_tabs.len(),
             group_has_unread,
             provider,
+            drag_indicator,
+            view,
             theme,
             motion,
             sink,
@@ -1594,59 +1887,84 @@ fn render_active_sessions_tree(
                 .flex_col()
                 .gap(px(2.0));
             for tab_id in member_tabs {
-                if let Some(items) = sessions_by_tab.get(&tab_id) {
-                    branch = branch.child(render_tree_tab_branch(
-                        tab_id,
-                        items,
-                        unread_tabs.contains(&tab_id),
-                        &unread_sessions,
-                        true,
-                        view,
-                        theme,
-                        motion,
-                        sink,
-                    ));
-                }
+                let items = sessions_by_tab.get(&tab_id).map_or(&[][..], Vec::as_slice);
+                let tab_summary = tabs_by_id
+                    .get(&tab_id)
+                    .copied()
+                    .or_else(|| plugin_tabs_by_id.get(&tab_id).copied());
+                branch = branch.child(render_tree_tab_branch(
+                    tab_id,
+                    tab_summary,
+                    items,
+                    false,
+                    unread_tabs.contains(&tab_id),
+                    &unread_sessions,
+                    true,
+                    provider,
+                    drag_indicator,
+                    view,
+                    theme,
+                    motion,
+                    sink,
+                ));
             }
             tree = tree.child(branch);
         }
     }
 
-    // 3. Ungrouped tabs
-    let ungrouped_tabs: Vec<TabId> = view
+    // 3. Ungrouped tabs (including any synthetic sessions whose tab_id isn't in `view.tabs`)
+    let mut emitted_tabs: HashSet<TabId> = pinned_set;
+    emitted_tabs.extend(grouped_tabs);
+
+    let mut ungrouped_tabs: Vec<TabId> = view
         .tabs
         .iter()
         .map(|t| t.id)
-        .filter(|id| {
-            !pinned_set.contains(id)
-                && !grouped_tabs.contains(id)
-                && sessions_by_tab.contains_key(id)
-        })
+        .filter(|&id| !emitted_tabs.contains(&id) && has_tab_content(id))
         .collect();
-    for tab_id in ungrouped_tabs {
-        if let Some(items) = sessions_by_tab.get(&tab_id) {
-            tree = tree.child(render_tree_tab_branch(
-                tab_id,
-                items,
-                unread_tabs.contains(&tab_id),
-                &unread_sessions,
-                false,
-                view,
-                theme,
-                motion,
-                sink,
-            ));
+    for &id in &ungrouped_tabs {
+        emitted_tabs.insert(id);
+    }
+    for &sess in filtered_sessions {
+        if emitted_tabs.insert(sess.tab_id) {
+            ungrouped_tabs.push(sess.tab_id);
         }
+    }
+
+    for tab_id in ungrouped_tabs {
+        let items = sessions_by_tab.get(&tab_id).map_or(&[][..], Vec::as_slice);
+        let tab_summary = tabs_by_id
+            .get(&tab_id)
+            .copied()
+            .or_else(|| plugin_tabs_by_id.get(&tab_id).copied());
+        tree = tree.child(render_tree_tab_branch(
+            tab_id,
+            tab_summary,
+            items,
+            false,
+            unread_tabs.contains(&tab_id),
+            &unread_sessions,
+            false,
+            provider,
+            drag_indicator,
+            view,
+            theme,
+            motion,
+            sink,
+        ));
     }
 
     tree.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_ssh_tree_group_header(
     group: &TabGroupSnapshot,
     count: usize,
     has_unread: bool,
     provider: &Arc<dyn TabOrganizationProvider>,
+    drag_indicator: Option<TabDropIndicator>,
+    view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -1654,9 +1972,30 @@ fn render_ssh_tree_group_header(
     let ct = &theme.components;
     let color = resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
     let group_id = group.id;
+    let is_drop_into = drag_indicator == Some(TabDropIndicator::IntoGroup(group_id));
+    let is_drop_before = drag_indicator == Some(TabDropIndicator::BeforeGroup(group_id));
+    let is_drop_after = drag_indicator == Some(TabDropIndicator::AfterGroup(group_id));
+
     let toggle_provider = Arc::clone(provider);
     let toggle_sink = Rc::clone(sink);
+    let ctx_provider = Arc::clone(provider);
+    let ctx_sink = Rc::clone(sink);
+    let drag_move_provider = Arc::clone(provider);
+    let drag_move_sink = Rc::clone(sink);
+    let drop_provider = Arc::clone(provider);
+    let drop_sink = Rc::clone(sink);
+
     let hover_bg = ct.control_hover;
+    let rest_bg = if is_drop_into {
+        color.alpha(0.24)
+    } else {
+        gpui_kit::transparent_black()
+    };
+    let border_col = if is_drop_into {
+        color
+    } else {
+        gpui_kit::transparent_black()
+    };
     let chevron = if group.collapsed {
         IconName::ChevronRight
     } else {
@@ -1672,8 +2011,25 @@ fn render_ssh_tree_group_header(
     let text_muted = ct.text_muted;
     let accent = theme.accent;
     let is_collapsed = group.collapsed;
+    let target_window_id = view.window_id;
+    let drag_payload = TabDragPayload::Group {
+        source_window_id: target_window_id,
+        group_id,
+        name: label.clone(),
+        color: group.color.clone(),
+        count,
+    };
+    let preview_bg = ct.popover_bg;
+    let preview_fg = ct.text;
+    let preview_border = color.alpha(0.65);
+    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
+    let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
 
-    with_hover_motion(
+    let row = with_hover_motion(
         ("ssh-sess-tree-grp-hover", group_id as usize),
         true,
         &motion,
@@ -1684,16 +2040,100 @@ fn render_ssh_tree_group_header(
                 .px(px(7.0))
                 .py(px(4.0))
                 .rounded(px(radius_sm))
-                .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
+                .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                .border_1()
+                .border_color(border_col)
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    dispatch_actions(
+                        ctx_provider.open_group_context_menu(
+                            group_id,
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                        ),
+                        &ctx_sink,
+                        window,
+                        cx,
+                    );
+                })
                 .on_click(move |_, window, cx| {
                     toggle_provider.toggle_group_collapsed(group_id);
                     toggle_sink(HostAction::NotifyPluginUi, window, cx);
+                })
+                .on_drag(drag_payload, move |payload, _, _, cx| {
+                    let (name, count) = match payload {
+                        TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
+                        TabDragPayload::Tab { title, .. } => (title.clone(), None),
+                    };
+                    let hub = preview_hub.clone();
+                    let detach = detach_label.clone();
+                    let dock = dock_label.clone();
+                    cx.new(|_| SidebarTabDragPreview {
+                        label: SharedString::from(name),
+                        accent: color,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        is_group: true,
+                        count,
+                        workspace_hub: hub,
+                        detach_label: detach,
+                        dock_label: dock,
+                    })
+                })
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drag_move::<TabDragPayload>(
+                    move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
+                        let next = match ev.drag(cx) {
+                            TabDragPayload::Tab { .. } => TabDropIndicator::IntoGroup(group_id),
+                            TabDragPayload::Group {
+                                group_id: dragged, ..
+                            } => {
+                                if *dragged == group_id {
+                                    return;
+                                }
+                                let mid_y = f32::from(ev.bounds.origin.y)
+                                    + f32::from(ev.bounds.size.height) * 0.5;
+                                if f32::from(ev.event.position.y) >= mid_y {
+                                    TabDropIndicator::AfterGroup(group_id)
+                                } else {
+                                    TabDropIndicator::BeforeGroup(group_id)
+                                }
+                            }
+                        };
+                        if drag_indicator != Some(next) {
+                            dispatch_actions(
+                                drag_move_provider.set_drag_indicator(Some(next)),
+                                &drag_move_sink,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    let place_after =
+                        matches!(drag_indicator, Some(TabDropIndicator::AfterGroup(_)));
+                    dispatch_actions(
+                        drop_provider.drop_on_group(
+                            payload.clone(),
+                            target_window_id,
+                            group_id,
+                            place_after,
+                        ),
+                        &drop_sink,
+                        window,
+                        cx,
+                    );
                 })
                 .child(render_icon(chevron, 12.0, text_muted))
                 .child(
@@ -1726,54 +2166,91 @@ fn render_ssh_tree_group_header(
             }
             row
         },
+    );
+
+    wrap_with_vertical_drop_bars(
+        row.into_any_element(),
+        is_drop_before,
+        is_drop_after,
+        theme.accent,
     )
-    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_tree_tab_branch(
     tab_id: TabId,
+    tab_summary: Option<&TabSummary>,
     items: &[&ActiveSessionSummary],
+    is_pinned: bool,
     tab_unread: bool,
     unread_sessions: &HashSet<pawsh_core::SessionId>,
     indented: bool,
+    provider: &Arc<dyn TabOrganizationProvider>,
+    drag_indicator: Option<TabDropIndicator>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
+    if items.is_empty() {
+        if let Some(tab) = tab_summary {
+            return render_plugin_tab_row(
+                tab,
+                is_pinned,
+                tab_unread,
+                indented,
+                Some(provider),
+                drag_indicator,
+                view,
+                theme,
+                motion,
+                sink,
+            );
+        }
+        return div().into_any_element();
+    }
+
     if items.len() == 1 {
         let item = items[0];
         let has_unread = tab_unread || unread_sessions.contains(&item.session_id);
-        let row = render_active_session_row(item, view, theme, motion, sink);
-        if !has_unread {
-            return row;
-        }
-        return div()
-            .relative()
-            .child(row)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(8.0))
-                    .left(px(if indented { 4.0 } else { 10.0 }))
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .rounded_full()
-                    .bg(theme.accent),
-            )
-            .into_any_element();
+        return render_active_session_row(
+            item,
+            tab_summary,
+            is_pinned,
+            false,
+            has_unread,
+            indented,
+            Some(provider),
+            drag_indicator,
+            view,
+            theme,
+            motion,
+            sink,
+        );
     }
 
-    // Multi-pane tab: render parent tab node with indented split-pane leaf rows
-    let tab_title = view
-        .tabs
-        .iter()
-        .find(|t| t.id == tab_id)
+    // Multi-pane tab: render parent tab node with right-click menu, drag-and-drop, and
+    // indented split-pane leaf rows
+    let tab_title = tab_summary
         .map_or_else(|| items[0].title.clone(), |t| t.title.clone());
+    let focused_session_id = tab_summary
+        .and_then(|t| t.focused_session_id)
+        .or_else(|| items.first().map(|s| s.session_id));
+    let tab_color_tag = tab_summary.and_then(|t| t.color_tag.clone());
+    let custom_color = resolve_color_tag(tab_color_tag.as_deref(), theme);
     let is_active_tab = view.active_tab == tab_id;
+    let is_drop_before = drag_indicator == Some(TabDropIndicator::BeforeTab(tab_id));
+    let is_drop_after = drag_indicator == Some(TabDropIndicator::AfterTab(tab_id));
+
     let select_sink = Rc::clone(sink);
+    let mid_close_sink = Rc::clone(sink);
+    let ctx_provider = Arc::clone(provider);
+    let ctx_sink = Rc::clone(sink);
+    let drag_move_provider = Arc::clone(provider);
+    let drag_move_sink = Rc::clone(sink);
+    let drop_provider = Arc::clone(provider);
+    let drop_sink = Rc::clone(sink);
     let hover_bg = ct.control_hover;
 
     let tab_title_fg = if is_active_tab {
@@ -1782,17 +2259,35 @@ fn render_tree_tab_branch(
         ct.text_muted
     };
     let tab_icon_fg = if is_active_tab {
-        theme.accent
+        custom_color.unwrap_or(theme.accent)
     } else {
         ct.text_muted
     };
     let radius_sm = ct.radius_sm;
     let tab_key = tab_id.as_u64() as usize;
+    let target_window_id = view.window_id;
+    let drag_payload = TabDragPayload::Tab {
+        source_window_id: target_window_id,
+        tab_id,
+        title: tab_title.clone(),
+        color: tab_color_tag,
+        pinned: is_pinned,
+    };
+    let preview_accent = custom_color.unwrap_or(theme.accent);
+    let preview_bg = ct.popover_bg;
+    let preview_fg = ct.text;
+    let preview_border = preview_accent.alpha(0.65);
+    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
+    let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
 
     let count_text = format!("{}×", items.len());
     let text_muted = ct.text_muted;
     let accent = theme.accent;
-    let header = with_hover_motion(
+    let header_row = with_hover_motion(
         ("ssh-sess-tree-tab-hover", tab_key),
         true,
         &motion,
@@ -1810,9 +2305,107 @@ fn render_tree_tab_branch(
                 .gap(px(5.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    cx.stop_propagation();
+                    if !is_pinned {
+                        mid_close_sink(HostAction::CloseTab(tab_id), window, cx);
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    dispatch_actions(
+                        ctx_provider.open_tab_context_menu(
+                            tab_id,
+                            focused_session_id,
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                        ),
+                        &ctx_sink,
+                        window,
+                        cx,
+                    );
+                })
                 .on_click(move |_, window, cx| {
                     select_sink(HostAction::SelectTab(tab_id), window, cx);
                 })
+                .on_drag(drag_payload, move |payload, _, _, cx| {
+                    let label = match payload {
+                        TabDragPayload::Tab { title, .. } => title.clone(),
+                        TabDragPayload::Group { name, .. } => name.clone(),
+                    };
+                    let hub = preview_hub.clone();
+                    let detach = detach_label.clone();
+                    let dock = dock_label.clone();
+                    cx.new(|_| SidebarTabDragPreview {
+                        label: SharedString::from(label),
+                        accent: preview_accent,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        is_group: false,
+                        count: None,
+                        workspace_hub: hub,
+                        detach_label: detach,
+                        dock_label: dock,
+                    })
+                })
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drag_move::<TabDragPayload>(
+                    move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
+                        if let TabDragPayload::Tab {
+                            tab_id: dragged, ..
+                        } = ev.drag(cx)
+                            && *dragged == tab_id
+                        {
+                            return;
+                        }
+                        let mid_y = f32::from(ev.bounds.origin.y)
+                            + f32::from(ev.bounds.size.height) * 0.5;
+                        let next = if f32::from(ev.event.position.y) >= mid_y {
+                            TabDropIndicator::AfterTab(tab_id)
+                        } else {
+                            TabDropIndicator::BeforeTab(tab_id)
+                        };
+                        if drag_indicator != Some(next) {
+                            dispatch_actions(
+                                drag_move_provider.set_drag_indicator(Some(next)),
+                                &drag_move_sink,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    let place_after =
+                        matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
+                    dispatch_actions(
+                        drop_provider.drop_on_tab(
+                            payload.clone(),
+                            target_window_id,
+                            tab_id,
+                            place_after,
+                        ),
+                        &drop_sink,
+                        window,
+                        cx,
+                    );
+                });
+
+            if let Some(color) = custom_color {
+                row = row.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(color),
+                );
+            }
+            row = row
                 .child(render_icon(IconName::SplitHorizontal, 12.0, tab_icon_fg))
                 .child(
                     div()
@@ -1827,20 +2420,29 @@ fn render_tree_tab_branch(
                         .text_color(tab_title_fg)
                         .truncate()
                         .child(tab_title),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(text_muted)
-                        .child(count_text),
                 );
+            if is_pinned {
+                row = row.child(render_icon(IconName::Pin, 10.5, preview_accent));
+            }
+            row = row.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(text_muted)
+                    .child(count_text),
+            );
             if tab_unread {
                 row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
             }
             row
         },
-    )
-    .into_any_element();
+    );
+
+    let header = wrap_with_vertical_drop_bars(
+        header_row.into_any_element(),
+        is_drop_before,
+        is_drop_after,
+        theme.accent,
+    );
 
     let mut container = div().flex().flex_col().gap(px(1.0)).child(header);
     let mut panes = div()
@@ -1853,30 +2455,262 @@ fn render_tree_tab_branch(
         .gap(px(1.0));
     for &item in items {
         let has_unread = unread_sessions.contains(&item.session_id);
-        let row = render_active_session_row(item, view, theme, motion, sink);
-        if has_unread {
-            panes = panes.child(
-                div().relative().child(row).child(
-                    div()
-                        .absolute()
-                        .top(px(8.0))
-                        .left(px(4.0))
-                        .w(px(5.0))
-                        .h(px(5.0))
-                        .rounded_full()
-                        .bg(theme.accent),
-                ),
-            );
-        } else {
-            panes = panes.child(row);
-        }
+        panes = panes.child(render_active_session_row(
+            item,
+            tab_summary,
+            is_pinned,
+            true,
+            has_unread,
+            true,
+            Some(provider),
+            drag_indicator,
+            view,
+            theme,
+            motion,
+            sink,
+        ));
     }
     container = container.child(panes);
     container.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_plugin_tab_row(
+    tab: &TabSummary,
+    is_pinned: bool,
+    has_unread: bool,
+    indented: bool,
+    tab_org_provider: Option<&Arc<dyn TabOrganizationProvider>>,
+    drag_indicator: Option<TabDropIndicator>,
+    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let tab_id = tab.id;
+    let tab_key = tab_id.as_u64() as usize;
+    let grp = SharedString::from(format!("ssh-ptab-g-{tab_key:x}"));
+    let dot = resolve_color_tag(tab.color_tag.as_deref(), theme)
+        .unwrap_or_else(|| status_dot_color(&tab.connection_state, theme));
+
+    let select_sink = Rc::clone(sink);
+    let close_sink = Rc::clone(sink);
+    let mid_close_sink = Rc::clone(sink);
+
+    let row_icon: IconSource = tab.icon_path.clone().map_or_else(
+        || IconName::AppWindow.into(),
+        IconSource::new,
+    );
+
+    let mut row = ListRow::new(("ssh-ptab-row", tab_key), tab.title.clone(), ct)
+        .icon(row_icon)
+        .status_color(dot)
+        .selected(tab.is_active)
+        .compact(true)
+        .motion(motion)
+        .on_click(move |window, cx| {
+            select_sink(HostAction::SelectTab(tab_id), window, cx);
+        });
+    if is_pinned {
+        row = row.trailing(render_icon(IconName::Pin, 11.0, dot));
+    }
+
+    let mut wrapper = div()
+        .id(("ssh-ptab-wrap", tab_key))
+        .group(grp.clone())
+        .relative()
+        .mx(px(6.0))
+        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            cx.stop_propagation();
+            if !is_pinned {
+                mid_close_sink(HostAction::CloseTab(tab_id), window, cx);
+            }
+        })
+        .child(row);
+
+    if !is_pinned {
+        let action_pill = div()
+            .px(px(2.0))
+            .py(px(2.0))
+            .rounded(px(ct.radius_sm))
+            .bg(ct.popover_bg)
+            .border_1()
+            .border_color(ct.border_overlay)
+            .shadow(ct.control_shadow())
+            .flex()
+            .flex_row()
+            .items_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                IconButton::new(("ssh-ptab-close", tab_key), IconName::Close, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .danger_hover(true)
+                    .box_size(22.0)
+                    .icon_size(ICON_SM)
+                    .tooltip(view.msg(SshKey::TooltipCloseSession))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        close_sink(HostAction::CloseTab(tab_id), window, cx);
+                    }),
+            );
+        wrapper = wrapper.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(6.0))
+                .flex()
+                .items_center()
+                .invisible()
+                .group_hover(grp, Styled::visible)
+                .child(action_pill),
+        );
+    }
+
+    if has_unread {
+        wrapper = wrapper.child(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .left(px(if indented { 4.0 } else { 10.0 }))
+                .w(px(5.0))
+                .h(px(5.0))
+                .rounded_full()
+                .bg(theme.accent),
+        );
+    }
+
+    let is_drop_before = drag_indicator == Some(TabDropIndicator::BeforeTab(tab_id));
+    let is_drop_after = drag_indicator == Some(TabDropIndicator::AfterTab(tab_id));
+
+    if let Some(provider) = tab_org_provider {
+        let ctx_provider = Arc::clone(provider);
+        let ctx_sink = Rc::clone(sink);
+        let drag_move_provider = Arc::clone(provider);
+        let drag_move_sink = Rc::clone(sink);
+        let drop_provider = Arc::clone(provider);
+        let drop_sink = Rc::clone(sink);
+        let focused_sid = tab.focused_session_id;
+        let target_window_id = view.window_id;
+        let drag_payload = TabDragPayload::Tab {
+            source_window_id: target_window_id,
+            tab_id,
+            title: tab.title.clone(),
+            color: tab.color_tag.clone(),
+            pinned: is_pinned,
+        };
+        let preview_bg = ct.popover_bg;
+        let preview_fg = ct.text;
+        let preview_border = dot.alpha(0.65);
+        let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+            .services
+            .get::<Arc<dyn WorkspaceHub>>()
+            .map(|outer| Arc::clone(&*outer));
+        let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
+        let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
+
+        wrapper = wrapper
+            .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                cx.stop_propagation();
+                dispatch_actions(
+                    ctx_provider.open_tab_context_menu(
+                        tab_id,
+                        focused_sid,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ),
+                    &ctx_sink,
+                    window,
+                    cx,
+                );
+            })
+            .on_drag(drag_payload, move |payload, _, _, cx| {
+                let label = match payload {
+                    TabDragPayload::Tab { title, .. } => title.clone(),
+                    TabDragPayload::Group { name, .. } => name.clone(),
+                };
+                let hub = preview_hub.clone();
+                let detach = detach_label.clone();
+                let dock = dock_label.clone();
+                cx.new(|_| SidebarTabDragPreview {
+                    label: SharedString::from(label),
+                    accent: dot,
+                    bg: preview_bg,
+                    fg: preview_fg,
+                    border: preview_border,
+                    is_group: false,
+                    count: None,
+                    workspace_hub: hub,
+                    detach_label: detach,
+                    dock_label: dock,
+                })
+            })
+            .can_drop(|value, _, _| value.is::<TabDragPayload>())
+            .on_drag_move::<TabDragPayload>(
+                move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                    if !ev.bounds.contains(&ev.event.position) {
+                        return;
+                    }
+                    if let TabDragPayload::Tab {
+                        tab_id: dragged, ..
+                    } = ev.drag(cx)
+                        && *dragged == tab_id
+                    {
+                        return;
+                    }
+                    let mid_y =
+                        f32::from(ev.bounds.origin.y) + f32::from(ev.bounds.size.height) * 0.5;
+                    let next = if f32::from(ev.event.position.y) >= mid_y {
+                        TabDropIndicator::AfterTab(tab_id)
+                    } else {
+                        TabDropIndicator::BeforeTab(tab_id)
+                    };
+                    if drag_indicator != Some(next) {
+                        dispatch_actions(
+                            drag_move_provider.set_drag_indicator(Some(next)),
+                            &drag_move_sink,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            )
+            .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                let place_after = matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
+                dispatch_actions(
+                    drop_provider.drop_on_tab(
+                        payload.clone(),
+                        target_window_id,
+                        tab_id,
+                        place_after,
+                    ),
+                    &drop_sink,
+                    window,
+                    cx,
+                );
+            });
+    }
+
+    wrap_with_vertical_drop_bars(
+        wrapper.into_any_element(),
+        is_drop_before,
+        is_drop_after,
+        theme.accent,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_active_session_row(
     item: &ActiveSessionSummary,
+    tab_summary: Option<&TabSummary>,
+    is_pinned: bool,
+    is_multi_pane_child: bool,
+    has_unread: bool,
+    indented: bool,
+    tab_org_provider: Option<&Arc<dyn TabOrganizationProvider>>,
+    drag_indicator: Option<TabDropIndicator>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1886,7 +2720,14 @@ fn render_active_session_row(
     let pane_key = item.pane_id.as_u64() as usize;
     let grp = SharedString::from(format!("ssh-sess-g-{pane_key:x}"));
     let is_ssh = item.transport_id == SSH_TRANSPORT_ID;
-    let dot = status_dot_color(&item.connection_state, theme);
+    let custom_color = if is_multi_pane_child {
+        None
+    } else {
+        tab_summary
+            .and_then(|t| t.color_tag.as_deref())
+            .and_then(|tag| resolve_color_tag(Some(tag), theme))
+    };
+    let dot = custom_color.unwrap_or_else(|| status_dot_color(&item.connection_state, theme));
 
     let tab_id = item.tab_id;
     let pane_id = item.pane_id;
@@ -1894,8 +2735,10 @@ fn render_active_session_row(
     let session_title = item.title.clone();
     let focus_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
+    let mid_close_sink = Rc::clone(sink);
     let sftp_sink = Rc::clone(sink);
     let tunnels_sink = Rc::clone(sink);
+    let allow_close = is_multi_pane_child || !is_pinned;
 
     let mut action_pill = div()
         .px(px(2.0))
@@ -1914,7 +2757,7 @@ fn render_active_session_row(
     if is_ssh {
         action_pill = action_pill
             .child(
-                IconButton::new(("ssh-sess-sftp", pane_key), IconName::Folder, ct)
+                IconButton::new(("ssh-sess-sftp", pane_key), IconName::FolderSync, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
@@ -1936,7 +2779,7 @@ fn render_active_session_row(
                     }),
             )
             .child(
-                IconButton::new(("ssh-sess-tunnels", pane_key), IconName::Wifi, ct)
+                IconButton::new(("ssh-sess-tunnels", pane_key), IconName::Route, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
@@ -1958,31 +2801,23 @@ fn render_active_session_row(
             );
     }
 
-    action_pill = action_pill.child(
-        IconButton::new(("ssh-sess-close", pane_key), IconName::Close, ct)
-            .variant(ButtonVariant::Ghost)
-            .danger_hover(true)
-            .box_size(22.0)
-            .icon_size(ICON_SM)
-            .tooltip(view.msg(SshKey::TooltipCloseSession))
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cx.stop_propagation();
-                close_sink(HostAction::ClosePane(pane_id), window, cx);
-            }),
-    );
+    if allow_close {
+        action_pill = action_pill.child(
+            IconButton::new(("ssh-sess-close", pane_key), IconName::Close, ct)
+                .variant(ButtonVariant::Ghost)
+                .danger_hover(true)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.msg(SshKey::TooltipCloseSession))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    close_sink(HostAction::ClosePane(pane_id), window, cx);
+                }),
+        );
+    }
 
-    let row_actions = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right(px(6.0))
-        .flex()
-        .items_center()
-        .invisible()
-        .group_hover(grp.clone(), Styled::visible)
-        .child(action_pill);
-
+    let has_hover_actions = is_ssh || allow_close;
     let row_icon: IconSource = item.icon_path.clone().map_or_else(
         || transport_fallback_icon(&item.transport_id).into(),
         IconSource::new,
@@ -1997,17 +2832,225 @@ fn render_active_session_row(
         .on_click(move |window, cx| {
             focus_sink(HostAction::FocusSession { tab_id, pane_id }, window, cx);
         });
-    if let Some(proto_badge) = transport_badge_label(&item.transport_id) {
-        row = row.trailing(Badge::new(proto_badge, ct).max_width(58.0));
+
+    let proto_badge = transport_badge_label(&item.transport_id);
+    let show_pin = is_pinned && !is_multi_pane_child;
+    if show_pin || proto_badge.is_some() {
+        let mut trailing = div().flex().items_center().gap(px(4.0));
+        if show_pin {
+            trailing = trailing.child(render_icon(
+                IconName::Pin,
+                11.0,
+                custom_color.unwrap_or(theme.accent),
+            ));
+        }
+        if let Some(badge) = proto_badge {
+            trailing = trailing.child(Badge::new(badge, ct).max_width(58.0));
+        }
+        row = row.trailing(trailing);
     }
 
-    div()
-        .group(grp)
+    let mut wrapper = div()
+        .id(("ssh-sess-wrap", pane_key))
+        .group(grp.clone())
         .relative()
         .mx(px(6.0))
-        .child(row)
-        .child(row_actions)
-        .into_any_element()
+        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            cx.stop_propagation();
+            if allow_close {
+                mid_close_sink(HostAction::ClosePane(pane_id), window, cx);
+            }
+        })
+        .child(row);
+
+    if has_hover_actions {
+        wrapper = wrapper.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(6.0))
+                .flex()
+                .items_center()
+                .invisible()
+                .group_hover(grp, Styled::visible)
+                .child(action_pill),
+        );
+    }
+
+    if has_unread {
+        wrapper = wrapper.child(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .left(px(if indented { 4.0 } else { 10.0 }))
+                .w(px(5.0))
+                .h(px(5.0))
+                .rounded_full()
+                .bg(theme.accent),
+        );
+    }
+
+    if let Some(provider) = tab_org_provider {
+        let ctx_provider = Arc::clone(provider);
+        let ctx_sink = Rc::clone(sink);
+        wrapper = wrapper.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+            cx.stop_propagation();
+            dispatch_actions(
+                ctx_provider.open_tab_context_menu(
+                    tab_id,
+                    Some(session_id),
+                    f32::from(ev.position.x),
+                    f32::from(ev.position.y),
+                ),
+                &ctx_sink,
+                window,
+                cx,
+            );
+        });
+
+        if !is_multi_pane_child {
+            let drag_move_provider = Arc::clone(provider);
+            let drag_move_sink = Rc::clone(sink);
+            let drop_provider = Arc::clone(provider);
+            let drop_sink = Rc::clone(sink);
+            let target_window_id = view.window_id;
+            let drag_payload = TabDragPayload::Tab {
+                source_window_id: target_window_id,
+                tab_id,
+                title: tab_summary.map_or_else(|| item.title.clone(), |t| t.title.clone()),
+                color: tab_summary.and_then(|t| t.color_tag.clone()),
+                pinned: is_pinned,
+            };
+            let preview_accent = custom_color.unwrap_or(theme.accent);
+            let preview_bg = ct.popover_bg;
+            let preview_fg = ct.text;
+            let preview_border = preview_accent.alpha(0.65);
+            let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+                .services
+                .get::<Arc<dyn WorkspaceHub>>()
+                .map(|outer| Arc::clone(&*outer));
+            let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
+            let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
+
+            wrapper = wrapper
+                .on_drag(drag_payload, move |payload, _, _, cx| {
+                    let label = match payload {
+                        TabDragPayload::Tab { title, .. } => title.clone(),
+                        TabDragPayload::Group { name, .. } => name.clone(),
+                    };
+                    let hub = preview_hub.clone();
+                    let detach = detach_label.clone();
+                    let dock = dock_label.clone();
+                    cx.new(|_| SidebarTabDragPreview {
+                        label: SharedString::from(label),
+                        accent: preview_accent,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        is_group: false,
+                        count: None,
+                        workspace_hub: hub,
+                        detach_label: detach,
+                        dock_label: dock,
+                    })
+                })
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drag_move::<TabDragPayload>(
+                    move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
+                        if let TabDragPayload::Tab {
+                            tab_id: dragged, ..
+                        } = ev.drag(cx)
+                            && *dragged == tab_id
+                        {
+                            return;
+                        }
+                        let mid_y = f32::from(ev.bounds.origin.y)
+                            + f32::from(ev.bounds.size.height) * 0.5;
+                        let next = if f32::from(ev.event.position.y) >= mid_y {
+                            TabDropIndicator::AfterTab(tab_id)
+                        } else {
+                            TabDropIndicator::BeforeTab(tab_id)
+                        };
+                        if drag_indicator != Some(next) {
+                            dispatch_actions(
+                                drag_move_provider.set_drag_indicator(Some(next)),
+                                &drag_move_sink,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    let place_after =
+                        matches!(drag_indicator, Some(TabDropIndicator::AfterTab(_)));
+                    dispatch_actions(
+                        drop_provider.drop_on_tab(
+                            payload.clone(),
+                            target_window_id,
+                            tab_id,
+                            place_after,
+                        ),
+                        &drop_sink,
+                        window,
+                        cx,
+                    );
+                });
+        }
+    }
+
+    let is_drop_before =
+        !is_multi_pane_child && drag_indicator == Some(TabDropIndicator::BeforeTab(tab_id));
+    let is_drop_after =
+        !is_multi_pane_child && drag_indicator == Some(TabDropIndicator::AfterTab(tab_id));
+
+    wrap_with_vertical_drop_bars(
+        wrapper.into_any_element(),
+        is_drop_before,
+        is_drop_after,
+        theme.accent,
+    )
+}
+
+fn wrap_with_vertical_drop_bars(
+    child: AnyElement,
+    before: bool,
+    after: bool,
+    accent: Hsla,
+) -> AnyElement {
+    if !before && !after {
+        return child;
+    }
+    let mut wrap = div().relative().w_full().child(child);
+    if before {
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .top(px(-1.5))
+                .left(px(10.0))
+                .right(px(10.0))
+                .h(px(2.5))
+                .rounded_full()
+                .bg(accent),
+        );
+    }
+    if after {
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .bottom(px(-1.5))
+                .left(px(10.0))
+                .right(px(10.0))
+                .h(px(2.5))
+                .rounded_full()
+                .bg(accent),
+        );
+    }
+    wrap.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2306,7 +3349,7 @@ fn resolve_env_pill_colors(
     env: &SshEnvironmentTag,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
-) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
+) -> (Hsla, Hsla) {
     let is_light = theme.components.is_light;
     if let Some(hex) = env.effective_top_bar_color()
         && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
@@ -2369,7 +3412,7 @@ fn render_empty_hosts_state(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::FileInput)
             .full_width()
             .motion(motion)
             .on_click(move |window, cx| {
@@ -2422,7 +3465,7 @@ fn render_empty_connections_state(
             )
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::FileInput)
             .full_width()
             .motion(motion)
             .on_click(move |window, cx| {

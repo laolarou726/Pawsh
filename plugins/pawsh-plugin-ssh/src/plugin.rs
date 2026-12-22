@@ -1206,7 +1206,7 @@ impl PawshPlugin for SshPlugin {
                     "Import SSH host profiles from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell",
                 )
                 .with_category("SSH")
-                .with_icon("icons/download.svg"),
+                .with_icon("icons/file-input.svg"),
         )?;
 
         ctx.subscribe_hooks(

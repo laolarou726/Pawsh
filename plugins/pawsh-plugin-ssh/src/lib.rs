@@ -82,6 +82,9 @@ pub const PEER_TUNNELS_PLUGIN_ID: &str = "pawsh.ssh_tunnels";
 /// Command ID toggling the SSH & Sessions sidebar (`Cmd+B` / `Ctrl+Shift+B`).
 pub const CMD_TOGGLE_SIDEBAR: &str = "ssh.toggle_sidebar";
 
+/// Idempotent command ID ensuring the SSH & Sessions sidebar is open.
+pub const CMD_OPEN_SIDEBAR: &str = "ssh.open_sidebar";
+
 /// Command ID opening the New SSH Host modal (`Cmd+Shift+H` / `Ctrl+Shift+H`).
 pub const CMD_NEW_HOST: &str = "ssh.new_host";
 

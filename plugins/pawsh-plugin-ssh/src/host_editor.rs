@@ -1149,9 +1149,9 @@ fn render_auth_segmented(
     let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
     let items = vec![
         SegmentedItem::new(view.msg(SshKey::EditorAuthPrivateKey)).icon(IconName::Key),
-        SegmentedItem::new(view.msg(SshKey::EditorAuthAgent)).icon(IconName::Terminal),
+        SegmentedItem::new(view.msg(SshKey::EditorAuthAgent)).icon(IconName::ShieldCheck),
         SegmentedItem::new(view.msg(SshKey::EditorAuthPassword)).icon(IconName::Lock),
-        SegmentedItem::new(view.msg(SshKey::EditorAuthHardwareKey)).icon(IconName::ShieldAlert),
+        SegmentedItem::new(view.msg(SshKey::EditorAuthHardwareKey)).icon(IconName::Fingerprint),
     ];
     let act_sink = Rc::clone(sink);
 

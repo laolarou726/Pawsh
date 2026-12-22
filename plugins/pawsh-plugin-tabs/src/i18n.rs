@@ -40,6 +40,22 @@ pawsh_core::define_catalog! {
             en: "Tab Bar & Animations",
             zh_cn: "标签栏与动效",
         },
+        SettingsActiveSessionsDisplayTitle => "settings.active_sessions_display.title" {
+            en: "Active Sessions Location",
+            zh_cn: "活动会话显示位置",
+        },
+        SettingsActiveSessionsTopTab => "settings.active_sessions_display.top_tab" {
+            en: "Top Tab Bar",
+            zh_cn: "顶部标签栏",
+        },
+        SettingsActiveSessionsLeftList => "settings.active_sessions_display.left_list" {
+            en: "Left Sidebar",
+            zh_cn: "左侧列表",
+        },
+        SettingsActiveSessionsBoth => "settings.active_sessions_display.both" {
+            en: "Both",
+            zh_cn: "两者都显示",
+        },
         SettingsAnimateTabsTitle => "settings.animate_tabs.title" {
             en: "Smooth Tab Animations",
             zh_cn: "平滑标签页动画",
@@ -165,6 +181,18 @@ pawsh_core::define_catalog! {
         MenuDetachWindow => "menu.detach_window" {
             en: "Move Tab to New Window",
             zh_cn: "移至新窗口",
+        },
+        MenuMoveToWindow => "menu.move_to_window" (fn menu_move_to_window(title)) {
+            en: "Move to Window: {title}",
+            zh_cn: "移至窗口：{title}",
+        },
+        DragBadgeNewWindow => "drag.badge_new_window" {
+            en: "↗ New Window",
+            zh_cn: "↗ 新窗口",
+        },
+        DragBadgeMoveToWindow => "drag.badge_move_to_window" {
+            en: "↘ Move Here",
+            zh_cn: "↘ 移至此窗口",
         },
         MenuReopenClosed => "menu.reopen_closed" {
             en: "Reopen Closed Tab",

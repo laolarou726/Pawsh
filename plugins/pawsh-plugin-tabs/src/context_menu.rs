@@ -9,11 +9,11 @@ use crate::state::{
     WatermarkDialogState, WatermarkField, strip_running_command_from_title,
 };
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px, transparent_black,
 };
 use pawsh_core::{SessionWatermark, format_hex_color, parse_hex_color};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{HostAction, WorkspaceHub};
 use pawsh_ui::components::{
     Button, ButtonVariant, ControlSize, Divider, Modal, Popover, SectionHeader, SegmentedControl,
     SegmentedItem, SegmentedPillStyle, Slider, TextInput, ToggleRow, TooltipView,
@@ -26,6 +26,7 @@ use pawsh_ui::{
     render_icon_path, resolve_color_tag, rgb_to_hsla,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 const MENU_WIDTH_PX: f32 = 248.0;
 const TAB_MENU_EST_HEIGHT_PX: f32 = 430.0;
@@ -133,7 +134,11 @@ pub fn render_context_menu_popover(
             // 2. Pin / Unpin
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-pin",
-                crate::ICON_TAB_PIN,
+                if is_pinned {
+                    IconName::PinOff.asset_path()
+                } else {
+                    IconName::Pin.asset_path()
+                },
                 if is_pinned {
                     view.msg(TabsKey::MenuUnpin)
                 } else {
@@ -169,7 +174,7 @@ pub fn render_context_menu_popover(
                     .child(Divider::horizontal(ct))
                     .child(menu_row(
                         "tabs-ctx-wm-toggle",
-                        crate::ICON_TAB_WATERMARK,
+                        IconName::Stamp.asset_path(),
                         if wm_enabled {
                             view.msg(TabsKey::MenuWatermarkDisable)
                         } else {
@@ -206,23 +211,51 @@ pub fn render_context_menu_popover(
             // 5. Chrome-like Tab & Group Operations
             pop_body = pop_body.child(Divider::horizontal(ct));
             if !tab.is_plugin_view {
-                pop_body = pop_body
-                    .child(menu_row(
-                        "tabs-ctx-duplicate",
-                        IconName::Copy.asset_path(),
-                        view.msg(TabsKey::MenuDuplicate),
-                        false,
-                        ct,
-                        dispatch_msg(sink, TabsMessage::DuplicateTab(*tab_id)),
-                    ))
-                    .child(menu_row(
+                pop_body = pop_body.child(menu_row(
+                    "tabs-ctx-duplicate",
+                    IconName::Copy.asset_path(),
+                    view.msg(TabsKey::MenuDuplicate),
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::DuplicateTab(*tab_id)),
+                ));
+                if view.tabs.len() > 1 {
+                    pop_body = pop_body.child(menu_row(
                         "tabs-ctx-detach",
-                        IconName::Maximize.asset_path(),
+                        IconName::ExternalLink.asset_path(),
                         view.msg(TabsKey::MenuDetachWindow),
                         false,
                         ct,
                         dispatch_msg(sink, TabsMessage::DetachTabToNewWindow(*tab_id)),
                     ));
+                }
+                if let Some(hub) = view.services.get::<Arc<dyn WorkspaceHub>>() {
+                    for win in hub.list_windows() {
+                        if win.window_id == view.window_id {
+                            continue;
+                        }
+                        let target_window_id = win.window_id;
+                        let title = if win.title.trim().is_empty() {
+                            format!("Window {}", target_window_id.as_u64())
+                        } else {
+                            win.title
+                        };
+                        pop_body = pop_body.child(menu_row(
+                            ElementId::from(("tabs-ctx-move-win", target_window_id.as_u64())),
+                            IconName::ExternalLink.asset_path(),
+                            view.fmt(TabsKey::menu_move_to_window(&title)),
+                            false,
+                            ct,
+                            dispatch_msg(
+                                sink,
+                                TabsMessage::MoveTabToWindow {
+                                    tab_id: *tab_id,
+                                    target_window_id,
+                                },
+                            ),
+                        ));
+                    }
+                }
             }
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-reopen-closed",
@@ -235,7 +268,7 @@ pub fn render_context_menu_popover(
 
             pop_body = pop_body.child(menu_row(
                 "tabs-ctx-new-group",
-                IconName::Layers.asset_path(),
+                IconName::FolderPlus.asset_path(),
                 view.msg(TabsKey::MenuNewGroup),
                 false,
                 ct,
@@ -450,7 +483,7 @@ pub fn render_context_menu_popover(
                 .child(Divider::horizontal(ct))
                 .child(menu_row(
                     "tabs-gctx-ungroup",
-                    IconName::Layers.asset_path(),
+                    IconName::FolderPlus.asset_path(),
                     view.msg(TabsKey::GroupUngroupAll),
                     false,
                     ct,
@@ -499,7 +532,7 @@ pub fn render_rename_modal(
         RenameTarget::Group(_) => (
             TabsKey::RenameGroupTitle,
             TabsKey::RenamePlaceholder,
-            IconName::Layers,
+            IconName::FolderPlus,
         ),
         RenameTarget::TabCustomColor(_) | RenameTarget::GroupCustomColor(_) => (
             TabsKey::RenameCustomHexTitle,
@@ -839,7 +872,7 @@ pub fn render_watermark_modal(
         .max_height(modal_max_h)
         .scrollable(true)
         .title(view.msg(TabsKey::WatermarkModalTitle))
-        .icon(IconName::Type)
+        .icon(IconName::Stamp)
         .close_icon(IconName::Close)
         .motion(motion)
         .on_dismiss(dispatch_msg(sink, TabsMessage::CancelWatermarkModal))
@@ -924,13 +957,14 @@ pub fn render_watermark_modal(
 }
 
 fn menu_row(
-    id: &'static str,
+    id: impl Into<ElementId>,
     icon_path: &'static str,
     label: impl Into<SharedString>,
     danger: bool,
     ct: &pawsh_ui::ComponentTheme,
     on_click: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    let id = id.into();
     let label = label.into();
     let fg = if danger { ct.danger } else { ct.text };
     let icon_fg = if danger { ct.danger } else { ct.text_muted };
@@ -941,9 +975,10 @@ fn menu_row(
     };
 
     let radius_sm = ct.radius_sm;
+    let inner_id = id.clone();
     with_hover_motion_cx(id, true, move |hover_t| {
         div()
-            .id(id)
+            .id(inner_id.clone())
             .w_full()
             .h(px(28.0))
             .px(px(8.0))

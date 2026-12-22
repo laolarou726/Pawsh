@@ -193,6 +193,10 @@ define_catalog! {
             en: "Close Session",
             zh_cn: "关闭会话",
         },
+        TooltipNewLocalTab => "tooltip.new_local_tab" {
+            en: "New Local Tab",
+            zh_cn: "新建本地标签页",
+        },
         TooltipConnectSplit => "tooltip.connect_split" {
             en: "Connect in Split Pane",
             zh_cn: "在分屏中连接",

@@ -720,7 +720,7 @@ pub fn render_key_manager_modal(
                 Button::new("ssh-keymgr-copyid-submit", label, ct)
                     .variant(ButtonVariant::Primary)
                     .size(ControlSize::Md)
-                    .icon(IconName::Zap)
+                    .icon(IconName::Send)
                     .disabled(!can_deploy)
                     .motion(motion)
                     .on_click(move |window, cx| {
@@ -1056,7 +1056,7 @@ fn render_keys_tab(
                     )
                     .variant(ButtonVariant::Subtle)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Zap)
+                    .icon(IconName::Send)
                     .motion(motion)
                     .on_click(move |window, cx| {
                         deploy_sink(

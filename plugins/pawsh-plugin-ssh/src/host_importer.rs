@@ -663,7 +663,7 @@ pub fn render_host_importer_modal(
         "ssh-import-mode-seg",
         vec![
             SegmentedItem::new(view.msg(SshKey::ImportModePath)).icon(IconName::Folder),
-            SegmentedItem::new(view.msg(SshKey::ImportModePaste)).icon(IconName::Copy),
+            SegmentedItem::new(view.msg(SshKey::ImportModePaste)).icon(IconName::ClipboardPaste),
         ],
         mode_idx,
         ct,
@@ -832,7 +832,7 @@ pub fn render_host_importer_modal(
             Button::new("ssh-import-commit", merge_label, ct)
                 .variant(ButtonVariant::Primary)
                 .size(ControlSize::Md)
-                .icon(IconName::Download)
+                .icon(IconName::FileInput)
                 .disabled(selected_count == 0)
                 .motion(motion)
                 .on_click(move |window, cx| {
@@ -853,7 +853,7 @@ pub fn render_host_importer_modal(
         .width(card_w)
         .max_width(640.0)
         .max_height(modal_max_h)
-        .icon(IconName::Download)
+        .icon(IconName::FileInput)
         .title(view.msg(SshKey::ImportTitle))
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(SshKey::TooltipClose))
@@ -1037,7 +1037,7 @@ fn render_paste_input(
                             )
                             .variant(ButtonVariant::Secondary)
                             .size(ControlSize::Xs)
-                            .icon(IconName::Copy)
+                            .icon(IconName::ClipboardPaste)
                             .motion(motion)
                             .on_click(move |window, cx| {
                                 if let Some(clip) =

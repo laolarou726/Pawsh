@@ -33,7 +33,8 @@ use crate::state::{
 };
 use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
-    CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH, OVERLAY_HARDWARE_TOUCH,
+    CMD_OPEN_SIDEBAR, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH,
+    OVERLAY_HARDWARE_TOUCH,
     OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS, OVERLAY_KEY_MANAGER,
     OVERLAY_NEW_CONNECTION_MENU, PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
@@ -1157,7 +1158,7 @@ impl SshUiPlugin {
                     plugin_id: PluginId::from(PEER_SFTP_PLUGIN_ID),
                     view_id: "sftp".to_string(),
                     title,
-                    icon_path: Some(IconName::Folder.asset_path().to_string()),
+                    icon_path: Some(IconName::FolderSync.asset_path().to_string()),
                     bound_session: session_id,
                 }]
             }
@@ -1168,7 +1169,7 @@ impl SshUiPlugin {
                     plugin_id: PluginId::from(PEER_TUNNELS_PLUGIN_ID),
                     view_id: "tunnels".to_string(),
                     title,
-                    icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                    icon_path: Some(IconName::Route.asset_path().to_string()),
                     bound_session: session_id,
                 }]
             }
@@ -1763,6 +1764,22 @@ impl UiPlugin for SshUiPlugin {
         }
         let actions = match command_id.as_str() {
             CMD_TOGGLE_SIDEBAR => self.toggle_sidebar(),
+            CMD_OPEN_SIDEBAR => {
+                let opened = {
+                    let mut st = self.shared.write();
+                    if st.sidebar_open {
+                        false
+                    } else {
+                        st.sidebar_open = true;
+                        true
+                    }
+                };
+                if opened {
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
             CMD_NEW_HOST => {
                 let sync_default = self.shared.read().should_sync_new_hosts();
                 self.ui_state.open_new_host_with_sync(sync_default);
@@ -2228,7 +2245,7 @@ impl UiPlugin for SshUiPlugin {
             id: TAB_SSH.to_string(),
             owner: PluginId::from(PLUGIN_ID),
             label: SshKey::SettingsTabLabel.key().to_string(),
-            icon_path: Some(IconName::Lock.asset_path().to_string()),
+            icon_path: Some(IconName::Server.asset_path().to_string()),
             priority: 40,
         }]
     }

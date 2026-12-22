@@ -10,12 +10,14 @@
 use crate::PLUGIN_ID;
 use crate::i18n::TabsKey;
 use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, TabsState};
+use crate::tab_strip::TabDragPreview;
 use gpui_kit::{
-    AnyElement, DragMoveEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, AppContext, DragMoveEvent, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    px,
 };
-use pawsh_core::{LOCAL_TRANSPORT_ID, TabId};
-use pawsh_plugin_api::HostAction;
+use pawsh_core::TabId;
+use pawsh_plugin_api::{HostAction, WorkspaceHub};
 use pawsh_ui::components::{ButtonVariant, IconButton, SectionHeader, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::{
@@ -25,6 +27,7 @@ use pawsh_ui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Renders the standalone collapsible left Tabs & Groups Tree Sidebar content.
 pub fn render_tabs_sidebar(
@@ -97,7 +100,7 @@ pub fn render_tabs_sidebar(
 
     header_actions = header_actions
         .child(
-            IconButton::new("tabs-sb-new-group", IconName::Layers, ct)
+            IconButton::new("tabs-sb-new-group", IconName::FolderPlus, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(24.0)
                 .icon_size(ICON_SM)
@@ -141,7 +144,7 @@ pub fn render_tabs_sidebar(
                 .items_center()
                 .gap(px(6.0))
                 .min_w(px(0.0))
-                .child(render_icon_path(crate::ICON_TAB_TREE, 14.0, theme.accent))
+                .child(render_icon(IconName::ListTree, 14.0, theme.accent))
                 .child(
                     div()
                         .min_w(px(0.0))
@@ -308,6 +311,8 @@ fn render_sidebar_group_header(
         SharedString::from(group.name.clone())
     };
     let is_drop_into = drag_indicator == Some(DragDropIndicator::IntoGroup(group_id));
+    let is_drop_before = drag_indicator == Some(DragDropIndicator::BeforeGroup(group_id));
+    let is_drop_after = drag_indicator == Some(DragDropIndicator::AfterGroup(group_id));
 
     let toggle_sink = Rc::clone(sink);
     let ctx_sink = Rc::clone(sink);
@@ -331,8 +336,24 @@ fn render_sidebar_group_header(
     let accent = theme.accent;
     let is_collapsed = group.collapsed;
     let target_window_id = view.window_id;
+    let drag_payload = TabDragPayload::Group {
+        source_window_id: target_window_id,
+        group_id,
+        name: label.to_string(),
+        color: group.color.clone(),
+        count,
+    };
+    let preview_bg = ct.popover_bg;
+    let preview_fg = ct.text;
+    let preview_border = group_color.alpha(0.65);
+    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
+    let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
 
-    with_hover_motion(
+    let row = with_hover_motion(
         ("tabs-sb-grp-hover", group_id as usize),
         true,
         &motion,
@@ -377,9 +398,33 @@ fn render_sidebar_group_header(
                         cx,
                     );
                 })
+                .on_drag(drag_payload, move |payload, _, _, cx| {
+                    let (name, count) = match payload {
+                        TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
+                        TabDragPayload::Tab { title, .. } => (title.clone(), None),
+                    };
+                    let hub = preview_hub.clone();
+                    let detach = detach_label.clone();
+                    let dock = dock_label.clone();
+                    cx.new(|_| TabDragPreview {
+                        label: SharedString::from(name),
+                        accent: group_color,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        is_group: true,
+                        count,
+                        workspace_hub: hub,
+                        detach_label: detach,
+                        dock_label: dock,
+                    })
+                })
                 .can_drop(|value, _, _| value.is::<TabDragPayload>())
                 .on_drag_move::<TabDragPayload>(
                     move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
                         let next = match ev.drag(cx) {
                             TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
                             TabDragPayload::Group {
@@ -388,7 +433,13 @@ fn render_sidebar_group_header(
                                 if *dragged == group_id {
                                     return;
                                 }
-                                DragDropIndicator::BeforeGroup(group_id)
+                                let mid_y = f32::from(ev.bounds.origin.y)
+                                    + f32::from(ev.bounds.size.height) * 0.5;
+                                if f32::from(ev.event.position.y) >= mid_y {
+                                    DragDropIndicator::AfterGroup(group_id)
+                                } else {
+                                    DragDropIndicator::BeforeGroup(group_id)
+                                }
                             }
                         };
                         if drag_indicator != Some(next) {
@@ -404,6 +455,8 @@ fn render_sidebar_group_header(
                     },
                 )
                 .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    let place_after =
+                        matches!(drag_indicator, Some(DragDropIndicator::AfterGroup(_)));
                     drop_sink(
                         HostAction::plugin_message(
                             PLUGIN_ID,
@@ -411,7 +464,7 @@ fn render_sidebar_group_header(
                                 payload: payload.clone(),
                                 target_window_id,
                                 target_group_id: group_id,
-                                place_after: false,
+                                place_after,
                             },
                         ),
                         window,
@@ -458,8 +511,14 @@ fn render_sidebar_group_header(
             }
             row
         },
+    );
+
+    wrap_with_vertical_drop_bars(
+        row.into_any_element(),
+        is_drop_before,
+        is_drop_after,
+        theme.accent,
     )
-    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -493,7 +552,23 @@ fn render_sidebar_tab_node(
     let ctx_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
     let pin_sink = Rc::clone(sink);
+    let drag_move_sink = Rc::clone(sink);
+    let drop_sink = Rc::clone(sink);
     let session_id = tab.focused_session_id;
+    let drag_indicator = state.drag_indicator;
+    let is_drop_before = drag_indicator == Some(DragDropIndicator::BeforeTab(tab_id));
+    let is_drop_after = drag_indicator == Some(DragDropIndicator::AfterTab(tab_id));
+    let target_window_id = view.window_id;
+    let drag_payload = TabDragPayload::Tab {
+        source_window_id: target_window_id,
+        tab_id,
+        title: tab.title.clone(),
+        color: tab.color_tag.clone(),
+        pinned: is_pinned,
+    };
+    let preview_bg = ct.popover_bg;
+    let preview_fg = ct.text;
+    let preview_border = accent.alpha(0.65);
 
     let icon_el = match &tab.icon_path {
         Some(path) => render_icon_path(
@@ -518,7 +593,15 @@ fn render_sidebar_tab_node(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     actions = actions.child(
-        IconButton::new(("tabs-sb-pin", tab_num), IconName::Star, ct)
+        IconButton::new(
+            ("tabs-sb-pin", tab_num),
+            if is_pinned {
+                IconName::PinOff
+            } else {
+                IconName::Pin
+            },
+            ct,
+        )
             .variant(ButtonVariant::Ghost)
             .box_size(20.0)
             .icon_size(11.0)
@@ -575,6 +658,12 @@ fn render_sidebar_tab_node(
     let pane_count = panes.len();
     let pill_bg = ct.pill_bg;
     let text_muted = ct.text_muted;
+    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
+    let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
     let row = with_hover_motion(
         ("tabs-sb-tab-hover", tab_num),
         true,
@@ -614,6 +703,76 @@ fn render_sidebar_tab_node(
                 })
                 .on_click(move |_, window, cx| {
                     select_sink(HostAction::SelectTab(tab_id), window, cx);
+                })
+                .on_drag(drag_payload, move |payload, _, _, cx| {
+                    let label = match payload {
+                        TabDragPayload::Tab { title, .. } => title.clone(),
+                        TabDragPayload::Group { name, .. } => name.clone(),
+                    };
+                    let hub = preview_hub.clone();
+                    let detach = detach_label.clone();
+                    let dock = dock_label.clone();
+                    cx.new(|_| TabDragPreview {
+                        label: SharedString::from(label),
+                        accent,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        is_group: false,
+                        count: None,
+                        workspace_hub: hub,
+                        detach_label: detach,
+                        dock_label: dock,
+                    })
+                })
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drag_move::<TabDragPayload>(
+                    move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
+                        if let TabDragPayload::Tab {
+                            tab_id: dragged, ..
+                        } = ev.drag(cx)
+                            && *dragged == tab_id
+                        {
+                            return;
+                        }
+                        let mid_y = f32::from(ev.bounds.origin.y)
+                            + f32::from(ev.bounds.size.height) * 0.5;
+                        let next = if f32::from(ev.event.position.y) >= mid_y {
+                            DragDropIndicator::AfterTab(tab_id)
+                        } else {
+                            DragDropIndicator::BeforeTab(tab_id)
+                        };
+                        if drag_indicator != Some(next) {
+                            drag_move_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TabsMessage::SetDragIndicator(Some(next)),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    let place_after =
+                        matches!(drag_indicator, Some(DragDropIndicator::AfterTab(_)));
+                    drop_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::DropOnTab {
+                                payload: payload.clone(),
+                                target_window_id,
+                                target_tab_id: tab_id,
+                                place_after,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
                 });
 
             if let Some(color) = tab_color_dot {
@@ -674,9 +833,16 @@ fn render_sidebar_tab_node(
         },
     );
 
+    let row = wrap_with_vertical_drop_bars(
+        row.into_any_element(),
+        is_drop_before,
+        is_drop_after,
+        theme.accent,
+    );
+
     // Single-pane tabs render as one clean leaf; split-pane tabs show nested child pane rows
     if panes.len() <= 1 {
-        return row.into_any_element();
+        return row;
     }
 
     let mut container = div().flex().flex_col().gap(px(1.5)).child(row);
@@ -705,11 +871,7 @@ fn render_sidebar_tab_node(
             gpui_kit::transparent_black()
         };
         let pane_radius_sm = ct.radius_sm;
-        let pane_icon = if pane.transport_id == LOCAL_TRANSPORT_ID {
-            IconName::Terminal
-        } else {
-            IconName::Server
-        };
+        let pane_icon = IconName::for_transport(&pane.transport_id);
         let pane_icon_fg = if pane.is_active {
             theme.accent
         } else {
@@ -783,4 +945,41 @@ fn render_sidebar_tab_node(
 
     container = container.child(pane_list);
     container.into_any_element()
+}
+
+fn wrap_with_vertical_drop_bars(
+    child: AnyElement,
+    before: bool,
+    after: bool,
+    accent: Hsla,
+) -> AnyElement {
+    if !before && !after {
+        return child;
+    }
+    let mut wrap = div().relative().w_full().child(child);
+    if before {
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .top(px(-1.5))
+                .left(px(10.0))
+                .right(px(10.0))
+                .h(px(2.5))
+                .rounded_full()
+                .bg(accent),
+        );
+    }
+    if after {
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .bottom(px(-1.5))
+                .left(px(10.0))
+                .right(px(10.0))
+                .h(px(2.5))
+                .rounded_full()
+                .bg(accent),
+        );
+    }
+    wrap.into_any_element()
 }
