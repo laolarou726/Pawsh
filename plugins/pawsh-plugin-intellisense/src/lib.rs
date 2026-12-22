@@ -160,6 +160,11 @@ impl SharedState {
         self.enabled.store(parsed.enabled, Ordering::Release);
         *self.config.write() = parsed;
         self.config_rev.fetch_add(1, Ordering::Release);
+        if parsed.enabled && parsed.enable_remote_history {
+            self.engine
+                .remote()
+                .ensure_remote_history_loading_all_connected(Some(&self.bg_ready_notify));
+        }
     }
 }
 
@@ -536,11 +541,17 @@ impl IntelliSenseUiPlugin {
         }
         if is_local {
             self.shared.engine.history().write().record(line);
-        } else if self.shared.config.read().enable_remote_history {
+        } else {
             self.shared
                 .engine
                 .remote()
-                .record_remote_command(session_id, line);
+                .note_remote_command_submitted(session_id, line);
+            if self.shared.config.read().enable_remote_history {
+                self.shared
+                    .engine
+                    .remote()
+                    .record_remote_command(session_id, line);
+            }
         }
     }
 
@@ -1040,13 +1051,19 @@ impl UiPlugin for IntelliSenseUiPlugin {
                         .then_some(popup.last_session)
                         .flatten()
                 };
-                if self.shared.config.read().enable_remote_history
-                    && let Some(sid) = active_remote_session
-                {
-                    self.shared.engine.remote().ensure_remote_history_loading(
-                        sid,
-                        Some(Arc::clone(&self.shared.bg_ready_notify)),
-                    );
+                if self.shared.config.read().enable_remote_history {
+                    if let Some(sid) = active_remote_session {
+                        self.shared.engine.remote().ensure_remote_history_loading(
+                            sid,
+                            Some(Arc::clone(&self.shared.bg_ready_notify)),
+                        );
+                    }
+                    self.shared
+                        .engine
+                        .remote()
+                        .ensure_remote_history_loading_all_connected(Some(
+                            &self.shared.bg_ready_notify,
+                        ));
                 }
                 vec![HostAction::NotifyPluginUi]
             }

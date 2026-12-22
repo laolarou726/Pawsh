@@ -2367,7 +2367,8 @@ impl PawshWorkbench {
         let pane_entity = self.pane_views.get(&pane_id)?;
         let pane = pane_entity.read(cx);
         let in_alt_screen = pane.in_alt_screen();
-        let is_local = pane.is_local();
+        let in_local_remote_subshell = pane.is_local() && pane.is_running_remote_command();
+        let is_local = pane.is_local() && !in_local_remote_subshell;
         let wants_line = !in_alt_screen
             && self
                 .plugin_host
@@ -2381,11 +2382,23 @@ impl PawshWorkbench {
         } else {
             (false, String::new(), None)
         };
-        let cwd = pane
-            .snapshot()
-            .cwd
-            .clone()
-            .or(if is_local { prompt_cwd_hint } else { None });
+        let remote_posix_hint = prompt_cwd_hint
+            .as_ref()
+            .filter(|h| {
+                let s = h.trim();
+                s == "~" || s.starts_with("~/") || s.starts_with('/')
+            })
+            .cloned();
+        let cwd = if is_local {
+            pane.snapshot().cwd.clone().or(prompt_cwd_hint)
+        } else if in_local_remote_subshell {
+            // Never leak the outer local shell's CWD into an interactive `ssh`/`docker exec` session.
+            remote_posix_hint
+        } else {
+            // Native remote transport (SSH): prefer OSC 7 CWD, falling back to a validated POSIX
+            // prompt CWD hint (e.g. `user@host:~/app$ `, `[root@srv /etc]# `) when OSC 7 is absent.
+            pane.snapshot().cwd.clone().or(remote_posix_hint)
+        };
         Some(ActiveCursorContext {
             pane_id,
             session_id,

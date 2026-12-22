@@ -1449,6 +1449,345 @@ mod full_plugin_suite {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn multi_protocol_connection_submenu_and_providers_reflect_live_plugin_toggle() {
+        let root = temp_config_dir("multi-proto-submenu");
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+
+        let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
+        register_core_commands(host.commands_mut());
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub: Arc<dyn WorkspaceHub> = Arc::new(WorkspaceHubState::new());
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub));
+
+        let (domain_plugins, _) = create_builtin_plugins(&root);
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register plugin");
+        }
+        let cfg = PluginsConfig::default();
+        host.activate_configured(&cfg, &root);
+
+        let collect_action_ids = |h: &PluginHost| -> Vec<String> {
+            let mut actions: Vec<_> = h
+                .quick_connect_providers()
+                .iter()
+                .flat_map(|p| p.create_actions())
+                .collect();
+            actions.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+            actions.into_iter().map(|a| a.id).collect()
+        };
+
+        // 1. All 6 built-in transport plugins publish connection metadata & valid registered commands.
+        let initial_actions = collect_action_ids(&host);
+        for expected_cmd in [
+            "ssh.new_host",
+            "pawsh.telnet.connect",
+            "pawsh.telnet.connect_raw_tcp",
+            "pawsh.serial.open_panel",
+            "pawsh.mosh.connect",
+            "pawsh.containers.toggle_sidebar",
+            "pawsh.mux.open_panel",
+        ] {
+            assert!(
+                initial_actions.iter().any(|id| id == expected_cmd),
+                "missing submenu create action `{expected_cmd}` in {initial_actions:?}"
+            );
+            assert!(
+                host.commands().get(&CommandId::new(expected_cmd)).is_some(),
+                "submenu command `{expected_cmd}` is not registered in CommandRegistry"
+            );
+        }
+
+        // 2. Every provider_meta and create_action i18n key resolves cleanly in BOTH en & zh-CN.
+        for locale in [Locale::En, Locale::ZhCn] {
+            i18n.set_locale(locale);
+            let snap = i18n.snapshot();
+            for provider in host.quick_connect_providers() {
+                let meta = provider.provider_meta();
+                assert!(
+                    !meta.transport_schemes.is_empty(),
+                    "provider `{}` must declare transport_schemes",
+                    meta.provider_id
+                );
+                if pawsh_ui::looks_like_i18n_key(&meta.display_name) {
+                    assert_ne!(
+                        snap.t(&meta.display_name).as_ref(),
+                        meta.display_name.as_str(),
+                        "missing {locale:?} translation for provider display_name `{}`",
+                        meta.display_name
+                    );
+                }
+                if pawsh_ui::looks_like_i18n_key(&meta.short_name) {
+                    assert_ne!(
+                        snap.t(&meta.short_name).as_ref(),
+                        meta.short_name.as_str(),
+                        "missing {locale:?} translation for provider short_name `{}`",
+                        meta.short_name
+                    );
+                }
+                for action in provider.create_actions() {
+                    if pawsh_ui::looks_like_i18n_key(&action.label) {
+                        assert_ne!(
+                            snap.t(&action.label).as_ref(),
+                            action.label.as_str(),
+                            "missing {locale:?} translation for action label `{}`",
+                            action.label
+                        );
+                    }
+                    if let Some(ref desc) = action.description
+                        && pawsh_ui::looks_like_i18n_key(desc)
+                    {
+                        assert_ne!(
+                            snap.t(desc).as_ref(),
+                            desc.as_str(),
+                            "missing {locale:?} translation for action desc `{desc}`"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Disabling Telnet and Serial live immediately removes them from submenu & provider list.
+        host.deactivate_plugin(&PluginId::new("pawsh.telnet"))
+            .expect("deactivate telnet");
+        host.deactivate_plugin(&PluginId::new("pawsh.serial"))
+            .expect("deactivate serial");
+
+        let after_disable = collect_action_ids(&host);
+        assert!(
+            !after_disable
+                .iter()
+                .any(|id| id.starts_with("pawsh.telnet."))
+        );
+        assert!(
+            !after_disable
+                .iter()
+                .any(|id| id == "pawsh.serial.open_panel")
+        );
+        assert!(after_disable.iter().any(|id| id == "ssh.new_host"));
+        assert!(after_disable.iter().any(|id| id == "pawsh.mosh.connect"));
+        assert!(
+            after_disable
+                .iter()
+                .any(|id| id == "pawsh.containers.toggle_sidebar")
+        );
+        assert!(after_disable.iter().any(|id| id == "pawsh.mux.open_panel"));
+
+        let active_provider_ids: Vec<&str> = host
+            .quick_connect_providers()
+            .iter()
+            .map(|p| p.provider_id())
+            .collect();
+        assert!(!active_provider_ids.contains(&"telnet"));
+        assert!(!active_provider_ids.contains(&"serial"));
+        assert!(active_provider_ids.contains(&"ssh"));
+
+        // 4. Re-enabling Telnet and Serial live restores both in submenu & provider list.
+        host.activate_plugin(&PluginId::new("pawsh.telnet"), &cfg, &root)
+            .expect("reactivate telnet");
+        host.activate_plugin(&PluginId::new("pawsh.serial"), &cfg, &root)
+            .expect("reactivate serial");
+        let after_reenable = collect_action_ids(&host);
+        assert_eq!(after_reenable, initial_actions);
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui_kit::test]
+    fn multi_protocol_sidebar_and_submenu_popover_render_with_real_transport_plugins(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size,
+        };
+        use pawsh_plugin_api::{OverlayId, QuickConnectProvider};
+        use pawsh_plugin_ssh::{
+            OVERLAY_NEW_CONNECTION_MENU, SidebarFilterCache, SshUiState,
+            sidebar::{render_new_connection_menu_popover, render_ssh_sidebar},
+        };
+        use pawsh_ui::{ActiveSessionSummary, WorkspaceRenderView, host_action_sink};
+
+        struct MultiProtocolSidebarHarness {
+            theme: Arc<ResolvedTheme>,
+            i18n: Arc<pawsh_core::I18nSnapshot>,
+            ui_state: SshUiState,
+            cache: SidebarFilterCache,
+            providers: Vec<Arc<dyn QuickConnectProvider>>,
+            sessions: Vec<ActiveSessionSummary>,
+            popover_open: bool,
+        }
+
+        impl Render for MultiProtocolSidebarHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let motion = MotionPolicy::instant();
+                let term_settings = pawsh_config::TerminalSettings::default();
+                let commands = pawsh_plugin_api::CommandRegistry::new();
+                let services = pawsh_plugin_api::ServiceRegistry::new();
+                let pop_id = OverlayId::new(OVERLAY_NEW_CONNECTION_MENU);
+                let view = WorkspaceRenderView {
+                    window_id: pawsh_core::WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &self.i18n,
+                    system_tone: if self.theme.components.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: None,
+                    terminal_settings: &term_settings,
+                    tabs: &[],
+                    active_tab: pawsh_core::TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &self.sessions,
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(960.0), px(680.0)),
+                    active_overlay: None,
+                    active_popover: self.popover_open.then_some(&pop_id),
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &commands,
+                    quick_connect: &self.providers,
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let sink = host_action_sink(|_, _, _| {});
+                let mut root =
+                    div()
+                        .size_full()
+                        .relative()
+                        .child(div().w(px(264.0)).h_full().child(render_ssh_sidebar(
+                            264.0,
+                            &[],
+                            &[],
+                            &self.cache,
+                            &self.ui_state,
+                            false,
+                            None,
+                            &view,
+                            &sink,
+                        )));
+                if self.popover_open {
+                    root = root.child(render_new_connection_menu_popover(264.0, &view, &sink));
+                }
+                root
+            }
+        }
+
+        let root = temp_config_dir("multi-proto-gpui-render");
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+        let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub: Arc<dyn WorkspaceHub> = Arc::new(WorkspaceHubState::new());
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub));
+
+        let (domain_plugins, _) = create_builtin_plugins(&root);
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register plugin");
+        }
+        host.activate_configured(&PluginsConfig::default(), &root);
+
+        let providers: Vec<Arc<dyn QuickConnectProvider>> = host.quick_connect_providers().to_vec();
+        let tab_id = pawsh_core::TabId::new();
+        let sessions = vec![
+            ActiveSessionSummary {
+                tab_id,
+                pane_id: PaneId::new(),
+                session_id: SessionId::new(),
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                title: "Local Shell".to_string(),
+                subtitle: "local".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: false,
+            },
+            ActiveSessionSummary {
+                tab_id,
+                pane_id: PaneId::new(),
+                session_id: SessionId::new(),
+                transport_id: "telnet".to_string(),
+                icon_path: Some(pawsh_plugin_telnet::ICON_TELNET_PATH.to_string()),
+                title: "Core Switch".to_string(),
+                subtitle: "10.0.0.1:23".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: true,
+            },
+            ActiveSessionSummary {
+                tab_id,
+                pane_id: PaneId::new(),
+                session_id: SessionId::new(),
+                transport_id: "serial".to_string(),
+                icon_path: Some(pawsh_plugin_serial::ICON_SERIAL_PATH.to_string()),
+                title: "COM3".to_string(),
+                subtitle: "115200 8N1".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: false,
+            },
+        ];
+
+        for (palette, locale) in [
+            (ThemePalette::core_default(), Locale::En),
+            (ThemePalette::core_light_default(), Locale::ZhCn),
+        ] {
+            i18n.set_locale(locale);
+            let theme = Arc::new(ResolvedTheme::resolve(
+                &palette,
+                &SurfaceStyle::core_opaque(),
+            ));
+            let snap = i18n.snapshot();
+            let win = cx.open_window(size(px(960.0), px(680.0)), {
+                let providers = providers.clone();
+                let sessions = sessions.clone();
+                move |_, _| MultiProtocolSidebarHarness {
+                    theme,
+                    i18n: snap,
+                    ui_state: SshUiState::new(),
+                    cache: SidebarFilterCache::new(),
+                    providers,
+                    sessions,
+                    popover_open: true,
+                }
+            });
+            cx.run_until_parked();
+
+            // Filter to Telnet (empty provider state), then Serial, then zero-match direct target
+            for (filter, query) in [
+                (Some("telnet".to_string()), String::new()),
+                (Some("serial".to_string()), String::new()),
+                (None, "telnet://192.168.1.9:2323".to_string()),
+            ] {
+                win.update(cx, |v, _, cx| {
+                    v.popover_open = false;
+                    v.ui_state.sidebar_type_filter = filter;
+                    v.ui_state.sidebar_filter = query;
+                    cx.notify();
+                })
+                .expect("update sidebar harness");
+                cx.run_until_parked();
+            }
+        }
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(feature = "external-plugins")]

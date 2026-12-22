@@ -18,7 +18,7 @@ use pawsh_ssh::{
     RemoteHistoryEntry, RemoteHistoryOptions, SftpClient, SftpError, SshSessionRegistry,
     TransferCancelToken, list_remote_dir_entries, load_remote_shell_history,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -548,6 +548,9 @@ pub struct RemoteIntelliSenseProvider {
     session_cwds: RwLock<HashMap<SessionId, Arc<str>>>,
     /// Discovered remote `$HOME` per session (resolved when `~` is listed over SFTP).
     session_homes: RwLock<HashMap<SessionId, Arc<str>>>,
+    /// Sessions where a directory-changing command (`cd`/`pushd`/`popd`) ran without OSC 7 or
+    /// POSIX prompt CWD, disabling the initial login `"~"` fallback to avoid stale home listings.
+    cd_seen_without_cwd: Mutex<HashSet<SessionId>>,
     /// Per-session isolated remote shell history stores.
     remote_histories: RwLock<HashMap<SessionId, HistoryStore>>,
     /// Per-session remote shell history load lifecycle state.
@@ -594,6 +597,7 @@ impl RemoteIntelliSenseProvider {
             next_request_id: AtomicU64::new(0),
             session_cwds: RwLock::new(HashMap::new()),
             session_homes: RwLock::new(HashMap::new()),
+            cd_seen_without_cwd: Mutex::new(HashSet::new()),
             remote_histories: RwLock::new(HashMap::new()),
             history_states: Mutex::new(HashMap::new()),
             remote_history_rev: AtomicU64::new(0),
@@ -686,9 +690,38 @@ impl RemoteIntelliSenseProvider {
         reg.get(session_id).is_some_and(|live| live.is_connected())
     }
 
+    /// Returns all currently connected live SSH session IDs from the synced [`SshSessionRegistry`].
+    pub fn connected_session_ids(&self) -> Vec<SessionId> {
+        let reg = self.session_registry.read();
+        reg.list()
+            .into_iter()
+            .filter(pawsh_ssh::LiveSshSession::is_connected)
+            .map(|live| live.session_id())
+            .collect()
+    }
+
+    /// Lazily kicks off remote shell history loading for every currently connected SSH session.
+    pub fn ensure_remote_history_loading_all_connected(
+        self: &Arc<Self>,
+        notify: Option<&Arc<tokio::sync::Notify>>,
+    ) {
+        for sid in self.connected_session_ids() {
+            self.ensure_remote_history_loading(sid, notify.cloned());
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Tracked Remote CWD & Home
     // -----------------------------------------------------------------------
+
+    /// Records that a user submitted `command` in remote `session_id` so the initial login `"~"`
+    /// fallback is retired if the user executes `cd`/`pushd`/`popd` on a server lacking OSC 7 and
+    /// POSIX prompt paths.
+    pub fn note_remote_command_submitted(&self, session_id: SessionId, command: &str) {
+        if command_changes_directory(command) {
+            self.cd_seen_without_cwd.lock().insert(session_id);
+        }
+    }
 
     /// Updates tracked remote CWD for `session_id` and marks its cached path entries stale.
     pub fn update_session_cwd(&self, session_id: SessionId, cwd: &str) {
@@ -696,6 +729,7 @@ impl RemoteIntelliSenseProvider {
         if trimmed.is_empty() {
             return;
         }
+        self.cd_seen_without_cwd.lock().remove(&session_id);
         let changed = {
             let mut guard = self.session_cwds.write();
             let same = guard
@@ -777,10 +811,21 @@ impl RemoteIntelliSenseProvider {
         notify: Option<&Arc<tokio::sync::Notify>>,
     ) -> Option<RemoteDirLookup> {
         let tracked_cwd = self.session_cwd(session_id);
-        let effective_cwd = cursor_cwd
+        let explicit_cwd = cursor_cwd
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .or(tracked_cwd.as_deref());
+        // On fresh SSH sessions without OSC 7 or a POSIX path in the prompt (e.g. `bash-5.2$ `),
+        // the login shell starts in `$HOME` (`~`) until the user changes directory.
+        let initial_home_fallback = if explicit_cwd.is_none()
+            && self.has_connected_session(session_id)
+            && !self.cd_seen_without_cwd.lock().contains(&session_id)
+        {
+            Some("~")
+        } else {
+            None
+        };
+        let effective_cwd = explicit_cwd.or(initial_home_fallback);
         let home = self.session_home(session_id);
         let split = split_remote_path_token(token, effective_cwd, home.as_deref())?;
 
@@ -1003,11 +1048,21 @@ impl RemoteIntelliSenseProvider {
         ttl: Duration,
     ) {
         let resolved = normalize_remote_dir(&listing.dir_path, None);
-        if requested_dir == "~"
-            && let Some(ref abs_home) = resolved
-            && abs_home.starts_with('/')
+        if let Some(ref abs_dir) = resolved
+            && abs_dir.starts_with('/')
         {
-            self.set_session_home(session_id, abs_home);
+            if requested_dir == "~" {
+                self.set_session_home(session_id, abs_dir);
+            } else if let Some(rel) = requested_dir.strip_prefix("~/")
+                && !rel.is_empty()
+            {
+                let suffix = format!("/{rel}");
+                if let Some(home_prefix) = abs_dir.strip_suffix(&suffix)
+                    && home_prefix.starts_with('/')
+                {
+                    self.set_session_home(session_id, home_prefix);
+                }
+            }
         }
 
         let entries: Vec<RemoteCachedEntry> = listing
@@ -1367,6 +1422,7 @@ impl RemoteIntelliSenseProvider {
         self.path_cache.remove_session(session_id);
         self.session_cwds.write().remove(&session_id);
         self.session_homes.write().remove(&session_id);
+        self.cd_seen_without_cwd.lock().remove(&session_id);
         if self.remote_histories.write().remove(&session_id).is_some() {
             self.remote_history_rev.fetch_add(1, Ordering::Release);
         }
@@ -1380,7 +1436,22 @@ impl RemoteIntelliSenseProvider {
         self.sftp_backoff.lock().clear();
         self.session_cwds.write().clear();
         self.session_homes.write().clear();
+        self.cd_seen_without_cwd.lock().clear();
     }
+}
+
+/// Returns `true` when any command segment in `line` invokes `cd`, `pushd`, `popd`, or `chdir`.
+fn command_changes_directory(line: &str) -> bool {
+    for seg in line.split([';', '&', '|']) {
+        let first = seg
+            .split_whitespace()
+            .find(|tok| !tok.contains('='))
+            .unwrap_or("");
+        if matches!(first, "cd" | "pushd" | "popd" | "chdir") {
+            return true;
+        }
+    }
+    false
 }
 
 fn normalize_remote_history_command(raw: &str) -> String {
@@ -1823,5 +1894,48 @@ mod tests {
             .expect("TransferCancelToken observed cancellation after SessionClosed");
         assert!(provider.path_cache().is_empty());
         assert_eq!(provider.session_home(sid), None);
+    }
+
+    #[tokio::test]
+    async fn store_listing_infers_home_from_tilde_subdir_and_cd_retires_initial_home_fallback() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let provider = Arc::new(RemoteIntelliSenseProvider::with_options(
+            reg,
+            16,
+            Duration::from_millis(5),
+        ));
+        provider.set_runtime_handle(tokio::runtime::Handle::current());
+
+        let sid = SessionId::new();
+        let ttl = Duration::from_secs(8);
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        // Listing `~/projects` infers remote `$HOME = "/home/ops"`
+        assert!(provider.schedule_dir_fetch_with_loader(
+            sid,
+            "~/projects".to_string(),
+            ttl,
+            Some(Arc::clone(&notify)),
+            |_dir, _cancel| async move {
+                Ok(RemoteDirListing {
+                    dir_path: "/home/ops/projects".to_string(),
+                    entries: vec![comp_entry("pawsh", "/home/ops/projects/pawsh", true)],
+                    truncated: false,
+                })
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(2), notify.notified())
+            .await
+            .expect("tilde subdir listing notified");
+        assert_eq!(provider.session_home(sid).as_deref(), Some("/home/ops"));
+
+        // `cd` command detection retires initial fallback; OSC 7 CWD update re-enables tracking
+        assert!(command_changes_directory("cd /var/log"));
+        assert!(command_changes_directory("ls && cd .."));
+        assert!(!command_changes_directory("git status"));
+        provider.note_remote_command_submitted(sid, "cd /var/log");
+        assert!(provider.cd_seen_without_cwd.lock().contains(&sid));
+        provider.update_session_cwd(sid, "/var/log");
+        assert!(!provider.cd_seen_without_cwd.lock().contains(&sid));
     }
 }

@@ -667,6 +667,15 @@ impl TerminalPaneView {
         self.is_local
     }
 
+    /// Returns `true` when this pane's bound worker is currently running an interactive remote
+    /// command (`ssh`, `mosh`, `telnet`, `docker exec`, `kubectl exec`, etc.) inside a local shell.
+    #[inline]
+    pub fn is_running_remote_command(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(SessionWorkerHandle::is_running_remote_command)
+    }
+
     #[inline]
     pub fn in_alt_screen(&self) -> bool {
         self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
