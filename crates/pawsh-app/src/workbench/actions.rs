@@ -1247,7 +1247,7 @@ impl PawshWorkbench {
             HostAction::OpenOverlay(id) => {
                 self.set_active_popover(None, cx);
                 self.set_active_overlay(Some(id), cx);
-                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.clear_input_focus();
                 cx.notify();
             }
             HostAction::CloseOverlay => {
@@ -1262,7 +1262,7 @@ impl PawshWorkbench {
                     self.set_active_overlay(None, cx);
                 } else {
                     self.set_active_overlay(Some(id), cx);
-                    self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.clear_input_focus();
                 }
                 cx.notify();
             }
@@ -2156,7 +2156,15 @@ impl PawshWorkbench {
             }
             CoreTerminalAction::SetFontInputFocus(focused) => {
                 self.state.terminal_ui.font_input_focused = focused;
-                if !focused {
+                if focused {
+                    self.state.terminal_ui.font_features_focused = false;
+                    self.state.terminal_ui.font_features_input.collapse_selection();
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                } else {
                     self.state.terminal_ui.font_input.collapse_selection();
                 }
             }
@@ -2196,8 +2204,20 @@ impl PawshWorkbench {
             TerminalAdvancedAction::SetFontFeaturesInputFocus(focused) => {
                 self.state.terminal_ui.font_features_focused = *focused;
                 if *focused {
+                    if self.state.terminal_ui.font_features_input.is_empty()
+                        && !self.state.config.terminal.font_features.is_empty()
+                    {
+                        self.state.terminal_ui.font_features_input = TextEditState::new(
+                            self.state.config.terminal.font_features.join(", "),
+                        );
+                    }
                     self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_input.collapse_selection();
                     self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
                 } else {
                     self.state
                         .terminal_ui
@@ -2206,9 +2226,20 @@ impl PawshWorkbench {
                 }
             }
             TerminalAdvancedAction::SetFontFeaturesInputSelection { anchor, cursor } => {
+                if self.state.terminal_ui.font_features_input.is_empty()
+                    && !self.state.config.terminal.font_features.is_empty()
+                {
+                    self.state.terminal_ui.font_features_input =
+                        TextEditState::new(self.state.config.terminal.font_features.join(", "));
+                }
                 self.state.terminal_ui.font_features_focused = true;
                 self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
                 self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
                 self.state
                     .terminal_ui
                     .font_features_input
@@ -2227,8 +2258,20 @@ impl PawshWorkbench {
             TerminalAdvancedAction::SetAudioBellPathInputFocus(focused) => {
                 self.state.terminal_ui.audio_bell_path_focused = *focused;
                 if *focused {
+                    if self.state.terminal_ui.audio_bell_path_input.is_empty()
+                        && let AudioBellMode::Custom(ref path) =
+                            self.state.config.terminal.audio_bell
+                    {
+                        self.state.terminal_ui.audio_bell_path_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
                     self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_input.collapse_selection();
                     self.state.terminal_ui.font_features_focused = false;
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
                 } else {
                     self.state
                         .terminal_ui
@@ -2237,9 +2280,20 @@ impl PawshWorkbench {
                 }
             }
             TerminalAdvancedAction::SetAudioBellPathInputSelection { anchor, cursor } => {
+                if self.state.terminal_ui.audio_bell_path_input.is_empty()
+                    && let AudioBellMode::Custom(ref path) = self.state.config.terminal.audio_bell
+                {
+                    self.state.terminal_ui.audio_bell_path_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
                 self.state.terminal_ui.audio_bell_path_focused = true;
                 self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
                 self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
                 self.state
                     .terminal_ui
                     .audio_bell_path_input
@@ -2247,6 +2301,7 @@ impl PawshWorkbench {
             }
             TerminalAdvancedAction::ClearAudioBellPathInput => {
                 self.state.terminal_ui.audio_bell_path_input.clear();
+                self.state.terminal_ui.audio_bell_path_focused = false;
                 if apply_terminal_advanced_action(
                     &mut self.state.config.terminal,
                     &TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::System),
@@ -2255,19 +2310,38 @@ impl PawshWorkbench {
                 }
             }
             other => {
+                if matches!(other, TerminalAdvancedAction::SetFontLigatures(false)) {
+                    self.state.terminal_ui.font_features_focused = false;
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
+                }
+                if matches!(
+                    other,
+                    TerminalAdvancedAction::SetAudioBellMode(
+                        AudioBellMode::Off | AudioBellMode::System
+                    )
+                ) {
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                }
                 if apply_terminal_advanced_action(&mut self.state.config.terminal, other) {
                     persist = true;
                     update_panes = true;
-                    if matches!(other, TerminalAdvancedAction::SetFontFeatures(_)) {
-                        self.state.terminal_ui.font_features_input =
-                            TextEditState::new(self.state.config.terminal.font_features.join(", "));
-                    }
                     if let TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(path)) =
                         other
                     {
                         self.state.terminal_ui.audio_bell_path_input =
                             TextEditState::new(path.to_string_lossy().into_owned());
                     }
+                }
+                if matches!(other, TerminalAdvancedAction::SetFontFeatures(_)) {
+                    self.state.terminal_ui.font_features_input =
+                        TextEditState::new(self.state.config.terminal.font_features.join(", "));
                 }
             }
         }
@@ -2502,7 +2576,7 @@ impl PawshWorkbench {
             CoreKeybindingsAction::FocusSearch => {
                 self.state.keybindings_ui.search_focused = true;
                 self.state.keybindings_ui.recording_action_id = None;
-                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.clear_input_focus();
             }
             CoreKeybindingsAction::SetSearchSelection { anchor, cursor } => {
                 self.state
@@ -2922,17 +2996,25 @@ impl PawshWorkbench {
         if self.close_confirm_open {
             return;
         }
-        // 1. Core Settings custom font input & Keybindings search input
-        if self.state.settings_open
-            && self.state.active_settings_tab == TAB_TERMINAL
-            && self.state.terminal_ui.font_input_focused
-        {
-            if let Some(selected) = self.state.terminal_ui.font_input.copy_text(false)
-                && !selected.is_empty()
-            {
-                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        // 1. Core Settings terminal inputs & Keybindings search input
+        if self.state.settings_open && self.state.active_settings_tab == TAB_TERMINAL {
+            let copied = if self.state.terminal_ui.font_input_focused {
+                Some(self.state.terminal_ui.font_input.copy_text(false))
+            } else if self.state.terminal_ui.font_features_focused {
+                Some(self.state.terminal_ui.font_features_input.copy_text(false))
+            } else if self.state.terminal_ui.audio_bell_path_focused {
+                Some(self.state.terminal_ui.audio_bell_path_input.copy_text(false))
+            } else {
+                None
+            };
+            if let Some(selected_opt) = copied {
+                if let Some(selected) = selected_opt
+                    && !selected.is_empty()
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                }
+                return;
             }
-            return;
         }
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_KEYBINDINGS
@@ -2986,15 +3068,33 @@ impl PawshWorkbench {
             return;
         }
 
-        // 1. Core Settings custom font input & Keybindings search input
-        if self.state.settings_open
-            && self.state.active_settings_tab == TAB_TERMINAL
-            && self.state.terminal_ui.font_input_focused
-        {
-            if self.state.terminal_ui.font_input.insert_single_line(&text) {
-                cx.notify();
+        // 1. Core Settings terminal inputs & Keybindings search input
+        if self.state.settings_open && self.state.active_settings_tab == TAB_TERMINAL {
+            let pasted = if self.state.terminal_ui.font_input_focused {
+                Some(self.state.terminal_ui.font_input.insert_single_line(&text))
+            } else if self.state.terminal_ui.font_features_focused {
+                Some(
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .insert_single_line(&text),
+                )
+            } else if self.state.terminal_ui.audio_bell_path_focused {
+                Some(
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .insert_single_line(&text),
+                )
+            } else {
+                None
+            };
+            if let Some(changed) = pasted {
+                if changed {
+                    cx.notify();
+                }
+                return;
             }
-            return;
         }
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_KEYBINDINGS
