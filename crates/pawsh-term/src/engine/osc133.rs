@@ -188,7 +188,10 @@ fn find_next_ground_trigger_scalar(rem: &[u8], start: usize) -> GroundScanResult
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::cast_ptr_alignment)] // `_mm256_loadu_si256` performs unaligned 32-byte loads.
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "_mm256_loadu_si256 performs unaligned 32-byte loads"
+)]
 unsafe fn find_next_ground_trigger_avx2(rem: &[u8]) -> (usize, Option<GroundScanResult>) {
     use std::arch::x86_64::{
         __m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8,
@@ -258,7 +261,10 @@ unsafe fn find_next_ground_trigger_avx2(rem: &[u8]) -> (usize, Option<GroundScan
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
-#[allow(clippy::cast_ptr_alignment)] // `_mm_loadu_si128` performs unaligned 16-byte loads.
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "_mm_loadu_si128 performs unaligned 16-byte loads"
+)]
 fn find_next_ground_trigger_sse2(rem: &[u8], start: usize) -> (usize, Option<GroundScanResult>) {
     use std::arch::x86_64::{
         __m128i, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128,
@@ -497,7 +503,7 @@ impl OscScanner {
         self.state = if tail_prefix == 1 {
             ScannerState::SawEsc
         } else {
-            ScannerState::MatchingCsi16t(tail_prefix as u8)
+            ScannerState::MatchingCsi16t(u8::try_from(tail_prefix).unwrap_or(1))
         };
     }
 
@@ -643,7 +649,7 @@ impl OscScanner {
                             on_chunk(OscScanChunk::Csi16tCellSizeQuery);
                             self.state = ScannerState::Ground;
                         } else {
-                            self.state = ScannerState::MatchingCsi16t((m + 1) as u8);
+                            self.state = ScannerState::MatchingCsi16t(matched + 1);
                         }
                     } else {
                         on_chunk(OscScanChunk::Passthrough(&CSI_16T[..m]));
@@ -1003,12 +1009,13 @@ impl NotificationAssembler {
         let existing_idx = self.pending_osc99.iter().position(|p| p.id == key);
 
         if !done {
-            let entry = if let Some(idx) = existing_idx {
-                &mut self.pending_osc99[idx]
+            let idx = if let Some(idx) = existing_idx {
+                idx
             } else {
                 if self.pending_osc99.len() >= MAX_PENDING_OSC99 {
                     self.pending_osc99.remove(0);
                 }
+                let idx = self.pending_osc99.len();
                 self.pending_osc99.push(PendingOsc99 {
                     id: key,
                     title: None,
@@ -1016,8 +1023,9 @@ impl NotificationAssembler {
                     urgency: TerminalNotificationUrgency::Normal,
                     occasion: None,
                 });
-                self.pending_osc99.last_mut().expect("just pushed")
+                idx
             };
+            let entry = &mut self.pending_osc99[idx];
             if let Some(u) = urgency {
                 entry.urgency = u;
             }
@@ -1381,14 +1389,14 @@ fn parse_osc133_exit_code(raw_code: &str) -> Option<i32> {
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        return u32::from_str_radix(hex, 16).ok().map(|v| v as i32);
+        return u32::from_str_radix(hex, 16).ok().map(u32::cast_signed);
     }
     // Accept both signed decimal (PowerShell `$LASTEXITCODE`, POSIX) and unsigned 32-bit
     // decimal (Windows HRESULT/NTSTATUS values > i32::MAX emitted as u32 by some shells).
     trimmed
         .parse::<i32>()
         .ok()
-        .or_else(|| trimmed.parse::<u32>().ok().map(|v| v as i32))
+        .or_else(|| trimmed.parse::<u32>().ok().map(u32::cast_signed))
 }
 
 /// Parses a ConEmu / Windows Terminal `OSC 9;9;<path>` working-directory payload.
@@ -1536,7 +1544,7 @@ impl AbsLineTracker {
         Self {
             abs_line_zero: 0,
             scroll_region_top: 0,
-            scroll_region_bottom: screen_lines as i32,
+            scroll_region_bottom: super::usize_to_i32_sat(screen_lines),
             saw_reset: false,
             saw_clear_saved: false,
             saw_clear_all: false,
@@ -1549,14 +1557,16 @@ impl AbsLineTracker {
     #[inline]
     pub(crate) fn on_resize(&mut self, new_screen_lines: usize, history_delta: i64) {
         if history_delta > 0 {
-            self.abs_line_zero = self.abs_line_zero.saturating_add(history_delta as u64);
+            self.abs_line_zero = self
+                .abs_line_zero
+                .saturating_add(history_delta.cast_unsigned());
         } else if history_delta < 0 {
             self.abs_line_zero = self
                 .abs_line_zero
                 .saturating_sub(history_delta.unsigned_abs());
         }
         self.scroll_region_top = 0;
-        self.scroll_region_bottom = new_screen_lines as i32;
+        self.scroll_region_bottom = super::usize_to_i32_sat(new_screen_lines);
         self.live_scroll_invalidated = true;
     }
 
@@ -1564,7 +1574,7 @@ impl AbsLineTracker {
     pub(crate) fn on_reset(&mut self, screen_lines: usize) {
         self.abs_line_zero = 0;
         self.scroll_region_top = 0;
-        self.scroll_region_bottom = screen_lines as i32;
+        self.scroll_region_bottom = super::usize_to_i32_sat(screen_lines);
         self.saw_reset = false;
         self.saw_clear_saved = false;
         self.saw_clear_all = false;
@@ -1576,8 +1586,8 @@ impl AbsLineTracker {
     #[inline]
     pub(crate) fn reset_live_scroll_tracking(&mut self, cursor_abs_line: u64, screen_lines: usize) {
         self.min_dirty_abs_line = cursor_abs_line;
-        self.live_scroll_invalidated =
-            self.scroll_region_top != 0 || self.scroll_region_bottom != screen_lines as i32;
+        self.live_scroll_invalidated = self.scroll_region_top != 0
+            || self.scroll_region_bottom != super::usize_to_i32_sat(screen_lines);
     }
 
     #[inline]
@@ -1591,14 +1601,19 @@ impl AbsLineTracker {
     /// Converts a grid `Line` (`-history_size .. screen_lines`) into its monotonic `abs_line`.
     #[inline]
     pub(crate) fn line_to_abs(&self, line: Line) -> u64 {
-        let v = self.abs_line_zero as i64 + line.0 as i64;
-        v.max(0) as u64
+        if line.0 >= 0 {
+            self.abs_line_zero
+                .saturating_add(u64::from(line.0.cast_unsigned()))
+        } else {
+            self.abs_line_zero
+                .saturating_sub(u64::from(line.0.unsigned_abs()))
+        }
     }
 
     /// Converts a monotonic `abs_line` back into a grid `Line` if it lies within `i32` bounds.
     #[inline]
     pub(crate) fn abs_to_line(&self, abs_line: u64) -> Option<Line> {
-        let diff = abs_line as i128 - self.abs_line_zero as i128;
+        let diff = i128::from(abs_line) - i128::from(self.abs_line_zero);
         i32::try_from(diff).ok().map(Line)
     }
 
@@ -1845,8 +1860,9 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn scroll_up(&mut self, lines: usize) {
         let positions = if self.tracker.scroll_region_top == 0 {
-            let region_len = (self.tracker.scroll_region_bottom - self.tracker.scroll_region_top)
-                .max(0) as usize;
+            let region_len =
+                usize::try_from(self.tracker.scroll_region_bottom - self.tracker.scroll_region_top)
+                    .unwrap_or(0);
             cmp::min(lines, region_len)
         } else {
             0
@@ -1876,7 +1892,10 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             && self.tracker.scroll_region_top == 0
             && origin < self.tracker.scroll_region_bottom
         {
-            cmp::min(lines, self.tracker.scroll_region_bottom as usize)
+            cmp::min(
+                lines,
+                usize::try_from(self.tracker.scroll_region_bottom).unwrap_or(0),
+            )
         } else {
             0
         };
@@ -1929,14 +1948,17 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 // Mirror `alacritty_terminal::Grid::clear_viewport` exact scroll line count.
                 let grid = self.term.grid();
                 let screen_lines = grid.screen_lines();
-                let end = Point::new(Line(screen_lines as i32 - 1), Column(grid.columns()));
+                let end = Point::new(
+                    Line(super::usize_to_i32_sat(screen_lines) - 1),
+                    Column(grid.columns()),
+                );
                 let mut iter = grid.iter_from(end);
                 while let Some(cell) = iter.prev() {
                     if !cell.is_empty() || cell.point.line < 0 {
                         break;
                     }
                 }
-                let positions = (iter.point().line.0 + 1).max(0) as usize;
+                let positions = usize::try_from(iter.point().line.0 + 1).unwrap_or(0);
                 self.term.clear_screen(mode);
                 self.record_primary_scroll_up(positions);
                 self.tracker.saw_clear_all = true;
@@ -2005,7 +2027,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         match mode {
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
                 self.tracker.scroll_region_top = 0;
-                self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+                self.tracker.scroll_region_bottom =
+                    super::usize_to_i32_sat(self.term.screen_lines());
                 self.tracker.live_scroll_invalidated = true;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
@@ -2028,7 +2051,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         match mode {
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
                 self.tracker.scroll_region_top = 0;
-                self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+                self.tracker.scroll_region_bottom =
+                    super::usize_to_i32_sat(self.term.screen_lines());
                 self.tracker.live_scroll_invalidated = true;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
@@ -2063,8 +2087,9 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let screen_lines = self.term.screen_lines();
         let resolved_bottom = bottom.unwrap_or(screen_lines);
         if top < resolved_bottom {
-            let start = (top as i32 - 1).min(screen_lines as i32);
-            let end = (resolved_bottom as i32).min(screen_lines as i32);
+            let screen_i32 = super::usize_to_i32_sat(screen_lines);
+            let start = (super::usize_to_i32_sat(top) - 1).min(screen_i32);
+            let end = super::usize_to_i32_sat(resolved_bottom).min(screen_i32);
             self.tracker.scroll_region_top = start;
             self.tracker.scroll_region_bottom = end;
         }
@@ -2195,7 +2220,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Tracks semantic shell [`CommandBlock`]s from OSC 133 A/B/C/D markers with a bounded

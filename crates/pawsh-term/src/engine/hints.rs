@@ -686,6 +686,6 @@ mod tests {
             custom_patterns: vec!["[unclosed".to_string()],
             ..HintScanConfig::default()
         };
-        assert!(scan_viewport_hints(&snap, &cfg).is_err());
+        scan_viewport_hints(&snap, &cfg).unwrap_err();
     }
 }

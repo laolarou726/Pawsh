@@ -27,6 +27,55 @@ const MAX_PNG_CHUNKS: usize = 4_096;
 /// Maximum Sixel color registers (VT340 supports 256).
 const SIXEL_PALETTE_LEN: usize = 256;
 
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "channel value is rounded and clamped to 0.0..=255.0 before narrowing to u8"
+)]
+fn f32_to_u8_clamped(v: f32) -> u8 {
+    v.round().clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "dimension is clamped to >= 0.0 and ceiled into a cell count"
+)]
+fn f32_ceil_to_usize(v: f32) -> usize {
+    v.max(0.0).ceil() as usize
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "pixel ratio is clamped to >= 0.0 and ceiled into a cell span"
+)]
+fn f64_ceil_to_usize(v: f64) -> usize {
+    v.max(0.0).ceil() as usize
+}
+
+#[inline]
+fn u64_to_i64_sat(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+#[inline]
+fn usize_to_i64_sat(v: usize) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+#[inline]
+fn i64_to_usize_sat(v: i64) -> usize {
+    if v <= 0 {
+        0
+    } else {
+        usize::try_from(v).unwrap_or(usize::MAX)
+    }
+}
+
 /// Error returned by pure-Rust inline graphics decoders and protocol parsers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GraphicsError {
@@ -242,7 +291,8 @@ impl<'a> BitReader<'a> {
         }
         self.ensure(n)?;
         let mask = (1u64 << n) - 1;
-        let val = (self.buf & mask) as u32;
+        let val = u32::try_from(self.buf & mask)
+            .map_err(|_| GraphicsError::InvalidZlib("bit read width exceeds u32"))?;
         self.buf >>= n;
         self.bits -= n;
         Ok(val)
@@ -338,7 +388,8 @@ impl HuffmanTable {
         for (sym, &len) in lengths.iter().enumerate() {
             let l = usize::from(len);
             if l > 0 {
-                symbols[offsets[l]] = sym as u16;
+                symbols[offsets[l]] = u16::try_from(sym)
+                    .map_err(|_| GraphicsError::InvalidZlib("Huffman symbol index overflow"))?;
                 offsets[l] += 1;
             }
         }
@@ -352,17 +403,19 @@ impl HuffmanTable {
         let mut first = 0i32;
         let mut index = 0usize;
         for &c in &self.counts[1..=MAX_HUFFMAN_BITS] {
-            code |= reader.read_bit()? as i32;
+            code |= reader.read_bit()?.cast_signed();
             let count = i32::from(c);
             if code - count < first {
-                let idx = index + (code - first) as usize;
+                let offset = usize::try_from(code - first)
+                    .map_err(|_| GraphicsError::InvalidZlib("invalid Huffman code offset"))?;
+                let idx = index + offset;
                 return self
                     .symbols
                     .get(idx)
                     .copied()
                     .ok_or(GraphicsError::InvalidZlib("Huffman index out of range"));
             }
-            index += count as usize;
+            index += usize::from(c);
             first = (first + count) << 1;
             code <<= 1;
         }
@@ -397,7 +450,7 @@ fn decode_dynamic_tables(
 
     let mut cl_lengths = [0u8; 19];
     for i in 0..hclen {
-        cl_lengths[CODE_LENGTH_ORDER[i]] = reader.read_bits(3)? as u8;
+        cl_lengths[CODE_LENGTH_ORDER[i]] = u8::try_from(reader.read_bits(3)?).unwrap_or(0);
     }
     let cl_table = HuffmanTable::build(&cl_lengths)?;
 
@@ -406,7 +459,7 @@ fn decode_dynamic_tables(
     while lengths.len() < total {
         let sym = cl_table.decode(reader)?;
         match sym {
-            0..=15 => lengths.push(sym as u8),
+            0..=15 => lengths.push(u8::try_from(sym).unwrap_or(0)),
             16 => {
                 let prev = *lengths.last().ok_or(GraphicsError::InvalidZlib(
                     "repeat code 16 with no previous length",
@@ -460,7 +513,7 @@ fn inflate_huffman_block(
                 if out.len() >= max_output_bytes {
                     return Err(GraphicsError::DecompressionLimitExceeded);
                 }
-                out.push(sym as u8);
+                out.push(u8::try_from(sym).unwrap_or(0));
             }
             256 => return Ok(()),
             257..=285 => {
@@ -709,9 +762,9 @@ fn unfilter_scanline(
         }
         3 => {
             for i in 0..raw.len() {
-                let a = if i >= bpp { u16::from(out[i - bpp]) } else { 0 };
-                let b = u16::from(prev[i]);
-                out[i] = raw[i].wrapping_add(u16::midpoint(a, b) as u8);
+                let a = if i >= bpp { out[i - bpp] } else { 0 };
+                let b = prev[i];
+                out[i] = raw[i].wrapping_add(u8::midpoint(a, b));
             }
         }
         4 => {
@@ -822,7 +875,7 @@ fn unpack_png_row_to_rgba(
         // Indexed palette 1/2/4/8-bit
         (3, 1 | 2 | 4 | 8) => {
             let bd = usize::from(meta.bit_depth);
-            let mask = ((1u16 << bd) - 1) as u8;
+            let mask = if bd == 8 { 0xFF } else { (1u8 << bd) - 1 };
             let per_byte = 8 / bd;
             for x in 0..pass_width {
                 let idx = if bd == 8 {
@@ -1204,7 +1257,7 @@ pub fn decode_bmp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), GraphicsError> {
     }
 
     let top_down = raw_h < 0;
-    let width = raw_w as u32;
+    let width = raw_w.cast_unsigned();
     let height = raw_h.unsigned_abs();
     let rgba_len =
         validate_image_dimensions(width, height).ok_or(GraphicsError::InvalidDimensions)?;
@@ -1272,7 +1325,7 @@ pub(crate) fn sixel_hls_to_rgb(h_dec: u32, l_pct: u32, s_pct: u32) -> [u8; 3] {
     let l = (l_pct.min(100) as f32) / 100.0;
     let s = (s_pct.min(100) as f32) / 100.0;
     if s <= 0.0001 {
-        let g = (l * 255.0).round().clamp(0.0, 255.0) as u8;
+        let g = f32_to_u8_clamped(l * 255.0);
         return [g, g, g];
     }
     // Shift DEC hue (0=blue, 120=red, 240=green) into standard CSS HSL (0=red, 120=green, 240=blue).
@@ -1290,9 +1343,9 @@ pub(crate) fn sixel_hls_to_rgb(h_dec: u32, l_pct: u32, s_pct: u32) -> [u8; 3] {
     };
     let m = l - c * 0.5;
     [
-        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
-        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
-        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        f32_to_u8_clamped((r1 + m) * 255.0),
+        f32_to_u8_clamped((g1 + m) * 255.0),
+        f32_to_u8_clamped((b1 + m) * 255.0),
     ]
 }
 
@@ -1345,7 +1398,7 @@ pub fn decode_sixel(dcs_params: &[u8], body: &[u8]) -> Result<DecodedSixel, Grap
         palette[i] = rgb;
     }
     for (i, slot) in palette.iter_mut().enumerate().skip(16) {
-        let v = ((i * 255) / 255) as u8;
+        let v = u8::try_from(i).unwrap_or(255);
         *slot = [v, v, v];
     }
 
@@ -1387,9 +1440,12 @@ pub fn decode_sixel(dcs_params: &[u8], body: &[u8]) -> Result<DecodedSixel, Grap
                 match cp[1] {
                     Some(2) => {
                         // RGB percentages 0..=100
-                        let r = ((cp[2].unwrap_or(0).min(100) * 255 + 50) / 100) as u8;
-                        let g = ((cp[3].unwrap_or(0).min(100) * 255 + 50) / 100) as u8;
-                        let bl = ((cp[4].unwrap_or(0).min(100) * 255 + 50) / 100) as u8;
+                        let r = u8::try_from((cp[2].unwrap_or(0).min(100) * 255 + 50) / 100)
+                            .unwrap_or(255);
+                        let g = u8::try_from((cp[3].unwrap_or(0).min(100) * 255 + 50) / 100)
+                            .unwrap_or(255);
+                        let bl = u8::try_from((cp[4].unwrap_or(0).min(100) * 255 + 50) / 100)
+                            .unwrap_or(255);
                         palette[reg] = [r, g, bl];
                     }
                     Some(1) => {
@@ -1580,9 +1636,9 @@ impl ITerm2Dimension {
     fn resolve_cells(self, cell_px: u32, viewport_cells: usize) -> Option<usize> {
         let cells = match self {
             Self::Auto => return None,
-            Self::Cells(n) => n.ceil() as usize,
-            Self::Pixels(px_val) => (px_val / (cell_px.max(1) as f32)).ceil() as usize,
-            Self::Percent(pct) => ((viewport_cells.max(1) as f32) * (pct / 100.0)).ceil() as usize,
+            Self::Cells(n) => f32_ceil_to_usize(n),
+            Self::Pixels(px_val) => f32_ceil_to_usize(px_val / (cell_px.max(1) as f32)),
+            Self::Percent(pct) => f32_ceil_to_usize((viewport_cells.max(1) as f32) * (pct / 100.0)),
         };
         Some(cells.max(1))
     }
@@ -1840,34 +1896,34 @@ fn compute_cell_span(
     cell_h: u32,
     preserve_aspect: bool,
 ) -> (usize, usize) {
-    let cw = cell_w.max(1) as f64;
-    let ch = cell_h.max(1) as f64;
-    let iw = img_w.max(1) as f64;
-    let ih = img_h.max(1) as f64;
+    let cw = f64::from(cell_w.max(1));
+    let ch = f64::from(cell_h.max(1));
+    let iw = f64::from(img_w.max(1));
+    let ih = f64::from(img_h.max(1));
 
     match (req_cols, req_rows) {
         (Some(c), Some(r)) => (c.max(1), r.max(1)),
         (Some(c), None) => {
             let cols = c.max(1);
             let rows = if preserve_aspect {
-                ((cols as f64 * cw * ih) / (iw * ch)).ceil() as usize
+                f64_ceil_to_usize((cols as f64 * cw * ih) / (iw * ch))
             } else {
-                (ih / ch).ceil() as usize
+                f64_ceil_to_usize(ih / ch)
             };
             (cols, rows.max(1))
         }
         (None, Some(r)) => {
             let rows = r.max(1);
             let cols = if preserve_aspect {
-                ((rows as f64 * ch * iw) / (ih * cw)).ceil() as usize
+                f64_ceil_to_usize((rows as f64 * ch * iw) / (ih * cw))
             } else {
-                (iw / cw).ceil() as usize
+                f64_ceil_to_usize(iw / cw)
             };
             (cols.max(1), rows)
         }
         (None, None) => {
-            let cols = ((iw / cw).ceil() as usize).max(1);
-            let rows = ((ih / ch).ceil() as usize).max(1);
+            let cols = f64_ceil_to_usize(iw / cw).max(1);
+            let rows = f64_ceil_to_usize(ih / ch).max(1);
             (cols, rows)
         }
     }
@@ -2144,8 +2200,8 @@ impl InlineGraphicsStore {
             }
             return;
         }
-        let vp_top = abs_line_zero as i64;
-        let vp_bottom_excl = vp_top.saturating_add(screen_rows as i64);
+        let vp_top = u64_to_i64_sat(abs_line_zero);
+        let vp_bottom_excl = vp_top.saturating_add(usize_to_i64_sat(screen_rows));
         let before = self.primary_placements.len();
         self.primary_placements
             .retain(|p| p.abs_bottom_excl() <= vp_top || p.abs_row >= vp_bottom_excl);
@@ -2156,7 +2212,7 @@ impl InlineGraphicsStore {
 
     /// Prunes scrollback placements strictly above `abs_line_zero` (called on `CSI 3 J` / `ClearMode::Saved`).
     pub fn prune_before(&mut self, abs_line_zero: u64) {
-        let cutoff = abs_line_zero as i64;
+        let cutoff = u64_to_i64_sat(abs_line_zero);
         let before = self.primary_placements.len();
         self.primary_placements
             .retain(|p| p.abs_bottom_excl() > cutoff);
@@ -2171,7 +2227,7 @@ impl InlineGraphicsStore {
         if self.primary_placements.is_empty() {
             return;
         }
-        let oldest = oldest_retained_abs_line as i64;
+        let oldest = u64_to_i64_sat(oldest_retained_abs_line);
         let before = self.primary_placements.len();
         self.primary_placements
             .retain(|p| p.abs_bottom_excl() > oldest);
@@ -2194,13 +2250,13 @@ impl InlineGraphicsStore {
             return Vec::new();
         }
 
-        let top = abs_top_line as i64;
-        let vp_rows_i64 = viewport_rows as i64;
+        let top = u64_to_i64_sat(abs_top_line);
+        let vp_rows_i64 = usize_to_i64_sat(viewport_rows);
         let mut visible = Vec::new();
 
         for p in active {
             let rel_top = p.abs_row - top;
-            let rel_bottom_excl = rel_top + p.rows as i64;
+            let rel_bottom_excl = rel_top + usize_to_i64_sat(p.rows);
             if rel_bottom_excl <= 0 || rel_top >= vp_rows_i64 {
                 continue;
             }
@@ -2214,17 +2270,19 @@ impl InlineGraphicsStore {
                 continue;
             };
 
-            let clipped_top_rows = (-rel_top).max(0) as usize;
-            let clipped_bottom_rows = (rel_bottom_excl - vp_rows_i64).max(0) as usize;
-            let visible_start_row = rel_top.max(0) as usize;
-            let visible_end_row = rel_bottom_excl.min(vp_rows_i64) as usize;
+            let clipped_top_rows = i64_to_usize_sat(-rel_top);
+            let clipped_bottom_rows = i64_to_usize_sat(rel_bottom_excl - vp_rows_i64);
+            let visible_start_row = i64_to_usize_sat(rel_top);
+            let visible_end_row = i64_to_usize_sat(rel_bottom_excl.min(vp_rows_i64));
+            let viewport_row =
+                i32::try_from(rel_top).unwrap_or(if rel_top < 0 { i32::MIN } else { i32::MAX });
 
             visible.push(VisibleImagePlacement {
                 placement_id: p.placement_id,
                 image_id: p.image_id,
                 content_revision: stored.data.content_revision,
                 image: Arc::clone(&stored.data),
-                viewport_row: rel_top.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                viewport_row,
                 col: p.col,
                 cols: p.cols,
                 rows: p.rows,
@@ -2592,7 +2650,7 @@ impl InlineGraphicsStore {
         let placement = ImagePlacement {
             placement_id,
             image_id: image.id,
-            abs_row: ctx.cursor_abs_line as i64,
+            abs_row: u64_to_i64_sat(ctx.cursor_abs_line),
             col: ctx.cursor_col,
             cols,
             rows,
@@ -2666,7 +2724,7 @@ impl InlineGraphicsStore {
                 }
             }
             b'c' => {
-                let cur_abs = ctx.cursor_abs_line as i64;
+                let cur_abs = u64_to_i64_sat(ctx.cursor_abs_line);
                 let cur_col = ctx.cursor_col;
                 let list = self.active_placements_mut();
                 let before = list.len();
@@ -2704,10 +2762,10 @@ impl InlineGraphicsStore {
                 }
             }
             b'y' => {
-                let target_abs = ctx
-                    .abs_line_zero
-                    .saturating_add(u64::from(params.src_y.saturating_sub(1)))
-                    as i64;
+                let target_abs = u64_to_i64_sat(
+                    ctx.abs_line_zero
+                        .saturating_add(u64::from(params.src_y.saturating_sub(1))),
+                );
                 let list = self.active_placements_mut();
                 let before = list.len();
                 list.retain(|p| {
@@ -2727,10 +2785,10 @@ impl InlineGraphicsStore {
             }
             b'p' => {
                 let target_col = params.src_x.saturating_sub(1) as usize;
-                let target_abs = ctx
-                    .abs_line_zero
-                    .saturating_add(u64::from(params.src_y.saturating_sub(1)))
-                    as i64;
+                let target_abs = u64_to_i64_sat(
+                    ctx.abs_line_zero
+                        .saturating_add(u64::from(params.src_y.saturating_sub(1))),
+                );
                 let list = self.active_placements_mut();
                 let before = list.len();
                 list.retain(|p| {
@@ -2855,7 +2913,7 @@ impl InlineGraphicsStore {
         self.insert_placement(ImagePlacement {
             placement_id,
             image_id: stored.id,
-            abs_row: ctx.cursor_abs_line as i64,
+            abs_row: u64_to_i64_sat(ctx.cursor_abs_line),
             col: ctx.cursor_col,
             cols,
             rows,
@@ -2938,7 +2996,7 @@ impl InlineGraphicsStore {
         self.insert_placement(ImagePlacement {
             placement_id,
             image_id: stored.id,
-            abs_row: ctx.cursor_abs_line as i64,
+            abs_row: u64_to_i64_sat(ctx.cursor_abs_line),
             col: ctx.cursor_col,
             cols,
             rows,
@@ -3017,7 +3075,7 @@ mod tests {
             for (idx, chunk) in chunks.iter().enumerate() {
                 let is_final = u8::from(idx + 1 == chunks.len());
                 out.push(is_final);
-                let len = chunk.len() as u16;
+                let len = u16::try_from(chunk.len()).expect("chunk len <= 65535");
                 out.extend_from_slice(&len.to_le_bytes());
                 out.extend_from_slice(&(!len).to_le_bytes());
                 out.extend_from_slice(chunk);
@@ -3028,7 +3086,8 @@ mod tests {
     }
 
     fn append_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let len = u32::try_from(data.len()).expect("PNG chunk fits in u32");
+        out.extend_from_slice(&len.to_be_bytes());
         let start = out.len();
         out.extend_from_slice(&chunk_type);
         out.extend_from_slice(data);
@@ -3151,9 +3210,9 @@ mod tests {
         // row 2: Average (3)
         scanlines.push(3);
         for i in 0..6 {
-            let a = if i >= bpp { u16::from(r2[i - bpp]) } else { 0 };
-            let b = u16::from(r1[i]);
-            scanlines.push(r2[i].wrapping_sub(u16::midpoint(a, b) as u8));
+            let a = if i >= bpp { r2[i - bpp] } else { 0 };
+            let b = r1[i];
+            scanlines.push(r2[i].wrapping_sub(u8::midpoint(a, b)));
         }
         // row 3: Paeth (4)
         scanlines.push(4);

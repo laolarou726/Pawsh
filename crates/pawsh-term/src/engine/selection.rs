@@ -17,7 +17,8 @@ impl TerminalEngine {
         let rows = self.term.screen_lines();
         let clamped_col = col.min(cols.saturating_sub(1));
         let clamped_row = row.min(rows.saturating_sub(1));
-        let line = clamped_row as i32 - self.display_offset() as i32;
+        let line =
+            super::usize_to_i32_sat(clamped_row) - super::usize_to_i32_sat(self.display_offset());
         SelectionPoint {
             line,
             col: clamped_col,

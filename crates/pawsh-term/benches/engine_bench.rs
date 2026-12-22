@@ -4,6 +4,11 @@
 //! Benchmark IDs are kept byte-for-byte identical to Wave 2.0 (`before`) so
 //! `cargo bench -p pawsh-term --bench engine_bench -- --baseline before` compares directly.
 
+#![allow(
+    clippy::print_stdout,
+    reason = "benchmark harness prints allocation report metrics to stdout"
+)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -28,16 +33,21 @@ static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
 static GLOBAL_ALLOC: TrackingAlloc = TrackingAlloc;
 
+// SAFETY: `TrackingAlloc` delegates all allocation, deallocation, and reallocation calls directly
+// to `std::alloc::System` while only updating relaxed atomic counters, preserving all
+// `GlobalAlloc` alignment, lifetime, and memory-safety invariants.
 unsafe impl GlobalAlloc for TrackingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if TRACKING_ENABLED.load(Ordering::Relaxed) {
             ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
         }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` preconditions; delegating to `System`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` preconditions; `ptr` came from `System`.
         unsafe { System.dealloc(ptr, layout) }
     }
 
@@ -46,6 +56,7 @@ unsafe impl GlobalAlloc for TrackingAlloc {
             ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
         }
+        // SAFETY: Caller upholds `GlobalAlloc::realloc` preconditions; `ptr` came from `System`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -89,12 +100,12 @@ fn gen_heavy_sgr_truecolor(target_bytes: usize) -> Vec<u8> {
     let mut out = String::with_capacity(target_bytes + 512);
     let mut i: u32 = 0;
     while out.len() < target_bytes {
-        let r1 = (i.wrapping_mul(37) % 220 + 30) as u8;
-        let g1 = (i.wrapping_mul(73) % 220 + 30) as u8;
-        let b1 = (i.wrapping_mul(113) % 220 + 30) as u8;
-        let r2 = (i.wrapping_mul(19) % 60 + 12) as u8;
-        let g2 = (i.wrapping_mul(29) % 60 + 12) as u8;
-        let b2 = (i.wrapping_mul(43) % 60 + 12) as u8;
+        let r1 = i.wrapping_mul(37) % 220 + 30;
+        let g1 = i.wrapping_mul(73) % 220 + 30;
+        let b1 = i.wrapping_mul(113) % 220 + 30;
+        let r2 = i.wrapping_mul(19) % 60 + 12;
+        let g2 = i.wrapping_mul(29) % 60 + 12;
+        let b2 = i.wrapping_mul(43) % 60 + 12;
         let _ = write!(
             out,
             "\x1b[1;38;2;{r1};{g1};{b1};48;2;{r2};{g2};{b2}mfn\x1b[0m \
@@ -204,7 +215,7 @@ fn populate_engine_grid(size: TerminalSize, scrollback: usize, lines: usize) -> 
             "[{i:06}] \x1b[32mINFO\x1b[0m session::stream: processed frame={i} cols={} rows={} checksum={:08x}{marker}\r\n",
             size.cols,
             size.rows,
-            (i as u64).wrapping_mul(2_654_435_761) as u32
+            (i as u64).wrapping_mul(2_654_435_761) & u64::from(u32::MAX)
         );
         if chunk.len() >= 60 * 1024 {
             engine.process_bytes(chunk.as_bytes());
@@ -429,7 +440,11 @@ fn bench_suite_b_snapshots(c: &mut Criterion) {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for i in 0..iters {
-                    engine.process_bytes(&row_updates[(i as usize) & 1]);
+                    engine.process_bytes(if (i & 1) == 0 {
+                        &row_updates[0]
+                    } else {
+                        &row_updates[1]
+                    });
                     let start = Instant::now();
                     let snap = black_box(engine.sync_snapshot());
                     total += start.elapsed();

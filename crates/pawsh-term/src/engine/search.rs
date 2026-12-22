@@ -79,8 +79,9 @@ impl TerminalEngine {
         if clamped == current {
             return false;
         }
-        let delta = clamped as i64 - current as i64;
-        let delta_i32 = delta.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let delta =
+            i64::try_from(clamped).unwrap_or(i64::MAX) - i64::try_from(current).unwrap_or(i64::MAX);
+        let delta_i32 = i32::try_from(delta).unwrap_or(if delta < 0 { i32::MIN } else { i32::MAX });
         self.scroll_lines(delta_i32);
         self.term.grid().display_offset() != current
     }
@@ -103,9 +104,9 @@ impl TerminalEngine {
         }
 
         let desired_top = abs_line.saturating_sub((screen_rows / 2) as u64);
-        let target_offset = abs_line_zero
-            .saturating_sub(desired_top)
-            .min(history as u64) as usize;
+        let target_offset = usize::try_from(abs_line_zero.saturating_sub(desired_top))
+            .unwrap_or(usize::MAX)
+            .min(history);
         self.set_display_offset(target_offset)
     }
 }
@@ -152,8 +153,8 @@ impl TextPage {
     fn byte_span_to_cols(&self, row_idx: u16, rel_start: usize, rel_end: usize) -> (u16, u16) {
         if self.is_ascii {
             return (
-                rel_start.min(u16::MAX as usize) as u16,
-                rel_end.min(u16::MAX as usize) as u16,
+                super::usize_to_u16_sat(rel_start),
+                super::usize_to_u16_sat(rel_end),
             );
         }
         let Ok(map_idx) = self
@@ -161,8 +162,8 @@ impl TextPage {
             .binary_search_by_key(&row_idx, |&(r, _)| r)
         else {
             return (
-                rel_start.min(u16::MAX as usize) as u16,
-                rel_end.min(u16::MAX as usize) as u16,
+                super::usize_to_u16_sat(rel_start),
+                super::usize_to_u16_sat(rel_end),
             );
         };
 
@@ -170,8 +171,8 @@ impl TextPage {
         if entries.is_empty() {
             return (0, 0);
         }
-        let start_u32 = rel_start.min(u32::MAX as usize) as u32;
-        let end_u32 = rel_end.min(u32::MAX as usize) as u32;
+        let start_u32 = u32::try_from(rel_start).unwrap_or(u32::MAX);
+        let end_u32 = u32::try_from(rel_end).unwrap_or(u32::MAX);
 
         let s_pos = entries.partition_point(|&(b, _, _)| b < start_u32);
         let start_col = if s_pos < entries.len() && entries[s_pos].0 == start_u32 {
@@ -267,7 +268,7 @@ fn extract_text_page(
                         ) {
                             continue;
                         }
-                        let col_start = col.min(u16::MAX as usize) as u16;
+                        let col_start = super::usize_to_u16_sat(col);
                         let span = if cell.flags.contains(AlacFlags::WIDE_CHAR) {
                             2u16
                         } else {
@@ -276,7 +277,8 @@ fn extract_text_page(
                         let col_end = col_start.saturating_add(span);
 
                         let ch = if cell.c == '\n' { ' ' } else { cell.c };
-                        let rel_byte = (scratch.bytes.len() - row_start_byte) as u32;
+                        let rel_byte =
+                            u32::try_from(scratch.bytes.len() - row_start_byte).unwrap_or(u32::MAX);
                         scratch.col_entries.push((rel_byte, col_start, col_end));
                         let encoded = ch.encode_utf8(&mut utf8_buf);
                         scratch.bytes.extend_from_slice(encoded.as_bytes());
@@ -284,7 +286,8 @@ fn extract_text_page(
                         if let Some(zw) = cell.zerowidth() {
                             for &zc in zw {
                                 let zc_safe = if zc == '\n' { ' ' } else { zc };
-                                let z_rel = (scratch.bytes.len() - row_start_byte) as u32;
+                                let z_rel = u32::try_from(scratch.bytes.len() - row_start_byte)
+                                    .unwrap_or(u32::MAX);
                                 scratch.col_entries.push((z_rel, col_start, col_end));
                                 let z_enc = zc_safe.encode_utf8(&mut utf8_buf);
                                 scratch.bytes.extend_from_slice(z_enc.as_bytes());
@@ -303,7 +306,9 @@ fn extract_text_page(
         }
 
         scratch.bytes.push(b'\n');
-        scratch.offsets.push(scratch.bytes.len() as u32);
+        scratch
+            .offsets
+            .push(u32::try_from(scratch.bytes.len()).unwrap_or(u32::MAX));
     }
 
     TextPage {
@@ -481,7 +486,8 @@ impl SearchIndex {
             let page_id = expected_start / page_stride;
             let page_boundary_end = (page_id + 1).saturating_mul(page_stride).saturating_sub(1);
             let expected_end = page_boundary_end.min(bottom_abs);
-            let expected_count = (expected_end - expected_start + 1) as u16;
+            let expected_count =
+                u16::try_from(expected_end - expected_start + 1).unwrap_or(u16::MAX);
             let should_seal = expected_end < abs_line_zero;
 
             while let Some(front) = self.retained_sealed.front() {
@@ -832,8 +838,11 @@ fn scan_page(
             return true;
         }
 
-        let (start_col, end_col) =
-            page.byte_span_to_cols(cur_row as u16, m_start - row_start, m_end - row_start);
+        let (start_col, end_col) = page.byte_span_to_cols(
+            super::usize_to_u16_sat(cur_row),
+            m_start - row_start,
+            m_end - row_start,
+        );
         out.push(SearchMatch {
             abs_line: page.abs_start.saturating_add(cur_row as u64),
             start_col,

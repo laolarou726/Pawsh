@@ -227,23 +227,23 @@ impl TerminalEngine {
                 self.term.vi_goto_point(target);
             }
             ViMotionKind::HalfPageUp => {
-                let half = (self.term.screen_lines() / 2).max(1) as i32;
-                let lines = half.saturating_mul(repeat.min(1000) as i32);
+                let half = super::usize_to_i32_sat((self.term.screen_lines() / 2).max(1));
+                let lines = half.saturating_mul(super::usize_to_i32_sat(repeat.min(1000)));
                 self.vi_scroll_delta(lines);
             }
             ViMotionKind::HalfPageDown => {
-                let half = (self.term.screen_lines() / 2).max(1) as i32;
-                let lines = half.saturating_mul(repeat.min(1000) as i32);
+                let half = super::usize_to_i32_sat((self.term.screen_lines() / 2).max(1));
+                let lines = half.saturating_mul(super::usize_to_i32_sat(repeat.min(1000)));
                 self.vi_scroll_delta(-lines);
             }
             ViMotionKind::PageUp => {
-                let page = self.term.screen_lines().max(1) as i32;
-                let lines = page.saturating_mul(repeat.min(1000) as i32);
+                let page = super::usize_to_i32_sat(self.term.screen_lines().max(1));
+                let lines = page.saturating_mul(super::usize_to_i32_sat(repeat.min(1000)));
                 self.vi_scroll_delta(lines);
             }
             ViMotionKind::PageDown => {
-                let page = self.term.screen_lines().max(1) as i32;
-                let lines = page.saturating_mul(repeat.min(1000) as i32);
+                let page = super::usize_to_i32_sat(self.term.screen_lines().max(1));
+                let lines = page.saturating_mul(super::usize_to_i32_sat(repeat.min(1000)));
                 self.vi_scroll_delta(-lines);
             }
         }

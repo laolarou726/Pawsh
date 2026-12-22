@@ -72,6 +72,18 @@ use crate::observers::{
     ObservedLine, ObservedRawOutput, ObserverHub, ObserverId, ObserverSubscription,
 };
 
+/// Saturating `usize` -> `u16` narrowing helper for terminal grid column/row coordinates.
+#[inline]
+pub(crate) fn usize_to_u16_sat(v: usize) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+/// Saturating `usize` -> `i32` narrowing helper for `alacritty_terminal::index::Line` arithmetic.
+#[inline]
+pub(crate) fn usize_to_i32_sat(v: usize) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
 /// Default scrollback history capacity (10,000 lines).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 
@@ -89,7 +101,9 @@ impl Default for PawshSyncTimeout {
     fn default() -> Self {
         Self {
             deadline: None,
-            cap_us: AtomicU64::new(DEFAULT_SYNC_UPDATE_TIMEOUT.as_micros() as u64),
+            cap_us: AtomicU64::new(
+                u64::try_from(DEFAULT_SYNC_UPDATE_TIMEOUT.as_micros()).unwrap_or(u64::MAX),
+            ),
         }
     }
 }
@@ -97,7 +111,9 @@ impl Default for PawshSyncTimeout {
 impl PawshSyncTimeout {
     #[inline]
     pub(crate) fn set_cap(&self, timeout: Duration) {
-        let us = timeout.as_micros().clamp(1, u64::MAX as u128) as u64;
+        let us = u64::try_from(timeout.as_micros())
+            .unwrap_or(u64::MAX)
+            .max(1);
         self.cap_us.store(us, Ordering::Relaxed);
     }
 
@@ -156,8 +172,8 @@ impl TerminalColorState {
     }
 
     fn resolve_index(&self, index: usize) -> RgbColor {
-        if index <= 255 {
-            resolve_xterm_256(index as u8, &self.ansi16)
+        if let Ok(idx) = u8::try_from(index) {
+            resolve_xterm_256(idx, &self.ansi16)
         } else if index == NamedColor::Foreground as usize
             || index == NamedColor::BrightForeground as usize
             || index == NamedColor::DimForeground as usize
@@ -168,7 +184,7 @@ impl TerminalColorState {
         } else if index == NamedColor::Cursor as usize {
             self.cursor
         } else if index >= NamedColor::DimBlack as usize && index <= NamedColor::DimWhite as usize {
-            let base = (index - NamedColor::DimBlack as usize) as u8;
+            let base = u8::try_from(index - NamedColor::DimBlack as usize).unwrap_or(0);
             resolve_xterm_256(base, &self.ansi16)
         } else {
             self.fg
@@ -230,7 +246,10 @@ enum PendingPtyReply {
 
 #[derive(Default)]
 struct EngineEventBuffer {
-    #[allow(clippy::option_option)] // Tri-state: no change / cleared title / new title
+    #[allow(
+        clippy::option_option,
+        reason = "tri-state: None = unchanged, Some(None) = title cleared, Some(Some(t)) = new title"
+    )]
     pending_title: Option<Option<String>>,
     bell_count: u64,
     pty_replies: Vec<PendingPtyReply>,
@@ -639,7 +658,7 @@ impl TerminalEngine {
                             }
                             let cursor = term.grid().cursor.point;
                             let cursor_abs_line = abs_tracker.line_to_abs(cursor.line);
-                            let cursor_col = cursor.column.0.min(u16::MAX as usize) as u16;
+                            let cursor_col = usize_to_u16_sat(cursor.column.0);
                             blocks.handle_marker(
                                 marker,
                                 cmdline_hint,
@@ -698,8 +717,9 @@ impl TerminalEngine {
                 self.vi.clear_selection();
             }
             let new_hist = self.term.grid().history_size();
-            self.abs_tracker
-                .on_resize(dims.rows, new_hist as i64 - old_hist as i64);
+            let hist_delta = i64::try_from(new_hist).unwrap_or(i64::MAX)
+                - i64::try_from(old_hist).unwrap_or(i64::MAX);
+            self.abs_tracker.on_resize(dims.rows, hist_delta);
             self.flush_events();
             self.layout_epoch = self.layout_epoch.saturating_add(1);
             self.force_full_damage = true;
@@ -959,8 +979,8 @@ impl TerminalEngine {
             return;
         }
         let grid = self.term.grid();
-        let history = grid.history_size().min(i32::MAX as usize) as i32;
-        let current = grid.display_offset().min(i32::MAX as usize) as i32;
+        let history = usize_to_i32_sat(grid.history_size());
+        let current = usize_to_i32_sat(grid.display_offset());
         let target = current.saturating_add(delta).clamp(0, history);
         let clamped_delta = target - current;
         if clamped_delta == 0 {
@@ -1098,7 +1118,7 @@ impl TerminalEngine {
         }
         let cursor = self.term.grid().cursor.point;
         let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
-        let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
+        let cur_col = usize_to_u16_sat(cursor.column.0);
         Some(extract_grid_range_text(
             &self.term,
             &self.abs_tracker,
@@ -1169,7 +1189,7 @@ impl TerminalEngine {
 
         let cursor = self.term.grid().cursor.point;
         let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
-        let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
+        let cur_col = usize_to_u16_sat(cursor.column.0);
         let need_cwd_hint = self.blocks.cwd().is_none();
 
         let extract_multiline_cwd_hint = |line_abs: u64, cur_prefix: &str| -> Option<Arc<str>> {
@@ -1183,7 +1203,7 @@ impl TerminalEngine {
             {
                 return None;
             }
-            let cols = self.term.grid().columns().min(u16::MAX as usize) as u16;
+            let cols = usize_to_u16_sat(self.term.grid().columns());
             let prev = extract_grid_range_text(
                 &self.term,
                 &self.abs_tracker,
@@ -1349,7 +1369,10 @@ impl TerminalEngine {
     }
 
     /// Returns `Some(new_title)` if the OSC title changed since the last call.
-    #[allow(clippy::option_option)] // Tri-state: unchanged / cleared title / new title
+    #[allow(
+        clippy::option_option,
+        reason = "tri-state: None = unchanged, Some(None) = title cleared, Some(Some(t)) = new title"
+    )]
     pub fn take_title_change(&mut self) -> Option<Option<String>> {
         if self.title_dirty {
             self.title_dirty = false;
@@ -1610,8 +1633,8 @@ fn is_soft_wrapped_continuation(
     if cols == 0 {
         return false;
     }
-    let min_line = -(grid.history_size() as i32);
-    let max_line = grid.screen_lines() as i32 - 1;
+    let min_line = -usize_to_i32_sat(grid.history_size());
+    let max_line = usize_to_i32_sat(grid.screen_lines()) - 1;
     for abs_line in start_abs..end_abs {
         let Some(grid_line) = abs_tracker.abs_to_line(abs_line) else {
             return false;
@@ -1660,7 +1683,7 @@ fn extract_line_after_cursor(
         end_abs += 1;
     }
 
-    let end_col = cols.min(u16::MAX as usize) as u16;
+    let end_col = usize_to_u16_sat(cols);
     let raw = extract_grid_range_text(term, abs_tracker, cur_abs, cur_col, end_abs, end_col, false);
     let trimmed = raw.trim_end_matches(' ');
     if trimmed.is_empty() {
@@ -1715,8 +1738,8 @@ fn extract_grid_range_text(
     if cols == 0 {
         return String::new();
     }
-    let min_line = -(grid.history_size() as i32);
-    let max_line = grid.screen_lines() as i32 - 1;
+    let min_line = -usize_to_i32_sat(grid.history_size());
+    let max_line = usize_to_i32_sat(grid.screen_lines()) - 1;
 
     // If `end` sits at column 0 of a subsequent line (e.g. `\r\n` emitted right before OSC 133;C),
     // the range ends at the full width of `end_abs_line - 1`.
@@ -1799,8 +1822,8 @@ fn extract_grid_lines_text(
     if cols == 0 {
         return String::new();
     }
-    let min_line = -(grid.history_size() as i32);
-    let max_line = grid.screen_lines() as i32 - 1;
+    let min_line = -usize_to_i32_sat(grid.history_size());
+    let max_line = usize_to_i32_sat(grid.screen_lines()) - 1;
     let oldest = abs_tracker.oldest_retained_abs_line(grid.history_size());
     let max_abs = abs_tracker.abs_line_zero + (grid.screen_lines().saturating_sub(1)) as u64;
 

@@ -123,13 +123,13 @@ fn resolve_line_range(
     }
     let history_size = grid.history_size();
     let screen_rows = grid.screen_lines();
-    let min_line = -(history_size as i32);
-    let max_line = screen_rows as i32 - 1;
+    let min_line = -crate::engine::usize_to_i32_sat(history_size);
+    let max_line = crate::engine::usize_to_i32_sat(screen_rows) - 1;
 
     let (start_i32, end_i32) = match scope {
         ExportScope::All => (min_line, max_line),
         ExportScope::Viewport => {
-            let offset = grid.display_offset().min(history_size) as i32;
+            let offset = crate::engine::usize_to_i32_sat(grid.display_offset().min(history_size));
             (-offset, max_line - offset)
         }
         ExportScope::LineRange { start_abs, end_abs } => {

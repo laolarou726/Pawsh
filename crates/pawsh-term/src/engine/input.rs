@@ -153,11 +153,8 @@ fn normalize_newlines_to_cr(bytes: &[u8], out: &mut Vec<u8>) {
     while i < bytes.len() {
         if let Some(rel) = memchr::memchr(b'\n', &bytes[i..]) {
             let lf_pos = i + rel;
-            if lf_pos > i && bytes[lf_pos - 1] == b'\r' {
-                // Keep the preceding `\r`, drop `\n`.
-                out.extend_from_slice(&bytes[i..lf_pos]);
-            } else {
-                out.extend_from_slice(&bytes[i..lf_pos]);
+            out.extend_from_slice(&bytes[i..lf_pos]);
+            if lf_pos == i || bytes[lf_pos - 1] != b'\r' {
                 out.push(b'\r');
             }
             i = lf_pos + 1;

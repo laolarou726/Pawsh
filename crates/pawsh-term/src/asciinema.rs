@@ -31,6 +31,8 @@ pub enum AsciinemaError {
     UnknownEventCode { line: usize, code: String },
     #[error("I/O error writing asciinema cast: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid UTF-8 in encoded asciinema cast: {0}")]
+    InvalidUtf8(#[from] std::string::FromUtf8Error),
 }
 
 /// Optional terminal color theme embedded in an [`AsciinemaHeader`].
@@ -353,7 +355,7 @@ pub fn encode_cast(recording: &AsciinemaRecording) -> Result<String, AsciinemaEr
         writer.write_event(ev)?;
     }
     writer.flush()?;
-    Ok(String::from_utf8(buf).expect("JSON output is valid UTF-8"))
+    String::from_utf8(buf).map_err(AsciinemaError::InvalidUtf8)
 }
 
 /// Decodes an asciinema v2 JSON-lines `.cast` string into an [`AsciinemaRecording`].

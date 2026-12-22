@@ -1354,7 +1354,7 @@ async fn run_engine_worker_loop(
                 let Some(first) = maybe_chunk else {
                     output_closed = true;
                     // Flush any deferred Exited / Disconnected events now that output EOF arrived.
-                    for ev in deferred_exit.drain(..) {
+                    for ev in std::mem::take(&mut deferred_exit) {
                         let _ = control_tx.send((session_id, ev));
                     }
                     if control_closed {
@@ -1463,7 +1463,7 @@ async fn run_engine_worker_loop(
                     if pending_sync_deadline.take().is_some() {
                         flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
                     }
-                    for ev in deferred_exit.drain(..) {
+                    for ev in std::mem::take(&mut deferred_exit) {
                         let _ = control_tx.send((session_id, ev));
                     }
                     if control_closed {
@@ -1478,7 +1478,7 @@ async fn run_engine_worker_loop(
     if pending_sync_deadline.is_some() {
         flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
     }
-    for ev in deferred_exit.drain(..) {
+    for ev in deferred_exit {
         let _ = control_tx.send((session_id, ev));
     }
     WorkerLoopOutcome::StreamsEnded
@@ -1488,7 +1488,10 @@ struct FlushedEngineState {
     snap: Option<Arc<TerminalSnapshot>>,
     sync_deadline: Option<Instant>,
     pty_writes: Vec<Vec<u8>>,
-    #[allow(clippy::option_option)]
+    #[allow(
+        clippy::option_option,
+        reason = "tri-state: None = unchanged, Some(None) = title cleared, Some(Some(t)) = new title"
+    )]
     title_change: Option<Option<String>>,
     bell: bool,
     cwd_change: Option<String>,

@@ -333,7 +333,7 @@ pub(crate) fn build_terminal_row(
                     zerowidth,
                     hyperlink,
                 });
-                idx as u16
+                u16::try_from(idx).unwrap_or(CompactCell::NO_EXTRA)
             } else {
                 CompactCell::NO_EXTRA
             }
@@ -357,11 +357,11 @@ pub(crate) fn build_terminal_row(
         }
 
         if (ch != ' ' && ch != '\0') || cell_has_deco || cell_has_zw || cell_has_link {
-            last_visible_col = Some(col as u16);
+            last_visible_col = Some(u16::try_from(col).unwrap_or(u16::MAX));
         }
 
-        let w0 = (ch as u32 as u64) | ((fg.raw_bits() as u64) << 32);
-        let w1 = (bg.raw_bits() as u64) | ((flags.bits() as u64) << 32);
+        let w0 = u64::from(ch as u32) | (u64::from(fg.raw_bits()) << 32);
+        let w1 = u64::from(bg.raw_bits()) | (u64::from(flags.bits()) << 32);
         hasher.write_u64(w0);
         hasher.write_u64(w1);
 
@@ -446,10 +446,10 @@ pub(crate) fn build_collapsed_summary_row(
             ascii_only = false;
         }
         if ch != ' ' && ch != '\0' {
-            last_visible_col = Some(col as u16);
+            last_visible_col = Some(u16::try_from(col).unwrap_or(u16::MAX));
         }
-        let w0 = (ch as u32 as u64) | ((fg.raw_bits() as u64) << 32);
-        let w1 = (bg.raw_bits() as u64) | ((flags.bits() as u64) << 32);
+        let w0 = u64::from(ch as u32) | (u64::from(fg.raw_bits()) << 32);
+        let w1 = u64::from(bg.raw_bits()) | (u64::from(flags.bits()) << 32);
         hasher.write_u64(w0);
         hasher.write_u64(w1);
         cells.push(CompactCell {
@@ -463,8 +463,8 @@ pub(crate) fn build_collapsed_summary_row(
     }
 
     let pad = CompactCell::default();
-    let pad_w0 = (pad.ch as u32 as u64) | ((pad.fg.raw_bits() as u64) << 32);
-    let pad_w1 = (pad.bg.raw_bits() as u64) | ((pad.flags.bits() as u64) << 32);
+    let pad_w0 = u64::from(pad.ch as u32) | (u64::from(pad.fg.raw_bits()) << 32);
+    let pad_w1 = u64::from(pad.bg.raw_bits()) | (u64::from(pad.flags.bits()) << 32);
     while col < cols {
         hasher.write_u64(pad_w0);
         hasher.write_u64(pad_w1);

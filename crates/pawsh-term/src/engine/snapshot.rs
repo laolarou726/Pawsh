@@ -127,7 +127,7 @@ impl TerminalEngine {
 
         // Pure scrollback navigation fast path: grid contents did not mutate, only `display_offset`
         // shifted by `|delta| < rows`. Shift retained `Arc<TerminalRow>`s and build only exposed rows.
-        let scroll_delta = display_offset as isize - self.last_display_offset as isize;
+        let scroll_delta = display_offset.cast_signed() - self.last_display_offset.cast_signed();
         let can_scroll_shift = !self.force_full_damage
             && !self.grid_mutated_since_snapshot
             && self.cached_rows.len() == rows
@@ -151,20 +151,23 @@ impl TerminalEngine {
             && let Some(prev) = &self.last_snapshot
             && let Some(delta_u64) = abs_top_line.checked_sub(prev.abs_top_line)
             && delta_u64 > 0
-            && (delta_u64 as usize) < rows
+            && let Ok(shift) = usize::try_from(delta_u64)
+            && shift < rows
         {
-            let shift = delta_u64 as usize;
-            let first_dirty_row = self
-                .abs_tracker
-                .min_dirty_abs_line
-                .saturating_sub(abs_top_line)
-                .min(rows as u64) as usize;
+            let first_dirty_row = usize::try_from(
+                self.abs_tracker
+                    .min_dirty_abs_line
+                    .saturating_sub(abs_top_line),
+            )
+            .unwrap_or(usize::MAX)
+            .min(rows);
             let rebuild_from = first_dirty_row.min(rows - shift);
             (rebuild_from > 0).then_some((shift, rebuild_from))
         } else {
             None
         };
 
+        let display_offset_i32 = super::usize_to_i32_sat(display_offset);
         let shared_rows: Arc<[Arc<TerminalRow>]> = if can_scroll_shift {
             let grid = self.term.grid();
             let shift = scroll_delta.unsigned_abs();
@@ -173,7 +176,7 @@ impl TerminalEngine {
                 // exposing `0..shift` at the top of the viewport.
                 self.cached_rows.rotate_right(shift);
                 for (row_idx, slot) in self.cached_rows.iter_mut().enumerate().take(shift) {
-                    let line = Line(row_idx as i32 - display_offset as i32);
+                    let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
                     *slot = build_terminal_row(&grid[line], cols, row_gen);
                 }
             } else {
@@ -187,7 +190,7 @@ impl TerminalEngine {
                     .take(rows)
                     .skip(rows - shift)
                 {
-                    let line = Line(row_idx as i32 - display_offset as i32);
+                    let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
                     *slot = build_terminal_row(&grid[line], cols, row_gen);
                 }
             }
@@ -204,7 +207,7 @@ impl TerminalEngine {
                 .take(rows)
                 .skip(rebuild_from)
             {
-                let line = Line(row_idx as i32);
+                let line = Line(super::usize_to_i32_sat(row_idx));
                 *slot = build_terminal_row(&grid[line], cols, row_gen);
             }
             // All viewport row indices shifted up by `shift`; downstream canvas hits retained rows via `content_hash` LRU.
@@ -252,7 +255,7 @@ impl TerminalEngine {
                 self.cached_rows.clear();
                 self.cached_rows.reserve(rows);
                 for row_idx in 0..rows {
-                    let line = Line(row_idx as i32 - display_offset as i32);
+                    let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
                     self.cached_rows
                         .push(build_terminal_row(&grid[line], cols, row_gen));
                 }
@@ -266,7 +269,7 @@ impl TerminalEngine {
                         let bit = w.trailing_zeros() as usize;
                         let row_idx = (word_idx << 6) + bit;
                         if row_idx < rows {
-                            let line = Line(row_idx as i32 - display_offset as i32);
+                            let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
                             self.cached_rows[row_idx] =
                                 build_terminal_row(&grid[line], cols, row_gen);
                         }
@@ -275,7 +278,7 @@ impl TerminalEngine {
                 }
                 for &row_idx in &overflow_damaged {
                     if row_idx < rows {
-                        let line = Line(row_idx as i32 - display_offset as i32);
+                        let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
                         self.cached_rows[row_idx] = build_terminal_row(&grid[line], cols, row_gen);
                     }
                 }
@@ -366,8 +369,8 @@ impl TerminalEngine {
         };
 
         let snapshot_size = TerminalSize::with_cell_px(
-            cols.min(u16::MAX as usize) as u16,
-            rows.min(u16::MAX as usize) as u16,
+            super::usize_to_u16_sat(cols),
+            super::usize_to_u16_sat(rows),
             self.size.cell_width_px,
             self.size.cell_height_px,
         );
@@ -462,8 +465,8 @@ impl TerminalEngine {
 
         {
             let grid = self.term.grid();
-            let min_grid_line = -(history_size as i32);
-            let max_grid_line = rows as i32 - 1;
+            let min_grid_line = -super::usize_to_i32_sat(history_size);
+            let max_grid_line = super::usize_to_i32_sat(rows) - 1;
             let mut c_cursor = collapsed_ranges.len();
             let mut skipped: u64 = 0;
             let mut phys = bottom_physical;
@@ -630,8 +633,8 @@ impl TerminalEngine {
         });
 
         let snapshot_size = TerminalSize::with_cell_px(
-            cols.min(u16::MAX as usize) as u16,
-            rows.min(u16::MAX as usize) as u16,
+            super::usize_to_u16_sat(cols),
+            super::usize_to_u16_sat(rows),
             self.size.cell_width_px,
             self.size.cell_height_px,
         );
@@ -683,7 +686,7 @@ impl TerminalEngine {
         if display_offset >= history_size {
             return None;
         }
-        let line = Line(-(display_offset as i32) - 1);
+        let line = Line(-super::usize_to_i32_sat(display_offset) - 1);
         Some(build_terminal_row(
             &grid[line],
             grid.columns(),
@@ -741,7 +744,7 @@ fn format_collapsed_summary(block: &CommandBlock, hidden_lines: u64) -> String {
     {
         use std::fmt::Write;
         if code <= -0x1_0000 {
-            let _ = write!(s, " · exit 0x{:08X}", code as u32);
+            let _ = write!(s, " · exit 0x{:08X}", code.cast_unsigned());
         } else {
             let _ = write!(s, " · exit {code}");
         }
@@ -808,8 +811,8 @@ fn collect_uncollapsed_visible_blocks(
             .saturating_sub(abs_top_line);
         spans.push(CommandBlockVisualSpan {
             id: block.id,
-            start_row: start_row.min(u16::MAX as u64) as u16,
-            end_row: end_row.min(u16::MAX as u64) as u16,
+            start_row: u16::try_from(start_row).unwrap_or(u16::MAX),
+            end_row: u16::try_from(end_row).unwrap_or(u16::MAX),
             clipped_top,
             header_in_overscan_top,
             clipped_bottom,
@@ -898,11 +901,9 @@ fn collect_projected_visible_blocks(
                         vis_end = vp_row;
                         if block_id == block.id {
                             is_collapsed_summary = true;
-                            hidden_lines = out_end
-                                .saturating_sub(out_start)
-                                .saturating_add(1)
-                                .min(u32::MAX as u64)
-                                as u32;
+                            hidden_lines =
+                                u32::try_from(out_end.saturating_sub(out_start).saturating_add(1))
+                                    .unwrap_or(u32::MAX);
                         }
                     }
                 }
@@ -913,8 +914,8 @@ fn collect_projected_visible_blocks(
         if let Some(start_row) = vis_start {
             spans.push(CommandBlockVisualSpan {
                 id: block.id,
-                start_row: start_row.min(u16::MAX as usize) as u16,
-                end_row: vis_end.min(u16::MAX as usize) as u16,
+                start_row: super::usize_to_u16_sat(start_row),
+                end_row: super::usize_to_u16_sat(vis_end),
                 clipped_top: b_start < min_abs,
                 header_in_overscan_top: false,
                 clipped_bottom: b_end > max_abs,

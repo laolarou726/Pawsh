@@ -51,7 +51,7 @@ impl PtyWriteChunk {
             let mut buf = [0u8; PTY_INLINE_WRITE_CAP];
             buf[..data.len()].copy_from_slice(data);
             Self::Inline {
-                len: data.len() as u8,
+                len: u8::try_from(data.len()).unwrap_or(u8::MAX),
                 buf,
             }
         } else {
@@ -435,10 +435,13 @@ impl SessionTransport for LocalPtyTransport {
                 let guard = self.master.lock();
                 guard.as_ref()?.process_group_leader()?
             };
-            if fg_pgid <= 0 || fg_pgid as u32 == shell_pid {
+            let Ok(fg_pid) = u32::try_from(fg_pgid) else {
+                return None;
+            };
+            if fg_pid == 0 || fg_pid == shell_pid {
                 return None;
             }
-            linux_process_display_name(fg_pgid as u32)
+            linux_process_display_name(fg_pid)
         }
 
         #[cfg(target_os = "macos")]
@@ -448,7 +451,7 @@ impl SessionTransport for LocalPtyTransport {
                 let guard = self.master.lock();
                 guard.as_ref()?.process_group_leader()?
             };
-            if fg_pgid <= 0 || fg_pgid as u32 == shell_pid {
+            if fg_pgid <= 0 || fg_pgid.cast_unsigned() == shell_pid {
                 return None;
             }
             macos_process_display_name(fg_pgid)
@@ -474,7 +477,7 @@ impl SessionTransport for LocalPtyTransport {
         #[cfg(target_os = "macos")]
         {
             let shell_pid = self.child_pid()?;
-            macos_process_cwd(shell_pid as i32)
+            i32::try_from(shell_pid).ok().and_then(macos_process_cwd)
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -503,7 +506,10 @@ impl Drop for LocalPtyTransport {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)] // Thread entry point owning writer resources
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "thread entry point takes ownership of moved writer resources"
+)]
 fn run_pty_writer_loop(
     session_id: SessionId,
     mut writer: Box<dyn Write + Send>,
@@ -538,7 +544,10 @@ fn run_pty_writer_loop(
     }
 }
 
-#[allow(clippy::needless_pass_by_value)] // Thread entry point owning reader resources
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "thread entry point takes ownership of moved reader resources"
+)]
 fn run_pty_reader_loop(
     session_id: SessionId,
     mut reader: Box<dyn Read + Send>,
@@ -590,7 +599,7 @@ fn run_pty_reader_loop(
                 let code = if status.signal().is_some() {
                     None
                 } else {
-                    Some(status.exit_code() as i32)
+                    Some(status.exit_code().cast_signed())
                 };
                 let reason = if status.success() {
                     None
@@ -654,7 +663,7 @@ fn executable_on_path(binary: &str) -> bool {
 /// extensions (`.exe`, `.cmd`, `.bat`, `.com`).
 #[cfg_attr(
     not(any(target_os = "windows", target_os = "linux", target_os = "macos", test)),
-    allow(dead_code)
+    allow(dead_code, reason = "helper used on Windows, Linux, macOS, and tests")
 )]
 fn normalize_process_display_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || c == '\0');
@@ -684,7 +693,10 @@ fn normalize_process_display_name(raw: &str) -> Option<String> {
 
 /// Returns `true` for OS/ConPTY infrastructure helpers that should never be reported as a
 /// user's running command in a local PTY process tree.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    allow(dead_code, reason = "Windows ConPTY helper process filter")
+)]
 fn is_ignored_helper_process(exe_name: &str) -> bool {
     let Some(norm) = normalize_process_display_name(exe_name) else {
         return true;
@@ -763,7 +775,10 @@ fn select_foreground_descendant_name(
 /// Compact raw process entry `(pid, ppid, utf16_offset, utf16_len)` indexing into a shared
 /// UTF-16 pool so Windows process tree walks decode `String`s ONLY for actual descendants
 /// of tracked shells (0–2 decodes per idle tab instead of ~300 per tab).
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    allow(dead_code, reason = "Windows Toolhelp32 compact process entry")
+)]
 #[derive(Clone, Copy, Debug)]
 struct CompactWinProcess {
     pid: u32,
@@ -772,7 +787,10 @@ struct CompactWinProcess {
     name_len: u16,
 }
 
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    allow(dead_code, reason = "Windows batched UTF-16 process tree walk")
+)]
 fn select_foreground_descendants_utf16(
     shell_pids: &[u32],
     entries: &[CompactWinProcess],
@@ -875,7 +893,10 @@ pub fn foreground_process_names_for_pids(shell_pids: &[u32]) -> Vec<Option<Strin
 }
 
 /// Parses a NUL-delimited Linux `/proc/{pid}/cmdline` payload into a compact display command.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    allow(dead_code, reason = "Linux /proc cmdline parser")
+)]
 fn format_unix_cmdline(raw: &[u8]) -> Option<String> {
     const MAX_CMDLINE_BYTES: usize = 128;
 
@@ -970,7 +991,7 @@ fn windows_foreground_child_names_batch(shell_pids: &[u32]) -> Vec<Option<String
     let snapshot = SnapshotGuard(raw_handle);
 
     let mut entry = ProcessEntry32W {
-        dw_size: size_of::<ProcessEntry32W>() as u32,
+        dw_size: u32::try_from(size_of::<ProcessEntry32W>()).unwrap_or(u32::MAX),
         cnt_usage: 0,
         th32_process_id: 0,
         th32_default_heap_id: 0,
@@ -992,13 +1013,15 @@ fn windows_foreground_child_names_batch(shell_pids: &[u32]) -> Vec<Option<String
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(entry.sz_exe_file.len());
-        let name_offset = utf16_pool.len() as u32;
+        let Ok(name_offset) = u32::try_from(utf16_pool.len()) else {
+            break;
+        };
         utf16_pool.extend_from_slice(&entry.sz_exe_file[..nul_pos]);
         entries.push(CompactWinProcess {
             pid: entry.th32_process_id,
             ppid: entry.th32_parent_process_id,
             name_offset,
-            name_len: nul_pos as u16,
+            name_len: u16::try_from(nul_pos).unwrap_or(u16::MAX),
         });
         // SAFETY: `snapshot.0` is valid and `entry` remains properly sized.
         ok = unsafe { Process32NextW(snapshot.0, &raw mut entry) };
@@ -1039,12 +1062,13 @@ fn macos_process_display_name(pid: i32) -> Option<String> {
     }
 
     let mut buf = [0u8; 256];
+    let buf_len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
     // SAFETY: `buf` is a writable stack buffer of length 256 bytes passed to libSystem `proc_name`.
-    let written = unsafe { proc_name(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
+    let written = unsafe { proc_name(pid, buf.as_mut_ptr().cast::<c_void>(), buf_len) };
     if written <= 0 {
         return None;
     }
-    let end = (written as usize).min(buf.len());
+    let end = usize::try_from(written).unwrap_or(0).min(buf.len());
     let nul_pos = buf[..end].iter().position(|&b| b == 0).unwrap_or(end);
     let raw = String::from_utf8_lossy(&buf[..nul_pos]);
     normalize_process_display_name(&raw)
@@ -1121,7 +1145,7 @@ fn macos_process_cwd(pid: i32) -> Option<String> {
     }
 
     let mut info = std::mem::MaybeUninit::<ProcVnodePathInfo>::zeroed();
-    let expected = size_of::<ProcVnodePathInfo>() as i32;
+    let expected = i32::try_from(size_of::<ProcVnodePathInfo>()).unwrap_or(i32::MAX);
     // SAFETY: `info` is a zero-initialized writable buffer matching Apple's `proc_vnodepathinfo` ABI.
     let written = unsafe {
         proc_pidinfo(
@@ -1255,14 +1279,14 @@ mod tests {
         let mut pool: Vec<u16> = Vec::new();
         let mut entries: Vec<CompactWinProcess> = Vec::new();
         for (pid, ppid, name) in raw {
-            let off = pool.len() as u32;
+            let off = u32::try_from(pool.len()).expect("test UTF-16 pool fits in u32");
             let u16s: Vec<u16> = name.encode_utf16().collect();
             pool.extend_from_slice(&u16s);
             entries.push(CompactWinProcess {
                 pid,
                 ppid,
                 name_offset: off,
-                name_len: u16s.len() as u16,
+                name_len: u16::try_from(u16s.len()).expect("test process name fits in u16"),
             });
         }
 
@@ -1483,7 +1507,10 @@ mod tests {
             .await
             .expect("PTY start should succeed");
 
-        assert!(transport.start(TerminalSize::new(80, 24)).await.is_err());
+        assert!(matches!(
+            transport.start(TerminalSize::new(80, 24)).await,
+            Err(_)
+        ));
 
         let mut engine = TerminalEngine::with_default_scrollback(TerminalSize::new(120, 24));
         let mut exit_code = None;

@@ -78,12 +78,12 @@ impl HighlightScratch {
                 let before = self.text.len();
                 self.text.push(ch);
                 let added = self.text.len() - before;
-                let col_u16 = col.min(u16::MAX as usize) as u16;
+                let col_u16 = super::usize_to_u16_sat(col);
                 for _ in 0..added {
                     self.col_map.push(col_u16);
                 }
             }
-            self.col_map.push(occupied.min(u16::MAX as usize) as u16);
+            self.col_map.push(super::usize_to_u16_sat(occupied));
             hl.highlight_row(&self.text, Some(&self.col_map), &mut self.spans);
         } else {
             for col in 0..occupied {
@@ -229,6 +229,7 @@ impl TerminalEngine {
 
         let bucket_count = total_lines.min(clamped);
         let mut buckets = Vec::with_capacity(bucket_count);
+        let history_i32 = super::usize_to_i32_sat(history_size);
 
         for b in 0..bucket_count {
             let line_offset = if total_lines <= bucket_count {
@@ -237,7 +238,7 @@ impl TerminalEngine {
                 // Distribute sampled rows evenly across `[0, total_lines)`.
                 (b * total_lines) / bucket_count
             };
-            let grid_line = Line(line_offset as i32 - history_size as i32);
+            let grid_line = Line(super::usize_to_i32_sat(line_offset) - history_i32);
             let abs_line = abs_top_history_line.saturating_add(line_offset as u64);
             let row = &grid[grid_line];
             buckets.push(summarize_row(
@@ -387,7 +388,7 @@ fn summarize_row(
         let hl_style = if spans.is_empty() {
             None
         } else {
-            highlight_style_at(spans, &mut hl_cursor, col.min(u16::MAX as usize) as u16)
+            highlight_style_at(spans, &mut hl_cursor, super::usize_to_u16_sat(col))
         };
 
         let Some((sample_color, sample_flags, priority)) = resolve_cell_sample(cell, hl_style)
@@ -486,7 +487,12 @@ fn build_minimap_runs(
         {
             i += 1;
         }
-        raw[raw_len] = MinimapRun::new(start as u8, i as u8, color, flags);
+        raw[raw_len] = MinimapRun::new(
+            u8::try_from(start).unwrap_or(u8::MAX),
+            u8::try_from(i).unwrap_or(u8::MAX),
+            color,
+            flags,
+        );
         raw_len += 1;
     }
 
@@ -506,7 +512,7 @@ fn build_minimap_runs(
     }
 
     out[..raw_len].copy_from_slice(&raw[..raw_len]);
-    raw_len as u8
+    u8::try_from(raw_len).unwrap_or(u8::MAX)
 }
 
 #[inline]
@@ -694,7 +700,10 @@ mod tests {
                 let (c_start, c_end) = if let Some(map) = col_map {
                     (map[b_start], map[b_end])
                 } else {
-                    (b_start as u16, b_end as u16)
+                    (
+                        crate::engine::usize_to_u16_sat(b_start),
+                        crate::engine::usize_to_u16_sat(b_end),
+                    )
                 };
                 out.push(HighlightSpan::new(
                     c_start,

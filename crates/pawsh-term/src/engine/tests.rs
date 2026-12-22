@@ -608,8 +608,8 @@ fn input_encoding_all_function_keys_editing_keys_and_x10_mouse() {
 
 #[test]
 fn scrollback_150_lines_incremental_scroll_exact_contents_and_cursor_hidden() {
-    let rows = 10;
-    let mut engine = TerminalEngine::new(TerminalSize::new(40, rows as u16), 1_000);
+    let rows: u16 = 10;
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, rows), 1_000);
     for i in 1..=150 {
         if i < 150 {
             engine.process_bytes(format!("Line {i:03}\r\n").as_bytes());
@@ -957,19 +957,19 @@ fn osc133_parses_signed_unsigned_and_hex_windows_exit_codes_and_formats_summary(
     assert_eq!(
         blocks[0].state,
         CommandBlockState::Finished {
-            exit_code: Some(0x8A15_002C_u32 as i32)
+            exit_code: Some(0x8A15_002C_u32.cast_signed())
         }
     );
     assert_eq!(
         blocks[1].state,
         CommandBlockState::Finished {
-            exit_code: Some(0xC000_013A_u32 as i32)
+            exit_code: Some(0xC000_013A_u32.cast_signed())
         }
     );
     assert_eq!(
         blocks[2].state,
         CommandBlockState::Finished {
-            exit_code: Some(0x8007_0005_u32 as i32)
+            exit_code: Some(0x8007_0005_u32.cast_signed())
         }
     );
     assert_eq!(
