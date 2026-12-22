@@ -7840,7 +7840,10 @@ mod motion_policy_tests {
                 cx,
             );
             assert!(wb.state.terminal_ui.font_features_focused);
-            assert_eq!(wb.state.terminal_ui.font_features_input.text(), "calt, ss01");
+            assert_eq!(
+                wb.state.terminal_ui.font_features_input.text(),
+                "calt, ss01"
+            );
 
             // Copy & Paste inside font_features_input.
             wb.state
@@ -7854,7 +7857,10 @@ mod motion_policy_tests {
             );
             cx.write_to_clipboard(ClipboardItem::new_string("liga".to_string()));
             wb.act_paste(&PasteClipboard, window, cx);
-            assert_eq!(wb.state.terminal_ui.font_features_input.text(), "liga, ss01");
+            assert_eq!(
+                wb.state.terminal_ui.font_features_input.text(),
+                "liga, ss01"
+            );
 
             // Switching focus to font_input clears font_features_focused.
             wb.handle_core_terminal_action(

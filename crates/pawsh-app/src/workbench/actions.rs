@@ -2158,7 +2158,10 @@ impl PawshWorkbench {
                 self.state.terminal_ui.font_input_focused = focused;
                 if focused {
                     self.state.terminal_ui.font_features_focused = false;
-                    self.state.terminal_ui.font_features_input.collapse_selection();
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
                     self.state.terminal_ui.audio_bell_path_focused = false;
                     self.state
                         .terminal_ui
@@ -2207,9 +2210,8 @@ impl PawshWorkbench {
                     if self.state.terminal_ui.font_features_input.is_empty()
                         && !self.state.config.terminal.font_features.is_empty()
                     {
-                        self.state.terminal_ui.font_features_input = TextEditState::new(
-                            self.state.config.terminal.font_features.join(", "),
-                        );
+                        self.state.terminal_ui.font_features_input =
+                            TextEditState::new(self.state.config.terminal.font_features.join(", "));
                     }
                     self.state.terminal_ui.font_input_focused = false;
                     self.state.terminal_ui.font_input.collapse_selection();
@@ -3003,7 +3005,12 @@ impl PawshWorkbench {
             } else if self.state.terminal_ui.font_features_focused {
                 Some(self.state.terminal_ui.font_features_input.copy_text(false))
             } else if self.state.terminal_ui.audio_bell_path_focused {
-                Some(self.state.terminal_ui.audio_bell_path_input.copy_text(false))
+                Some(
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .copy_text(false),
+                )
             } else {
                 None
             };
