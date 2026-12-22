@@ -189,7 +189,11 @@ pub fn apply_terminal_advanced_action(
     }
 }
 
-fn dispatch_advanced_action(action: TerminalAdvancedAction, window: &mut Window, cx: &mut App) {
+pub(crate) fn dispatch_advanced_action(
+    action: TerminalAdvancedAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if let Some(handler) = cx.try_global::<TerminalAdvancedActionHandler>().cloned() {
         (handler.0)(action, window, cx);
         return;
@@ -246,6 +250,49 @@ impl Default for CoreTerminalUiState {
             font_features_focused: false,
             audio_bell_path_input: TextEditState::default(),
             audio_bell_path_focused: false,
+        }
+    }
+}
+
+impl CoreTerminalUiState {
+    /// Clears focus and collapses selection on all terminal settings text inputs.
+    ///
+    /// Returns `true` if any input had focus.
+    pub fn clear_input_focus(&mut self) -> bool {
+        let mut changed = false;
+        if self.font_input_focused {
+            self.font_input_focused = false;
+            self.font_input.collapse_selection();
+            changed = true;
+        }
+        if self.font_features_focused {
+            self.font_features_focused = false;
+            self.font_features_input.collapse_selection();
+            changed = true;
+        }
+        if self.audio_bell_path_focused {
+            self.audio_bell_path_focused = false;
+            self.audio_bell_path_input.collapse_selection();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Synchronizes unfocused terminal settings text inputs from `terminal`.
+    pub fn sync_inputs_from_terminal(&mut self, terminal: &TerminalSettings) {
+        if !self.font_features_focused {
+            self.font_features_input = TextEditState::new(terminal.font_features.join(", "));
+        }
+        if !self.audio_bell_path_focused {
+            match &terminal.audio_bell {
+                AudioBellMode::Custom(path) => {
+                    self.audio_bell_path_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                AudioBellMode::Off | AudioBellMode::System => {
+                    self.audio_bell_path_input.clear();
+                }
+            }
         }
     }
 }
