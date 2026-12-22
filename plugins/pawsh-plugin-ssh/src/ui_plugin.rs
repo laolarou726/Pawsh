@@ -424,6 +424,13 @@ impl SshUiPlugin {
         if self.pending_vault_tasks.is_empty() {
             return;
         }
+        // Under GPUI's deterministic `TestScheduler` (`#[gpui_kit::test]`), polling async OS
+        // credential-manager futures (e.g. Linux `oo7`/`zbus`, whose `zruntime` helper thread
+        // wakes the task's `Waker`) trips `TestScheduler::assert_correct_thread()`.
+        if cx.is_test() {
+            self.pending_vault_tasks.clear();
+            return;
+        }
         let tasks = std::mem::take(&mut self.pending_vault_tasks);
         let shared = Arc::clone(&self.shared);
         let store = Arc::clone(&shared.read().credential_store);

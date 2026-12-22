@@ -372,6 +372,11 @@ impl ContainersUiPlugin {
             return;
         }
         self.pending_refresh = false;
+        // Under GPUI `TestScheduler`, external OS discovery threads waking a GPUI task's
+        // `Waker` via `oneshot::Sender::send` trip `TestScheduler::assert_correct_thread()`.
+        if cx.is_test() {
+            return;
+        }
         let window_handle = window.window_handle();
         let shared = Arc::clone(&self.shared);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -391,7 +396,7 @@ impl ContainersUiPlugin {
     }
 
     fn ensure_poll_task(&mut self, window: &Window, cx: &mut App) {
-        if self.poll_task.is_some() {
+        if self.poll_task.is_some() || cx.is_test() {
             return;
         }
         let shared = Arc::clone(&self.shared);

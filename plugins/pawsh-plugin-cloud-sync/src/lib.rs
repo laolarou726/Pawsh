@@ -276,7 +276,7 @@ impl CloudSyncUiPlugin {
     }
 
     fn ensure_wakeup_task(&mut self, window: &mut Window, cx: &mut App) {
-        if self.wakeup_task.is_some() {
+        if self.wakeup_task.is_some() || cx.is_test() {
             return;
         }
         let coordinator = Arc::clone(&self.coordinator);

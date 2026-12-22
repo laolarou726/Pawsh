@@ -15,6 +15,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Strip DWARF/PDB debuginfo for CI dev/test builds to cut linker peak RAM
+  # (prevents OOM on ubuntu-24.04-arm) and shrink build times & cache size.
+  # Rust panic! messages still report exact file:line via Location::caller().
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   fmt:

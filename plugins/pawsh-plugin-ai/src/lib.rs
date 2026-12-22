@@ -351,7 +351,7 @@ impl AiUiPlugin {
     }
 
     fn ensure_wakeup_task(&mut self, window: &mut Window, cx: &mut App) {
-        if self.wakeup_task.is_some() {
+        if self.wakeup_task.is_some() || cx.is_test() {
             return;
         }
         let coordinator = Arc::clone(&self.coordinator);
@@ -590,7 +590,9 @@ impl UiPlugin for AiUiPlugin {
         };
         self.coordinator.refresh_observer_interest();
         self.ensure_wakeup_task(window, cx);
-        self.coordinator.refresh_keychain_status_async(provider);
+        if !cx.is_test() {
+            self.coordinator.refresh_keychain_status_async(provider);
+        }
         self.coordinator.drain_pending_actions()
     }
 

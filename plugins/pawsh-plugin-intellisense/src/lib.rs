@@ -440,7 +440,7 @@ impl IntelliSenseUiPlugin {
     }
 
     fn ensure_wakeup_task(&mut self, window: &mut Window, cx: &mut App) {
-        if self.wakeup_task.is_some() {
+        if self.wakeup_task.is_some() || cx.is_test() {
             return;
         }
         let notify = Arc::clone(&self.shared.bg_ready_notify);

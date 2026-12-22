@@ -1554,6 +1554,13 @@ impl IntelliSenseEngine {
         if !manual_trigger && ctx.command_name.is_none() && ctx.token_unquoted.is_empty() {
             return Vec::new();
         }
+        // A bare single `"/"` in command position is frequently a terminal spinner frame
+        // (`|`, `/`, `-`, `\`) rather than an intentional root-directory executable path;
+        // require at least one more character (e.g. `"/u"`, `"./"`) or explicit manual trigger,
+        // while keeping argument-position `"cd /"` / `"ls /"` auto-triggered.
+        if !manual_trigger && ctx.command_name.is_none() && ctx.token_unquoted == "/" {
+            return Vec::new();
+        }
 
         let limit = config.max_visible_items.clamp(
             IntelliSenseConfig::MIN_VISIBLE_ITEMS,
