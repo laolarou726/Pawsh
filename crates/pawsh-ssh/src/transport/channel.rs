@@ -576,7 +576,7 @@ async fn open_interactive_shell(
             size.rows.max(1) as u32,
             0,
             0,
-            &[],
+            &[(russh::Pty::IUTF8, 1)],
         )
         .await
         .map_err(|err| {

@@ -299,17 +299,39 @@ where
     out
 }
 
-/// Resolves `SetEnv` and `SendEnv` against the current process environment (`std::env::vars()`).
+/// Drops non-portable bare `"UTF-8"` locale values (such as macOS GUI `LC_CTYPE=UTF-8`)
+/// that came from `SendEnv` rather than explicit `SetEnv`, preventing remote Linux glibc servers
+/// from failing `setlocale()` and falling back to `C` locale (escaped Unicode in Vim/`git log`).
+pub fn sanitize_forwarded_locale_env(
+    set_env: &[(String, String)],
+    resolved: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let explicit_keys: HashSet<&str> = set_env.iter().map(|(k, _)| k.trim()).collect();
+    resolved
+        .into_iter()
+        .filter(|(k, v)| {
+            if explicit_keys.contains(k.as_str()) {
+                return true;
+            }
+            let is_locale_var = k == "LANG" || k.starts_with("LC_");
+            !(is_locale_var && pawsh_core::is_bare_utf8_locale(v))
+        })
+        .collect()
+}
+
+/// Resolves `SetEnv` and `SendEnv` against the current process environment (`std::env::vars()`),
+/// stripping non-portable bare `"UTF-8"` locale values forwarded via `SendEnv`.
 pub fn resolve_process_env_vars(
     set_env: &[(String, String)],
     send_env: &[String],
 ) -> Vec<(String, String)> {
     let vars: Vec<(String, String)> = std::env::vars().collect();
-    resolve_channel_env_vars(
+    let resolved = resolve_channel_env_vars(
         set_env,
         send_env,
         vars.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-    )
+    );
+    sanitize_forwarded_locale_env(set_env, resolved)
 }
 
 #[cfg(test)]
@@ -418,6 +440,26 @@ mod tests {
                 ("LC_ALL".to_string(), "en_US.UTF-8".to_string()),
                 ("LC_CTYPE".to_string(), "UTF-8".to_string()),
             ]
+        );
+
+        let sanitized = sanitize_forwarded_locale_env(&set_env, resolved);
+        assert_eq!(
+            sanitized,
+            vec![
+                ("FOO".to_string(), "explicit".to_string()),
+                ("LANG".to_string(), "C.UTF-8".to_string()),
+                ("LC_ALL".to_string(), "en_US.UTF-8".to_string()),
+            ]
+        );
+
+        // Explicit `SetEnv LC_CTYPE=UTF-8` is preserved verbatim.
+        let explicit_set = vec![("LC_CTYPE".to_string(), "UTF-8".to_string())];
+        let explicit_resolved = resolve_channel_env_vars(&explicit_set, &send_env, local);
+        let explicit_sanitized = sanitize_forwarded_locale_env(&explicit_set, explicit_resolved);
+        assert!(
+            explicit_sanitized
+                .iter()
+                .any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8")
         );
     }
 }

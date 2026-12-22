@@ -110,7 +110,7 @@ impl SessionTransport for SshExecTransport {
                     initial_size.rows.max(1) as u32,
                     initial_size.pixel_width() as u32,
                     initial_size.pixel_height() as u32,
-                    &[],
+                    &[(russh::Pty::IUTF8, 1)],
                 )
                 .await
                 .map_err(|err| {
@@ -381,6 +381,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct ExecMockServer {
         pty_calls: Arc<AtomicUsize>,
+        pty_modes: Arc<Mutex<Vec<Vec<(russh::Pty, u32)>>>>,
         exec_commands: Arc<Mutex<Vec<String>>>,
         resizes: Arc<Mutex<Vec<(u32, u32)>>>,
     }
@@ -434,10 +435,11 @@ mod tests {
             row_height: u32,
             _pix_width: u32,
             _pix_height: u32,
-            _modes: &[(russh::Pty, u32)],
+            modes: &[(russh::Pty, u32)],
             session: &mut ServerSession,
         ) -> Result<(), Self::Error> {
             self.cfg.pty_calls.fetch_add(1, Ordering::SeqCst);
+            self.cfg.pty_modes.lock().push(modes.to_vec());
             self.cfg.resizes.lock().push((col_width, row_height));
             session.channel_success(channel)?;
             Ok(())
@@ -628,6 +630,13 @@ mod tests {
         assert!(out_str.contains("EXEC_ERR"), "got: {out_str}");
         assert!(out_str.contains("STDIN:quit"), "got: {out_str}");
         assert_eq!(mock.pty_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            mock.pty_modes
+                .lock()
+                .iter()
+                .any(|m| m.contains(&(russh::Pty::IUTF8, 1))),
+            "expected IUTF8 PTY mode on SSH exec PTY request"
+        );
         assert!(mock.resizes.lock().contains(&(100, 30)));
         assert!(mock.resizes.lock().contains(&(132, 42)));
         assert_eq!(
