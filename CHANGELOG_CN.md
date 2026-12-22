@@ -8,6 +8,28 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
+### 亮点
+
+将左侧边栏升级为统一的多协议连接中心，支持按协议类型筛选、可折叠的提供方分组以及随插件启用状态动态更新的「+ 新建连接」弹出菜单（覆盖 SSH、Telnet/Raw TCP、串口、Mosh、容器/Kubernetes、Mux 与外部插件）；全面落地 UTF-8 PTY 语言环境规划与 SSH `IUTF8` 模式，让 `vim`/`less`/`git log` 直接正常显示中文与非 ASCII 字符；增强嵌套远程子 Shell 识别与远程智能补全 CWD/历史追踪；并完成向 `gpui-kit 1.1.0` 的迁移与跨平台 CI 稳定性修复。
+
+### 新增
+
+- **统一多协议连接侧边栏（`pawsh-plugin-api`、`pawsh-plugin-runtime`、`pawsh.ssh`、`pawsh.telnet`、`pawsh.serial`、`pawsh.mosh`、`pawsh.containers`、`pawsh.mux`）**：为 `QuickConnectProvider` 新增 `ConnectionProviderMeta`、`ConnectionCreateAction`、`provider_meta()` 与 `create_actions()`；将侧边栏升级为支持协议筛选胶囊（「全部」及各已启用协议）、可折叠提供方分组（含刷新与新建入口）、随插件开关实时联动的「+ 新建连接」菜单、多协议直连目标解析、响应式侧栏宽度钳制以及完整集成测试。
+- **全链路 UTF-8 PTY 语言环境与分页器规划（`pawsh-core`、`pawsh-term`、`pawsh.containers`、`pawsh.mosh`、`pawsh.mux`）**：新增 `plan_utf8_pty_locale_env`、`is_valid_utf8_locale` 与 `is_bare_utf8_locale`，在本地 PTY、容器 PTY、Mosh、`tmux -CC` 与 Mux 守护进程中自动规范 `LANG`/`LC_*` 并注入 `LESSCHARSET=utf-8`，消除 `vim`/`less` 中的 `<E4><B8><AD>` 字节转义。
+- **交互式远程子 Shell 与多行提示符识别（`pawsh-term`、`pawsh-app`）**：新增 `is_interactive_remote_command`、`is_interactive_subshell_command` 与 `SessionWorkerHandle::is_running_remote_command`，并支持多行提示符头及方括号/Nerd Font POSIX 路径提取，确保嵌套执行 `ssh`/`docker exec`/`kubectl exec`/`sudo -i`/`tmux` 时准确识别内层提示符且不泄露外层本地工作目录。
+
+### 改进
+
+- **远程智能补全工作目录与历史追踪（`pawsh.intellisense`、`pawsh-app`）**：为全部已连接 SSH 会话预加载远程 Shell 历史；在未启用 OSC 7 的服务器上默认回退至登录初始目录 `$HOME`（`~`）并在执行 `cd`/`pushd`/`popd` 后自动失效以避免陈旧目录补全；从 `~/...` SFTP 列表反推 `$HOME`；并在缺少 OSC 7 时回退使用经校验的 POSIX 提示符路径。
+- **GPUI Kit 迁移与 CI 基础设施（`workspace`、`.github/workflows/ci.yml`）**：将工作区 UI Crate 与插件迁移至 `gpui-kit 1.1.0`，并在 CI 中切换使用 `cargo-nextest`。
+
+### 修复
+
+- **SSH UTF-8 PTY 模式与环境变量转发净化（`pawsh-ssh`）**：在交互式 Shell 与 `SshExecTransport` PTY 请求中显式启用 `russh::Pty::IUTF8 = 1`，并新增 `sanitize_forwarded_locale_env` 过滤通过 `SendEnv` 转发的非标准裸 `"UTF-8"` 语言变量（同时完整保留显式 `SetEnv` 配置）。
+- **跨平台构建、静态检查与测试修复（`workspace`、`scripts/test_package_manifests.py`）**：修复 Linux/macOS 下的 Clippy 告警与测试失败，缓解 CI 中 `linux-arm64` 链接器 OOM，并修复 `scripts/test_package_manifests.py` 动态读取 `CHANGELOG.md` 发布日期及兼容 PyYAML 日期解析。
+
 ## [1.3.1] - 2026-12-22
 
 ### 亮点

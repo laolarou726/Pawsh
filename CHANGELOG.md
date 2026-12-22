@@ -8,6 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
+### Highlights
+
+Unifies the left sidebar into a live multi-protocol Connections hub with protocol filter chips, collapsible provider sections, and a dynamic `+` New Connection submenu across SSH, Telnet/Raw TCP, Serial, Mosh, Containers/Kubernetes, Mux, and external plugins; adds end-to-end UTF-8 PTY locale & SSH `IUTF8` handling so editors (`vim`, `nano`) and pagers (`less`, `git log`) render CJK and non-ASCII text cleanly; upgrades remote subshell/prompt detection and remote IntelliSense CWD/history tracking; and migrates UI rendering to `gpui-kit 1.1.0` with cross-platform CI stability fixes.
+
+### Added
+
+- **Unified Multi-Protocol Connections Sidebar (`pawsh-plugin-api`, `pawsh-plugin-runtime`, `pawsh.ssh`, `pawsh.telnet`, `pawsh.serial`, `pawsh.mosh`, `pawsh.containers`, `pawsh.mux`)**: Extended `QuickConnectProvider` with `ConnectionProviderMeta`, `ConnectionCreateAction`, `provider_meta()`, and `create_actions()`; upgraded the sidebar with dynamic protocol filter chips (`All` + enabled providers), collapsible provider sections with refresh/create actions, a `+` New Connection popover menu reflecting live plugin toggles, direct multi-protocol target resolution, responsive sidebar width clamping, and end-to-end integration tests.
+- **End-to-End UTF-8 PTY Locale & Pager Planning (`pawsh-core`, `pawsh-term`, `pawsh.containers`, `pawsh.mosh`, `pawsh.mux`)**: Added `plan_utf8_pty_locale_env`, `is_valid_utf8_locale`, and `is_bare_utf8_locale` to normalize `LANG`/`LC_*` and inject `LESSCHARSET=utf-8` across local PTYs, Container PTYs, Mosh, tmux-CC, and Mux daemons so CJK/UTF-8 text renders directly in `vim` and `less` without byte-escaping.
+- **Interactive Remote Subshell & Multiline Prompt Detection (`pawsh-term`, `pawsh-app`)**: Added `is_interactive_remote_command`, `is_interactive_subshell_command`, and `SessionWorkerHandle::is_running_remote_command`, plus multiline prompt header and bracketed/Nerd-Font POSIX CWD extraction so prompts inside nested `ssh`, `docker exec`, `kubectl exec`, `sudo -i`, and `tmux` sessions are recognized without leaking the outer local CWD.
+
+### Changed
+
+- **Remote IntelliSense CWD & History Tracking (`pawsh.intellisense`, `pawsh-app`)**: Preloads remote shell history across all connected SSH sessions, falls back to initial login `$HOME` (`~`) on servers without OSC 7 until a directory-changing command (`cd`/`pushd`/`popd`) runs, infers `$HOME` from `~/...` SFTP listings, and falls back to validated POSIX prompt CWD hints when OSC 7 is absent.
+- **GPUI Kit & CI Infrastructure (`workspace`, `.github/workflows/ci.yml`)**: Migrated workspace UI crates and plugins to `gpui-kit 1.1.0` and adopted `cargo-nextest` in CI.
+
+### Fixed
+
+- **SSH UTF-8 PTY Mode & Locale Forwarding (`pawsh-ssh`)**: Requested `russh::Pty::IUTF8 = 1` on interactive shell and `SshExecTransport` PTY channels and added `sanitize_forwarded_locale_env` to strip non-portable bare `"UTF-8"` values forwarded via `SendEnv` while keeping explicit `SetEnv` values intact.
+- **Cross-Platform Build, Lint & Test Fixes (`workspace`, `scripts/test_package_manifests.py`)**: Resolved Unix/macOS clippy and test issues, mitigated `linux-arm64` linker OOM in CI, and made `scripts/test_package_manifests.py` read the release date dynamically from `CHANGELOG.md` and coerce PyYAML date values.
+
 ## [1.3.1] - 2026-12-22
 
 ### Highlights
