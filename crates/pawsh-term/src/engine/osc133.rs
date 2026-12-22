@@ -69,6 +69,7 @@ pub(crate) enum InterceptedOscKind {
     Osc9,
     Osc99,
     Osc777,
+    Osc1337CurrentDir,
 }
 
 /// Chunk emitted in strict byte order by [`OscScanner::scan`].
@@ -434,6 +435,12 @@ impl OscScanner {
                 GraphicsStringKind::ITerm2Osc1337 => {
                     if self.graphics_buf.starts_with(b"File=") {
                         on_chunk(OscScanChunk::ITerm2Osc1337(&self.graphics_buf));
+                    } else if let Some(cwd_payload) = self.graphics_buf.strip_prefix(b"CurrentDir=")
+                    {
+                        on_chunk(OscScanChunk::Osc(
+                            InterceptedOscKind::Osc1337CurrentDir,
+                            cwd_payload,
+                        ));
                     }
                 }
             }
@@ -838,13 +845,20 @@ impl OscScanner {
                             }
                             if buf.len().saturating_add(slice.len()) <= MAX_GRAPHICS_WIRE_LEN {
                                 buf.extend_from_slice(slice);
-                                if kind == GraphicsStringKind::ITerm2Osc1337
-                                    && buf.len() >= 5
-                                    && !buf.starts_with(b"File=")
-                                {
-                                    // Non-File OSC 1337 subcommand: stop buffering immediately.
-                                    *ovf = true;
-                                    buf.clear();
+                                if kind == GraphicsStringKind::ITerm2Osc1337 {
+                                    const FILE_PREFIX: &[u8] = b"File=";
+                                    const CWD_PREFIX: &[u8] = b"CurrentDir=";
+                                    let matches_file = buf.starts_with(FILE_PREFIX)
+                                        || FILE_PREFIX.starts_with(buf);
+                                    let matches_cwd =
+                                        buf.starts_with(CWD_PREFIX) || CWD_PREFIX.starts_with(buf);
+                                    if !matches_file
+                                        && (!matches_cwd || buf.len() > MAX_OSC_PAYLOAD_LEN)
+                                    {
+                                        // Unhandled or oversized OSC 1337 subcommand: stop buffering immediately.
+                                        *ovf = true;
+                                        buf.clear();
+                                    }
                                 }
                             } else {
                                 *ovf = true;
@@ -912,7 +926,8 @@ impl NotificationAssembler {
         self.pending_osc99.clear();
     }
 
-    /// Parses an intercepted `OSC 133`, `OSC 7`, `OSC 9`, `OSC 99`, or `OSC 777` payload.
+    /// Parses an intercepted `OSC 133`, `OSC 7`, `OSC 9`, `OSC 99`, `OSC 777`,
+    /// or `OSC 1337;CurrentDir=` payload.
     pub(crate) fn parse_osc_payload(
         &mut self,
         kind: InterceptedOscKind,
@@ -927,6 +942,9 @@ impl NotificationAssembler {
                 .map(ParsedOscEvent::Notification),
             InterceptedOscKind::Osc777 => {
                 parse_osc777_payload(payload).map(ParsedOscEvent::Notification)
+            }
+            InterceptedOscKind::Osc1337CurrentDir => {
+                parse_osc1337_current_dir(payload).map(ParsedOscEvent::Osc7Cwd)
             }
         }
     }
@@ -1078,9 +1096,9 @@ fn parse_osc9_payload(payload: &[u8]) -> Option<ParsedOscEvent> {
         )));
     }
 
-    // Ignore ConEmu non-notification numeric subcommands such as `9;9;"C:\cwd"` (CWD).
-    if raw.starts_with("9;") {
-        return None;
+    // ConEmu / Windows Terminal CWD notification: `OSC 9 ; 9 ; <path>` (quoted or unquoted).
+    if let Some(cwd_raw) = raw.strip_prefix("9;") {
+        return parse_osc9_9_cwd(cwd_raw).map(ParsedOscEvent::Osc7Cwd);
     }
 
     let msg = raw.trim();
@@ -1373,6 +1391,56 @@ fn parse_osc133_exit_code(raw_code: &str) -> Option<i32> {
         .or_else(|| trimmed.parse::<u32>().ok().map(|v| v as i32))
 }
 
+/// Parses a ConEmu / Windows Terminal `OSC 9;9;<path>` working-directory payload.
+pub(crate) fn parse_osc9_9_cwd(raw: &str) -> Option<String> {
+    parse_cwd_path_string(raw, true)
+}
+
+/// Parses an iTerm2 `OSC 1337;CurrentDir=<path>` working-directory payload.
+pub(crate) fn parse_osc1337_current_dir(payload: &[u8]) -> Option<String> {
+    let raw = std::str::from_utf8(payload).ok()?;
+    parse_cwd_path_string(raw, true)
+}
+
+/// Normalizes a raw `OSC 9;9` or `OSC 1337;CurrentDir=` path payload into a clean CWD string.
+///
+/// Supports `file://` URIs (with percent-decoding and Windows `/C:/` normalization), Unix/WSL
+/// paths (`/home/user`, `~/proj`), Windows drive paths (`C:\Users\dev`, `C:/Users/dev`),
+/// and Windows/WSL UNC paths (`\\wsl$\Ubuntu\home\user`, `\\wsl.localhost\Arch\home\user`).
+fn parse_cwd_path_string(raw: &str, allow_tilde: bool) -> Option<String> {
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"file://"))
+    {
+        return parse_osc7_cwd(trimmed.as_bytes());
+    }
+    let bytes = trimmed.as_bytes();
+    let is_windows_drive = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/');
+    let is_unc = trimmed.starts_with("\\\\") && trimmed.len() > 2;
+    let is_posix_abs = trimmed.starts_with('/');
+    let is_tilde = allow_tilde
+        && (trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\"));
+    if is_posix_abs || is_windows_drive || is_unc || is_tilde {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 /// Parses an OSC 7 payload (`file://host/path`, `file:///C:/Users/foo%20bar`, or raw path)
 /// into a clean percent-decoded working directory string.
 pub(crate) fn parse_osc7_cwd(payload: &[u8]) -> Option<String> {
@@ -1381,7 +1449,11 @@ pub(crate) fn parse_osc7_cwd(payload: &[u8]) -> Option<String> {
         return None;
     }
 
-    let path_part = if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("file://") {
+    let path_part = if raw
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"file://"))
+    {
         let after_scheme = &raw[7..];
         let slash_idx = after_scheme.find('/')?;
         &after_scheme[slash_idx..]
@@ -3032,8 +3104,8 @@ fn parse_command_head(cmd: &str) -> Option<(&str, Option<&str>, bool)> {
     None
 }
 
-/// Returns `true` when `cmd` is an interactive remote session launcher (`ssh`, `mosh`, `telnet`,
-/// `docker exec`, `podman exec`, `kubectl exec`) run inside a local terminal.
+/// Returns `true` when `cmd` is an interactive remote or WSL session launcher (`ssh`, `mosh`,
+/// `telnet`, `wsl`, `docker exec`, `podman exec`, `kubectl exec`) run inside a local terminal.
 pub fn is_interactive_remote_command(cmd: &str) -> bool {
     let Some((exe, sub, _)) = parse_command_head(cmd) else {
         return false;
@@ -3041,7 +3113,7 @@ pub fn is_interactive_remote_command(cmd: &str) -> bool {
     let lower = exe.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "ssh" | "ssh.exe" | "mosh" | "slogin" | "telnet" | "telnet.exe"
+        "ssh" | "ssh.exe" | "mosh" | "slogin" | "telnet" | "telnet.exe" | "wsl" | "wsl.exe"
     ) {
         return true;
     }
@@ -3069,16 +3141,7 @@ pub fn is_interactive_subshell_command(cmd: &str) -> bool {
     }
     matches!(
         exe.to_ascii_lowercase().as_str(),
-        "su" | "wsl"
-            | "wsl.exe"
-            | "bash"
-            | "zsh"
-            | "fish"
-            | "sh"
-            | "dash"
-            | "ash"
-            | "tmux"
-            | "screen"
+        "su" | "bash" | "zsh" | "fish" | "sh" | "dash" | "ash" | "tmux" | "screen"
     )
 }
 

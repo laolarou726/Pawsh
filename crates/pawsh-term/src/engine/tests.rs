@@ -2223,3 +2223,179 @@ fn live_scroll_up_rotates_cached_rows_and_handles_cursor_up_decstbm_and_tall_vie
     assert_eq!(tall_snap2.damaged_rows_hint, u64::MAX);
     assert_eq!(row_text(&tall_snap2, 65), "row_sixty_five");
 }
+
+#[test]
+fn osc9_9_windows_terminal_cwd_variants_and_empty_suppression() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+
+    // 1. Windows quoted path (BEL terminated)
+    engine.process_bytes(b"\x1b]9;9;\"C:\\Users\\Dev\\My Project\"\x07");
+    assert_eq!(engine.cwd(), Some(r"C:\Users\Dev\My Project"));
+    assert_eq!(engine.take_notifications().len(), 0);
+
+    // 2. Windows unquoted forward-slash path (ST terminated)
+    engine.process_bytes(b"\x1b]9;9;C:/Users/Dev\x1b\\");
+    assert_eq!(engine.cwd(), Some("C:/Users/Dev"));
+    assert_eq!(engine.take_notifications().len(), 0);
+
+    // 3. Unix path
+    engine.process_bytes(b"\x1b]9;9;/home/dev/work\x07");
+    assert_eq!(engine.cwd(), Some("/home/dev/work"));
+
+    // 4. WSL UNC paths (`\\wsl$\...` and `\\wsl.localhost\...`)
+    engine.process_bytes(b"\x1b]9;9;\\\\wsl$\\Ubuntu\\home\\dev\x07");
+    assert_eq!(engine.cwd(), Some(r"\\wsl$\Ubuntu\home\dev"));
+
+    engine.process_bytes(b"\x1b]9;9;\\\\wsl.localhost\\Arch\\srv\\app\x07");
+    assert_eq!(engine.cwd(), Some(r"\\wsl.localhost\Arch\srv\app"));
+
+    // 5. `file://` URI inside OSC 9;9 with percent-encoding
+    engine.process_bytes(b"\x1b]9;9;file:///C:/Users/My%20Dir\x07");
+    assert_eq!(engine.cwd(), Some("C:/Users/My Dir"));
+
+    // 6. Empty `9;9;` does NOT clear prior CWD and NEVER emits a notification
+    engine.process_bytes(b"\x1b]9;9;\x07");
+    assert_eq!(engine.cwd(), Some("C:/Users/My Dir"));
+    assert_eq!(engine.take_notifications().len(), 0);
+
+    // 7. CJK / multi-byte UTF-8 paths where byte offset 7 lands inside a codepoint
+    //    (e.g. `C:\中文目录`: `C:\` = 3 bytes, `中` = 3..6, `文` = 6..9 -> byte 7 is mid-char!)
+    engine.process_bytes("\x1b]9;9;\"C:\\中文目录\"\x07".as_bytes());
+    assert_eq!(engine.cwd(), Some(r"C:\中文目录"));
+    assert_eq!(engine.take_notifications().len(), 0);
+
+    engine.process_bytes("\x1b]9;9;/a中文\x07".as_bytes());
+    assert_eq!(engine.cwd(), Some("/a中文"));
+
+    // OSC 7 with raw CJK path where byte 7 lands mid-char (must never panic)
+    engine.process_bytes("\x1b]7;C:\\中文目录\x07".as_bytes());
+    assert_eq!(engine.cwd(), Some(r"C:\中文目录"));
+    engine.process_bytes("\x1b]7;/a中文\x07".as_bytes());
+    assert_eq!(engine.cwd(), Some("/a中文"));
+
+    // 8. Regular ConEmu OSC 9 notification still works
+    engine.process_bytes(b"\x1b]9;Build succeeded\x07");
+    let notes = engine.take_notifications();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "Build succeeded");
+}
+
+#[test]
+fn osc1337_current_dir_bel_st_chunk_split_and_coexistence() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+
+    // 1. Raw Unix path (BEL terminated)
+    engine.process_bytes(b"\x1b]1337;CurrentDir=/var/log\x07");
+    assert_eq!(engine.cwd(), Some("/var/log"));
+
+    // 2. ST-terminated `file://` URI
+    engine.process_bytes(b"\x1b]1337;CurrentDir=file://host/home/My%20Projects\x1b\\");
+    assert_eq!(engine.cwd(), Some("/home/My Projects"));
+
+    // 3. Chunk-split right across `1337;CurrentDir=`
+    engine.process_bytes(b"\x1b]1337;Cur");
+    engine.process_bytes(b"rentDir=/opt/");
+    engine.process_bytes(b"pawsh\x07");
+    assert_eq!(engine.cwd(), Some("/opt/pawsh"));
+
+    // 4. Unrelated OSC 1337 command is ignored and leaves CWD intact
+    engine.process_bytes(b"\x1b]1337;SetUserVar=foo=YmFy\x07");
+    assert_eq!(engine.cwd(), Some("/opt/pawsh"));
+
+    // 5. Windows drive path
+    engine.process_bytes(b"\x1b]1337;CurrentDir=D:\\Workspace\\Pawsh\x07");
+    assert_eq!(engine.cwd(), Some(r"D:\Workspace\Pawsh"));
+
+    // 6. CJK / multi-byte UTF-8 paths where byte offset 7 lands inside a codepoint
+    engine.process_bytes("\x1b]1337;CurrentDir=/a中文\x07".as_bytes());
+    assert_eq!(engine.cwd(), Some("/a中文"));
+
+    engine.process_bytes("\x1b]1337;CurrentDir=\"C:\\中文目录\"\x1b\\".as_bytes());
+    assert_eq!(engine.cwd(), Some(r"C:\中文目录"));
+}
+
+#[test]
+fn prompt_snapshot_line_after_cursor_and_rprompt_filtering() {
+    // 1. Mid-word cursor under OSC 133 (`git ch|eckout main`)
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07git checkout main\x1b[11D");
+    let snap = engine
+        .active_prompt_snapshot()
+        .expect("expected active OSC 133 prompt snapshot");
+    assert_eq!(snap.input.as_ref(), "git ch");
+    assert_eq!(snap.line_after_cursor.as_ref(), "eckout main");
+
+    // 2. Cursor right before space (`git| checkout main`) preserves leading space in tail
+    engine.process_bytes(b"\x1b[3D");
+    let snap2 = engine
+        .active_prompt_snapshot()
+        .expect("expected active prompt snapshot");
+    assert_eq!(snap2.input.as_ref(), "git");
+    assert_eq!(snap2.line_after_cursor.as_ref(), " checkout main");
+
+    // 3. Right-aligned RPROMPT (`$ git st            ...            main`) is filtered out
+    let mut rprompt_engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+    rprompt_engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07git st\x1b[1;77Hmain\x1b[1;9H");
+    let rprompt_snap = rprompt_engine
+        .active_prompt_snapshot()
+        .expect("expected prompt snapshot with rprompt");
+    assert_eq!(rprompt_snap.input.as_ref(), "git st");
+    assert_eq!(rprompt_snap.line_after_cursor.as_ref(), "");
+
+    // 4. Soft-wrapped continuation after cursor on a narrow terminal
+    let mut narrow = TerminalEngine::new(TerminalSize::new(20, 10), 100);
+    // `$ ` (2 cols) + `git commit --amend --no-edit` (28 cols) = 30 cols -> wraps onto row 1!
+    narrow.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07git commit --amend --no-edit");
+    // Move cursor back to row 0, col 12 (`$ git commit| --amend --no-edit`)
+    narrow.process_bytes(b"\x1b[1;13H");
+    let wrapped_snap = narrow
+        .active_prompt_snapshot()
+        .expect("expected wrapped prompt snapshot");
+    assert_eq!(wrapped_snap.input.as_ref(), "git commit");
+    assert_eq!(
+        wrapped_snap.line_after_cursor.as_ref(),
+        " --amend --no-edit"
+    );
+}
+
+#[test]
+fn heuristic_prompt_wrapped_command_and_stale_osc7_lockout_fix() {
+    // 1. Soft-wrapped heuristic command without OSC 133 + multiline Starship header CWD above wrapped line
+    let mut engine = TerminalEngine::new(TerminalSize::new(30, 12), 100);
+    engine.process_bytes(
+        "~/projects/pawsh on main\r\n\u{276f} git commit --amend --no-edit --signoff".as_bytes(),
+    );
+    let snap = engine
+        .active_prompt_snapshot()
+        .expect("expected heuristic wrapped prompt snapshot");
+    assert_eq!(
+        snap.input.as_ref(),
+        "git commit --amend --no-edit --signoff"
+    );
+    assert_eq!(snap.line_after_cursor.as_ref(), "");
+    assert_eq!(snap.cwd_hint.as_deref(), Some("~/projects/pawsh"));
+
+    // 2. Stale OSC 7 lockout fix: prior OSC 7 does NOT suppress updated heuristic `cwd_hint`
+    //    when OSC 133 is absent.
+    let mut no_osc133 = TerminalEngine::new(TerminalSize::new(80, 12), 100);
+    no_osc133.process_bytes(b"\x1b]7;file://host/old/dir\x07");
+    assert_eq!(no_osc133.cwd(), Some("/old/dir"));
+    no_osc133.process_bytes(b"user@host:/new/dir$ ls");
+    let snap2 = no_osc133
+        .active_prompt_snapshot()
+        .expect("expected heuristic prompt snapshot despite prior OSC 7");
+    assert_eq!(snap2.input.as_ref(), "ls");
+    assert_eq!(snap2.cwd_hint.as_deref(), Some("/new/dir"));
+}
+
+#[test]
+fn wsl_classified_as_interactive_remote_and_subshell_command() {
+    assert!(is_interactive_remote_command("wsl"));
+    assert!(is_interactive_remote_command("wsl.exe -d Ubuntu"));
+    assert!(is_interactive_remote_command(
+        r"C:\Windows\System32\wsl.exe -- bash"
+    ));
+    assert!(is_interactive_subshell_command("wsl"));
+    assert!(is_interactive_subshell_command("wsl.exe"));
+    assert!(!is_interactive_remote_command("git status"));
+}

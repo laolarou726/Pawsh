@@ -100,6 +100,7 @@ pub struct LocalPtyTransport {
     session_id: SessionId,
     target: SessionTarget,
     config: LocalShellConfig,
+    resolved_program: String,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     write_tx: Mutex<Option<std_mpsc::SyncSender<PtyWriteChunk>>>,
     child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
@@ -110,10 +111,12 @@ pub struct LocalPtyTransport {
 impl LocalPtyTransport {
     /// Creates a new local PTY transport for the given session and shell configuration.
     pub fn new(session_id: SessionId, config: LocalShellConfig) -> Self {
+        let (resolved_program, _) = Self::resolve_shell_command(&config);
         Self {
             session_id,
             target: SessionTarget::local(&config),
             config,
+            resolved_program,
             master: Mutex::new(None),
             write_tx: Mutex::new(None),
             child: Arc::new(Mutex::new(None)),
@@ -455,6 +458,35 @@ impl SessionTransport for LocalPtyTransport {
         {
             None
         }
+    }
+
+    fn working_directory(&self) -> Option<String> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let shell_pid = self.child_pid()?;
+            linux_process_cwd(shell_pid)
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let shell_pid = self.child_pid()?;
+            macos_process_cwd(shell_pid as i32)
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            // Safe non-blocking fallback on Windows/other platforms: rely on OSC 7 / OSC 9;9 /
+            // prompt-derived CWD hints rather than unsafe cross-process PEB memory reads.
+            None
+        }
+    }
+
+    fn resolved_shell_program(&self) -> Option<String> {
+        (!self.resolved_program.is_empty()).then(|| self.resolved_program.clone())
     }
 }
 
@@ -986,6 +1018,17 @@ fn linux_process_display_name(pid: u32) -> Option<String> {
     normalize_process_display_name(&comm)
 }
 
+#[cfg(target_os = "linux")]
+fn linux_process_cwd(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+}
+
 #[cfg(target_os = "macos")]
 fn macos_process_display_name(pid: i32) -> Option<String> {
     use std::ffi::c_void;
@@ -1005,6 +1048,105 @@ fn macos_process_display_name(pid: i32) -> Option<String> {
     let nul_pos = buf[..end].iter().position(|&b| b == 0).unwrap_or(end);
     let raw = String::from_utf8_lossy(&buf[..nul_pos]);
     normalize_process_display_name(&raw)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_cwd(pid: i32) -> Option<String> {
+    use std::ffi::c_void;
+
+    const PROC_PIDVNODEPATHINFO: i32 = 9;
+    const MAXPATHLEN: usize = 1024;
+
+    #[repr(C)]
+    struct VinfoStat {
+        vst_dev: u32,
+        vst_mode: u16,
+        vst_nlink: u16,
+        vst_ino: u64,
+        vst_uid: u32,
+        vst_gid: u32,
+        vst_atime: i64,
+        vst_atimensec: i64,
+        vst_mtime: i64,
+        vst_mtimensec: i64,
+        vst_ctime: i64,
+        vst_ctimensec: i64,
+        vst_birthtime: i64,
+        vst_birthtimensec: i64,
+        vst_size: i64,
+        vst_blocks: i64,
+        vst_blksize: i32,
+        vst_flags: u32,
+        vst_gen: u32,
+        vst_rdev: u32,
+        vst_qspare: [i64; 2],
+    }
+
+    #[repr(C)]
+    struct VnodeInfo {
+        vi_stat: VinfoStat,
+        vi_type: i32,
+        vi_pad: i32,
+        vi_fsid: [i32; 2],
+    }
+
+    #[repr(C)]
+    struct VnodeInfoPath {
+        vip_vi: VnodeInfo,
+        vip_path: [u8; MAXPATHLEN],
+    }
+
+    #[repr(C)]
+    struct ProcVnodePathInfo {
+        pvi_cdir: VnodeInfoPath,
+        pvi_rdir: VnodeInfoPath,
+    }
+
+    // Compile-time ABI verification against macOS XNU `sys/proc_info.h` (`sizeof(struct proc_vnodepathinfo)`).
+    const _: () = assert!(size_of::<ProcVnodePathInfo>() == 2352);
+
+    #[link(name = "System")]
+    unsafe extern "C" {
+        fn proc_pidinfo(
+            pid: i32,
+            flavor: i32,
+            arg: u64,
+            buffer: *mut c_void,
+            buffersize: i32,
+        ) -> i32;
+    }
+
+    if pid <= 0 {
+        return None;
+    }
+
+    let mut info = std::mem::MaybeUninit::<ProcVnodePathInfo>::zeroed();
+    let expected = size_of::<ProcVnodePathInfo>() as i32;
+    // SAFETY: `info` is a zero-initialized writable buffer matching Apple's `proc_vnodepathinfo` ABI.
+    let written = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast::<c_void>(),
+            expected,
+        )
+    };
+    if written < expected {
+        return None;
+    }
+    // SAFETY: `proc_pidinfo` populated the full `ProcVnodePathInfo` struct.
+    let info = unsafe { info.assume_init() };
+    let raw_path = &info.pvi_cdir.vip_path;
+    let nul_pos = raw_path
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(raw_path.len());
+    if nul_pos == 0 {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&raw_path[..nul_pos]).into_owned();
+    (!path.is_empty()).then_some(path)
 }
 
 #[cfg(test)]
@@ -1614,5 +1756,51 @@ mod tests {
                 "expected less to render UTF-8 Chinese characters without <E4> escaping, got: {less_out:?}"
             );
         }
+    }
+
+    #[test]
+    fn local_pty_transport_exposes_resolved_shell_program_and_cwd_contract() {
+        let (default_prog, _) = LocalPtyTransport::resolve_shell_command(&LocalShellConfig::default());
+        assert!(
+            !default_prog.is_empty(),
+            "default shell resolution should produce a non-empty program"
+        );
+
+        let default_transport =
+            LocalPtyTransport::new(SessionId::new(), LocalShellConfig::default());
+        assert_eq!(
+            default_transport.resolved_shell_program().as_deref(),
+            Some(default_prog.as_str())
+        );
+
+        #[cfg(target_os = "windows")]
+        let cfg = LocalShellConfig {
+            program: Some("cmd.exe".to_string()),
+            args: vec!["/C".to_string(), "echo ok".to_string()],
+            ..Default::default()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let cfg = LocalShellConfig {
+            program: Some("/bin/sh".to_string()),
+            args: vec!["-c".to_string(), "echo ok".to_string()],
+            ..Default::default()
+        };
+
+        let transport = LocalPtyTransport::new(SessionId::new(), cfg);
+        let resolved = transport
+            .resolved_shell_program()
+            .expect("resolved_shell_program must be populated");
+        #[cfg(target_os = "windows")]
+        assert!(
+            resolved.to_ascii_lowercase().ends_with("cmd.exe"),
+            "expected cmd.exe resolved program, got {resolved:?}"
+        );
+        #[cfg(not(target_os = "windows"))]
+        assert!(
+            resolved.ends_with("sh"),
+            "expected sh resolved program, got {resolved:?}"
+        );
+        // Before `connect()`, no shell child PID exists so OS CWD safely returns None.
+        assert!(transport.working_directory().is_none());
     }
 }

@@ -90,6 +90,18 @@ impl LocalProfileKind {
             Self::Custom => "Custom",
         }
     }
+
+    /// Canonical embedded SVG asset path for this local shell kind.
+    pub const fn icon_asset_path(self) -> &'static str {
+        match self {
+            Self::PowerShell => "icons/square-terminal.svg",
+            Self::Wsl => "icons/cpu.svg",
+            Self::VisualStudio => "icons/code.svg",
+            Self::Conda => "icons/package.svg",
+            Self::GitBash => "icons/git-branch.svg",
+            Self::CommandPrompt | Self::UnixShell | Self::Custom => "icons/terminal.svg",
+        }
+    }
 }
 
 /// Origin of a discovered [`LocalTerminalProfile`].
@@ -137,6 +149,7 @@ impl LocalTerminalProfile {
                 |exe| format!("{} · {exe}", self.kind.label()),
             );
         target.subtitle = Some(subtitle);
+        target.icon_path = Some(self.kind.icon_asset_path().to_string());
         target
     }
 }

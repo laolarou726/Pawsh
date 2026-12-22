@@ -181,6 +181,7 @@ impl TerminalColorState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptSnapshot {
     pub input: Arc<str>,
+    pub line_after_cursor: Arc<str>,
     pub cwd_hint: Option<Arc<str>>,
 }
 
@@ -1199,27 +1200,46 @@ impl TerminalEngine {
         };
 
         let extract_heuristic = |force_cwd_hint: bool| -> Option<PromptSnapshot> {
+            // Walk backward across bounded soft-wrapped (`WRAPLINE`) continuation rows so
+            // multi-row commands still locate the prompt prefix even when OSC 133 is absent.
+            let mut prompt_start_abs = cur_abs;
+            let min_walk = cur_abs.saturating_sub(16);
+            while prompt_start_abs > min_walk
+                && is_soft_wrapped_continuation(
+                    &self.term,
+                    &self.abs_tracker,
+                    prompt_start_abs - 1,
+                    prompt_start_abs,
+                )
+            {
+                prompt_start_abs -= 1;
+            }
             let raw = extract_grid_range_text(
                 &self.term,
                 &self.abs_tracker,
-                cur_abs,
+                prompt_start_abs,
                 0,
                 cur_abs,
                 cur_col,
                 false,
             );
             let (delim, after) = osc133::find_heuristic_prompt_split(&raw)?;
-            let want_cwd = need_cwd_hint || force_cwd_hint;
+            // Without OSC 133, always refresh the prompt-derived CWD hint even if an outer shell
+            // emitted OSC 7 earlier so nested subshells/ssh/wsl never freeze on a stale CWD.
+            let want_cwd = need_cwd_hint || force_cwd_hint || !self.blocks.has_osc133();
             let prefix = &raw[..delim];
             let cwd_hint = if want_cwd {
                 osc133::extract_cwd_hint_from_prompt_prefix(prefix)
                     .map(Arc::from)
-                    .or_else(|| extract_multiline_cwd_hint(cur_abs, prefix))
+                    .or_else(|| extract_multiline_cwd_hint(prompt_start_abs, prefix))
             } else {
                 None
             };
+            let line_after_cursor =
+                extract_line_after_cursor(&self.term, &self.abs_tracker, cur_abs, cur_col);
             Some(PromptSnapshot {
                 input: Arc::from(&raw[after..]),
+                line_after_cursor,
                 cwd_hint,
             })
         };
@@ -1227,8 +1247,8 @@ impl TerminalEngine {
         if self.blocks.has_osc133() {
             let Some(prompt_block) = self.blocks.active_prompt_block() else {
                 // Inside an interactive remote session or nested subshell (e.g. `ssh`, `sudo -i`,
-                // `docker exec`) launched from an OSC 133 shell, the outer block stays `Running`
-                // while the inner shell prints its own prompt without OSC 133 markers.
+                // `docker exec`, `wsl`) launched from an OSC 133 shell, the outer block stays
+                // `Running` while the inner shell prints its own prompt without OSC 133 markers.
                 if self
                     .running_command()
                     .is_some_and(is_interactive_subshell_command)
@@ -1278,8 +1298,11 @@ impl TerminalEngine {
                     } else {
                         None
                     };
+                    let line_after_cursor =
+                        extract_line_after_cursor(&self.term, &self.abs_tracker, cur_abs, cur_col);
                     return Some(PromptSnapshot {
                         input: Arc::from(input),
+                        line_after_cursor,
                         cwd_hint,
                     });
                 }
@@ -1604,6 +1627,72 @@ fn is_soft_wrapped_continuation(
         }
     }
     true
+}
+
+/// Extracts command-line text following the cursor across the current row and any bounded
+/// soft-wrapped (`WRAPLINE`) continuation rows, trimming trailing blank grid cells while
+/// preserving intentional leading whitespace right after the cursor and ignoring right-aligned
+/// RPROMPT text separated from the cursor by a wide blank gap.
+fn extract_line_after_cursor(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    cur_abs: u64,
+    cur_col: u16,
+) -> Arc<str> {
+    let grid = term.grid();
+    let cols = grid.columns();
+    if cols == 0 {
+        return Arc::from("");
+    }
+    let max_abs = abs_tracker.abs_line_zero + grid.screen_lines().saturating_sub(1) as u64;
+    let max_walk = (cur_abs + 16).min(max_abs);
+    let mut end_abs = cur_abs;
+    while end_abs < max_walk {
+        let Some(grid_line) = abs_tracker.abs_to_line(end_abs) else {
+            break;
+        };
+        if !grid[grid_line][Column(cols - 1)]
+            .flags
+            .contains(AlacFlags::WRAPLINE)
+        {
+            break;
+        }
+        end_abs += 1;
+    }
+
+    let end_col = cols.min(u16::MAX as usize) as u16;
+    let raw = extract_grid_range_text(term, abs_tracker, cur_abs, cur_col, end_abs, end_col, false);
+    let trimmed = raw.trim_end_matches(' ');
+    if trimmed.is_empty() {
+        return Arc::from("");
+    }
+
+    // Ignore right-aligned shell RPROMPT segments (e.g. Starship / Powerlevel10k / Fish) when the
+    // cursor is on a single non-wrapped row followed by >= 4 blank cells leading to text flush
+    // against the right edge of the terminal.
+    if end_abs == cur_abs
+        && trimmed.bytes().take_while(|&b| b == b' ').count() >= 4
+        && let Some(grid_line) = abs_tracker.abs_to_line(cur_abs)
+    {
+        let row = &grid[grid_line];
+        let mut last_non_blank_col = None;
+        for col in (usize::from(cur_col)..cols).rev() {
+            let cell = &row[Column(col)];
+            if cell.c != ' '
+                && !cell
+                    .flags
+                    .intersects(AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                last_non_blank_col = Some(col);
+                break;
+            }
+        }
+        if last_non_blank_col.is_some_and(|last_col| last_col + 2 >= cols) {
+            return Arc::from("");
+        }
+    }
+
+    Arc::from(trimmed)
 }
 
 /// Extracts text from `(start_abs_line, start_col)` up to `(end_abs_line, end_col)` exclusive,

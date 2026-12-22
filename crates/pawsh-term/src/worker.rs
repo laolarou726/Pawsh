@@ -75,6 +75,8 @@ struct WorkerShared {
     images_populated: AtomicBool,
     latest_prompt: ArcSwap<Option<PromptSnapshot>>,
     prompt_populated: AtomicBool,
+    latest_os_cwd: ArcSwap<Option<Arc<str>>>,
+    resolved_shell_program: ArcSwap<Option<Arc<str>>>,
     latest_running_command: ArcSwap<Option<Arc<str>>>,
     mode_flags: AtomicU32,
     raw_term_mode: AtomicU32,
@@ -167,6 +169,7 @@ impl WorkerShared {
         if (self.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) == 0 {
             if self.prompt_populated.swap(false, Ordering::AcqRel) {
                 self.latest_prompt.store(Arc::new(None));
+                self.latest_os_cwd.store(Arc::new(None));
             }
             return;
         }
@@ -175,6 +178,27 @@ impl WorkerShared {
             self.latest_prompt.store(Arc::new(next));
         }
         self.prompt_populated.store(true, Ordering::Release);
+    }
+
+    /// Refreshes the cached OS process CWD off the UI thread when IntelliSense is subscribed
+    /// and OSC 7 / OSC 9;9 has not already reported a working directory.
+    fn sync_os_cwd_if_subscribed(&self) {
+        if (self.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) == 0 {
+            return;
+        }
+        if self.latest_snapshot.load().cwd.is_some() {
+            return;
+        }
+        let transport = {
+            let guard = self.transport.read();
+            guard.as_ref().map(Arc::clone)
+        };
+        let next = transport
+            .and_then(|t| t.working_directory())
+            .map(Arc::<str>::from);
+        if self.latest_os_cwd.load().as_deref() != next.as_deref() {
+            self.latest_os_cwd.store(Arc::new(next));
+        }
     }
 
     #[inline]
@@ -242,6 +266,7 @@ impl SessionWorkerHandle {
         let initial_protocol_state = engine.packed_protocol_state();
         let initial_progress = engine.progress().to_packed_u16();
         let initial_hook_bits = active_hooks.load(Ordering::Relaxed);
+        let initial_resolved_shell = transport.resolved_shell_program().map(Arc::<str>::from);
         let (initial_prompt, initial_prompt_populated) =
             if (initial_hook_bits & HOOK_ON_INTELLISENSE_BIT) != 0 {
                 (engine.active_prompt_snapshot(), true)
@@ -261,6 +286,8 @@ impl SessionWorkerHandle {
             images_populated: AtomicBool::new(false),
             latest_prompt: ArcSwap::from_pointee(initial_prompt),
             prompt_populated: AtomicBool::new(initial_prompt_populated),
+            latest_os_cwd: ArcSwap::from_pointee(None),
+            resolved_shell_program: ArcSwap::from_pointee(initial_resolved_shell),
             latest_running_command: ArcSwap::from_pointee(None),
             mode_flags: AtomicU32::new(initial_mode_bits),
             raw_term_mode: AtomicU32::new(initial_raw_mode),
@@ -361,7 +388,14 @@ impl SessionWorkerHandle {
                 };
 
                 let transport_arc: Arc<dyn SessionTransport> = Arc::from(active_transport);
+                let next_shell = transport_arc
+                    .resolved_shell_program()
+                    .map(Arc::<str>::from);
+                worker_shared
+                    .resolved_shell_program
+                    .store(Arc::new(next_shell));
                 *worker_shared.transport.write() = Some(Arc::clone(&transport_arc));
+                worker_shared.sync_os_cwd_if_subscribed();
                 let _ = transport_watch_tx.send(Some(Arc::clone(&transport_arc)));
 
                 // If `close()` was requested before `start()` finished, tear down immediately.
@@ -748,6 +782,31 @@ impl SessionWorkerHandle {
             guard.as_ref().map(Arc::clone)
         }?;
         transport.foreground_process_name()
+    }
+
+    /// Queries the active transport directly for the shell process's current working directory
+    /// (Linux `/proc/<pid>/cwd`, macOS `proc_pidinfo`). Prefer [`Self::cached_working_directory`]
+    /// on the GPUI render hot path.
+    pub fn working_directory(&self) -> Option<String> {
+        let transport = {
+            let guard = self.shared.transport.read();
+            guard.as_ref().map(Arc::clone)
+        }?;
+        transport.working_directory()
+    }
+
+    /// Lock-free read of the cached OS process working directory sampled on the background worker
+    /// thread when `ON_INTELLISENSE` is subscribed.
+    #[inline]
+    pub fn cached_working_directory(&self) -> Option<Arc<str>> {
+        self.shared.latest_os_cwd.load().as_ref().clone()
+    }
+
+    /// Lock-free read of the resolved local shell executable program (e.g. `"pwsh.exe"`,
+    /// `"/bin/zsh"`), if provided by the underlying transport.
+    #[inline]
+    pub fn resolved_shell_program(&self) -> Option<Arc<str>> {
+        self.shared.resolved_shell_program.load().as_ref().clone()
     }
 
     /// Batched foreground-process poll across multiple session workers.
@@ -1500,6 +1559,7 @@ fn dispatch_flushed_engine_state(
     session_id: SessionId,
 ) -> Option<Instant> {
     if let Some(snap) = flushed.snap {
+        shared.sync_os_cwd_if_subscribed();
         shared.publish_and_maybe_notify(snap);
     }
 
