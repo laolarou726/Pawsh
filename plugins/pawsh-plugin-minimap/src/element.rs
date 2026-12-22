@@ -39,7 +39,10 @@ pub struct MinimapElement {
 }
 
 impl MinimapElement {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "GPUI custom element constructor receives session, layout, scroll, snapshot, theme, and interaction state"
+    )]
     pub fn new(
         session_id: SessionId,
         width_px: f32,
@@ -355,6 +358,10 @@ impl Element for MinimapElement {
                     let rel = m.abs_line.saturating_sub(base_abs) as f32;
                     let frac = (rel / denom).clamp(0.0, 1.0);
                     let y = track_top + frac * (track_h - 2.0).max(0.0);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "y is a finite viewport pixel coordinate well within i32 range"
+                    )]
                     let y_bucket = (y * 0.5).floor() as i32;
                     if y_bucket == last_bucket_y {
                         continue;
@@ -471,7 +478,13 @@ pub fn y_to_display_offset(
     let pointer_y: f32 = window_y.into();
     let desired_top = (pointer_y - track_top - slider_h * 0.5).clamp(0.0, scrollable_h);
     let frac_from_top = (desired_top / scrollable_h).clamp(0.0, 1.0);
-    ((1.0 - frac_from_top) * history_size as f32).round() as usize
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "frac_from_top is clamped to [0.0, 1.0] so the scaled display offset is non-negative and bounded by history_size"
+    )]
+    let offset = ((1.0 - frac_from_top) * history_size as f32).round() as usize;
+    offset
 }
 
 /// Extracts up to `out.len()` contiguous `(start_bit, end_bit)` horizontal runs from a 64-bit
@@ -486,9 +499,9 @@ pub fn extract_mask_runs(raw_mask: u64, out: &mut [(u8, u8)]) -> usize {
     let mut count = 0usize;
 
     while mask != 0 && count < out.len() {
-        let start = mask.trailing_zeros() as u8;
+        let start = u8::try_from(mask.trailing_zeros()).unwrap_or(64);
         let shifted = mask >> start;
-        let run_len = (!shifted).trailing_zeros() as u8;
+        let run_len = u8::try_from((!shifted).trailing_zeros()).unwrap_or(64);
         let end = start.saturating_add(run_len).min(64);
         out[count] = (start, end);
         count += 1;

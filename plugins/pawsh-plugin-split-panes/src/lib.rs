@@ -797,7 +797,7 @@ mod tests {
 
         // Single-pane layout refuses break_pane_to_tab without losing the pane
         let solo = LayoutNode::leaf(p1, s1);
-        assert!(break_pane_to_tab(solo, p1).is_err());
+        break_pane_to_tab(solo, p1).unwrap_err();
     }
 
     #[test]

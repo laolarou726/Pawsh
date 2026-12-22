@@ -596,8 +596,8 @@ impl ThemesSharedState {
         }
         let current_id = self.effective_theme_id().to_string();
         let cur = ordered.iter().position(|id| id == &current_id).unwrap_or(0);
-        let len = ordered.len() as isize;
-        let next_idx = (cur as isize + delta).rem_euclid(len) as usize;
+        let len = ordered.len().cast_signed();
+        let next_idx = (cur.cast_signed() + delta).rem_euclid(len).cast_unsigned();
         let next_id = &ordered[next_idx];
         self.cli_theme_override = None;
         self.follow_system = false;

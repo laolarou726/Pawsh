@@ -222,6 +222,8 @@ pub fn render_search_bar(
         .flex()
         .items_center()
         .gap(px(5.0))
+        .occlude()
+        .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -272,7 +274,10 @@ pub fn render_search_bar(
     .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "option toggle button helper accepts element id, label, state, tooltip, theme, motion, sink, and message"
+)]
 fn render_option_toggle(
     id: (&'static str, u64),
     label: &'static str,

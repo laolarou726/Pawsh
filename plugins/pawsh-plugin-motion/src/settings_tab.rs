@@ -63,7 +63,10 @@ fn preset_copy_keys(preset: MotionPreset) -> (MotionKey, MotionKey, MotionKey) {
 }
 
 /// Renders the `Motion` Preferences tab contributed by `pawsh.motion`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Motion settings tab renderer accepts settings, preview state, policy, OS flag, i18n, theme, and sink"
+)]
 pub fn render_motion_tab(
     settings: &MotionSettings,
     preview: &MotionPreviewState,
@@ -272,11 +275,13 @@ fn render_preview_sandbox(
     let fps_badge = if !policy.enabled {
         Badge::new(i18n.msg_shared(MotionKey::BadgeInstant), ct).tone(Tone::Warning)
     } else if let Some(fps) = policy.max_fps() {
-        Badge::new(
-            i18n.fmt_shared(MotionKey::badge_fps_cap(fps.round() as u32)),
-            ct,
-        )
-        .tone(Tone::Success)
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "FPS cap is a small positive display refresh rate"
+        )]
+        let fps_cap = fps.round() as u32;
+        Badge::new(i18n.fmt_shared(MotionKey::badge_fps_cap(fps_cap)), ct).tone(Tone::Success)
     } else {
         Badge::new(i18n.msg_shared(MotionKey::BadgeNativeHz), ct).tone(Tone::Accent)
     };

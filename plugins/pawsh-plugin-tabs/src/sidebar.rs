@@ -291,7 +291,10 @@ pub fn render_tabs_sidebar(
         .child(scroll.smooth_scroll())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sidebar group header renderer takes group, counts, color, drag indicator, view, theme, and action sink"
+)]
 fn render_sidebar_group_header(
     group: &TabGroup,
     count: usize,
@@ -354,12 +357,12 @@ fn render_sidebar_group_header(
     let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
 
     let row = with_hover_motion(
-        ("tabs-sb-grp-hover", group_id as usize),
+        ("tabs-sb-grp-hover", group_id),
         true,
         &motion,
         move |hover_t| {
             let mut row = div()
-                .id(ElementId::from(("tabs-sb-grp", group_id as usize)))
+                .id(ElementId::from(("tabs-sb-grp", group_id)))
                 .mx(px(8.0))
                 .px(px(7.0))
                 .py(px(5.0))
@@ -521,7 +524,10 @@ fn render_sidebar_group_header(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sidebar tab node renderer takes tab, pin state, group color, panes, state, view, theme, motion, and sink"
+)]
 fn render_sidebar_tab_node(
     tab: &TabSummary,
     is_pinned: bool,
@@ -877,7 +883,7 @@ fn render_sidebar_tab_node(
         } else {
             ct.text_muted
         };
-        let pane_key = pane_id.as_u64() as usize;
+        let pane_key = pane_id.as_u64();
         let pane_title_fg = if pane.is_active {
             ct.text
         } else {

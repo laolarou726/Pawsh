@@ -29,11 +29,22 @@ impl HslColor {
     }
 }
 
+/// Converts a normalized `f32` channel (`0.0..=1.0`) to a rounded, clamped `u8` (`0..=255`).
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "value is rounded and clamped to the exact u8 range 0.0..=255.0"
+)]
+fn unit_f32_to_u8(v: f32) -> u8 {
+    (v * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
 /// Converts an sRGB [`RgbColor`] into [`HslColor`] (`h: 0..=360`, `s: 0..=100`, `l: 0..=100`).
 pub fn rgb_to_hsl(rgb: RgbColor) -> HslColor {
-    let r = rgb.r as f32 / 255.0;
-    let g = rgb.g as f32 / 255.0;
-    let b = rgb.b as f32 / 255.0;
+    let r = f32::from(rgb.r) / 255.0;
+    let g = f32::from(rgb.g) / 255.0;
+    let b = f32::from(rgb.b) / 255.0;
 
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -75,7 +86,7 @@ pub fn hsl_to_rgb(hsl: HslColor) -> RgbColor {
     let l = (hsl.l / 100.0).clamp(0.0, 1.0);
 
     if s <= f32::EPSILON {
-        let v = (l * 255.0).round().clamp(0.0, 255.0) as u8;
+        let v = unit_f32_to_u8(l);
         return RgbColor::new(v, v, v);
     }
 
@@ -93,9 +104,9 @@ pub fn hsl_to_rgb(hsl: HslColor) -> RgbColor {
     };
 
     RgbColor::new(
-        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
-        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
-        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        unit_f32_to_u8(r1 + m),
+        unit_f32_to_u8(g1 + m),
+        unit_f32_to_u8(b1 + m),
     )
 }
 
@@ -182,9 +193,9 @@ mod tests {
             let hsl = rgb_to_hsl(rgb);
             let back = hsl_to_rgb(hsl);
             assert!(
-                (rgb.r as i16 - back.r as i16).abs() <= 1
-                    && (rgb.g as i16 - back.g as i16).abs() <= 1
-                    && (rgb.b as i16 - back.b as i16).abs() <= 1,
+                rgb.r.abs_diff(back.r) <= 1
+                    && rgb.g.abs_diff(back.g) <= 1
+                    && rgb.b.abs_diff(back.b) <= 1,
                 "roundtrip mismatch for {rgb:?} -> {hsl:?} -> {back:?}"
             );
         }

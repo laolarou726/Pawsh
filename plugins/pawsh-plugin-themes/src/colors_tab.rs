@@ -499,6 +499,16 @@ fn render_inline_color_editor(
         )
 }
 
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "slider value is rounded and clamped to the exact u8 range 0.0..=255.0"
+)]
+fn slider_unit_to_u8(t: f32) -> u8 {
+    (t * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
 fn render_rgb_sliders(
     slot: ColorSlotId,
     current: RgbColor,
@@ -506,25 +516,16 @@ fn render_rgb_sliders(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let sample_r = move |t: f32| {
-        let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-        RgbColor::new(v, current.g, current.b)
-    };
-    let sample_g = move |t: f32| {
-        let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-        RgbColor::new(current.r, v, current.b)
-    };
-    let sample_b = move |t: f32| {
-        let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-        RgbColor::new(current.r, current.g, v)
-    };
+    let sample_r = move |t: f32| RgbColor::new(slider_unit_to_u8(t), current.g, current.b);
+    let sample_g = move |t: f32| RgbColor::new(current.r, slider_unit_to_u8(t), current.b);
+    let sample_b = move |t: f32| RgbColor::new(current.r, current.g, slider_unit_to_u8(t));
 
     let r_row = render_channel_row(
         "color-slider-r",
         "color-stepper-r",
         "R",
         format!("{}", current.r),
-        current.r as f32 / 255.0,
+        f32::from(current.r) / 255.0,
         current,
         current.r > 0,
         current.r < 255,
@@ -542,7 +543,7 @@ fn render_rgb_sliders(
         "color-stepper-g",
         "G",
         format!("{}", current.g),
-        current.g as f32 / 255.0,
+        f32::from(current.g) / 255.0,
         current,
         current.g > 0,
         current.g < 255,
@@ -560,7 +561,7 @@ fn render_rgb_sliders(
         "color-stepper-b",
         "B",
         format!("{}", current.b),
-        current.b as f32 / 255.0,
+        f32::from(current.b) / 255.0,
         current,
         current.b > 0,
         current.b < 255,
@@ -682,7 +683,10 @@ fn render_hsl_sliders(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal color-channel row binds slider/stepper IDs, readouts, bounds, sampler callbacks, theme, and action sink"
+)]
 fn render_channel_row(
     slider_id: &'static str,
     stepper_id: &'static str,

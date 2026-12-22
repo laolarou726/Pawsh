@@ -1778,7 +1778,10 @@ mod tests {
 
         let theme = pawsh_ui::ResolvedTheme::core_default();
         let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
-        #[allow(clippy::default_trait_access)]
+        #[allow(
+            clippy::default_trait_access,
+            reason = "test constructs default TerminalSettings without importing the concrete config type"
+        )]
         let term_settings = Default::default();
         let motion = pawsh_ui::MotionPolicy::instant();
         let commands = pawsh_plugin_api::CommandRegistry::new();

@@ -237,7 +237,10 @@ pub fn render_split_workspace_layout(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive layout tree renderer threads focus, header flags, view, glass tokens, sink, leaf callback, key, and path"
+)]
 fn render_node(
     node: &LayoutNode,
     focused_pane: PaneId,
@@ -549,7 +552,10 @@ fn resolve_leaf_meta<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "leaf pane renderer threads pane/session ids, focus/zoom flags, view, glass tokens, sink, and leaf callback"
+)]
 fn render_leaf_pane(
     pane_id: PaneId,
     session_id: SessionId,
@@ -648,7 +654,10 @@ fn render_leaf_pane(
     container.child(content_wrapper).into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pane header renderer threads pane id, display metadata, focus/zoom flags, hover group, view, theme, glass, and sink"
+)]
 fn render_pane_header(
     pane_id: PaneId,
     meta: &LeafDisplayMeta<'_>,
@@ -892,7 +901,10 @@ fn render_pane_header(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "micro action button helper takes element id, icon, state flags, tooltip, theme, motion, and click handler"
+)]
 fn pane_micro_btn(
     id: (&'static str, u64),
     icon: IconName,

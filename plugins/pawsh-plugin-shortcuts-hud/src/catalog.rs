@@ -157,7 +157,10 @@ pub fn build_shortcuts_catalog_for_platform(
 }
 
 /// Platform-parameterized catalog builder honoring live `[keybindings]` overrides and conflicts.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "catalog builder takes command registry, settings, keybinding overrides/conflicts, i18n, filter flags, and platform flag"
+)]
 pub fn build_shortcuts_catalog_for_platform_with_overrides(
     commands: &CommandRegistry,
     terminal_settings: &TerminalSettings,

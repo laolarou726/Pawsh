@@ -716,7 +716,7 @@ mod tests {
         assert!(theme.builtin);
         assert!((theme.default_window_opacity - exp.win_opacity).abs() < 1e-6);
         assert!((theme.default_chrome_opacity - exp.chrome_opacity).abs() < 1e-6);
-        assert!(theme.validate().is_ok());
+        theme.validate().unwrap();
 
         for (slot, expected_hex) in ThemeColorSlot::UI_SLOTS.iter().zip(exp.ui_hex.iter()) {
             assert_eq!(
@@ -743,7 +743,7 @@ mod tests {
 
         for (idx, expected_hex) in exp.ansi_hex.iter().enumerate() {
             assert_eq!(
-                theme.ansi.get(idx as u8).unwrap().to_hex(),
+                theme.ansi.get(u8::try_from(idx).unwrap()).unwrap().to_hex(),
                 *expected_hex,
                 "theme {} ansi[{idx}]",
                 exp.id
@@ -788,7 +788,7 @@ mod tests {
             let theme = reg.get(extra_light).unwrap();
             assert!(theme.is_light);
             assert!(theme.builtin);
-            assert!(theme.validate().is_ok());
+            theme.validate().unwrap();
             assert!(meets_wcag_aa(theme.colors.text, theme.colors.bg));
             assert!(meets_wcag_aa(theme.colors.term_fg, theme.colors.term_bg));
             assert!(
@@ -1113,10 +1113,10 @@ mod tests {
         );
 
         let bad_hex_json = minimal_json.replace("#3FB950", "#ZZZZZZ");
-        assert!(target_json.import_theme_str(&bad_hex_json).is_err());
+        let _ = target_json.import_theme_str(&bad_hex_json).unwrap_err();
 
         let bad_hex_toml = toml_export.replace("#00E5FF", "#12345");
-        assert!(target_toml.import_theme_str(&bad_hex_toml).is_err());
+        let _ = target_toml.import_theme_str(&bad_hex_toml).unwrap_err();
 
         let bad_id_toml = toml_export.replace("arctic-glass", "../evil");
         assert!(matches!(

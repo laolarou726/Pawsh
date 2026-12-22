@@ -467,6 +467,8 @@ pub fn render_shortcuts_hud_overlay(
 
     if !exiting {
         card = card
+            .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -540,6 +542,7 @@ pub fn render_shortcuts_hud_overlay(
         let close_right = Rc::clone(sink);
         backdrop = backdrop
             .occlude()
+            .cursor_default()
             .on_scroll(|_, _, cx| {
                 cx.stop_propagation();
             })
@@ -588,7 +591,10 @@ fn balance_two_columns(groups: Vec<ShortcutGroup>) -> (Vec<ShortcutGroup>, Vec<S
     (left, right)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "category card renderer takes category, entries, pin state, sequence counter, view, theme, motion, and action sink"
+)]
 fn render_category_card(
     category: ShortcutCategory,
     entries: &[ShortcutEntry],

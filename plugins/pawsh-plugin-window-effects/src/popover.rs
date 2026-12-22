@@ -139,9 +139,12 @@ pub fn render_acrylic_popover(
     if !exiting {
         container = container
             .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
     }
-    container.child(popover).into_any_element()
+    container
+        .child(popover.interactive(!exiting))
+        .into_any_element()
 }

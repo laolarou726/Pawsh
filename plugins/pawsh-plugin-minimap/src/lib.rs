@@ -303,6 +303,11 @@ impl UiPlugin for MinimapUiPlugin {
 
         let inspector = view.services.get::<Arc<dyn TerminalSessionInspector>>()?;
         let pane_h = f32::from(ctx.pane_bounds.size.height).max(64.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "pane_h is clamped >= 64.0 and the resulting bucket count is clamped to [32, 512]"
+        )]
         let max_buckets = ((pane_h * 0.5).ceil() as usize).clamp(32, 512);
         let minimap = inspector.sample_minimap(ctx.session_id, max_buckets)?;
 

@@ -515,12 +515,22 @@ fn parse_iterm2_color_dict(cursor: &mut XmlCursor<'_>) -> Result<Option<RgbColor
 
     match (r, g, b) {
         (Some(rv), Some(gv), Some(bv)) => Ok(Some(RgbColor::new(
-            (rv.clamp(0.0, 1.0) * 255.0).round() as u8,
-            (gv.clamp(0.0, 1.0) * 255.0).round() as u8,
-            (bv.clamp(0.0, 1.0) * 255.0).round() as u8,
+            unit_f64_to_u8(rv),
+            unit_f64_to_u8(gv),
+            unit_f64_to_u8(bv),
         ))),
         _ => Ok(None),
     }
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to 0.0..=1.0 so (v * 255.0).round() is within 0..=255"
+)]
+fn unit_f64_to_u8(v: f64) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn apply_iterm2_key(scheme: &mut ImportedRawScheme, key: &str, color: RgbColor) {

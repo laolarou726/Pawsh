@@ -373,7 +373,10 @@ pub fn render_enhanced_tab_strip(
     strip.smooth_scroll().into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "tab group chip renderer accepts group, counts, drag indicator, view, glass tokens, motion policy, and sink"
+)]
 fn render_group_chip(
     group: &TabGroup,
     member_count: usize,
@@ -620,7 +623,10 @@ fn render_group_chip(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "tab item renderer accepts tab summary, pin/group state, badges, plugin state, FLIP offset, view, glass, policy, and sink"
+)]
 fn render_tab_item(
     tab: &TabSummary,
     is_pinned: bool,
@@ -953,7 +959,10 @@ fn render_tab_item(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compact pinned tab pill renderer accepts tab summary, accent, unread state, hint style, view, glass, theme, policy, and sink"
+)]
 fn render_compact_pinned_pill(
     tab: &TabSummary,
     accent: Hsla,

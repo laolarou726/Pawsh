@@ -27,7 +27,10 @@ pub enum HoldTriggerKey {
     CtrlShift,
 }
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "Default variant is platform-dependent (Super on macOS, Ctrl elsewhere)"
+)]
 impl Default for HoldTriggerKey {
     fn default() -> Self {
         #[cfg(target_os = "macos")]

@@ -302,12 +302,12 @@ pub fn render_context_menu_popover(
                     let text_col = ct.text;
                     let motion = view.effective_motion();
                     grp_pills = grp_pills.child(with_hover_motion(
-                        ("tabs-ctx-join-grp-hover", gid as usize),
+                        ("tabs-ctx-join-grp-hover", gid),
                         true,
                         &motion,
                         move |hover_t| {
                             div()
-                                .id(("tabs-ctx-join-grp", gid as usize))
+                                .id(("tabs-ctx-join-grp", gid))
                                 .px(px(7.0))
                                 .py(px(2.5))
                                 .rounded_full()
@@ -417,6 +417,7 @@ pub fn render_context_menu_popover(
                     .top(px(top))
                     .left(px(left))
                     .occlude()
+                    .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -504,6 +505,7 @@ pub fn render_context_menu_popover(
                     .top(px(top))
                     .left(px(left))
                     .occlude()
+                    .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -724,7 +726,13 @@ pub fn render_watermark_modal(
 
     // Opacity slider + presets
     let op_norm = (dialog.opacity / SessionWatermark::MAX_OPACITY).clamp(0.0, 1.0);
-    let op_pct = format!("{}%", (dialog.opacity * 100.0).round() as u32);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "watermark dialog opacity is clamped to a small non-negative percentage"
+    )]
+    let op_pct_val = (dialog.opacity * 100.0).round() as u32;
+    let op_pct = format!("{op_pct_val}%");
     let op_slider_sink = Rc::clone(sink);
     let op_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let opacity = t.clamp(0.0, 1.0) * SessionWatermark::MAX_OPACITY;

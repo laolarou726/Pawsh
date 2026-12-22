@@ -451,8 +451,8 @@ fn render_wallpaper_section(
 
     let preview_box = if has_path {
         let fit_s = i18n.msg(desc.fit.message_key());
-        let op_pct = (desc.opacity * 100.0).round() as u32;
-        let blur_px = desc.blur_radius.round() as u32;
+        let op_pct = round_nonneg_u32(desc.opacity * 100.0);
+        let blur_px = round_nonneg_u32(desc.blur_radius);
         let summary = i18n.fmt_shared(WindowEffectsKey::wallpaper_preview_summary(
             &fit_s, op_pct, blur_px,
         ));
@@ -586,6 +586,17 @@ fn render_wallpaper_section(
         .into_any_element()
 }
 
+/// Rounds a finite non-negative UI display metric (percentage or pixel radius) to `u32`.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "UI percentages and pixel radii are small finite non-negative numbers"
+)]
+fn round_nonneg_u32(v: f32) -> u32 {
+    v.max(0.0).round() as u32
+}
+
 fn render_wallpaper_blur_control(
     value: f32,
     disabled: bool,
@@ -623,10 +634,11 @@ fn render_wallpaper_blur_control(
         .gap(px(5.0));
     for p in PRESETS {
         let active = !disabled && (rounded - p).abs() < 0.5;
+        let p_px = round_nonneg_u32(p);
         chip_row = chip_row.child(
             Chip::new(
-                format!("wallpaper-blur-preset-{}", p as u32),
-                format!("{} px", p as u32),
+                format!("wallpaper-blur-preset-{p_px}"),
+                format!("{p_px} px"),
                 ct,
             )
             .active(active)
@@ -719,14 +731,14 @@ fn render_shader_section(
 
     if shader.enabled {
         let preset_name = i18n.msg(shader.preset.message_key());
-        let intensity_pct = (shader.intensity * 100.0).round() as u32;
+        let intensity_pct = round_nonneg_u32(shader.intensity * 100.0);
         let header_text = i18n.fmt_shared(WindowEffectsKey::shader_preview_active(
             &preset_name,
             intensity_pct,
         ));
         let metric_text = match shader.preset {
             VisualShaderPreset::SubtleCrt => {
-                let s_pct = (shader.scanline_opacity * 100.0).round() as u32;
+                let s_pct = round_nonneg_u32(shader.scanline_opacity * 100.0);
                 i18n.fmt_shared(WindowEffectsKey::shader_preview_scanlines(s_pct))
             }
             VisualShaderPreset::SoftBloom => {
@@ -855,20 +867,17 @@ fn render_terminal_padding_control(
         .gap(px(5.0));
     for pad in PRESETS {
         let active = (clamped - pad).abs() < 0.5;
+        let pad_px = round_nonneg_u32(pad);
         chip_row = chip_row.child(
-            Chip::new(
-                format!("term-pad-{}", pad as u32),
-                format!("{} px", pad as u32),
-                ct,
-            )
-            .active(active)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                WindowEffectsMessage::SetTerminalPadding(pad),
-            )),
+            Chip::new(format!("term-pad-{pad_px}"), format!("{pad_px} px"), ct)
+                .active(active)
+                .bordered(true)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    WindowEffectsMessage::SetTerminalPadding(pad),
+                )),
         );
     }
 
@@ -997,10 +1006,11 @@ fn render_blur_radius_control(
         .gap(px(5.0));
     for p in PRESETS {
         let active = !disabled && (rounded - p).abs() < 0.5;
+        let p_px = round_nonneg_u32(p);
         chip_row = chip_row.child(
             Chip::new(
-                format!("blur-radius-preset-{}", p as u32),
-                format!("{} px", p as u32),
+                format!("blur-radius-preset-{p_px}"),
+                format!("{p_px} px"),
                 ct,
             )
             .active(active)
@@ -1063,7 +1073,10 @@ fn render_blur_radius_control(
 }
 
 /// Sleek continuous 6px opacity slider + step buttons + preset chips + theme-default reset.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared opacity control binds ID, title, bounds, presets, theme default, display flags, theme, motion, and message factory"
+)]
 pub fn render_opacity_control(
     id_prefix: &'static str,
     title: impl Into<SharedString>,
@@ -1082,7 +1095,7 @@ pub fn render_opacity_control(
 ) -> AnyElement {
     let ct = &theme.components;
     let clamped = value.clamp(min_val, max_val);
-    let pct = (clamped * 100.0).round() as u32;
+    let pct = round_nonneg_u32(clamped * 100.0);
     let normalized = ((clamped - min_val) / (max_val - min_val)).clamp(0.0, 1.0);
 
     let sink_slider = Rc::clone(sink);
@@ -1149,7 +1162,7 @@ pub fn render_opacity_control(
         .items_center()
         .gap(px(5.0));
     for &p in presets {
-        let p_pct = (p * 100.0).round() as u32;
+        let p_pct = round_nonneg_u32(p * 100.0);
         let active = !disabled && (clamped - p).abs() < 0.015;
         chip_row = chip_row.child(
             Chip::new(

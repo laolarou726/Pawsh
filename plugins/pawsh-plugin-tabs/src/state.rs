@@ -760,7 +760,8 @@ impl TabsState {
         self.pinned_tabs.retain(|&id| id != tab_id);
         let group_id = self.next_group_id;
         self.next_group_id = self.next_group_id.saturating_add(1);
-        let preset_idx = ((group_id as usize).saturating_sub(1)) % TAB_COLOR_PRESETS.len();
+        let preset_len = u64::try_from(TAB_COLOR_PRESETS.len()).unwrap_or(1);
+        let preset_idx = usize::try_from(group_id.saturating_sub(1) % preset_len).unwrap_or(0);
         let group_color = color.unwrap_or_else(|| TAB_COLOR_PRESETS[preset_idx].hex.to_string());
         let group_name = name
             .map(|n| n.trim().to_string())
@@ -1152,7 +1153,9 @@ impl TabsState {
                 group_info.name
             };
             let group_color = if group_info.color.trim().is_empty() {
-                let preset_idx = ((group_id as usize).saturating_sub(1)) % TAB_COLOR_PRESETS.len();
+                let preset_len = u64::try_from(TAB_COLOR_PRESETS.len()).unwrap_or(1);
+                let preset_idx =
+                    usize::try_from(group_id.saturating_sub(1) % preset_len).unwrap_or(0);
                 TAB_COLOR_PRESETS[preset_idx].hex.to_string()
             } else {
                 group_info.color

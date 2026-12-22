@@ -449,14 +449,15 @@ impl WindowEffectsConfig {
                 0,
                 0.0,
             ),
-            (true, VisualShaderPreset::CursorTrail) => (
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                (70.0 + intensity * 190.0).round() as u32,
-                0.15 + intensity * 0.55,
-            ),
+            (true, VisualShaderPreset::CursorTrail) => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "intensity is clamped to 0.0..=1.0 so decay_ms is in 70..=260"
+                )]
+                let decay_ms = (70.0 + intensity.clamp(0.0, 1.0) * 190.0).round() as u32;
+                (0.0, 0.0, 0.0, 0.0, decay_ms, 0.15 + intensity * 0.55)
+            }
             _ => (0.0, 0.0, 0.0, 0.0, 0, 0.0),
         };
 
@@ -522,9 +523,20 @@ pub fn parse_backdrop_mode(value: &str) -> Option<BackdropMode> {
     }
 }
 
+/// Converts a clamped `0.0..=1.0` opacity into a rounded integer percentage (`0..=100`).
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "window_opacity is clamped to 0.0..=1.0 so the rounded percentage is in 0..=100"
+)]
+fn opacity_percent_u16(window_opacity: f32) -> u16 {
+    (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16
+}
+
 /// Formats the concise status-bar backdrop + opacity readout (`82%`, `Glass 82%`, `Opaque`).
 pub fn format_backdrop_badge(mode: BackdropMode, window_opacity: f32) -> String {
-    let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
+    let pct = opacity_percent_u16(window_opacity);
     match mode {
         BackdropMode::Acrylic => format!("{pct}%"),
         BackdropMode::Transparent => format!("Glass {pct}%"),
@@ -538,7 +550,7 @@ pub fn format_backdrop_badge_i18n(
     window_opacity: f32,
     i18n: &I18nSnapshot,
 ) -> String {
-    let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
+    let pct = opacity_percent_u16(window_opacity);
     match mode {
         BackdropMode::Acrylic => format!("{pct}%"),
         BackdropMode::Transparent => i18n.fmt(WindowEffectsKey::badge_glass(pct)),
@@ -552,7 +564,7 @@ pub fn format_backdrop_badge_shared(
     window_opacity: f32,
     i18n: &I18nSnapshot,
 ) -> SharedString {
-    let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
+    let pct = opacity_percent_u16(window_opacity);
     match mode {
         BackdropMode::Acrylic => SharedString::from(format!("{pct}%")),
         BackdropMode::Transparent => i18n.fmt_shared(WindowEffectsKey::badge_glass(pct)),

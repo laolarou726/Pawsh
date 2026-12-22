@@ -651,7 +651,10 @@ fn build_broadcast_bar_div(
         .child(input_row)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "UI helper takes target metadata, selection flags, theme, motion, and action sink"
+)]
 fn render_target_chip(
     target: &BroadcastTargetInfo,
     selected: bool,

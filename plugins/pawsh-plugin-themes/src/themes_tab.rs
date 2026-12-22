@@ -738,7 +738,12 @@ fn render_theme_card(
         swatch_bar = swatch_bar.child(div().flex_1().h_full().bg(rgb_to_hsla(sw, 1.0)));
     }
 
-    let pct = (preset.default_window_opacity * 100.0).round() as u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "opacity percentage is clamped to 0.0..=100.0 before rounding to u32"
+    )]
+    let pct = (preset.default_window_opacity.clamp(0.0, 1.0) * 100.0).round() as u32;
     let meta_caption = if !preset.builtin {
         i18n.fmt_shared(ThemesKey::meta_custom(pct))
     } else if preset.is_light {
