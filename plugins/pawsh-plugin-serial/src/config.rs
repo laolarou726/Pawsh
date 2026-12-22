@@ -302,11 +302,10 @@ impl LineEnding {
                 while i < data.len() {
                     if data[i] == b'\r' {
                         out.push(b'\r');
+                        out.push(b'\n');
                         if data.get(i + 1) == Some(&b'\n') {
-                            out.push(b'\n');
                             i += 2;
                         } else {
-                            out.push(b'\n');
                             i += 1;
                         }
                     } else {

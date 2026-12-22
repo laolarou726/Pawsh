@@ -968,12 +968,12 @@ mod tests {
 
     #[test]
     fn rejects_invalid_container_uris() {
-        assert!(parse_container_uri("not-a-uri").is_err());
-        assert!(parse_container_uri("docker://").is_err());
-        assert!(parse_container_uri("docker://@web").is_err());
-        assert!(parse_container_uri("docker://web/invalid").is_err());
-        assert!(parse_container_uri("k8s://prod/pod?mode=bogus").is_err());
-        assert!(parse_container_uri("ssh://host").is_err());
+        parse_container_uri("not-a-uri").unwrap_err();
+        parse_container_uri("docker://").unwrap_err();
+        parse_container_uri("docker://@web").unwrap_err();
+        parse_container_uri("docker://web/invalid").unwrap_err();
+        parse_container_uri("k8s://prod/pod?mode=bogus").unwrap_err();
+        parse_container_uri("ssh://host").unwrap_err();
     }
 
     #[test]

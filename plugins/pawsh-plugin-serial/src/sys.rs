@@ -331,7 +331,7 @@ mod platform {
     }
 
     pub(crate) fn configure_dcb(dcb: &mut Dcb, profile: &SerialProfile) {
-        dcb.length = size_of::<Dcb>() as u32;
+        dcb.length = u32::try_from(size_of::<Dcb>()).unwrap_or(0);
         dcb.baud_rate = profile.baud_rate;
         dcb.byte_size = profile.data_bits.as_u8();
         dcb.parity = match profile.parity {
@@ -396,10 +396,11 @@ mod platform {
         stop_event: Handle,
     }
 
-    // SAFETY: Win32 overlapped file/event handles are safe to share across reader/writer threads.
-    // Reader exclusively uses `read_event`, writer exclusively uses `write_event`, and `stop_event`
-    // is a manual-reset event set once on close.
+    // SAFETY: Win32 overlapped file/event handles may be transferred across threads.
     unsafe impl Send for PlatformSerialPort {}
+    // SAFETY: Concurrent access is partitioned: reader exclusively uses `read_event`, writer
+    // exclusively uses `write_event`, `stop_event` is set once on close, and Win32 handles allow
+    // concurrent overlapped I/O and signaling.
     unsafe impl Sync for PlatformSerialPort {}
 
     impl PlatformSerialPort {
@@ -423,12 +424,16 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
 
+            // SAFETY: Creates an unnamed manual-reset Win32 event with default security attributes.
             let read_event = unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
+            // SAFETY: Creates an unnamed manual-reset Win32 event with default security attributes.
             let write_event = unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
+            // SAFETY: Creates an unnamed manual-reset Win32 event with default security attributes.
             let stop_event = unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
 
             if read_event.is_null() || write_event.is_null() || stop_event.is_null() {
                 let err = io::Error::last_os_error();
+                // SAFETY: Closes only valid non-null Win32 handles created above before returning the error.
                 unsafe {
                     if !read_event.is_null() {
                         CloseHandle(read_event);
@@ -451,16 +456,22 @@ mod platform {
                 stop_event,
             };
 
+            // SAFETY: `Dcb` is a `#[repr(C)]` POD Win32 struct valid in its all-zero bit pattern.
             let mut dcb: Dcb = unsafe { std::mem::zeroed() };
-            dcb.length = size_of::<Dcb>() as u32;
-            if unsafe { GetCommState(port.handle, &raw mut dcb) } == 0 {
+            dcb.length = u32::try_from(size_of::<Dcb>()).unwrap_or(0);
+            // SAFETY: `port.handle` is a valid open serial handle and `dcb` has its byte length set.
+            let got_state = unsafe { GetCommState(port.handle, &raw mut dcb) };
+            if got_state == 0 {
                 return Err(io::Error::last_os_error());
             }
             configure_dcb(&mut dcb, profile);
-            if unsafe { SetCommState(port.handle, &raw const dcb) } == 0 {
+            // SAFETY: `port.handle` is valid and `dcb` holds initialized Win32 serial parameters.
+            let set_state = unsafe { SetCommState(port.handle, &raw const dcb) };
+            if set_state == 0 {
                 return Err(io::Error::last_os_error());
             }
 
+            // SAFETY: `port.handle` is a valid open Win32 serial handle.
             let _ = unsafe { SetupComm(port.handle, 16 * 1024, 16 * 1024) };
 
             // Golden Win32 serial read timeout: returns immediately if bytes are buffered,
@@ -472,10 +483,13 @@ mod platform {
                 write_total_timeout_multiplier: 0,
                 write_total_timeout_constant: 2_000,
             };
-            if unsafe { SetCommTimeouts(port.handle, &raw const timeouts) } == 0 {
+            // SAFETY: `port.handle` is valid and `timeouts` is a fully initialized `CommTimeouts`.
+            let set_timeouts = unsafe { SetCommTimeouts(port.handle, &raw const timeouts) };
+            if set_timeouts == 0 {
                 return Err(io::Error::last_os_error());
             }
 
+            // SAFETY: `port.handle` is a valid open Win32 serial handle.
             let _ = unsafe {
                 PurgeComm(
                     port.handle,
@@ -496,19 +510,22 @@ mod platform {
             if buf.is_empty() {
                 return Ok(0);
             }
-            let max_len = buf.len().min(u32::MAX as usize) as u32;
+            let max_len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
 
             loop {
                 if closed.load(Ordering::Acquire) {
                     return Ok(0);
                 }
 
+                // SAFETY: `self.read_event` is a valid manual-reset Win32 event owned by `self`.
                 unsafe {
                     ResetEvent(self.read_event);
                 }
                 let mut ov = Overlapped::with_event(self.read_event);
                 let mut bytes_read: u32 = 0;
 
+                // SAFETY: `self.handle` is valid, `buf` is exclusively borrowed for `max_len` bytes,
+                // and `ov`/`bytes_read` remain alive until completion or synchronous cancellation.
                 let ok = unsafe {
                     ReadFile(
                         self.handle,
@@ -529,8 +546,11 @@ mod platform {
                 let err = io::Error::last_os_error();
                 if err.raw_os_error() == Some(ERROR_IO_PENDING) {
                     let handles = [self.read_event, self.stop_event];
+                    // SAFETY: `handles` holds 2 valid Win32 event handles alive for the wait duration.
                     let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                     if wait == WAIT_OBJECT_1 || closed.load(Ordering::Acquire) {
+                        // SAFETY: Cancels the pending overlapped read and waits (`b_wait = 1`) so
+                        // the kernel stops referencing `buf` and `ov` before this frame returns.
                         unsafe {
                             CancelIoEx(self.handle, &raw const ov);
                             let mut ignored = 0u32;
@@ -545,10 +565,11 @@ mod platform {
                     }
                     if wait == WAIT_OBJECT_0 {
                         let mut transferred = 0u32;
-                        if unsafe {
+                        // SAFETY: `self.handle` is valid and `self.read_event` signaled `ov` completion.
+                        let got_res = unsafe {
                             GetOverlappedResult(self.handle, &raw const ov, &raw mut transferred, 0)
-                        } != 0
-                        {
+                        };
+                        if got_res != 0 {
                             if transferred > 0 {
                                 return Ok(transferred as usize);
                             }
@@ -574,13 +595,16 @@ mod platform {
             let mut offset = 0;
             while offset < data.len() {
                 let slice = &data[offset..];
-                let to_write = slice.len().min(u32::MAX as usize) as u32;
+                let to_write = u32::try_from(slice.len()).unwrap_or(u32::MAX);
+                // SAFETY: `self.write_event` is a valid manual-reset Win32 event owned by `self`.
                 unsafe {
                     ResetEvent(self.write_event);
                 }
                 let mut ov = Overlapped::with_event(self.write_event);
                 let mut written: u32 = 0;
 
+                // SAFETY: `self.handle` is valid, `slice` stays alive for `to_write` bytes, and
+                // `ov`/`written` remain alive until completion or synchronous cancellation.
                 let ok = unsafe {
                     WriteFile(
                         self.handle,
@@ -598,8 +622,11 @@ mod platform {
                     if err.raw_os_error() != Some(ERROR_IO_PENDING) {
                         return Err(err);
                     }
+                    // SAFETY: `self.write_event` is a valid Win32 event handle owned by `self`.
                     let wait = unsafe { WaitForSingleObject(self.write_event, 2_500) };
                     if wait != WAIT_OBJECT_0 {
+                        // SAFETY: Cancels the timed-out overlapped write and waits (`b_wait = 1`)
+                        // until the kernel releases `slice` and `ov` before returning.
                         unsafe {
                             CancelIoEx(self.handle, &raw const ov);
                             let mut ignored = 0u32;
@@ -616,9 +643,10 @@ mod platform {
                         ));
                     }
                     let mut tr = 0u32;
-                    if unsafe { GetOverlappedResult(self.handle, &raw const ov, &raw mut tr, 0) }
-                        == 0
-                    {
+                    // SAFETY: `self.handle` is valid and `self.write_event` signaled `ov` completion.
+                    let got_res =
+                        unsafe { GetOverlappedResult(self.handle, &raw const ov, &raw mut tr, 0) };
+                    if got_res == 0 {
                         return Err(io::Error::last_os_error());
                     }
                     tr as usize
@@ -637,7 +665,9 @@ mod platform {
 
         pub fn set_dtr(&self, level: bool) -> io::Result<()> {
             let func = if level { SETDTR } else { CLRDTR };
-            if unsafe { EscapeCommFunction(self.handle, func) } == 0 {
+            // SAFETY: `self.handle` is a valid open Win32 serial handle and `func` is `SETDTR`/`CLRDTR`.
+            let ok = unsafe { EscapeCommFunction(self.handle, func) };
+            if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -645,24 +675,31 @@ mod platform {
 
         pub fn set_rts(&self, level: bool) -> io::Result<()> {
             let func = if level { SETRTS } else { CLRRTS };
-            if unsafe { EscapeCommFunction(self.handle, func) } == 0 {
+            // SAFETY: `self.handle` is a valid open Win32 serial handle and `func` is `SETRTS`/`CLRRTS`.
+            let ok = unsafe { EscapeCommFunction(self.handle, func) };
+            if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         }
 
         pub fn send_break(&self) -> io::Result<()> {
-            if unsafe { SetCommBreak(self.handle) } == 0 {
+            // SAFETY: `self.handle` is a valid open Win32 serial device handle.
+            let set_ok = unsafe { SetCommBreak(self.handle) };
+            if set_ok == 0 {
                 return Err(io::Error::last_os_error());
             }
             std::thread::sleep(Duration::from_millis(250));
-            if unsafe { ClearCommBreak(self.handle) } == 0 {
+            // SAFETY: `self.handle` is a valid open Win32 serial device handle.
+            let clear_ok = unsafe { ClearCommBreak(self.handle) };
+            if clear_ok == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         }
 
         pub fn signal_close(&self) {
+            // SAFETY: `self.stop_event` and `self.handle` remain valid until `Drop` runs.
             unsafe {
                 SetEvent(self.stop_event);
                 CancelIoEx(self.handle, ptr::null());
@@ -672,6 +709,8 @@ mod platform {
 
     impl Drop for PlatformSerialPort {
         fn drop(&mut self) {
+            // SAFETY: `Drop` has exclusive `&mut self`; wake waiters, cancel pending I/O, and
+            // close every owned Win32 kernel handle exactly once.
             unsafe {
                 SetEvent(self.stop_event);
                 CancelIoEx(self.handle, ptr::null());
@@ -703,6 +742,7 @@ mod platform {
     fn enumerate_registry_serialcomm(out: &mut BTreeMap<String, Option<String>>) {
         let subkey = to_wide_null("HARDWARE\\DEVICEMAP\\SERIALCOMM");
         let mut hkey: Hkey = ptr::null_mut();
+        // SAFETY: `subkey` is null-terminated UTF-16 and `hkey` is a valid out-pointer.
         let status = unsafe {
             RegOpenKeyExW(
                 HKEY_LOCAL_MACHINE,
@@ -720,10 +760,12 @@ mod platform {
         let mut name_buf = vec![0u16; 256];
         let mut data_buf = vec![0u8; 256];
         loop {
-            let mut name_len = name_buf.len() as u32;
-            let mut data_len = data_buf.len() as u32;
+            let mut name_len = u32::try_from(name_buf.len()).unwrap_or(u32::MAX);
+            let mut data_len = u32::try_from(data_buf.len()).unwrap_or(u32::MAX);
             let mut value_type = 0u32;
 
+            // SAFETY: `hkey` is an open registry key; `name_buf` and `data_buf` capacities match
+            // `name_len` (UTF-16 units) and `data_len` (bytes).
             let res = unsafe {
                 RegEnumValueW(
                     hkey,
@@ -775,6 +817,7 @@ mod platform {
             }
         }
 
+        // SAFETY: `hkey` was opened by `RegOpenKeyExW` above and is closed once here.
         unsafe {
             RegCloseKey(hkey);
         }
@@ -785,7 +828,9 @@ mod platform {
         let mut buf: Vec<u16>;
         let written = loop {
             buf = vec![0u16; capacity];
-            let res = unsafe { QueryDosDeviceW(ptr::null(), buf.as_mut_ptr(), capacity as u32) };
+            let cap_u32 = u32::try_from(capacity).unwrap_or(u32::MAX);
+            // SAFETY: Null device name enumerates MS-DOS device names into `buf` of `cap_u32` UTF-16 units.
+            let res = unsafe { QueryDosDeviceW(ptr::null(), buf.as_mut_ptr(), cap_u32) };
             if res != 0 {
                 break res as usize;
             }
@@ -826,6 +871,7 @@ mod platform {
             profile.flow_control = FlowControl::Hardware;
             profile.dtr_on_open = true;
 
+            // SAFETY: `Dcb` is a `#[repr(C)]` POD Win32 struct valid in its all-zero representation.
             let mut dcb: Dcb = unsafe { std::mem::zeroed() };
             configure_dcb(&mut dcb, &profile);
 
@@ -873,7 +919,10 @@ mod platform {
 
         #[repr(C)]
         #[derive(Clone, Copy)]
-        #[allow(clippy::struct_field_names)]
+        #[allow(
+            clippy::struct_field_names,
+            reason = "field names match the POSIX/macOS C struct termios ABI (`c_*`)"
+        )]
         pub struct Termios {
             pub c_iflag: TcFlag,
             pub c_oflag: TcFlag,
@@ -932,7 +981,10 @@ mod platform {
 
         #[repr(C)]
         #[derive(Clone, Copy)]
-        #[allow(clippy::struct_field_names)]
+        #[allow(
+            clippy::struct_field_names,
+            reason = "field names match the POSIX/Linux C struct termios ABI (`c_*`)"
+        )]
         pub struct Termios {
             pub c_iflag: TcFlag,
             pub c_oflag: TcFlag,
@@ -1030,6 +1082,7 @@ mod platform {
                 io::Error::new(io::ErrorKind::InvalidInput, "NUL byte in port path")
             })?;
 
+            // SAFETY: `c_path` is a valid NUL-terminated C string; `open` flags request no mode arg.
             let fd = unsafe {
                 open(
                     c_path.as_ptr(),
@@ -1041,8 +1094,11 @@ mod platform {
             }
 
             let mut pipe_fds: [c_int; 2] = [-1; 2];
-            if unsafe { pipe(pipe_fds.as_mut_ptr()) } < 0 {
+            // SAFETY: `pipe_fds` is a valid writable 2-element `c_int` array.
+            let pipe_res = unsafe { pipe(pipe_fds.as_mut_ptr()) };
+            if pipe_res < 0 {
                 let err = io::Error::last_os_error();
+                // SAFETY: `fd` was opened above and is closed once on initialization failure.
                 unsafe {
                     close(fd);
                 }
@@ -1055,8 +1111,11 @@ mod platform {
                 wake_writer: pipe_fds[1],
             };
 
+            // SAFETY: `abi::Termios` is a `#[repr(C)]` POD POSIX struct valid when zeroed.
             let mut tio: abi::Termios = unsafe { std::mem::zeroed() };
-            if unsafe { tcgetattr(port.fd, &raw mut tio) } < 0 {
+            // SAFETY: `port.fd` is an open serial descriptor and `tio` is a valid out-pointer.
+            let get_res = unsafe { tcgetattr(port.fd, &raw mut tio) };
+            if get_res < 0 {
                 return Err(io::Error::last_os_error());
             }
 
@@ -1090,13 +1149,16 @@ mod platform {
 
             let speed = abi::standard_speed(profile.baud_rate);
             if let Some(std_speed) = speed {
+                // SAFETY: `tio` is a valid initialized `Termios` struct and `std_speed` is a valid ABI baud constant.
                 unsafe {
                     cfsetispeed(&raw mut tio, std_speed);
                     cfsetospeed(&raw mut tio, std_speed);
                 }
             }
 
-            if unsafe { tcsetattr(port.fd, abi::TCSANOW, &raw const tio) } < 0 {
+            // SAFETY: `port.fd` is an open serial descriptor and `tio` is a fully initialized `Termios`.
+            let set_res = unsafe { tcsetattr(port.fd, abi::TCSANOW, &raw const tio) };
+            if set_res < 0 {
                 return Err(io::Error::last_os_error());
             }
 
@@ -1104,7 +1166,9 @@ mod platform {
                 #[cfg(target_os = "macos")]
                 {
                     let custom: abi::Speed = profile.baud_rate as abi::Speed;
-                    if unsafe { ioctl(port.fd, abi::IOSSIOSPEED, &raw const custom) } < 0 {
+                    // SAFETY: `port.fd` is open and `IOSSIOSPEED` expects a pointer to `abi::Speed`.
+                    let ioctl_res = unsafe { ioctl(port.fd, abi::IOSSIOSPEED, &raw const custom) };
+                    if ioctl_res < 0 {
                         return Err(io::Error::last_os_error());
                     }
                 }
@@ -1120,6 +1184,7 @@ mod platform {
                 }
             }
 
+            // SAFETY: `port.fd` is an open serial descriptor and `TCIOFLUSH` is a valid queue selector.
             let _ = unsafe { tcflush(port.fd, abi::TCIOFLUSH) };
             let _ = port.set_dtr(profile.dtr_on_open);
             if profile.flow_control != FlowControl::Hardware {
@@ -1149,6 +1214,7 @@ mod platform {
                         revents: 0,
                     },
                 ];
+                // SAFETY: `fds` is a valid writable 2-element `PollFd` array referencing open descriptors.
                 let ready = unsafe { poll(fds.as_mut_ptr(), 2, 250) };
                 if ready < 0 {
                     let err = io::Error::last_os_error();
@@ -1169,9 +1235,10 @@ mod platform {
                     return Ok(0);
                 }
                 if (fds[0].revents & POLLIN) != 0 {
+                    // SAFETY: `self.fd` is an open descriptor and `buf` is valid for `buf.len()` writable bytes.
                     let n = unsafe { read(self.fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
                     if n > 0 {
-                        return Ok(n as usize);
+                        return Ok(n.cast_unsigned());
                     }
                     if n == 0 {
                         return Ok(0);
@@ -1192,9 +1259,10 @@ mod platform {
             let mut offset = 0;
             while offset < data.len() {
                 let slice = &data[offset..];
+                // SAFETY: `self.fd` is an open descriptor and `slice` is valid for `slice.len()` readable bytes.
                 let n = unsafe { write(self.fd, slice.as_ptr().cast::<c_void>(), slice.len()) };
                 if n > 0 {
-                    offset += n as usize;
+                    offset += n.cast_unsigned();
                     continue;
                 }
                 if n == 0 {
@@ -1226,7 +1294,9 @@ mod platform {
 
         fn set_modem_bit(&self, bit: c_int, level: bool) -> io::Result<()> {
             let mut status: c_int = 0;
-            if unsafe { ioctl(self.fd, abi::TIOCMGET, &raw mut status) } < 0 {
+            // SAFETY: `self.fd` is open and `TIOCMGET` writes modem status bits into `status`.
+            let get_res = unsafe { ioctl(self.fd, abi::TIOCMGET, &raw mut status) };
+            if get_res < 0 {
                 return Err(io::Error::last_os_error());
             }
             if level {
@@ -1234,14 +1304,18 @@ mod platform {
             } else {
                 status &= !bit;
             }
-            if unsafe { ioctl(self.fd, abi::TIOCMSET, &raw const status) } < 0 {
+            // SAFETY: `self.fd` is open and `TIOCMSET` reads modem status bits from `status`.
+            let set_res = unsafe { ioctl(self.fd, abi::TIOCMSET, &raw const status) };
+            if set_res < 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         }
 
         pub fn send_break(&self) -> io::Result<()> {
-            if unsafe { tcsendbreak(self.fd, 0) } < 0 {
+            // SAFETY: `self.fd` is an open serial descriptor.
+            let res = unsafe { tcsendbreak(self.fd, 0) };
+            if res < 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -1249,6 +1323,7 @@ mod platform {
 
         pub fn signal_close(&self) {
             let byte: u8 = 1;
+            // SAFETY: `self.wake_writer` is an open pipe write fd and `byte` is 1 readable byte.
             unsafe {
                 let _ = write(self.wake_writer, (&raw const byte).cast::<c_void>(), 1);
             }
@@ -1258,6 +1333,7 @@ mod platform {
     impl Drop for PlatformSerialPort {
         fn drop(&mut self) {
             self.signal_close();
+            // SAFETY: `Drop` has exclusive `&mut self`; close each owned file descriptor once.
             unsafe {
                 close(self.wake_writer);
                 close(self.wake_reader);

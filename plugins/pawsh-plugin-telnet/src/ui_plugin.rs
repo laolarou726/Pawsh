@@ -1485,7 +1485,7 @@ impl UiPlugin for TelnetUiPlugin {
         for (secs, label) in TIMEOUT_OPTIONS {
             let to_sink = Rc::clone(sink);
             timeout_row = timeout_row.child(
-                Chip::new(("telnet-set-to", secs as usize), label, ct)
+                Chip::new(("telnet-set-to", secs), label, ct)
                     .active(cfg.default_connect_timeout_secs == secs)
                     .bordered(true)
                     .size(ControlSize::Xs)
@@ -1511,7 +1511,7 @@ impl UiPlugin for TelnetUiPlugin {
                 None => view.msg(TelnetKey::SettingsKeepaliveOff),
             };
             ka_row = ka_row.child(
-                Chip::new(("telnet-set-ka", secs as usize), label, ct)
+                Chip::new(("telnet-set-ka", secs), label, ct)
                     .active(cfg.default_keepalive_secs == secs)
                     .bordered(true)
                     .size(ControlSize::Xs)
@@ -1726,7 +1726,10 @@ fn labeled_box(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "labeled text input helper takes id, label, edit state, placeholder, focus state, style flags, view, and action sink"
+)]
 fn render_labeled_input(
     id: &'static str,
     label: impl Into<SharedString>,

@@ -389,15 +389,15 @@ impl MoshUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             MoshUiMsg::EditProfile(id) => {
-                if let Some(profile) = self
+                let profile = self
                     .shared
                     .read()
                     .config
                     .profiles
                     .iter()
                     .find(|p| p.id == id)
-                    .cloned()
-                {
+                    .cloned();
+                if let Some(profile) = profile {
                     self.ui_state.draft = MoshProfileDraft::from_profile(&profile);
                     self.ui_state.focused_field = Some(MoshDraftField::Host);
                 }

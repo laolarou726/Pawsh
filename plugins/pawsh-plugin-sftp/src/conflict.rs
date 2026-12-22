@@ -113,7 +113,10 @@ impl ConflictBroker {
     }
 
     /// Enqueues a new interactive conflict prompt and returns `(ConflictPromptId, Receiver)`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "conflict prompt request requires instance key, transfer direction, file paths, and both source/existing metadata"
+    )]
     pub fn request_decision(
         &self,
         instance_key: SftpInstanceKey,

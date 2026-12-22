@@ -542,6 +542,11 @@ impl UiPlugin for ScpUiPlugin {
         };
         let ct = &view.theme.components;
         let motion = view.effective_motion();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "transfer fraction is clamped to [0.0, 1.0] so percentage fits in 0..=100"
+        )]
         let pct = (first.fraction() * 100.0).round() as u32;
         let label = view.fmt(ScpKey::status_uploading(
             pct,

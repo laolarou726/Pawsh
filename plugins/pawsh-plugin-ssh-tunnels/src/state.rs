@@ -755,7 +755,8 @@ impl TunnelsSharedState {
 
     /// Resolves Core's shared Tokio handle or lazily creates a tiny single-threaded fallback runtime.
     pub fn tokio_handle(&self) -> tokio::runtime::Handle {
-        if let Some(handle) = self.runtime.read().clone() {
+        let handle = self.runtime.read().clone();
+        if let Some(handle) = handle {
             return handle;
         }
         if let Ok(current) = tokio::runtime::Handle::try_current() {
@@ -835,7 +836,8 @@ impl TunnelsSharedState {
     pub fn stop_all_and_shutdown(&self) {
         self.running.store(false, Ordering::Release);
         self.sampler_wake.notify_waiters();
-        if let Some(stop_tx) = self.sampler_stop.lock().take() {
+        let stop_tx = self.sampler_stop.lock().take();
+        if let Some(stop_tx) = stop_tx {
             let _ = stop_tx.send(true);
         }
         let manager = Arc::clone(&self.manager);
@@ -916,7 +918,8 @@ impl TunnelsSharedState {
         }
 
         // 2. Saved Pawsh SSH hosts from `config.toml` (read-only fallback when `pawsh.ssh` service unavailable).
-        if let Some(root) = self.config_root.read().clone() {
+        let config_root = self.config_root.read().clone();
+        if let Some(root) = config_root {
             for p in load_saved_ssh_profiles_from_config_root(&root) {
                 if seen_ids.insert(p.id.clone()) {
                     merged.push(p);

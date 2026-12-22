@@ -1015,8 +1015,8 @@ mod tests {
 
         // If a parallel test grabbed `suggested` (e.g. Windows sequential ephemeral port
         // `busy_port + 1`) between probing and switching, fall back to our pre-reserved port.
+        drop(free_guard);
         if shared.traffic_for(&tid).conflict.is_some() {
-            drop(free_guard);
             applied_port = reserved_free;
             let retry_actions = ui.apply_message(TunnelsUiMsg::ApplySuggestedPort {
                 id: tid.clone(),
@@ -1027,8 +1027,6 @@ mod tests {
                     .iter()
                     .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
             );
-        } else {
-            drop(free_guard);
         }
 
         let updated = shared.config();
@@ -1317,16 +1315,14 @@ Host prod-bastion
 
         // If a parallel test grabbed `suggested` (e.g. `blocked_port + 1`) between probing and
         // switching, release our pre-reserved port and switch to it deterministically.
+        drop(free_guard);
         if shared.traffic_for(&tid).conflict.is_some() {
-            drop(free_guard);
             assert!(shared.apply_suggested_port(&tid, reserved_free).is_some());
             assert_eq!(mgr.state(&tid), pawsh_ssh::TunnelState::Stopped);
             assert_eq!(
                 shared.traffic_for(&tid).state,
                 pawsh_ssh::TunnelState::Stopped
             );
-        } else {
-            drop(free_guard);
         }
         assert!(shared.traffic_for(&tid).conflict.is_none());
 

@@ -36,7 +36,7 @@ pub const DEFAULT_SCROLLBACK_BYTES: usize = 256 * 1024;
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Generates a random 256-bit hex authentication token for local loopback daemon sockets.
@@ -242,7 +242,9 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     if payload.len() > MAX_MUX_FRAME_BYTES {
         return Err(MuxDaemonError::FrameTooLarge(payload.len()));
     }
-    let len_bytes = (payload.len() as u32).to_be_bytes();
+    let len_bytes = u32::try_from(payload.len())
+        .map_err(|_| MuxDaemonError::FrameTooLarge(payload.len()))?
+        .to_be_bytes();
     writer.write_all(&len_bytes).await?;
     writer.write_all(&payload).await?;
     writer.flush().await?;
@@ -394,7 +396,8 @@ impl MuxSessionBackend for PortablePtyBackend {
         self.closed.store(true, Ordering::Release);
         let _ = self.writer.lock().take();
         let _ = self.master.lock().take();
-        if let Some(mut child) = self.child.lock().take() {
+        let child = self.child.lock().take();
+        if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -490,7 +493,7 @@ impl MuxSessionFactory for PortablePtyFactory {
                     .lock()
                     .take()
                     .and_then(|mut c| c.wait().ok())
-                    .map(|st| st.exit_code() as i32);
+                    .map(|st| st.exit_code().cast_signed());
                 let _ = event_tx.send(BackendEvent::Exited(exit_code));
             })
             .map_err(|e| format!("failed to spawn PTY reader thread: {e}"))?;
@@ -1000,7 +1003,8 @@ where
                 });
             }
             MuxProtocolMessage::Detach { session_id } => {
-                if let Some(sess) = state.sessions.read().get(&session_id).cloned() {
+                let maybe_sess = state.sessions.read().get(&session_id).cloned();
+                if let Some(sess) = maybe_sess {
                     let mut subs = sess.subscribers.lock();
                     subs.remove(&client_id);
                     sess.info.write().attached_clients = subs.len();

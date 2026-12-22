@@ -517,7 +517,7 @@ mod tests {
             remote_session_id: None,
             remote_label: None,
         };
-        assert!(build_container_command(&bad_flag, &cfg).is_err());
+        build_container_command(&bad_flag, &cfg).unwrap_err();
 
         let bad_newline = ContainerTargetSpec::Kubernetes {
             context: Some("ctx;rm -rf /".to_string()),
@@ -533,7 +533,7 @@ mod tests {
             remote_session_id: None,
             remote_label: None,
         };
-        assert!(build_container_command(&bad_newline, &cfg).is_err());
+        build_container_command(&bad_newline, &cfg).unwrap_err();
 
         let bad_shell = ContainerTargetSpec::Container {
             runtime: ContainerRuntime::Docker,
@@ -549,7 +549,7 @@ mod tests {
             remote_session_id: None,
             remote_label: None,
         };
-        assert!(build_container_command(&bad_shell, &cfg).is_err());
+        build_container_command(&bad_shell, &cfg).unwrap_err();
 
         let bad_user = ContainerTargetSpec::Container {
             runtime: ContainerRuntime::Docker,
@@ -565,7 +565,7 @@ mod tests {
             remote_session_id: None,
             remote_label: None,
         };
-        assert!(build_container_command(&bad_user, &cfg).is_err());
+        build_container_command(&bad_user, &cfg).unwrap_err();
 
         let bad_pod_subshell = ContainerTargetSpec::Kubernetes {
             context: None,
@@ -581,7 +581,7 @@ mod tests {
             remote_session_id: None,
             remote_label: None,
         };
-        assert!(build_container_command(&bad_pod_subshell, &cfg).is_err());
+        build_container_command(&bad_pod_subshell, &cfg).unwrap_err();
     }
 
     #[test]
@@ -636,6 +636,6 @@ mod tests {
             remote_session_id: None,
             remote_label: None,
         };
-        assert!(build_remote_shell_command(&bad_spec, &cfg).is_err());
+        build_remote_shell_command(&bad_spec, &cfg).unwrap_err();
     }
 }

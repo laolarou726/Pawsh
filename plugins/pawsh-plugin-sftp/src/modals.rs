@@ -290,7 +290,10 @@ pub fn render_active_edits_strip(
     Some(stack.into_any_element())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "remote-edit status row renderer takes edit snapshot, instance identifiers, view, sink, theme, component theme, and motion"
+)]
 fn render_single_edit_row(
     edit: &ActiveRemoteEditSnapshot,
     key: crate::state::SftpInstanceKey,

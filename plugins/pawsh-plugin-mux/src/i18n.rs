@@ -172,6 +172,22 @@ pawsh_core::define_catalog! {
             en: "Mux",
             zh_cn: "复用器",
         },
+        QcTmuxMainTitle => "qc.tmux_main_title" {
+            en: "tmux -CC (main)",
+            zh_cn: "tmux -CC (main)",
+        },
+        QcTmuxMainSubtitle => "qc.tmux_main_subtitle" {
+            en: "Local control mode",
+            zh_cn: "本地控制模式",
+        },
+        QcMuxMainTitle => "qc.mux_main_title" {
+            en: "Pawsh Mux (main)",
+            zh_cn: "Pawsh Mux (main)",
+        },
+        QcMuxMainSubtitle => "qc.mux_main_subtitle" {
+            en: "Persistent local session",
+            zh_cn: "持久化本地会话",
+        },
         MenuNewMux => "menu.new_mux" {
             en: "Terminal Multiplexer",
             zh_cn: "终端复用器",

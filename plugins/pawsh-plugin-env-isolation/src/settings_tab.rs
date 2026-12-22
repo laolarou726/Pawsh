@@ -67,7 +67,13 @@ pub fn render_settings_tab(
     let max_scale = EnvIsolationConfig::MAX_WATERMARK_SCALE;
     let norm =
         ((cfg.watermark_opacity_scale - min_scale) / (max_scale - min_scale)).clamp(0.0, 1.0);
-    let pct_label = format!("{}%", (cfg.watermark_opacity_scale * 100.0).round() as u32);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "watermark opacity scale is a bounded non-negative UI percentage"
+    )]
+    let pct_value = (cfg.watermark_opacity_scale * 100.0).round() as u32;
+    let pct_label = format!("{pct_value}%");
     let slider_sink = Rc::clone(sink);
     let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let scale = min_scale + t.clamp(0.0, 1.0) * (max_scale - min_scale);

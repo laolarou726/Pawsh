@@ -27,7 +27,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// Renders the collapsible Containers sidebar panel.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sidebar renderer accepts config, snapshot, source state, remote sessions, kube selection, UI state, view, and sink"
+)]
 pub fn render_containers_sidebar(
     config: &ContainersPluginConfig,
     snapshot: &DiscoverySnapshot,
@@ -592,7 +595,10 @@ fn filter_pods<'a>(pods: &'a [KubePodInfo], query_lower: &str) -> Vec<&'a KubePo
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, remote ref, view, theme, glass, motion, and sink"
+)]
 fn render_runtime_section(
     runtime: ContainerRuntime,
     available: bool,
@@ -706,7 +712,10 @@ fn render_runtime_section(
     sec.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "container row renderer accepts container info, index, config, remote ref, view, theme, glass, motion, and sink"
+)]
 fn render_container_row(
     container: &ContainerInfo,
     row_idx: usize,
@@ -877,7 +886,10 @@ fn render_container_row(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Kubernetes section renderer accepts snapshot, pods, config, remote ref, selection, view, theme, glass, motion, and sink"
+)]
 fn render_kubernetes_section(
     snapshot: &DiscoverySnapshot,
     pods: &[&KubePodInfo],
@@ -1066,7 +1078,10 @@ fn render_kubernetes_section(
     sec.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pod card renderer accepts pod info, index, config, remote ref, view, theme, glass, motion, and sink"
+)]
 fn render_pod_card(
     pod: &KubePodInfo,
     pod_idx: usize,

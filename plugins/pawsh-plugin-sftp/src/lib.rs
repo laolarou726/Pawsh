@@ -1493,8 +1493,8 @@ mod tests {
         assert_eq!(p2.host, "::1");
         assert_eq!(p2.port, 2200);
 
-        assert!(parse_quick_connect_target("").is_err());
-        assert!(parse_quick_connect_target("user@host:0").is_err());
+        parse_quick_connect_target("").unwrap_err();
+        parse_quick_connect_target("user@host:0").unwrap_err();
     }
 
     #[test]

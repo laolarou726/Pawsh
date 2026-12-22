@@ -6,7 +6,10 @@ use pawsh_core::TransportError;
 use std::path::{Path, PathBuf};
 
 /// Detected local Mosh installation state (native binary + optional Windows WSL fallback).
-#[allow(clippy::struct_field_names)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "explicit *_path field names clarify which detected binary each optional path refers to"
+)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MoshEnvironmentStatus {
     pub mosh_path: Option<PathBuf>,
@@ -525,42 +528,42 @@ mod tests {
             host: "-oProxyCommand=id".to_string(),
             ..MoshProfile::default()
         };
-        assert!(build_mosh_argv_with_env(&bad_host, &cfg, &env).is_err());
+        build_mosh_argv_with_env(&bad_host, &cfg, &env).unwrap_err();
 
         let bad_server = MoshProfile {
             host: "good.host".to_string(),
             server_path: Some("/usr/bin/mosh-server; rm -rf /".to_string()),
             ..MoshProfile::default()
         };
-        assert!(build_mosh_argv_with_env(&bad_server, &cfg, &env).is_err());
+        build_mosh_argv_with_env(&bad_server, &cfg, &env).unwrap_err();
 
         let bad_opt = MoshProfile {
             host: "good.host".to_string(),
             ssh_extra_options: vec!["ProxyCommand=sh -c evil".to_string()],
             ..MoshProfile::default()
         };
-        assert!(build_mosh_argv_with_env(&bad_opt, &cfg, &env).is_err());
+        build_mosh_argv_with_env(&bad_opt, &cfg, &env).unwrap_err();
 
         let bad_identity = MoshProfile {
             host: "good.host".to_string(),
             identity_file: Some("/tmp/key;whoami".to_string()),
             ..MoshProfile::default()
         };
-        assert!(build_mosh_argv_with_env(&bad_identity, &cfg, &env).is_err());
+        build_mosh_argv_with_env(&bad_identity, &cfg, &env).unwrap_err();
 
         let bad_jump = MoshProfile {
             host: "good.host".to_string(),
             proxy_jump: Some("bastion$(id)".to_string()),
             ..MoshProfile::default()
         };
-        assert!(build_mosh_argv_with_env(&bad_jump, &cfg, &env).is_err());
+        build_mosh_argv_with_env(&bad_jump, &cfg, &env).unwrap_err();
 
         let bad_user = MoshProfile {
             host: "good.host".to_string(),
             username: Some("root;id".to_string()),
             ..MoshProfile::default()
         };
-        assert!(build_mosh_argv_with_env(&bad_user, &cfg, &env).is_err());
+        build_mosh_argv_with_env(&bad_user, &cfg, &env).unwrap_err();
     }
 
     #[test]

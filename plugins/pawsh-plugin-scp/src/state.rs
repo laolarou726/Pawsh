@@ -124,7 +124,13 @@ impl ScpTransferRecord {
         match self.status {
             ScpTransferStatus::Completed { .. } => 1.0,
             _ if self.total_bytes > 0 => {
-                (self.bytes_transferred as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "transfer progress ratio is clamped to [0.0, 1.0] for f32 UI progress bar"
+                )]
+                let ratio = (self.bytes_transferred as f64 / self.total_bytes as f64)
+                    .clamp(0.0, 1.0) as f32;
+                ratio
             }
             _ if self.items_total > 0 => {
                 (self.items_completed as f32 / self.items_total as f32).clamp(0.0, 1.0)
@@ -580,14 +586,25 @@ impl ScpSharedState {
             let dt = now.duration_since(rec.last_sample_at).as_secs_f64();
             if dt >= 0.2 {
                 let delta = p.bytes_transferred.saturating_sub(rec.last_sample_bytes);
-                rec.speed_bytes_per_sec = (delta as f64 / dt).round() as u64;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "delta is non-negative and dt >= 0.2 so bytes/sec rate is finite and non-negative"
+                )]
+                let speed = (delta as f64 / dt).round() as u64;
+                rec.speed_bytes_per_sec = speed;
                 rec.last_sample_at = now;
                 rec.last_sample_bytes = p.bytes_transferred;
             } else {
                 let total_dt = now.duration_since(rec.started_at).as_secs_f64();
                 if total_dt >= 0.05 {
-                    rec.speed_bytes_per_sec =
-                        (p.bytes_transferred as f64 / total_dt).round() as u64;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "bytes_transferred is non-negative and total_dt >= 0.05 so bytes/sec rate is finite and non-negative"
+                    )]
+                    let speed = (p.bytes_transferred as f64 / total_dt).round() as u64;
+                    rec.speed_bytes_per_sec = speed;
                 }
             }
         }

@@ -177,12 +177,11 @@ impl TmuxCcTarget {
                 args.push("new-session".to_string());
                 args.push("-A".to_string());
                 args.push("-s".to_string());
-                args.push(session);
             } else {
                 args.push("attach-session".to_string());
                 args.push("-t".to_string());
-                args.push(session);
             }
+            args.push(session);
             (cfg.ssh_binary.clone(), args)
         } else {
             let mut args = vec!["-CC".to_string()];
@@ -190,12 +189,11 @@ impl TmuxCcTarget {
                 args.push("new-session".to_string());
                 args.push("-A".to_string());
                 args.push("-s".to_string());
-                args.push(session);
             } else {
                 args.push("attach-session".to_string());
                 args.push("-t".to_string());
-                args.push(session);
             }
+            args.push(session);
             (cfg.tmux_binary.clone(), args)
         }
     }
@@ -608,7 +606,7 @@ impl SessionTransport for TmuxCcTransport {
                     .lock()
                     .take()
                     .and_then(|mut c| c.wait().ok())
-                    .map(|st| st.exit_code() as i32);
+                    .map(|st| st.exit_code().cast_signed());
                 let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
                 let _ = control_tx.send(SessionControlEvent::StateChanged(
                     ConnectionState::Disconnected { reason: None },
@@ -656,7 +654,8 @@ impl SessionTransport for TmuxCcTransport {
         self.shared.write().active_sessions.remove(&self.session_id);
         let _ = self.write_tx.lock().take();
         let _ = self.master.lock().take();
-        if let Some(mut child) = self.child.lock().take() {
+        let child = self.child.lock().take();
+        if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -949,7 +948,8 @@ impl SessionTransport for PawshMuxTransport {
 
     fn send_control(&self, control: TransportControl) -> Result<(), TransportError> {
         if control.kind == CONTROL_MUX_DETACH {
-            if let Some(client) = self.client.lock().clone() {
+            let client = self.client.lock().clone();
+            if let Some(client) = client {
                 let name = sanitize_session_name(&self.spec.session_name);
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
@@ -1101,20 +1101,21 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
         let mut entries = Vec::new();
 
         // Always offer built-in quick defaults when matching `tmux` or `mux`.
+        let i18n = pawsh_core::global_i18n().snapshot();
         let default_tmux = TmuxCcTarget::local("main").to_session_target();
         let default_mux = PawshMuxTarget::new("main").to_session_target();
         let builtins = [
             (
                 "builtin-tmux-cc-main",
-                "Attach tmux -CC (main)",
-                "Local iTerm2-style tmux control mode",
+                i18n.msg(MuxKey::QcTmuxMainTitle).into_owned(),
+                i18n.msg(MuxKey::QcTmuxMainSubtitle).into_owned(),
                 "tmux -CC",
                 default_tmux,
             ),
             (
                 "builtin-mux-main",
-                "Pawsh Mux Session (main)",
-                "Headless persistent pawsh-mux-server session",
+                i18n.msg(MuxKey::QcMuxMainTitle).into_owned(),
+                i18n.msg(MuxKey::QcMuxMainSubtitle).into_owned(),
                 "Mux",
                 default_mux,
             ),
@@ -1129,8 +1130,8 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 entries.push(QuickConnectEntry {
                     id: id.to_string(),
                     provider_id: self.provider_id().to_string(),
-                    title: title.to_string(),
-                    subtitle: subtitle.to_string(),
+                    title,
+                    subtitle,
                     badge: Some(badge.to_string()),
                     icon_path: Some("icons/layout-grid.svg".to_string()),
                     color_tag: None,

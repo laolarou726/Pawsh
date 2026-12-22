@@ -2010,7 +2010,10 @@ fn labeled_box(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal serial form helper binds label, edit state, focus, validation, render view, and action sink"
+)]
 fn render_labeled_input(
     id: &'static str,
     label: impl Into<SharedString>,

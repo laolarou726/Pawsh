@@ -117,7 +117,10 @@ fn row_action_button(
 
 /// Renders the right-docked SFTP browser drawer bound to the active/locked SSH session,
 /// wrapped in [`DrawerContainer`] (`DrawerDock::Right`) driven by [`pawsh_ui::motion::PresenceController`].
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "SFTP drawer renderer receives instance snapshot, transfers, sessions, profiles, conflict state, dimensions, view, and sink"
+)]
 pub fn render_drawer(
     snap: &SftpInstanceSnapshot,
     transfers: &[TransferItem],
@@ -321,7 +324,10 @@ pub fn render_drawer(
 }
 
 /// Renders the full dual-pane SFTP workspace view (used in Workspace Tabs & Standalone OS Windows).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "SFTP workspace view renderer receives instance snapshot, transfers, sessions, profiles, conflict state, view, and sink"
+)]
 pub fn render_workspace_view(
     snap: &SftpInstanceSnapshot,
     transfers: &[TransferItem],
@@ -2202,7 +2208,10 @@ fn render_remote_file_list(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "remote file row renderer receives snapshot, entry, index, column visibility flags, view, and action sink"
+)]
 fn render_remote_row(
     snap: &SftpInstanceSnapshot,
     entry: &SftpDirEntry,
@@ -2770,7 +2779,10 @@ fn render_transfer_queue(
     container.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sortable header cell helper receives id, label, sort column/direction, theme, click handler, and flex flag"
+)]
 fn sort_header_cell(
     id: String,
     label: SharedString,

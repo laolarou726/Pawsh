@@ -509,11 +509,10 @@ pub fn spawn_background_discovery_for_source(
                             .is_some_and(|r| r.supports_session(sid));
                     if still_valid {
                         st.remote_snapshots.insert(sid, discovered);
-                        st.bump_revision();
                     } else {
                         st.remote_snapshots.remove(&sid);
-                        st.bump_revision();
                     }
+                    st.bump_revision();
                 }
                 if let Some(cb) = on_complete {
                     cb();

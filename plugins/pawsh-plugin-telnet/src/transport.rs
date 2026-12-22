@@ -136,7 +136,10 @@ impl RuntimeState {
     }
 }
 
-#[allow(clippy::struct_field_names)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "explicit *_tx suffixes distinguish the four outbound and control channel senders"
+)]
 struct LiveHandles {
     write_tx: mpsc::Sender<Vec<u8>>,
     output_tx: mpsc::Sender<Bytes>,
@@ -596,7 +599,8 @@ impl SessionTransport for TelnetTcpTransport {
 impl Drop for TelnetTcpTransport {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
-        if let Some(handles) = self.live.lock().take() {
+        let handles = self.live.lock().take();
+        if let Some(handles) = handles {
             let _ = handles.close_tx.send(true);
         }
     }

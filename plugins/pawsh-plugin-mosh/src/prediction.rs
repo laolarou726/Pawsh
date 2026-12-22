@@ -60,7 +60,10 @@ impl RoamingState {
 }
 
 /// Configurable latency and roaming detection thresholds for [`PredictiveEchoEngine`].
-#[allow(clippy::struct_field_names)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "explicit *_ms suffixes keep latency and timeout units unambiguous in config and serialization"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PredictionThresholds {
     /// Minimum RTT (or pending wait) in milliseconds before `adaptive` mode activates prediction.

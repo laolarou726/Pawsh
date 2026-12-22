@@ -35,7 +35,7 @@ const PTY_WRITE_COALESCE_MAX: usize = 64 * 1024;
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// PTY-backed Mosh UDP roaming [`SessionTransport`] exposing live prediction & roaming telemetry.
@@ -377,7 +377,10 @@ impl Drop for MoshTransport {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "background PTY writer thread owns moved channel receiver and atomic shutdown flag"
+)]
 fn run_pty_writer_loop(
     session_id: SessionId,
     mut writer: Box<dyn Write + Send>,
@@ -403,7 +406,11 @@ fn run_pty_writer_loop(
     }
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "background Mosh PTY reader thread owns moved handles, predictor, shared state, and channel senders"
+)]
 fn run_mosh_reader_loop(
     session_id: SessionId,
     mut reader: Box<dyn Read + Send>,
@@ -457,7 +464,7 @@ fn run_mosh_reader_loop(
                 let code = if status.signal().is_some() {
                     None
                 } else {
-                    Some(status.exit_code() as i32)
+                    Some(status.exit_code().cast_signed())
                 };
                 let reason = if status.success() {
                     None
@@ -573,12 +580,7 @@ mod tests {
             .send_control(TransportControl::new(CONTROL_NETWORK_CHANGED, false))
             .unwrap();
         assert_eq!(
-            shared
-                .read()
-                .session_telemetry
-                .get(&sid)
-                .unwrap()
-                .roaming_state,
+            shared.read().session_telemetry[&sid].roaming_state,
             RoamingState::Roaming
         );
 
@@ -590,12 +592,7 @@ mod tests {
             .send_control(TransportControl::new(CONTROL_NETWORK_CHANGED, true))
             .unwrap();
         assert_eq!(
-            shared
-                .read()
-                .session_telemetry
-                .get(&sid)
-                .unwrap()
-                .roaming_state,
+            shared.read().session_telemetry[&sid].roaming_state,
             RoamingState::Reconnecting
         );
     }

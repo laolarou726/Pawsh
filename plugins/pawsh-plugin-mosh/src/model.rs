@@ -605,12 +605,12 @@ mod tests {
         assert_eq!(p.predict, MoshPredictMode::Never);
         assert_eq!(p.udp_port_range.to_cli_arg(), "60010:60020");
 
-        assert!(parse_mosh_uri("ssh://host").is_err());
-        assert!(parse_mosh_uri("mosh://").is_err());
-        assert!(parse_mosh_uri("mosh://@host").is_err());
-        assert!(parse_mosh_uri("mosh://host:0").is_err());
-        assert!(parse_mosh_uri("mosh://host?udp=61000:60000").is_err());
-        assert!(parse_mosh_uri("mosh://host?predict=bogus").is_err());
+        parse_mosh_uri("ssh://host").unwrap_err();
+        parse_mosh_uri("mosh://").unwrap_err();
+        parse_mosh_uri("mosh://@host").unwrap_err();
+        parse_mosh_uri("mosh://host:0").unwrap_err();
+        parse_mosh_uri("mosh://host?udp=61000:60000").unwrap_err();
+        parse_mosh_uri("mosh://host?predict=bogus").unwrap_err();
     }
 
     #[test]

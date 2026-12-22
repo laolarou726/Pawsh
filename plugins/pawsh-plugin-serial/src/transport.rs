@@ -446,7 +446,8 @@ impl SessionTransport for SerialTransport {
 impl Drop for SerialTransport {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
-        if let Some(rt) = self.live.lock().take() {
+        let live = self.live.lock().take();
+        if let Some(rt) = live {
             rt.port.signal_close();
         }
     }

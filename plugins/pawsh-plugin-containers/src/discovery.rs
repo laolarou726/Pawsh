@@ -13,6 +13,10 @@ use pawsh_core::{SessionId, TransportError};
 use pawsh_plugin_api::RemoteCommandRunner;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
+#[cfg(any(target_os = "windows", test))]
+use std::ffi::OsString;
+#[cfg(any(target_os = "windows", test))]
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -74,37 +78,209 @@ impl DiscoverySnapshot {
     }
 }
 
-/// Checks whether `binary` resolves to an existing executable file (direct path or via `PATH`).
-pub fn detect_binary_on_path(binary: &str) -> Option<PathBuf> {
+/// Returns `true` when `path` has a Windows CLI executable extension (`.exe`, `.com`, `.cmd`, `.bat`).
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_runnable_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("com")
+                || ext.eq_ignore_ascii_case("cmd")
+                || ext.eq_ignore_ascii_case("bat")
+        })
+}
+
+/// Returns `true` when `path` is a Windows batch script (`.cmd` or `.bat`) that requires `cmd.exe`
+/// when spawned via `CreateProcessW` with an explicit application path.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_windows_batch_script(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// Returns `true` when `path` begins with the Win32/DOS PE magic header (`MZ`), excluding POSIX
+/// `#!/usr/bin/env sh` wrapper scripts (such as Docker Desktop's WSL2/Git-Bash `resources\bin\docker`).
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_pe_binary(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic).is_ok() && magic == *b"MZ"
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn append_extension(base: &Path, ext: &str) -> PathBuf {
+    let mut os: OsString = base.as_os_str().to_os_string();
+    os.push(ext);
+    PathBuf::from(os)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn probe_with_extension(base: &Path, lower_ext: &str) -> Option<PathBuf> {
+    let lower_candidate = append_extension(base, lower_ext);
+    if lower_candidate.is_file() {
+        return Some(lower_candidate);
+    }
+    let upper_ext = lower_ext.to_ascii_uppercase();
+    if upper_ext != lower_ext {
+        let upper_candidate = append_extension(base, &upper_ext);
+        if upper_candidate.is_file() {
+            return Some(upper_candidate);
+        }
+    }
+    None
+}
+
+/// Filters `PATHEXT` down to Windows runnable CLI extensions, preferring native executables
+/// (`.exe`, `.com`) over batch wrappers (`.cmd`, `.bat`) while ignoring non-CLI WSH extensions
+/// (`.vbs`, `.js`, `.msc`, etc.).
+#[cfg(any(target_os = "windows", test))]
+fn windows_runnable_extensions(pathext: Option<&str>) -> Vec<String> {
+    let raw = pathext.unwrap_or(".EXE;.COM;.CMD;.BAT");
+    let mut native = Vec::new();
+    let mut batch = Vec::new();
+    for token in raw.split(';') {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = if trimmed.starts_with('.') {
+            trimmed.to_ascii_lowercase()
+        } else {
+            format!(".{}", trimmed.to_ascii_lowercase())
+        };
+        match lower.as_str() {
+            ".exe" | ".com" if !native.contains(&lower) => {
+                native.push(lower);
+            }
+            ".cmd" | ".bat" if !batch.contains(&lower) => {
+                batch.push(lower);
+            }
+            _ => {}
+        }
+    }
+    native.extend(batch);
+    if native.is_empty() {
+        vec![
+            ".exe".to_string(),
+            ".com".to_string(),
+            ".cmd".to_string(),
+            ".bat".to_string(),
+        ]
+    } else {
+        native
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_binary_windows(
+    binary: &str,
+    path_dirs: &[PathBuf],
+    pathext: Option<&str>,
+) -> Option<PathBuf> {
     let trimmed = binary.trim();
     if trimmed.is_empty() {
         return None;
     }
 
+    let exts = windows_runnable_extensions(pathext);
     let direct = Path::new(trimmed);
-    if trimmed.contains('/') || trimmed.contains('\\') {
-        return direct.is_file().then(|| direct.to_path_buf());
+    let is_direct_path = trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':');
+    if is_direct_path {
+        if is_windows_runnable_extension(direct) {
+            return direct.is_file().then(|| direct.to_path_buf());
+        }
+        for ext in &exts {
+            if let Some(found) = probe_with_extension(direct, ext) {
+                return Some(found);
+            }
+        }
+        return (direct.is_file() && is_windows_pe_binary(direct)).then(|| direct.to_path_buf());
     }
 
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(trimmed);
-        if candidate.is_file() {
-            return Some(candidate);
+    if is_windows_runnable_extension(direct) {
+        for dir in path_dirs {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
-        #[cfg(target_os = "windows")]
-        if direct.extension().is_none() {
-            let pathext =
-                std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string());
-            for ext in pathext.split(';').filter(|e| !e.trim().is_empty()) {
-                let with_ext = dir.join(format!("{trimmed}{}", ext.trim()));
-                if with_ext.is_file() {
-                    return Some(with_ext);
-                }
+        return None;
+    }
+
+    // Pass 1: standard Windows PATHEXT resolution (native `.exe`/`.com` before `.cmd`/`.bat`).
+    // Prevents extensionless POSIX shell shims such as Docker Desktop's WSL2/Git-Bash
+    // `resources\bin\docker` wrapper from shadowing `docker.exe`.
+    for dir in path_dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let base = dir.join(trimmed);
+        for ext in &exts {
+            if let Some(found) = probe_with_extension(&base, ext) {
+                return Some(found);
             }
         }
     }
+
+    // Pass 2: last-resort fallback for an extensionless Win32 PE binary (`MZ` header) on PATH.
+    for dir in path_dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() && is_windows_pe_binary(&candidate) {
+            return Some(candidate);
+        }
+    }
+
     None
+}
+
+/// Checks whether `binary` resolves to an existing executable file (direct path or via `PATH`).
+///
+/// On Windows, resolves runnable `PATHEXT` binaries (`.exe`, `.com`, `.cmd`, `.bat`, preferring
+/// native Win32 binaries over batch scripts) before considering extensionless PE files so POSIX
+/// shims such as Docker Desktop's WSL2/Git-Bash `resources\bin\docker` wrapper never shadow
+/// `docker.exe`.
+pub fn detect_binary_on_path(binary: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map_or_default(|path_var| std::env::split_paths(&path_var).collect());
+        let pathext = std::env::var("PATHEXT").ok();
+        resolve_binary_windows(binary, &path_dirs, pathext.as_deref())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let trimmed = binary.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        let direct = Path::new(trimmed);
+        if trimmed.contains('/') {
+            return direct.is_file().then(|| direct.to_path_buf());
+        }
+
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
 }
 
 /// Parses `docker ps -a --format json` (NDJSON lines or JSON array) and
@@ -572,7 +748,11 @@ fn extract_kube_container_state(state_val: Option<&Value>) -> String {
 }
 
 /// Runs a non-blocking subprocess with bounded timeout and hidden console window on Windows.
-async fn run_cli_capture(program: &str, args: &[&str]) -> Result<String, String> {
+async fn run_cli_capture(
+    program: &Path,
+    display_name: &str,
+    args: &[&str],
+) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
@@ -588,8 +768,13 @@ async fn run_cli_capture(program: &str, args: &[&str]) -> Result<String, String>
 
     let output = tokio::time::timeout(CLI_PROBE_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| format!("{program} timed out after {}s", CLI_PROBE_TIMEOUT.as_secs()))?
-        .map_err(|err| format!("failed to run {program}: {err}"))?;
+        .map_err(|_| {
+            format!(
+                "{display_name} timed out after {}s",
+                CLI_PROBE_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|err| format!("failed to run {display_name}: {err}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -599,7 +784,7 @@ async fn run_cli_capture(program: &str, args: &[&str]) -> Result<String, String>
             .unwrap_or("")
             .trim();
         return Err(if first_line.is_empty() {
-            format!("{program} exited with status {}", output.status)
+            format!("{display_name} exited with status {}", output.status)
         } else {
             first_line.to_string()
         });
@@ -612,11 +797,11 @@ async fn discover_runtime(
     runtime: ContainerRuntime,
     binary: &str,
 ) -> (bool, Option<String>, Vec<ContainerInfo>) {
-    if detect_binary_on_path(binary).is_none() {
+    let Some(resolved) = detect_binary_on_path(binary) else {
         return (false, None, Vec::new());
-    }
+    };
 
-    match run_cli_capture(binary, &["ps", "-a", "--format", "json"]).await {
+    match run_cli_capture(&resolved, binary, &["ps", "-a", "--format", "json"]).await {
         Ok(stdout) => match parse_containers_json(runtime, &stdout) {
             Ok(list) => (true, None, list),
             Err(err) => (true, Some(err), Vec::new()),
@@ -636,7 +821,7 @@ struct KubeDiscoveryOutcome {
 
 async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOutcome {
     let binary = config.kubectl_binary.trim();
-    if detect_binary_on_path(binary).is_none() {
+    let Some(resolved) = detect_binary_on_path(binary) else {
         return KubeDiscoveryOutcome {
             available: false,
             error: None,
@@ -645,19 +830,32 @@ async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOu
             namespaces: Vec::new(),
             pods: Vec::new(),
         };
-    }
+    };
 
     // Prefer JSON kubeconfig view; fall back to `get-contexts` if needed.
-    let contexts = match run_cli_capture(binary, &["config", "view", "-o", "json"]).await {
+    let contexts = match run_cli_capture(&resolved, binary, &["config", "view", "-o", "json"]).await
+    {
         Ok(json_out) => match parse_kubectl_config_json(&json_out) {
             Ok(ctxs) if !ctxs.is_empty() => ctxs,
-            _ => match run_cli_capture(binary, &["config", "get-contexts", "--no-headers"]).await {
+            _ => match run_cli_capture(
+                &resolved,
+                binary,
+                &["config", "get-contexts", "--no-headers"],
+            )
+            .await
+            {
                 Ok(text_out) => parse_kubectl_contexts(&text_out),
                 Err(_) => Vec::new(),
             },
         },
         Err(_) => {
-            match run_cli_capture(binary, &["config", "get-contexts", "--no-headers"]).await {
+            match run_cli_capture(
+                &resolved,
+                binary,
+                &["config", "get-contexts", "--no-headers"],
+            )
+            .await
+            {
                 Ok(text_out) => parse_kubectl_contexts(&text_out),
                 Err(err) => {
                     return KubeDiscoveryOutcome {
@@ -731,7 +929,7 @@ async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOu
     pod_args.push("json".to_string());
 
     let pod_arg_refs: Vec<&str> = pod_args.iter().map(String::as_str).collect();
-    let (pods, error) = match run_cli_capture(binary, &pod_arg_refs).await {
+    let (pods, error) = match run_cli_capture(&resolved, binary, &pod_arg_refs).await {
         Ok(stdout) => match parse_kubectl_pods_json(&active_ctx_name, &stdout) {
             Ok(pods) => (pods, None),
             Err(err) => (Vec::new(), Some(err)),
@@ -1553,5 +1751,132 @@ permission denied connecting to podman socket\n"
             build_remote_kube_pods_command("kubectl", Some("prod"), Some("core"), false).unwrap();
         assert!(pods_cmd.starts_with("sh -c 'PATH="));
         assert!(!pods_cmd.contains('\n'));
+    }
+
+    struct ScopedTempDir(PathBuf);
+
+    impl ScopedTempDir {
+        fn new(label: &str) -> Self {
+            let unique = format!(
+                "pawsh-containers-test-{label}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            );
+            let dir = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScopedTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn windows_binary_resolution_prefers_exe_over_docker_desktop_posix_shim() {
+        let root = ScopedTempDir::new("win-resolve");
+        let shim_only_dir = root.0.join("msys-bin");
+        let desktop_dir = root.0.join("docker-desktop-bin");
+        let batch_only_dir = root.0.join("batch-bin");
+        let pe_only_dir = root.0.join("pe-only-bin");
+        for d in [&shim_only_dir, &desktop_dir, &batch_only_dir, &pe_only_dir] {
+            std::fs::create_dir_all(d).expect("create sub dir");
+        }
+
+        // Mimic Docker Desktop's `resources\bin`: extensionless POSIX WSL2/Git-Bash wrapper
+        // sitting alongside the real Win32 `docker.exe`.
+        let desktop_posix_shim = desktop_dir.join("docker");
+        let desktop_exe = desktop_dir.join("docker.exe");
+        std::fs::write(&desktop_posix_shim, b"#!/usr/bin/env sh\n# WSL2 wrapper\n")
+            .expect("write posix shim");
+        std::fs::write(&desktop_exe, b"MZ\x90\x00fake-pe").expect("write docker.exe");
+
+        // Earlier PATH entry containing only a POSIX shim and a non-CLI `.js` file.
+        std::fs::write(shim_only_dir.join("docker"), b"#!/usr/bin/env sh\n")
+            .expect("write earlier shim");
+        std::fs::write(shim_only_dir.join("docker.js"), b"console.log(1);")
+            .expect("write docker.js");
+        // Directory colliding with executable name must be ignored.
+        std::fs::create_dir_all(shim_only_dir.join("podman.exe")).expect("create dir collision");
+
+        // Batch-only wrapper dir + native+batch tie-breaker.
+        let kubectl_cmd = batch_only_dir.join("kubectl.cmd");
+        std::fs::write(&kubectl_cmd, b"@echo off\r\n").expect("write kubectl.cmd");
+        std::fs::write(desktop_dir.join("docker.cmd"), b"@echo off\r\n").expect("write docker.cmd");
+
+        // Rare extensionless PE binary fallback.
+        let extensionless_pe = pe_only_dir.join("nerdctl");
+        std::fs::write(&extensionless_pe, b"MZ\x90\x00pe-no-ext").expect("write pe");
+
+        let standard_pathext = Some(".COM;.EXE;.BAT;.CMD;.VBS;.JS;.MSC");
+
+        // 1. Bare "docker" resolves to `docker.exe`, skipping both the earlier POSIX shim dir
+        //    and the sibling extensionless WSL2 wrapper inside `docker-desktop-bin`.
+        let found_docker = resolve_binary_windows(
+            "docker",
+            &[PathBuf::new(), shim_only_dir.clone(), desktop_dir.clone()],
+            standard_pathext,
+        );
+        assert_eq!(found_docker.as_deref(), Some(desktop_exe.as_path()));
+
+        // 2. Direct path pointing to `...\docker` without `.exe` still resolves to `docker.exe`.
+        let direct_without_ext = desktop_posix_shim.to_string_lossy();
+        let found_direct = resolve_binary_windows(&direct_without_ext, &[], standard_pathext);
+        assert_eq!(found_direct.as_deref(), Some(desktop_exe.as_path()));
+
+        // 3. Directory with ONLY a POSIX shell shim + `.js` returns None (never os error 193).
+        assert_eq!(
+            resolve_binary_windows(
+                "docker",
+                std::slice::from_ref(&shim_only_dir),
+                standard_pathext
+            ),
+            None
+        );
+
+        // 4. Directory named `podman.exe` is not treated as an executable file.
+        assert_eq!(
+            resolve_binary_windows(
+                "podman",
+                std::slice::from_ref(&shim_only_dir),
+                standard_pathext
+            ),
+            None
+        );
+
+        // 5. Native `.exe` beats `.cmd` even when custom PATHEXT lists `.CMD` first;
+        //    batch-only `.cmd` still resolves when no `.exe`/`.com` exists.
+        assert_eq!(
+            resolve_binary_windows(
+                "docker",
+                std::slice::from_ref(&desktop_dir),
+                Some(".CMD;.EXE")
+            ),
+            Some(desktop_exe.clone())
+        );
+        assert_eq!(
+            resolve_binary_windows(
+                "kubectl",
+                std::slice::from_ref(&batch_only_dir),
+                standard_pathext
+            ),
+            Some(kubectl_cmd)
+        );
+
+        // 6. Bare name with explicit `.exe` extension resolves directly.
+        assert_eq!(
+            resolve_binary_windows("docker.exe", &[desktop_dir], standard_pathext),
+            Some(desktop_exe)
+        );
+
+        // 7. Extensionless PE binary (`MZ` header) works via Pass 2 fallback.
+        assert_eq!(
+            resolve_binary_windows("nerdctl", &[pe_only_dir], standard_pathext),
+            Some(extensionless_pe)
+        );
     }
 }

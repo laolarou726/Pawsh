@@ -171,7 +171,10 @@ impl QuickConnectProvider for ContainersQuickConnectProvider {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "quick-connect collector accepts snapshot, config, remote target, mode, query, boost, and output vector"
+)]
 fn collect_snapshot_entries(
     snapshot: &DiscoverySnapshot,
     config: &crate::model::ContainersPluginConfig,

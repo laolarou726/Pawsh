@@ -71,7 +71,13 @@ impl TransferItem {
         match self.status {
             TransferStatus::Completed | TransferStatus::Skipped => 1.0,
             _ if self.total_bytes > 0 => {
-                (self.bytes_transferred as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "transfer progress ratio is clamped to [0.0, 1.0] for f32 UI progress bar"
+                )]
+                let ratio = (self.bytes_transferred as f64 / self.total_bytes as f64)
+                    .clamp(0.0, 1.0) as f32;
+                ratio
             }
             _ if self.items_total > 0 => {
                 (self.items_completed as f32 / self.items_total as f32).clamp(0.0, 1.0)
@@ -128,7 +134,10 @@ impl TransferQueue {
     }
 
     /// Appends a new queued transfer scoped to `instance_key` and returns `(TransferId, TransferCancelToken)`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "transfer enqueue accepts instance key, direction, label, local/remote paths, directory flag, and total size"
+    )]
     pub fn enqueue_for_instance(
         &self,
         instance_key: SftpInstanceKey,
@@ -259,14 +268,25 @@ impl TransferQueue {
             let elapsed = now.duration_since(item.last_sample_at).as_secs_f64();
             if elapsed >= 0.2 {
                 let delta = p.bytes_transferred.saturating_sub(item.last_sample_bytes);
-                item.speed_bytes_per_sec = (delta as f64 / elapsed).round() as u64;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "delta is non-negative and elapsed >= 0.2 so bytes/sec rate is finite and non-negative"
+                )]
+                let speed = (delta as f64 / elapsed).round() as u64;
+                item.speed_bytes_per_sec = speed;
                 item.last_sample_at = now;
                 item.last_sample_bytes = p.bytes_transferred;
             } else {
                 let total_elapsed = now.duration_since(item.started_at).as_secs_f64();
                 if total_elapsed >= 0.05 {
-                    item.speed_bytes_per_sec =
-                        (p.bytes_transferred as f64 / total_elapsed).round() as u64;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "bytes_transferred is non-negative and total_elapsed >= 0.05 so bytes/sec rate is finite and non-negative"
+                    )]
+                    let speed = (p.bytes_transferred as f64 / total_elapsed).round() as u64;
+                    item.speed_bytes_per_sec = speed;
                 }
             }
         }
@@ -469,7 +489,7 @@ pub fn format_mtime(mtime_secs: Option<u64>) -> String {
     let Some(secs) = mtime_secs else {
         return "—".to_string();
     };
-    let days = (secs / 86_400) as i64;
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
     let rem = secs % 86_400;
     let hour = rem / 3_600;
     let minute = (rem % 3_600) / 60;
@@ -481,15 +501,19 @@ pub fn format_mtime(mtime_secs: Option<u64>) -> String {
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
+    let doe = (z - era * 146_097).cast_unsigned();
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
+    let y = yoe.cast_signed() + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    (y, m as u32, d as u32)
+    (
+        y,
+        u32::try_from(m).unwrap_or(1),
+        u32::try_from(d).unwrap_or(1),
+    )
 }
 
 /// Extracts Unix seconds from `SystemTime`.

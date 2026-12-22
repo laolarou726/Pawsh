@@ -1491,7 +1491,10 @@ fn render_editor_drawer(
     drawer_root.child(footer)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "tunnel editor text input helper takes id, field, label, state, placeholder, status flags, theme, motion, and sink"
+)]
 fn render_text_input(
     id: impl Into<SharedString>,
     field: TunnelDraftField,

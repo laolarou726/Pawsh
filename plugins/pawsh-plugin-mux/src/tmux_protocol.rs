@@ -239,13 +239,13 @@ impl LayoutCursor<'_> {
     }
 
     fn parse_node(&mut self) -> Result<TmuxLayoutNode, TmuxLayoutError> {
-        let width = self.parse_u32()?.min(u32::from(u16::MAX)) as u16;
+        let width = u16::try_from(self.parse_u32()?).unwrap_or(u16::MAX);
         self.expect_byte(b'x')?;
-        let height = self.parse_u32()?.min(u32::from(u16::MAX)) as u16;
+        let height = u16::try_from(self.parse_u32()?).unwrap_or(u16::MAX);
         self.expect_byte(b',')?;
-        let x = self.parse_u32()?.min(u32::from(u16::MAX)) as u16;
+        let x = u16::try_from(self.parse_u32()?).unwrap_or(u16::MAX);
         self.expect_byte(b',')?;
-        let y = self.parse_u32()?.min(u32::from(u16::MAX)) as u16;
+        let y = u16::try_from(self.parse_u32()?).unwrap_or(u16::MAX);
 
         match self.peek() {
             Some(b',') => {
@@ -342,7 +342,7 @@ pub fn unescape_tmux_octal(input: &[u8]) -> Vec<u8> {
             let d0 = input[i + 1] - b'0';
             let d1 = input[i + 2] - b'0';
             let d2 = input[i + 3] - b'0';
-            let byte = ((u16::from(d0) << 6) | (u16::from(d1) << 3) | u16::from(d2)) as u8;
+            let byte = (d0 << 6) | (d1 << 3) | d2;
             out.push(byte);
             i += 4;
         } else {

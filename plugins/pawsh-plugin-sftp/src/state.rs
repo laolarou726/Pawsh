@@ -3192,7 +3192,10 @@ fn write_preview_image_temp(name: &str, bytes: &[u8]) -> std::io::Result<(PathBu
     Ok((dir, path))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "watcher task spawns with shared state, instance/edit identifiers, client, session, cancellation, and polling config"
+)]
 fn spawn_remote_edit_watcher(
     shared: Arc<SftpSharedState>,
     key: SftpInstanceKey,
@@ -3231,7 +3234,10 @@ fn spawn_remote_edit_watcher(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "remote-edit sync helper takes shared state, identifiers, client, session, cancellation token, and conflict flag"
+)]
 async fn sync_remote_edit_once(
     shared: &Arc<SftpSharedState>,
     key: SftpInstanceKey,
@@ -3384,7 +3390,10 @@ async fn read_local_dir_async(dir: &Path) -> std::io::Result<Vec<LocalEntry>> {
     Ok(entries)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "upload conflict resolution threads client, instance key, local/remote paths, metadata, cancellation, and shared state"
+)]
 async fn resolve_upload_target_with_prompt(
     client: &SftpClient,
     key: SftpInstanceKey,
@@ -3428,7 +3437,10 @@ async fn resolve_upload_target_with_prompt(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "download conflict resolution threads instance key, remote/local paths, metadata, cancellation, and shared state"
+)]
 async fn resolve_download_target_with_prompt(
     key: SftpInstanceKey,
     remote_path: &str,
@@ -3473,7 +3485,10 @@ async fn resolve_download_target_with_prompt(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive upload worker threads client, instance key, local/remote roots, cancellation, shared state, and transfer id"
+)]
 async fn upload_path_recursive(
     client: &Arc<tokio::sync::Mutex<SftpClient>>,
     key: SftpInstanceKey,
@@ -3630,7 +3645,10 @@ async fn upload_path_recursive(
     Ok(TransferOutcome::Transferred(cumulative))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive download worker threads client, instance key, directory entry, destination, cancellation, shared state, and transfer id"
+)]
 async fn download_entry_recursive(
     client: &Arc<tokio::sync::Mutex<SftpClient>>,
     key: SftpInstanceKey,

@@ -16,6 +16,9 @@ use pawsh_core::{
 use pawsh_plugin_api::TransportProvider;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
+use std::path::Path;
+#[cfg(any(target_os = "windows", test))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -62,23 +65,68 @@ impl ContainerPtyTransport {
         &self.command
     }
 
-    fn build_pty_command(&self) -> CommandBuilder {
-        let mut cmd = CommandBuilder::new(&self.command.program);
-        cmd.args(&self.command.args);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Pawsh");
-        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        let locale_plan =
-            plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
-        for key in locale_plan.remove {
-            cmd.env_remove(key);
-        }
-        for (key, value) in locale_plan.set {
-            cmd.env(key, value);
-        }
-        cmd
+    fn build_pty_command(&self, resolved_program: &Path) -> CommandBuilder {
+        build_pty_command_for_program(resolved_program, &self.command.args)
     }
+}
+
+fn build_pty_command_for_program(program: &Path, args: &[String]) -> CommandBuilder {
+    #[cfg(target_os = "windows")]
+    let mut cmd = build_windows_pty_command(program, args);
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(args);
+        cmd
+    };
+
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "Pawsh");
+    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    let locale_plan =
+        plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
+    for key in locale_plan.remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in locale_plan.set {
+        cmd.env(key, value);
+    }
+    cmd
+}
+
+/// Constructs a Windows `portable-pty` [`CommandBuilder`] from an already-resolved executable path.
+///
+/// Passing the resolved absolute path (e.g. `...\DockerDesktop\resources\bin\docker.exe`) bypasses
+/// `portable-pty`'s `CommandBuilder::search_path`, which checks extensionless paths before
+/// `PATHEXT` and otherwise picks Docker Desktop's POSIX WSL2/Git-Bash `docker` wrapper script,
+/// causing `CreateProcessW` to fail with `ERROR_BAD_EXE_FORMAT` (`os error 193`). Batch shims
+/// (`.cmd`/`.bat`) are routed through `COMSPEC` (`cmd.exe /D /C call`) because `CreateProcessW`
+/// cannot spawn batch scripts directly when `lpApplicationName` is specified.
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_pty_command(program: &Path, args: &[String]) -> CommandBuilder {
+    let abs_program = if program.is_relative() {
+        std::path::absolute(program).unwrap_or_else(|_| program.to_path_buf())
+    } else {
+        program.to_path_buf()
+    };
+
+    if crate::discovery::is_windows_batch_script(&abs_program) {
+        let comspec = std::env::var_os("COMSPEC")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| detect_binary_on_path("cmd.exe"))
+            .unwrap_or_else(|| PathBuf::from("cmd.exe"));
+        let mut cmd = CommandBuilder::new(comspec);
+        cmd.args(["/D", "/C", "call"]);
+        cmd.arg(abs_program);
+        cmd.args(args);
+        return cmd;
+    }
+
+    let mut cmd = CommandBuilder::new(abs_program);
+    cmd.args(args);
+    cmd
 }
 
 #[async_trait]
@@ -101,13 +149,13 @@ impl SessionTransport for ContainerPtyTransport {
             ));
         }
 
-        if detect_binary_on_path(&self.command.program).is_none() {
+        let Some(resolved_program) = detect_binary_on_path(&self.command.program) else {
             self.started.store(false, Ordering::Release);
             return Err(TransportError::ConnectionFailed(format!(
                 "container CLI '{}' was not found on PATH; install it or configure its path in Preferences -> Containers",
                 self.command.program
             )));
-        }
+        };
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -117,12 +165,12 @@ impl SessionTransport for ContainerPtyTransport {
                 TransportError::Other(format!("failed to open container PTY: {err}"))
             })?;
 
-        let cmd = self.build_pty_command();
+        let cmd = self.build_pty_command(&resolved_program);
         let child = pair.slave.spawn_command(cmd).map_err(|err| {
             self.started.store(false, Ordering::Release);
             TransportError::ConnectionFailed(format!(
                 "failed to spawn '{}': {err}",
-                self.command.program
+                resolved_program.display()
             ))
         })?;
         drop(pair.slave);
@@ -272,7 +320,10 @@ impl Drop for ContainerPtyTransport {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "background PTY writer thread owns moved channel receiver and atomic shutdown flag"
+)]
 fn run_pty_writer_loop(
     session_id: SessionId,
     mut writer: Box<dyn Write + Send>,
@@ -298,7 +349,10 @@ fn run_pty_writer_loop(
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "background PTY reader thread owns moved child handle, shutdown flag, and channel senders"
+)]
 fn run_pty_reader_loop(
     session_id: SessionId,
     mut reader: Box<dyn Read + Send>,
@@ -343,7 +397,7 @@ fn run_pty_reader_loop(
                 let code = if status.signal().is_some() {
                     None
                 } else {
-                    Some(status.exit_code() as i32)
+                    Some(status.exit_code().cast_signed())
                 };
                 let reason = if status.success() {
                     None
@@ -634,5 +688,213 @@ mod tests {
         assert_eq!(seen_host, host_sid);
         assert!(seen_pty);
         assert!(seen_cmd.contains("docker exec -it web-42 /bin/sh"));
+    }
+
+    #[test]
+    fn windows_pty_command_uses_resolved_exe_and_wraps_batch_scripts() {
+        let exe_path = std::env::temp_dir().join("docker.exe");
+        let exec_args = vec![
+            "exec".to_string(),
+            "-it".to_string(),
+            "cc5bbbdbbf05".to_string(),
+            "/bin/sh".to_string(),
+        ];
+
+        let exe_cmd = build_windows_pty_command(&exe_path, &exec_args);
+        let exe_argv = exe_cmd.get_argv();
+        assert_eq!(exe_argv[0], exe_path.as_os_str());
+        assert_eq!(exe_argv[1], "exec");
+        assert_eq!(exe_argv[2], "-it");
+        assert_eq!(exe_argv[3], "cc5bbbdbbf05");
+        assert_eq!(exe_argv[4], "/bin/sh");
+
+        let cmd_path = std::env::temp_dir().join("kubectl.cmd");
+        let batch_cmd = build_windows_pty_command(&cmd_path, &exec_args);
+        let batch_argv = batch_cmd.get_argv();
+        let launcher = batch_argv[0].to_string_lossy().to_ascii_lowercase();
+        assert!(
+            launcher.ends_with("cmd.exe") || launcher == "cmd.exe",
+            "expected cmd.exe launcher for .cmd wrapper, got {launcher}"
+        );
+        assert_eq!(batch_argv[1], "/D");
+        assert_eq!(batch_argv[2], "/C");
+        assert_eq!(batch_argv[3], "call");
+        assert_eq!(batch_argv[4], cmd_path.as_os_str());
+        assert_eq!(batch_argv[5], "exec");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_pty_transport_spawns_batch_wrapper_script() {
+        let unique = format!(
+            "pawsh-ctr-batch-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let script = dir.join("fake-docker.cmd");
+        std::fs::write(&script, b"@echo off\r\necho PAWSH_BATCH_OK:%*\r\n")
+            .expect("write batch wrapper");
+
+        let spec = ContainerTargetSpec::Container {
+            runtime: ContainerRuntime::Docker,
+            container_id: "demo".to_string(),
+            container_name: "demo".to_string(),
+            mode: ContainerSessionMode::Logs,
+            shell: None,
+            fallback_shell: None,
+            user: None,
+            tail_lines: 10,
+            follow: false,
+            timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
+        };
+        let command = ContainerCommandSpec {
+            program: script.to_string_lossy().into_owned(),
+            args: vec!["logs".to_string(), "demo".to_string()],
+            display_command: "fake-docker.cmd logs demo".to_string(),
+        };
+        let mut transport =
+            ContainerPtyTransport::new(SessionId::new(), spec.to_session_target(), command);
+        let mut streams = transport
+            .start(TerminalSize::new(80, 24))
+            .await
+            .expect("batch wrapper should start via COMSPEC without os error 193");
+
+        let mut collected = String::new();
+        let mut answered_dsr = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                streams.output_rx.recv(),
+            )
+            .await
+            {
+                Ok(Some(chunk)) => {
+                    let text = String::from_utf8_lossy(&chunk);
+                    if !answered_dsr && text.contains("\x1b[6n") {
+                        answered_dsr = true;
+                        let _ = transport.write(b"\x1b[1;1R").await;
+                    }
+                    collected.push_str(&text);
+                    if collected.contains("PAWSH_BATCH_OK:logs demo") {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        let _ = transport.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            collected.contains("PAWSH_BATCH_OK:logs demo"),
+            "expected batch output in PTY stream, got: {collected:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local running Docker daemon with at least one running container"]
+    async fn live_local_docker_exec_and_logs_connect_cleanly() {
+        let cfg = crate::model::ContainersPluginConfig::default();
+        let snap = crate::discovery::discover_all(&cfg).await;
+        assert!(snap.docker_available, "docker CLI must be available");
+        assert!(
+            snap.docker_error.is_none(),
+            "docker discovery error: {:?}",
+            snap.docker_error
+        );
+        let container = snap
+            .docker_containers
+            .iter()
+            .find(|c| c.state.is_running())
+            .expect("expected at least one running Docker container");
+
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let provider = ContainerTransportProvider::new(SCHEME_DOCKER, shared);
+
+        // 1. Interactive exec session (exact same target built by sidebar / quick-connect)
+        let exec_target = container
+            .to_target_spec(ContainerSessionMode::Exec, &cfg)
+            .to_session_target();
+        let mut exec_tr = provider
+            .create_transport(SessionId::new(), &exec_target)
+            .expect("create exec transport");
+        let mut exec_streams = exec_tr
+            .start(TerminalSize::new(100, 30))
+            .await
+            .expect("start docker exec PTY");
+
+        exec_tr
+            .resize(TerminalSize::new(120, 40))
+            .await
+            .expect("resize docker exec PTY");
+
+        let mut output = String::new();
+        let mut answered_dsr = false;
+        let mut sent_echo = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                exec_streams.output_rx.recv(),
+            )
+            .await
+            {
+                Ok(Some(chunk)) => {
+                    let text = String::from_utf8_lossy(&chunk);
+                    if !answered_dsr && text.contains("\x1b[6n") {
+                        answered_dsr = true;
+                        let _ = exec_tr.write(b"\x1b[1;1R").await;
+                    }
+                    output.push_str(&text);
+                    if !sent_echo && (answered_dsr || !output.is_empty()) {
+                        sent_echo = true;
+                        exec_tr
+                            .write(b"echo PAWSH_WSL_DOCKER_$((20+22))_OK\r")
+                            .await
+                            .expect("write echo command");
+                    }
+                    if output.contains("PAWSH_WSL_DOCKER_42_OK") {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    if !sent_echo {
+                        sent_echo = true;
+                        exec_tr
+                            .write(b"echo PAWSH_WSL_DOCKER_$((20+22))_OK\r")
+                            .await
+                            .expect("write echo command");
+                    }
+                }
+            }
+        }
+        assert!(
+            output.contains("PAWSH_WSL_DOCKER_42_OK"),
+            "expected interactive container shell execution output, got: {output:?}"
+        );
+        exec_tr.write(b"exit\r").await.expect("write exit");
+        let _ = exec_tr.close().await;
+
+        // 2. Streaming logs session
+        let logs_target = container
+            .to_target_spec(ContainerSessionMode::Logs, &cfg)
+            .to_session_target();
+        let mut logs_tr = provider
+            .create_transport(SessionId::new(), &logs_target)
+            .expect("create logs transport");
+        let _logs_streams = logs_tr
+            .start(TerminalSize::new(100, 30))
+            .await
+            .expect("start docker logs PTY");
+        logs_tr.close().await.expect("close docker logs PTY");
     }
 }
