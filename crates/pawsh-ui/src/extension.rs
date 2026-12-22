@@ -9,7 +9,7 @@ use gpui_kit::{
     Action, AnyElement, App, AsyncWindowContext, Bounds, Keystroke, Modifiers, Pixels,
     SharedString, Size, Task, Window,
 };
-use pawsh_config::TerminalSettings;
+use pawsh_config::{ActiveSessionsDisplay, TerminalSettings};
 use pawsh_core::{
     CommandBlockVisualSpan, ConnectionState, EnvironmentVisualStyle, FormatArg, FormattedMessage,
     I18nSnapshot, LayoutNode, MessageKey, PaneId, PluginId, RgbColor, RowHighlighter, SessionId,
@@ -111,10 +111,16 @@ pub struct ActiveCursorContext {
     pub pane_bounds: Bounds<Pixels>,
     pub cursor_rect: Bounds<Pixels>,
     pub line_before_cursor: String,
+    pub line_after_cursor: String,
     pub cwd: Option<Arc<str>>,
     pub in_alt_screen: bool,
     pub is_local: bool,
     pub is_prompt_ready: bool,
+    pub transport_id: Arc<str>,
+    pub shell_program: Option<Arc<str>>,
+    pub is_remote_or_wsl_subshell: bool,
+    pub pane_in_mode: bool,
+    pub foreground_process: Option<Arc<str>>,
 }
 
 /// Per-pane geometry & state passed into [`UiPlugin::render_pane_overlay`]
@@ -160,6 +166,7 @@ pub struct WorkspaceRenderView<'a> {
     pub system_tone: ThemeTone,
     pub system_accent: Option<RgbColor>,
     pub terminal_settings: &'a TerminalSettings,
+    pub active_sessions_display: ActiveSessionsDisplay,
     pub tabs: &'a [TabSummary],
     pub active_tab: TabId,
     pub active_pane: Option<PaneId>,
@@ -1338,11 +1345,14 @@ impl UiExtensionRegistry {
         if self.active_tab_strip.is_empty() {
             return None;
         }
-        let mut tab_badges: Vec<Vec<AnyElement>> = view
-            .tabs
-            .iter()
-            .map(|tab| self.render_tab_badges(tab, view))
-            .collect();
+        let mut tab_badges: Vec<Vec<AnyElement>> = if view.active_sessions_display.shows_top_tabs() {
+            view.tabs
+                .iter()
+                .map(|tab| self.render_tab_badges(tab, view))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for i in 0..self.active_tab_strip.len() {
             let idx = self.active_tab_strip[i];
             if let Some(el) =
@@ -2242,6 +2252,7 @@ mod tests {
             system_tone: ThemeTone::Dark,
             system_accent: None,
             terminal_settings: &terminal_settings,
+            active_sessions_display: ActiveSessionsDisplay::default(),
             tabs: &[],
             active_tab: TabId::new(),
             active_pane: None,
@@ -2514,6 +2525,7 @@ mod tests {
             system_tone: ThemeTone::Dark,
             system_accent: None,
             terminal_settings: &terminal_settings,
+            active_sessions_display: ActiveSessionsDisplay::default(),
             tabs: &[],
             active_tab: TabId::new(),
             active_pane: None,

@@ -1650,4 +1650,304 @@ mod tests {
             "header must remain intact above body: body_top={body_top}"
         );
     }
+
+    #[gpui_kit::test]
+    fn chip_button_and_badge_respect_compact_typography_scaling(cx: &mut TestAppContext) {
+        use gpui_kit::{Bounds, Pixels, canvas};
+        use std::cell::RefCell;
+
+        struct SizingProbeHarness {
+            chip_widths: Rc<RefCell<[f32; 4]>>,
+            button_widths: Rc<RefCell<[f32; 4]>>,
+            badge_bounds: Rc<RefCell<[Bounds<Pixels>; 3]>>,
+        }
+
+        impl Render for SizingProbeHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let t = ComponentTheme::dark_default();
+                let p = MotionPolicy::instant();
+                let sizes = [
+                    ControlSize::Xs,
+                    ControlSize::Sm,
+                    ControlSize::Md,
+                    ControlSize::Lg,
+                ];
+
+                let mut chip_row = div().flex().items_center().gap(px(8.0));
+                let mut button_row = div().flex().items_center().gap(px(8.0));
+                for (idx, sz) in sizes.into_iter().enumerate() {
+                    let cw = Rc::clone(&self.chip_widths);
+                    chip_row = chip_row.child(
+                        div()
+                            .relative()
+                            .child(
+                                Chip::new(("chip-scale", idx), "Containers", &t)
+                                    .size(sz)
+                                    .icon("icons/server.svg")
+                                    .bordered(true)
+                                    .motion(p),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| cw.borrow_mut()[idx] = f32::from(b.size.width),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+
+                    let bw = Rc::clone(&self.button_widths);
+                    button_row = button_row.child(
+                        div()
+                            .relative()
+                            .child(
+                                Button::new(("btn-scale", idx), "Containers", &t)
+                                    .size(sz)
+                                    .icon("icons/server.svg")
+                                    .motion(p),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| bw.borrow_mut()[idx] = f32::from(b.size.width),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+                }
+
+                let mut badge_row = div().flex().items_center().gap(px(8.0));
+                for (idx, sz) in [ControlSize::Xs, ControlSize::Sm, ControlSize::Md]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let bb = Rc::clone(&self.badge_bounds);
+                    badge_row = badge_row.child(
+                        div()
+                            .relative()
+                            .child(Badge::new("Telnet", &t).size(sz))
+                            .child(
+                                canvas(move |b, _, _| bb.borrow_mut()[idx] = b, |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    );
+                }
+
+                div()
+                    .size_full()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(chip_row)
+                    .child(button_row)
+                    .child(badge_row)
+            }
+        }
+
+        let chip_widths = Rc::new(RefCell::new([0.0; 4]));
+        let button_widths = Rc::new(RefCell::new([0.0; 4]));
+        let badge_bounds = Rc::new(RefCell::new([Bounds::default(); 3]));
+
+        let win = cx.open_window(size(px(900.0), px(300.0)), {
+            let (cw, bw, bb) = (
+                Rc::clone(&chip_widths),
+                Rc::clone(&button_widths),
+                Rc::clone(&badge_bounds),
+            );
+            move |_, _| SizingProbeHarness {
+                chip_widths: cw,
+                button_widths: bw,
+                badge_bounds: bb,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let cw = *chip_widths.borrow();
+        let bw = *button_widths.borrow();
+        let bb = *badge_bounds.borrow();
+
+        for idx in 0..3 {
+            assert!(
+                cw[idx] > 0.0 && cw[idx] < cw[idx + 1],
+                "Chip width must increase strictly with ControlSize (Xs < Sm < Md < Lg): {cw:?}"
+            );
+            assert!(
+                bw[idx] > 0.0 && bw[idx] < bw[idx + 1],
+                "Button width must increase strictly with ControlSize (Xs < Sm < Md < Lg): {bw:?}"
+            );
+        }
+
+        let badge_xs_h = f32::from(bb[0].size.height);
+        let badge_sm_h = f32::from(bb[1].size.height);
+        let badge_md_h = f32::from(bb[2].size.height);
+        assert!(
+            badge_xs_h <= 17.0 && badge_xs_h < badge_sm_h && badge_sm_h < badge_md_h,
+            "Badge heights must stay compact and monotonic across Xs/Sm/Md: {badge_xs_h}, {badge_sm_h}, {badge_md_h}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn breadcrumb_checkbox_and_empty_state_keep_compact_typography_and_clamping(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{Bounds, Pixels, SharedString, canvas};
+        use std::cell::RefCell;
+
+        struct KitWrappersHarness {
+            crumb_clamped: Rc<RefCell<Bounds<Pixels>>>,
+            crumb_unclamped: Rc<RefCell<Bounds<Pixels>>>,
+            checkbox_bounds: Rc<RefCell<Bounds<Pixels>>>,
+            empty_bounds: Rc<RefCell<Bounds<Pixels>>>,
+        }
+
+        impl Render for KitWrappersHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let t = ComponentTheme::dark_default();
+                let p = MotionPolicy::instant();
+                let long_seg = SharedString::new_static(
+                    "very-long-remote-directory-segment-name-for-sftp-breadcrumb",
+                );
+                let c_clamped = Rc::clone(&self.crumb_clamped);
+                let c_unclamped = Rc::clone(&self.crumb_unclamped);
+                let chk_b = Rc::clone(&self.checkbox_bounds);
+                let emp_b = Rc::clone(&self.empty_bounds);
+
+                div()
+                    .size_full()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                BreadcrumbBar::new(
+                                    "bc-clamped",
+                                    vec![SharedString::new_static("root"), long_seg.clone()],
+                                    "icons/chevron-right.svg",
+                                    &t,
+                                )
+                                .segment_max_width(90.0)
+                                .motion(p),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| *c_clamped.borrow_mut() = b,
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                BreadcrumbBar::new(
+                                    "bc-unclamped",
+                                    vec![SharedString::new_static("root"), long_seg],
+                                    "icons/chevron-right.svg",
+                                    &t,
+                                )
+                                .motion(p),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| *c_unclamped.borrow_mut() = b,
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                Checkbox::new("chk-compact", true, "icons/check.svg", &t)
+                                    .label("Remember choice")
+                                    .motion(p),
+                            )
+                            .child(
+                                canvas(move |b, _, _| *chk_b.borrow_mut() = b, |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(260.0))
+                            .child(
+                                EmptyState::new("No hosts yet", &t)
+                                    .description("Add an SSH host to get started.")
+                                    .motion(p),
+                            )
+                            .child(
+                                canvas(move |b, _, _| *emp_b.borrow_mut() = b, |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        let crumb_clamped = Rc::new(RefCell::new(Bounds::default()));
+        let crumb_unclamped = Rc::new(RefCell::new(Bounds::default()));
+        let checkbox_bounds = Rc::new(RefCell::new(Bounds::default()));
+        let empty_bounds = Rc::new(RefCell::new(Bounds::default()));
+
+        let win = cx.open_window(size(px(900.0), px(400.0)), {
+            let (cc, cu, cb, eb) = (
+                Rc::clone(&crumb_clamped),
+                Rc::clone(&crumb_unclamped),
+                Rc::clone(&checkbox_bounds),
+                Rc::clone(&empty_bounds),
+            );
+            move |_, _| KitWrappersHarness {
+                crumb_clamped: cc,
+                crumb_unclamped: cu,
+                checkbox_bounds: cb,
+                empty_bounds: eb,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let clamped_w = f32::from(crumb_clamped.borrow().size.width);
+        let unclamped_w = f32::from(crumb_unclamped.borrow().size.width);
+        assert!(
+            clamped_w > 0.0 && clamped_w < unclamped_w - 40.0,
+            "BreadcrumbBar::segment_max_width must actually clamp long segments: clamped={clamped_w}, unclamped={unclamped_w}"
+        );
+
+        let chk_h = f32::from(checkbox_bounds.borrow().size.height);
+        assert!(
+            chk_h > 0.0 && chk_h <= 22.0,
+            "Checkbox single-line row height must stay compact (~15-18px): {chk_h}"
+        );
+
+        let emp_h = f32::from(empty_bounds.borrow().size.height);
+        assert!(
+            emp_h > 0.0 && emp_h <= 115.0,
+            "EmptyState without icon/action must stay compact: {emp_h}"
+        );
+    }
 }

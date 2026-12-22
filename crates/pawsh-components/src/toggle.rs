@@ -534,6 +534,9 @@ impl RenderOnce for Checkbox {
             .checked(self.checked)
             .disabled(disabled)
             .with_size(gpui_kit::component::Size::Small)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!disabled, Styled::cursor_pointer)
             .when_some(label, gpui_kit::component::checkbox::Checkbox::label)
             .when_some(
                 self.a11y.label,

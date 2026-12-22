@@ -136,6 +136,16 @@ pub fn pawsh_window_options(
     bounds: Bounds<Pixels>,
     window_background: WindowBackgroundAppearance,
 ) -> WindowOptions {
+    pawsh_window_options_on_display(bounds, None, window_background)
+}
+
+/// Builds verified GPUI 0.3 [`WindowOptions`] targeting an optional OS `display_id` so torn-off
+/// and cascaded windows open on the monitor containing the cursor or source window.
+pub fn pawsh_window_options_on_display(
+    bounds: Bounds<Pixels>,
+    display_id: Option<gpui_kit::DisplayId>,
+    window_background: WindowBackgroundAppearance,
+) -> WindowOptions {
     #[cfg(target_os = "macos")]
     let window_decorations = Some(WindowDecorations::Server);
     #[cfg(not(target_os = "macos"))]
@@ -143,6 +153,7 @@ pub fn pawsh_window_options(
 
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         titlebar: Some(TitlebarOptions {
             title: Some("Pawsh".into()),
             appears_transparent: true,

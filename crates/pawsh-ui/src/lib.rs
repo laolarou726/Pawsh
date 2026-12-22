@@ -140,6 +140,7 @@ pub use motion::{
     SmoothScrollAxis, SmoothScrollElement, SmoothScrollExt, SpringPreset, TransitionDirection,
     TransitionPreset,
 };
+pub use pawsh_config::ActiveSessionsDisplay;
 pub use pawsh_components::{
     A11yProps, AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentA11yRole,
     ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl, IconSource, KitInput,

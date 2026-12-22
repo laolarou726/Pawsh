@@ -1151,18 +1151,41 @@ impl RenderOnce for BreadcrumbBar {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
         let _policy = resolve_motion(self.motion, cx);
         let _sep = self.separator_icon;
-        let _seg_max_w = self.segment_max_width;
-        let _theme = self.theme;
+        let seg_max_w = self.segment_max_width;
+        let theme = self.theme;
         let count = self.items.len();
         let on_click = self.on_click;
         let mut bar = Breadcrumb::new()
             .id(self.id)
             .min_w(px(0.0))
+            .items_center()
+            .gap(px(3.0))
+            .text_size(px(11.5))
+            .text_color(theme.text_muted)
             .when(self.clip, Styled::overflow_hidden);
 
         for (idx, item) in self.items.into_iter().enumerate() {
             let is_last = idx + 1 == count;
-            let mut crumb = BreadcrumbItem::new(item);
+            let mut crumb = BreadcrumbItem::new(item)
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .px(px(4.0))
+                .py(px(2.0))
+                .rounded(px(theme.radius_xs))
+                .text_size(px(11.5))
+                .font_weight(if is_last {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if is_last {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
+                .when_some(seg_max_w, |d, w| {
+                    d.max_w(px(w)).overflow_hidden().truncate()
+                });
             if !is_last && let Some(ref handler) = on_click {
                 let cb = Rc::clone(handler);
                 crumb = crumb.on_click(move |_ev, window, cx| cb(idx, window, cx));

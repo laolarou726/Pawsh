@@ -9,6 +9,7 @@ use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
     hsla_relative_luminance, resolve_motion,
 };
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::empty::{
     Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
@@ -998,10 +999,16 @@ impl RenderOnce for Badge {
             self.theme.tone_colors(self.tone)
         };
 
-        let (px_pad, min_h, font_px, icon_px) = match self.size {
-            ControlSize::Xs => (5.0, 17.0, 10.0, 10.0),
-            ControlSize::Sm => (7.0, 20.0, 11.0, 12.0),
-            ControlSize::Md | ControlSize::Lg => (8.0, 22.0, 11.5, 13.0),
+        let kit_size = match self.size {
+            ControlSize::Xs => gpui_kit::component::Size::XSmall,
+            ControlSize::Sm => gpui_kit::component::Size::Small,
+            ControlSize::Md => gpui_kit::component::Size::Medium,
+            ControlSize::Lg => gpui_kit::component::Size::Large,
+        };
+        let (px_pad, py_pad, min_h, font_px, icon_px) = match self.size {
+            ControlSize::Xs => (5.0, 1.0, 16.0, 9.5, 10.0),
+            ControlSize::Sm => (6.5, 1.5, 19.0, 10.5, 11.5),
+            ControlSize::Md | ControlSize::Lg => (8.0, 1.5, 22.0, 11.5, 13.0),
         };
         let has_max_w = self.max_width.is_some();
         let mono_family = if cfg!(target_os = "macos") {
@@ -1013,17 +1020,18 @@ impl RenderOnce for Badge {
         };
 
         gpui_kit::component::tag::Tag::custom(bg, fg, if self.bordered { border } else { bg })
+            .with_size(kit_size)
             .flex_shrink_0()
             .min_h(px(min_h))
             .px(px(px_pad))
-            .py(px(1.5))
+            .py(px(py_pad))
             .rounded(px(self.theme.radius_xs))
             .when(!self.bordered, Styled::border_0)
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(3.5))
             .text_size(px(font_px))
-            .line_height(relative(1.15))
+            .line_height(relative(1.1))
             .font_weight(FontWeight::SEMIBOLD)
             .when(self.monospace, |d| d.font_family(mono_family))
             .when_some(self.max_width, |d, w| d.max_w(px(w)).overflow_hidden())
@@ -1033,6 +1041,8 @@ impl RenderOnce for Badge {
                     .min_w(px(0.0))
                     .whitespace_nowrap()
                     .when(has_max_w, Styled::truncate)
+                    .text_size(px(font_px))
+                    .line_height(relative(1.1))
                     .child(self.label),
             )
     }
@@ -1328,8 +1338,11 @@ impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
-        let mut header = EmptyHeader::new().title(
+        let mut header = EmptyHeader::new().gap(px(4.0)).title(
             EmptyTitle::new()
+                .text_size(px(12.5))
+                .line_height(relative(1.3))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(self.theme.text)
                 .child(self.title),
         );
@@ -1337,16 +1350,19 @@ impl RenderOnce for EmptyState {
             header = header.media(
                 EmptyMedia::new()
                     .with_variant(EmptyMediaVariant::Icon)
+                    .mb(px(4.0))
                     .bg(self.theme.control_bg)
                     .border_1()
                     .border_color(self.theme.border_subtle)
-                    .child(render_svg_icon(ic, 20.0, self.theme.text_muted)),
+                    .child(render_svg_icon(ic, 18.0, self.theme.text_muted)),
             );
         }
         if let Some(desc) = self.description {
             header = header.description(
                 EmptyDescription::new()
                     .max_w(px(280.0))
+                    .text_size(px(11.5))
+                    .line_height(relative(1.45))
                     .text_color(self.theme.text_muted)
                     .child(desc),
             );
@@ -1354,7 +1370,8 @@ impl RenderOnce for EmptyState {
         let mut empty = Empty::new()
             .w_full()
             .min_w(px(0.0))
-            .py(px(24.0))
+            .gap(px(10.0))
+            .py(px(20.0))
             .px(px(16.0))
             .header(header);
         if let Some((label, handler)) = self.action {
