@@ -8,6 +8,24 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-22
+
+### 亮点
+
+推出 **IntelliSense v2** 智能补全引擎，内置方言感知命令行解析器、按 OS/发行版/`$PATH` 严格过滤的模块化命令规范库、异步本地与远程环境探测及全面升级的补全浮层；新增**跨窗口标签页拖拽与拖出独立窗口**，支持实时窗口命中检测、拖放提示浮层与多显示器精准定位；新增可配置的**活动会话显示位置**（顶部标签栏、左侧列表或两者都显示），完整联动分组、置顶与右键菜单；并将全部 32 个内置插件及界面控件统一迁移至全新扩展的 Lucide 矢量图标体系。
+
+### 新增
+
+- **IntelliSense v2 智能补全引擎（`pawsh.intellisense`、`pawsh-term`、`pawsh-app`）**：以模块化架构重构补全系统，包含方言感知解析器（`parser.rs`）、按 OS/发行版/`$PATH` 隔离的会话能力探测（`env.rs`）、五大带平台标签的命令规范目录（`shells`、`core_unix`、`dev_tools`、`cloud_ops`、`platform_pkg`）以及动态/本地/远程路径提供方（`paths/`）；新增光标后文本感知（`line_after_cursor`）、OS 进程工作目录缓存（`working_directory`）、实际 Shell 程序解析（`resolved_shell_program`）、`pane_in_mode`（如 `tmux` 复制模式）自动抑制、行尾右方向键采纳以及严格的本地/远程/WSL 隔离。
+- **跨窗口标签页拖拽与拖出新窗口（`pawsh-app`、`pawsh-plugin-api`、`pawsh-ui`、`pawsh.tabs`）**：新增 `workbench/window_drag.rs` 并扩展 `WorkspaceHub`/`TabOrganizationProvider`，支持跨窗口 Z 序命中测试、标签槽位精准插入、目标窗口拖放浮层、拖出至光标所在显示器的新窗口（`pawsh_window_options_on_display`）、新窗口级联定位以及不断开后台会话 Worker 的实时跨窗迁移。
+- **活动会话显示位置模式（`pawsh-config`、`pawsh-ui`、`pawsh-app`、`pawsh.tabs`、`pawsh.ssh`）**：新增 `ActiveSessionsDisplay`（顶部标签栏、左侧列表、两者都显示）并接入「工作区」与「标签页」设置，支持在左侧边栏或顶部标签栏完整展示活动会话、彩色分组、置顶、拖拽排序与右键菜单，附带 Core 回退保护与集成测试。
+- **统一 Lucide 矢量图标体系（`pawsh-ui`、`pawsh-components` 及全部 31 个插件）**：扩展 `IconName` 统一描边 Lucide SVG 图标集并新增 `IconName::for_plugin`，为全部 32 个内置插件分配唯一规范图标，配套 SVG 格式与唯一性测试，并优化 `Button` 自定义变体绘制效果。
+
+### 改进
+
+- **多行软换行提示符与工作目录提取（`pawsh-term`、`pawsh-app`）**：在无 OSC 133 时向上回溯软换行（`WRAPLINE`）续行定位提示符并持续刷新工作目录提示以防嵌套子 Shell 停留在旧路径，同时提取光标后文本并自动过滤右侧 `RPROMPT`。
+- **左侧边栏与标签页组织体验（`pawsh.ssh`、`pawsh.tabs`、`pawsh-app`）**：在左侧边栏与顶部标签栏中打通活动会话列表、分组折叠/右键菜单以及「移至窗口」跨窗操作。
+
 ## [1.4.0] - 2026-12-22
 
 ### 亮点

@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-22
+
+### Highlights
+
+Introduces **IntelliSense v2** with a dialect-aware command-line parser, OS/distro/`$PATH`-filtered modular CLI specification catalogs, async local & remote environment probing, and an upgraded completion popup; adds **cross-window tab drag-and-drop & tear-off** with live OS hit-testing, drop overlays, and multi-display window placement; adds configurable **Active Sessions display placement** (`Top Tab Bar`, `Left Sidebar`, or `Both`) with full grouping and context-menu integration; and unifies all 32 built-in plugins and UI controls onto an expanded Lucide SVG icon catalog.
+
+### Added
+
+- **IntelliSense v2 Engine (`pawsh.intellisense`, `pawsh-term`, `pawsh-app`)**: Replaced the monolithic specs/paths modules with a dialect-aware parser (`parser.rs`), strict OS/distro/`$PATH` session capability discovery (`env.rs`), five platform-tagged CLI spec catalogs (`shells`, `core_unix`, `dev_tools`, `cloud_ops`, `platform_pkg`), dynamic & local/remote path providers (`paths/`), post-cursor line awareness (`line_after_cursor`), OS process CWD caching (`working_directory`), resolved shell detection (`resolved_shell_program`), `pane_in_mode` suppression (e.g. `tmux` copy-mode), end-of-line right-arrow acceptance, and strict local/remote/WSL isolation.
+- **Cross-Window Tab Drag-and-Drop & Tear-Off (`pawsh-app`, `pawsh-plugin-api`, `pawsh-ui`, `pawsh.tabs`)**: Added `workbench/window_drag.rs` and extended `WorkspaceHub` / `TabOrganizationProvider` with live cross-window Z-order hit-testing, tab-strip slot resolution, drop-target overlays, tear-off to new windows anchored under the cursor on the target monitor (`pawsh_window_options_on_display`), cascaded new-window placement, and live session transfer without terminating workers.
+- **Active Sessions Display Modes (`pawsh-config`, `pawsh-ui`, `pawsh-app`, `pawsh.tabs`, `pawsh.ssh`)**: Added `ActiveSessionsDisplay` (`TopTab`, `LeftList`, `Both`) exposed in Workspace and Tabs settings, enabling active sessions (with tab groups, pins, drag-and-drop, and context menus) in the top tab bar, left sidebar, or both, with Core fallback safety and integration tests.
+- **Expanded Uniform Lucide Icon Catalog (`pawsh-ui`, `pawsh-components`, all 31 plugins)**: Expanded `IconName` with uniform Lucide stroke SVGs and `IconName::for_plugin` mapping all 32 built-in plugins to unique canonical icons, backed by SVG well-formedness and uniqueness tests, plus custom-variant `Button` rendering polish.
+
+### Changed
+
+- **Multi-Row Wrapped Prompt & CWD Extraction (`pawsh-term`, `pawsh-app`)**: Walks backward across soft-wrapped (`WRAPLINE`) continuation rows when OSC 133 is absent, always refreshes heuristic prompt CWD hints without OSC 133 to avoid stale outer-shell CWDs, and preserves `line_after_cursor` while ignoring right-aligned `RPROMPT` text.
+- **Left Sidebar & Tab Organization (`pawsh.ssh`, `pawsh.tabs`, `pawsh-app`)**: Integrated active sessions, group collapse/context menus, and `Move to Window` actions seamlessly across the left sidebar and top tab strip.
+
 ## [1.4.0] - 2026-12-22
 
 ### Highlights
