@@ -4,19 +4,22 @@
 
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
 use gpui_kit::{
-    AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgba,
+    AnyElement, AppContext, Context, DragMoveEvent, ElementId, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas, div, px, rgba,
 };
 use pawsh_components::{
     ButtonVariant, Divider, Icon, IconButton, IconSource, Popover, TabPill, Tone, TooltipView,
 };
-use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection, TabId};
+use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, PluginId, SplitDirection, TabId};
 use pawsh_motion::{
     MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SmoothScrollExt, SpringPreset,
     lerp_hsla, with_hover_motion, with_motion_value,
 };
 use pawsh_plugin_api::{
-    CommandId, HostAction, OverlayId, TerminalProgressState, TerminalProgressUpdate, TitlebarSlot,
+    CommandId, HostAction, OverlayId, TabDragPayload, TabDragVisualMode, TabDropIndicator,
+    TabOrganizationProvider, TabSlotRect, TerminalProgressState, TerminalProgressUpdate,
+    TitlebarSlot, WorkspaceHub,
 };
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
@@ -32,7 +35,24 @@ use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, TabSummary, UiExtensionRegistry,
     WorkspaceRenderView,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Canonical embedded vector icon for a discovered local terminal profile kind.
+pub const fn local_profile_icon(kind: LocalProfileKind) -> IconName {
+    match kind {
+        LocalProfileKind::PowerShell => IconName::SquareTerminal,
+        LocalProfileKind::Wsl => IconName::Cpu,
+        LocalProfileKind::VisualStudio => IconName::Code,
+        LocalProfileKind::Conda => IconName::Package,
+        LocalProfileKind::GitBash => IconName::GitBranch,
+        LocalProfileKind::CommandPrompt | LocalProfileKind::UnixShell | LocalProfileKind::Custom => {
+            IconName::Terminal
+        }
+    }
+}
 
 /// Popover ID for Core's local terminal profile switcher dropdown.
 pub const CORE_POPOVER_LOCAL_PROFILES: &str = "pawsh.core.local_profiles";
@@ -45,10 +65,28 @@ pub struct TitlebarUpdateBadge {
     pub downloading: bool,
 }
 
+/// Returns `true` when the top titlebar tab strip should be rendered.
+///
+/// Honors `view.active_sessions_display`, while keeping a Core safety fallback when configured
+/// for `LeftList` without any active left session sidebar (`pawsh.ssh` or `pawsh.tabs`) so
+/// Pure Core mode never strands users without tab switching.
+pub fn should_show_top_tabs(
+    view: &WorkspaceRenderView<'_>,
+    ui_extensions: &UiExtensionRegistry,
+) -> bool {
+    if view.active_sessions_display.shows_top_tabs() {
+        return true;
+    }
+    let has_left_session_sidebar = ui_extensions.is_active(&PluginId::from("pawsh.ssh"))
+        || ui_extensions.is_active(&PluginId::from("pawsh.tabs"));
+    !has_left_session_sidebar
+}
+
 /// Renders Core's minimal 38px titlebar.
 ///
 /// When all plugins are disabled, ONLY platform insets, the Core tab strip, `+` New Local
-/// Tab, drag spacer, Core `⚙` Preferences button, and native platform window controls appear.
+/// Tab, drag spacer, New Window, Always on Top, Core `⚙` Preferences button, and native
+/// platform window controls appear.
 #[allow(clippy::too_many_arguments)]
 pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     view: &WorkspaceRenderView<'_>,
@@ -59,6 +97,34 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     always_on_top: bool,
     tab_progress: &HashMap<TabId, TerminalProgressUpdate, S>,
     update_badge: Option<&TitlebarUpdateBadge>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    render_core_titlebar_with_drag(
+        view,
+        ui_extensions,
+        window,
+        local_profiles_open,
+        window_maximized,
+        always_on_top,
+        tab_progress,
+        update_badge,
+        None,
+        sink,
+    )
+}
+
+/// Renders Core's 38px titlebar with Core-mode tab drag insertion indicator support.
+#[allow(clippy::too_many_arguments)]
+pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
+    view: &WorkspaceRenderView<'_>,
+    ui_extensions: &mut UiExtensionRegistry,
+    window: &Window,
+    local_profiles_open: bool,
+    window_maximized: bool,
+    always_on_top: bool,
+    tab_progress: &HashMap<TabId, TerminalProgressUpdate, S>,
+    update_badge: Option<&TitlebarUpdateBadge>,
+    core_drag_indicator: Option<TabDropIndicator>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
@@ -135,36 +201,98 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
         );
     }
 
-    // 3. Scrollable Tab Strip — delegates to active tab-strip plugin (e.g. `pawsh.tabs`) when
-    // enabled, otherwise falls back to Core's minimal scrollable `TabPill` row.
-    if let Some(plugin_strip) = ui_extensions.render_tab_strip(view, window, sink) {
-        bar = bar.child(plugin_strip);
-    } else {
-        let mut tab_strip = div()
-            .id("pawsh-tab-strip")
-            .min_w(px(0.0))
-            .flex_shrink(1.0)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(3.0))
-            .h_full()
-            .py(px(5.0))
-            .overflow_x_scroll();
+    // 3. Scrollable Tab Strip — always lets active tab-strip plugins (e.g. `pawsh.tabs`) sync
+    // workspace tab metadata for left-sidebar grouping/context menus, and mounts the top strip
+    // only when `should_show_top_tabs` is enabled.
+    let show_top_tabs = should_show_top_tabs(view, ui_extensions);
+    let plugin_strip = ui_extensions.render_tab_strip(view, window, sink);
+    if show_top_tabs {
+        if let Some(plugin_strip) = plugin_strip {
+            bar = bar.child(plugin_strip);
+        } else {
+            let slot_rects: Rc<RefCell<Vec<TabSlotRect>>> =
+                Rc::new(RefCell::new(Vec::with_capacity(view.tabs.len())));
+            let hub_for_slots = view
+                .services
+                .get::<Arc<dyn WorkspaceHub>>()
+                .map(|outer| Arc::clone(&*outer));
+            let window_id = view.window_id;
+            let ordered_ids: Vec<TabId> = view.tabs.iter().map(|t| t.id).collect();
+            let strip_drop_sink = sink.clone();
+            let mut tab_strip = div()
+                .id("pawsh-tab-strip")
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .h_full()
+                .py(px(5.0))
+                .overflow_x_scroll()
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    strip_drop_sink(
+                        HostAction::InvokeCommand(CommandId::new(
+                            "core.tabs.core_drag_indicator:none",
+                        )),
+                        window,
+                        cx,
+                    );
+                    if let TabDragPayload::Tab {
+                        source_window_id,
+                        tab_id,
+                        ..
+                    } = payload
+                    {
+                        if *source_window_id != window_id {
+                            strip_drop_sink(
+                                HostAction::InvokeCommand(CommandId::new(format!(
+                                    "core.tabs.adopt:{source_window_id}:{tab_id}:none:1"
+                                ))),
+                                window,
+                                cx,
+                            );
+                        } else if let Some(next_order) = move_tab_to_end(&ordered_ids, *tab_id) {
+                            strip_drop_sink(HostAction::ReorderTabs(next_order), window, cx);
+                        }
+                    }
+                });
 
-        for tab in view.tabs {
-            let progress = tab_progress.get(&tab.id).copied();
-            tab_strip = tab_strip.child(render_tab_pill(
-                tab,
-                progress,
-                view,
-                &glass,
-                ui_extensions,
-                sink,
-            ));
+            for tab in view.tabs {
+                let progress = tab_progress.get(&tab.id).copied();
+                tab_strip = tab_strip.child(render_tab_pill(
+                    tab,
+                    progress,
+                    core_drag_indicator,
+                    Rc::clone(&slot_rects),
+                    view,
+                    &glass,
+                    ui_extensions,
+                    sink,
+                ));
+            }
+
+            if let Some(hub) = hub_for_slots {
+                let slots_for_flush = Rc::clone(&slot_rects);
+                tab_strip = tab_strip.child(
+                    canvas(
+                        move |_, _, _| {
+                            let collected = std::mem::take(&mut *slots_for_flush.borrow_mut());
+                            hub.update_window_tab_slots(window_id, collected);
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .w(px(0.0))
+                    .h(px(0.0))
+                    .flex_shrink_0(),
+                );
+            }
+
+            bar = bar.child(tab_strip.smooth_scroll());
         }
-
-        bar = bar.child(tab_strip.smooth_scroll());
+    } else if let Some(hub) = view.services.get::<Arc<dyn WorkspaceHub>>() {
+        hub.update_window_tab_slots(view.window_id, Vec::new());
     }
 
     // 3b. Pinned `+ ▾` New Local Tab & Profile Switcher button immediately after the tab strip
@@ -300,13 +428,59 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     // 4. Flexible Window Drag Spacer (adapts min-width on narrow viewports)
     let vp_w: f32 = view.viewport_size.width.into();
     let spacer_min_w = if vp_w < 840.0 { 16.0 } else { 32.0 };
+    let spacer_drop_sink = sink.clone();
+    let spacer_window_id = view.window_id;
+    let spacer_ordered_ids: Vec<TabId> = view.tabs.iter().map(|t| t.id).collect();
+    let spacer_tab_org: Option<Arc<dyn TabOrganizationProvider>> = view
+        .services
+        .get::<Arc<dyn TabOrganizationProvider>>()
+        .map(|outer| Arc::clone(&*outer));
     bar = bar.child(
         div()
             .id("titlebar-drag-spacer")
             .flex_1()
             .min_w(px(spacer_min_w))
             .h_full()
-            .window_control_area(WindowControlArea::Drag),
+            .window_control_area(WindowControlArea::Drag)
+            .can_drop(|value, _, _| value.is::<TabDragPayload>())
+            .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                spacer_drop_sink(
+                    HostAction::InvokeCommand(CommandId::new("core.tabs.core_drag_indicator:none")),
+                    window,
+                    cx,
+                );
+                if payload.source_window_id() == spacer_window_id {
+                    if let (Some(provider), Some(&last_tab_id)) =
+                        (&spacer_tab_org, spacer_ordered_ids.last())
+                    {
+                        for action in provider.drop_on_tab(
+                            payload.clone(),
+                            spacer_window_id,
+                            last_tab_id,
+                            true,
+                        ) {
+                            spacer_drop_sink(action, window, cx);
+                        }
+                    } else if let TabDragPayload::Tab { tab_id, .. } = payload
+                        && let Some(next_order) = move_tab_to_end(&spacer_ordered_ids, *tab_id)
+                    {
+                        spacer_drop_sink(HostAction::ReorderTabs(next_order), window, cx);
+                    }
+                } else if let TabDragPayload::Tab {
+                    source_window_id,
+                    tab_id,
+                    ..
+                } = payload
+                {
+                    spacer_drop_sink(
+                        HostAction::InvokeCommand(CommandId::new(format!(
+                            "core.tabs.adopt:{source_window_id}:{tab_id}:none:1"
+                        ))),
+                        window,
+                        cx,
+                    );
+                }
+            }),
     );
 
     // 5. Right utility toolbar: active plugin right controls + optional update pill + Always on Top + Core Preferences
@@ -490,6 +664,7 @@ pub fn render_local_profiles_popover(
                 hover_bg
             };
             let profile_name = profile.name.clone();
+            let profile_kind = profile.kind;
             let split_tip = view.msg(WorkbenchKey::TooltipOpenInSplit);
             let comp_copy = *comp;
             let text_muted = theme.text_muted;
@@ -571,7 +746,11 @@ pub fn render_local_profiles_popover(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .overflow_hidden()
-                                .child(render_icon(IconName::Terminal, ICON_INLINE, icon_color))
+                                .child(render_icon(
+                                    local_profile_icon(profile_kind),
+                                    ICON_INLINE,
+                                    icon_color,
+                                ))
                                 .child(
                                     div()
                                         .flex_1()
@@ -612,6 +791,71 @@ pub fn render_local_profiles_popover(
             list = list.child(row_el);
         }
     }
+
+    let new_win_sink = sink.clone();
+    let new_win_label = view.msg(WorkbenchKey::ProfilesNewWindow);
+    let new_win_text = theme.text;
+    let new_win_icon_fg = theme.text_muted;
+    let new_win_row = with_hover_motion(
+        "local-profiles-new-window-hover",
+        !exiting,
+        &motion,
+        move |hover_t| {
+            let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+            let mut row = div()
+                .id("local-profiles-new-window")
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(new_win_text)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w(px(0.0))
+                        .child(render_icon(
+                            IconName::AppWindow,
+                            ICON_INLINE,
+                            new_win_icon_fg,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(new_win_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px(10.5))
+                        .text_color(new_win_icon_fg)
+                        .child(if cfg!(target_os = "macos") {
+                            "⌘N"
+                        } else {
+                            "Ctrl+Shift+N"
+                        }),
+                );
+            if !exiting {
+                row = row.cursor_pointer().on_click(move |_, window, cx| {
+                    new_win_sink(HostAction::ClosePopover, window, cx);
+                    new_win_sink(HostAction::OpenNewWindow, window, cx);
+                });
+            }
+            row
+        },
+    );
 
     let manage_label = view.msg(AppSettingsKey::ProfilesManage);
     let manage_accent = theme.accent;
@@ -666,9 +910,14 @@ pub fn render_local_profiles_popover(
         .child(header)
         .child(list)
         .child(Divider::horizontal(comp))
+        .child(new_win_row)
         .child(manage_row);
 
-    let tab_count = f32::from(u16::try_from(view.tabs.len()).unwrap_or(u16::MAX));
+    let tab_count = if view.active_sessions_display.shows_top_tabs() {
+        f32::from(u16::try_from(view.tabs.len()).unwrap_or(u16::MAX))
+    } else {
+        0.0
+    };
     let base_left = if cfg!(target_os = "macos") {
         96.0_f32
     } else {
@@ -725,9 +974,109 @@ fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
     }
 }
 
+/// Floating translucent drag preview used by Core's built-in tab strip when `pawsh.tabs` is off.
+struct CoreTabDragPreview {
+    label: SharedString,
+    accent: Hsla,
+    bg: Hsla,
+    fg: Hsla,
+    border: Hsla,
+    workspace_hub: Option<Arc<dyn WorkspaceHub>>,
+    detach_label: SharedString,
+    dock_label: SharedString,
+}
+
+impl Render for CoreTabDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self
+            .workspace_hub
+            .as_ref()
+            .map_or(TabDragVisualMode::InWindow, |hub| {
+                hub.active_tab_drag_visual_mode()
+            });
+        let mut pill = div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(7.0))
+            .bg(self.bg.alpha(0.94))
+            .border_1()
+            .border_color(self.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(self.accent),
+            )
+            .child(
+                div()
+                    .max_w(px(180.0))
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(self.label.clone()),
+            );
+
+        let badge_text = match mode {
+            TabDragVisualMode::InWindow => None,
+            TabDragVisualMode::DetachNewWindow => Some(self.detach_label.clone()),
+            TabDragVisualMode::DockIntoWindow => Some(self.dock_label.clone()),
+        };
+        if let Some(text) = badge_text {
+            pill = pill.child(
+                div()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(self.accent.alpha(0.24))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .child(text),
+            );
+        }
+        pill
+    }
+}
+
+fn reorder_tab_relative(order: &[TabId], dragged: TabId, target: TabId, after: bool) -> Option<Vec<TabId>> {
+    if dragged == target || order.len() <= 1 {
+        return None;
+    }
+    let mut next: Vec<TabId> = order.iter().copied().filter(|&id| id != dragged).collect();
+    let idx = next.iter().position(|&id| id == target)?;
+    let insert_idx = if after { idx + 1 } else { idx };
+    next.insert(insert_idx.min(next.len()), dragged);
+    (next != order).then_some(next)
+}
+
+fn move_tab_to_end(order: &[TabId], dragged: TabId) -> Option<Vec<TabId>> {
+    if order.len() <= 1 || order.last().copied() == Some(dragged) {
+        return None;
+    }
+    let mut next: Vec<TabId> = order.iter().copied().filter(|&id| id != dragged).collect();
+    if next.len() == order.len() {
+        return None;
+    }
+    next.push(dragged);
+    Some(next)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_tab_pill(
     tab: &TabSummary,
     progress: Option<TerminalProgressUpdate>,
+    drag_indicator: Option<TabDropIndicator>,
+    slot_rects: Rc<RefCell<Vec<TabSlotRect>>>,
     view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
     ui_extensions: &UiExtensionRegistry,
@@ -815,6 +1164,30 @@ fn render_tab_pill(
         pill = pill.badge(badge_row);
     }
 
+    let source_window_id = view.window_id;
+    let drag_payload = TabDragPayload::Tab {
+        source_window_id,
+        tab_id,
+        title: tab.title.clone(),
+        color: tab.color_tag.clone(),
+        pinned: false,
+    };
+    let preview_accent = comp_theme.accent;
+    let preview_bg = theme.components.popover_bg;
+    let preview_fg = theme.components.text;
+    let preview_border = preview_accent.alpha(0.65);
+    let preview_hub = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let detach_label: SharedString = view.msg(WorkbenchKey::DragBadgeNewWindow);
+    let dock_label: SharedString = view.msg(WorkbenchKey::DragBadgeMoveToWindow);
+    let drag_move_sink = sink.clone();
+    let drop_sink = sink.clone();
+    let ordered_ids: Vec<TabId> = view.tabs.iter().map(|t| t.id).collect();
+    let is_drop_before = drag_indicator == Some(TabDropIndicator::BeforeTab(tab_id));
+    let is_drop_after = drag_indicator == Some(TabDropIndicator::AfterTab(tab_id));
+
     let mut wrap = div()
         .id(ElementId::from(("tab-wrap", tab_num)))
         .relative()
@@ -826,7 +1199,98 @@ fn render_tab_pill(
             cx.stop_propagation();
             mid_close_sink(HostAction::CloseTab(tab_id), window, cx);
         })
-        .child(pill);
+        .on_drag(drag_payload, move |payload, _, _, cx| {
+            let label = match payload {
+                TabDragPayload::Tab { title, .. } => title.clone(),
+                TabDragPayload::Group { name, .. } => name.clone(),
+            };
+            cx.new(|_| CoreTabDragPreview {
+                label: SharedString::from(label),
+                accent: preview_accent,
+                bg: preview_bg,
+                fg: preview_fg,
+                border: preview_border,
+                workspace_hub: preview_hub.clone(),
+                detach_label: detach_label.clone(),
+                dock_label: dock_label.clone(),
+            })
+        })
+        .can_drop(|value, _, _| value.is::<TabDragPayload>())
+        .on_drag_move::<TabDragPayload>(move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+            if !ev.bounds.contains(&ev.event.position) {
+                return;
+            }
+            if let TabDragPayload::Tab {
+                tab_id: dragged, ..
+            } = ev.drag(cx)
+                && *dragged == tab_id
+            {
+                return;
+            }
+            let mid_x = f32::from(ev.bounds.origin.x) + f32::from(ev.bounds.size.width) * 0.5;
+            let after = f32::from(ev.event.position.x) >= mid_x;
+            let indicator = if after {
+                TabDropIndicator::AfterTab(tab_id)
+            } else {
+                TabDropIndicator::BeforeTab(tab_id)
+            };
+            if drag_indicator != Some(indicator) {
+                let kind = if after { "after" } else { "before" };
+                drag_move_sink(
+                    HostAction::InvokeCommand(CommandId::new(format!(
+                        "core.tabs.core_drag_indicator:{kind}:{tab_id}"
+                    ))),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+            let place_after = matches!(drag_indicator, Some(TabDropIndicator::AfterTab(tid)) if tid == tab_id);
+            drop_sink(
+                HostAction::InvokeCommand(CommandId::new("core.tabs.core_drag_indicator:none")),
+                window,
+                cx,
+            );
+            if let TabDragPayload::Tab {
+                source_window_id: src_win,
+                tab_id: dragged_id,
+                ..
+            } = payload
+            {
+                if *src_win != source_window_id {
+                    drop_sink(
+                        HostAction::InvokeCommand(CommandId::new(format!(
+                            "core.tabs.adopt:{src_win}:{dragged_id}:{tab_id}:{}",
+                            usize::from(place_after),
+                        ))),
+                        window,
+                        cx,
+                    );
+                } else if let Some(next_order) =
+                    reorder_tab_relative(&ordered_ids, *dragged_id, tab_id, place_after)
+                {
+                    drop_sink(HostAction::ReorderTabs(next_order), window, cx);
+                }
+            }
+        })
+        .child(pill)
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    slot_rects.borrow_mut().push(TabSlotRect {
+                        tab_id,
+                        left: f32::from(bounds.origin.x),
+                        top: f32::from(bounds.origin.y),
+                        right: f32::from(bounds.origin.x + bounds.size.width),
+                        bottom: f32::from(bounds.origin.y + bounds.size.height),
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
 
     // Subtle 2px bottom OSC 9;4 progress bar overlay in Core fallback tab strip (P0.3).
     if let Some(prog) = progress.map(TerminalProgressUpdate::clamped)
@@ -866,6 +1330,31 @@ fn render_tab_pill(
                         .rounded_full()
                         .bg(bar_color),
                 ),
+        );
+    }
+
+    if is_drop_before {
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .left(px(-2.0))
+                .top(px(2.0))
+                .bottom(px(2.0))
+                .w(px(2.5))
+                .rounded_full()
+                .bg(theme.accent),
+        );
+    }
+    if is_drop_after {
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .right(px(-2.0))
+                .top(px(2.0))
+                .bottom(px(2.0))
+                .w(px(2.5))
+                .rounded_full()
+                .bg(theme.accent),
         );
     }
 
@@ -1038,10 +1527,11 @@ fn render_right_toolbar(
         ));
     }
 
-    // Core Always-on-Top pin button & Preferences button — ALWAYS visible even in pure Core-only mode.
+    // Core New Window, Always-on-Top pin button & Preferences button — ALWAYS visible even in pure Core-only mode.
     let mut settings_theme = theme.components;
     settings_theme.control_hover = hover_bg;
     settings_theme.text_muted = icon_fg;
+    let new_win_sink = sink.clone();
     let pin_sink = sink.clone();
     let pin_tip = if always_on_top {
         view.msg(WorkbenchKey::TooltipUnpinAlwaysOnTop)
@@ -1055,7 +1545,32 @@ fn render_right_toolbar(
                 cx.stop_propagation();
             })
             .child(
-                IconButton::new("titlebar-always-on-top", IconName::ArrowUp, &settings_theme)
+                IconButton::new("titlebar-new-window", IconName::AppWindow, &settings_theme)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_SM)
+                    .tooltip_with_shortcut(
+                        view.msg(WorkbenchKey::TooltipNewWindow),
+                        if cfg!(target_os = "macos") {
+                            "⌘N"
+                        } else {
+                            "Ctrl+Shift+N"
+                        },
+                    )
+                    .motion(*view.motion)
+                    .on_click(move |window, cx| {
+                        new_win_sink(HostAction::OpenNewWindow, window, cx);
+                    }),
+            ),
+    )
+    .child(
+        div()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                IconButton::new("titlebar-always-on-top", IconName::Pin, &settings_theme)
                     .variant(ButtonVariant::Ghost)
                     .box_size(26.0)
                     .icon_size(ICON_SM)
@@ -1129,8 +1644,8 @@ fn render_right_platform_controls(
         let close_sink = sink.clone();
         let hover_bg = glass.control_hover_bg;
         let active_bg = glass.control_active_bg;
-        let close_hover_bg: gpui_kit::Hsla = rgba(0xE81123FF).into();
-        let close_active_bg: gpui_kit::Hsla = rgba(0xC50F1FFF).into();
+        let close_hover_bg: Hsla = rgba(0xE81123FF).into();
+        let close_active_bg: Hsla = rgba(0xC50F1FFF).into();
         let icon_fg = if view.window_focused {
             theme.text_muted
         } else {
@@ -1140,7 +1655,7 @@ fn render_right_platform_controls(
         let max_icon = if window_maximized {
             IconName::Restore
         } else {
-            IconName::Maximize
+            IconName::WindowMaximize
         };
 
         let comp_copy = theme.components;
@@ -1262,7 +1777,7 @@ fn render_right_platform_controls(
         let max_icon = if window_maximized {
             IconName::Restore
         } else {
-            IconName::Maximize
+            IconName::WindowMaximize
         };
 
         let comp_copy = theme.components;

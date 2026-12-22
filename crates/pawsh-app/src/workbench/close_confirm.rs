@@ -231,7 +231,7 @@ pub fn render_close_confirm_modal(
         .title(title.clone())
         .a11y_label(title)
         .subtitle(subtitle)
-        .icon(IconName::ShieldAlert)
+        .icon(IconName::AlertTriangle)
         .close_icon(IconName::Close)
         .close_tooltip(cancel_label)
         .width(440.0)

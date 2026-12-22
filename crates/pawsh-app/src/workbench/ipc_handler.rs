@@ -345,9 +345,9 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 ));
             };
             cx.activate(true);
-            let res = target_handle.update(cx, |_, _window, cx| {
+            let res = target_handle.update(cx, |_, window, cx| {
                 target_wb.update(cx, |wb, cx| {
-                    wb.open_new_workbench_window_with_cwd(validated_cwd, cx);
+                    wb.open_new_workbench_window_with_cwd(validated_cwd, Some(window), cx);
                 });
             });
             match res {

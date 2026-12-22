@@ -287,6 +287,19 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // -0. Escape during an active tab/group drag cancels the drag and clears previews cleanly.
+        if self.active_tab_drag.is_some()
+            && event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform
+        {
+            self.cancel_active_tab_drag(cx);
+            let _ = cx.stop_active_drag(window);
+            cx.stop_propagation();
+            return;
+        }
+
         // -1. Blocking dangerous-command confirmation modal (`P0.5`) intercepts ALL keystrokes
         //     before IME/terminal routing so nothing leaks into protected PROD/STAGING sessions.
         if self.command_guard_pending.is_some() {

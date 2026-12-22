@@ -384,7 +384,7 @@ impl Render for PluginWindowView {
                             .motion(policy)
                             .child(
                                 EmptyState::new(msg, &theme.components)
-                                    .icon(IconName::Sliders)
+                                    .icon(IconName::Puzzle)
                                     .motion(policy)
                                     .action(close_label, |window, _cx| {
                                         window.remove_window();
@@ -550,7 +550,7 @@ fn render_standalone_titlebar(
         let max_icon = if window_maximized {
             IconName::Restore
         } else {
-            IconName::Maximize
+            IconName::WindowMaximize
         };
 
         let comp_copy = theme.components;
@@ -664,7 +664,7 @@ fn render_standalone_titlebar(
         let max_icon = if window_maximized {
             IconName::Restore
         } else {
-            IconName::Maximize
+            IconName::WindowMaximize
         };
 
         let comp_copy = theme.components;

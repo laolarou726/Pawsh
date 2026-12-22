@@ -17,6 +17,7 @@ pub mod observer_bridge;
 pub mod plugin_window;
 pub mod state;
 pub mod titlebar;
+pub mod window_drag;
 pub mod window_modes;
 pub mod workspace_persistence;
 
@@ -40,8 +41,8 @@ use crate::terminal_pane::{
 };
 use crate::updater::{UpdateManager, UpdateStatus};
 use crate::workspace_hub::{
-    AppSharedContext, DetachedSessionBundle, DetachedTabTransfer, PendingWindowAdoptRequest,
-    SharedConfigWatchEvent, WindowSessionEntry, WorkspaceHubState,
+    AppSharedContext, DetachedSessionBundle, DetachedTabEntry, DetachedTabTransfer,
+    PendingWindowAdoptRequest, SharedConfigWatchEvent, WindowSessionEntry, WorkspaceHubState,
 };
 use actions::{
     OpenProfile1, OpenProfile2, OpenProfile3, OpenProfile4, OpenProfile5, OpenProfile6,
@@ -58,9 +59,10 @@ use command_guard::{
 };
 use gpui_kit::{
     AnimationExt, AnyElement, AnyWindowHandle, AppContext, BorrowAppContext, Bounds, ClipboardItem,
-    Context, ElementId, ElementInputHandler, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement, Render, Styled,
-    Subscription, Task, Window, canvas, div, point, px, size,
+    Context, DispatchPhase, DisplayId, DragMoveEvent, ElementId, ElementInputHandler, Entity,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Size, Styled, Subscription,
+    Task, Window, canvas, div, point, px, size,
 };
 use observer_bridge::{ObserverLineQueue, SessionObserverBridge};
 use parking_lot::RwLock;
@@ -84,10 +86,11 @@ use pawsh_motion::{
     PresenceSlot, TransitionDirection, TransitionPreset,
 };
 use pawsh_plugin_api::{
-    AsyncRuntimeService, CommandId, CommandInterceptDecision, HookFlags, HostAction, HostEvent,
-    KeybindingsSnapshotProvider, NotificationUrgency, ObserverInterest, OverlayId, PluginHost,
-    PluginState, SearchOverlayStore, SessionCwdUpdate, SettingsSnapshotProvider,
-    TabOrganizationProvider, TerminalBarDock, TerminalNotificationPayload,
+    AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, CommandId,
+    CommandInterceptDecision, HookFlags, HostAction, HostEvent, KeybindingsSnapshotProvider,
+    NotificationUrgency, ObserverInterest, OverlayId, PluginHost, PluginState, SearchOverlayStore,
+    SessionCwdUpdate, SettingsSnapshotProvider, TabDragPayload, TabDragVisualMode,
+    TabDropIndicator, TabOrganizationProvider, TerminalBarDock, TerminalNotificationPayload,
     TerminalNotificationSource, TerminalProgressState, TerminalProgressUpdate,
     TerminalSessionInspector, WorkspaceHub,
 };
@@ -95,7 +98,8 @@ use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::a11y::{A11yBounds, A11yController, A11yNodeId};
 use pawsh_ui::icons::IconName;
 use pawsh_ui::window_chrome::{
-    gpui_background_appearance, pawsh_window_options, render_client_resize_handles,
+    gpui_background_appearance, pawsh_window_options, pawsh_window_options_on_display,
+    render_client_resize_handles,
 };
 use pawsh_ui::{
     ActiveCursorContext, ActiveSessionSummary, HostActionSink, I18nUiExt, ModifierCancelReason,
@@ -722,6 +726,20 @@ pub fn all_workbench_windows(cx: &gpui_kit::App) -> Vec<(AnyWindowHandle, Entity
         .collect()
 }
 
+/// Returns all live [`PawshWorkbench`] windows except `excluded_window`, skipping
+/// `excluded_window` before calling `workbench_from_window` so a window currently on the
+/// GPUI stack is never re-leased.
+pub fn other_workbench_windows(
+    excluded_window: AnyWindowHandle,
+    cx: &gpui_kit::App,
+) -> Vec<(AnyWindowHandle, Entity<PawshWorkbench>)> {
+    cx.windows()
+        .into_iter()
+        .filter(|&handle| handle != excluded_window)
+        .filter_map(|handle| workbench_from_window(handle, cx).map(|wb| (handle, wb)))
+        .collect()
+}
+
 pub struct PawshWorkbench {
     pub state: CoreState,
     pub sessions: SessionManager,
@@ -744,6 +762,11 @@ pub struct PawshWorkbench {
     pub(super) command_line_tracker: SessionCommandLineTracker,
     pub(super) quake_controller: QuakeWindowController,
     pub(super) system_tray: SystemTrayController,
+    pub(crate) last_window_bounds: Bounds<Pixels>,
+    pub(crate) last_viewport_size: Size<Pixels>,
+    pub(crate) native_hwnd: Option<isize>,
+    pub(super) core_tab_drag_indicator: Option<TabDropIndicator>,
+    pub(super) active_tab_drag: Option<window_drag::ActiveTabDragSession>,
     force_closing: bool,
     popover_slot: PresenceSlot<OverlayId>,
     overlay_slot: PresenceSlot<OverlayId>,
@@ -797,6 +820,7 @@ pub struct PawshWorkbench {
     appearance_probe_task: Option<Task<()>>,
     _appearance_sub: Subscription,
     _activation_sub: Subscription,
+    _bounds_sub: Subscription,
     _global_sub: Option<Subscription>,
     _control_pump_task: Task<()>,
     _observer_line_pump_task: Task<()>,
@@ -1072,15 +1096,17 @@ impl PawshWorkbench {
 
         let (state, prepared_startup) = match startup_mode {
             WorkbenchStartupMode::AdoptedTab(transfer) => {
-                let active_tab_id = transfer.tab.id;
+                let active_tab_id = transfer.active_tab_id;
                 let mut sessions_map = HashMap::new();
                 for (sid, bundle) in &transfer.sessions {
                     sessions_map.insert(*sid, bundle.meta.clone());
                 }
+                let tabs_vec: Vec<WorkspaceTab> =
+                    transfer.tabs.iter().map(|entry| entry.tab.clone()).collect();
                 let state = CoreState::from_tabs(
                     config_store,
                     config,
-                    vec![transfer.tab.clone()],
+                    tabs_vec,
                     active_tab_id,
                     sessions_map,
                     Vec::new(),
@@ -1264,6 +1290,9 @@ impl PawshWorkbench {
                 pane.update(cx, |p, cx| p.set_window_active(active, cx));
             }
             if !active {
+                if !cx.has_active_drag() && this.active_tab_drag.is_some() {
+                    this.cancel_active_tab_drag(cx);
+                }
                 if this.ui_extensions.has_modifier_observers() {
                     let actions = this.ui_extensions.dispatch_modifier_gesture_cancel(
                         ModifierCancelReason::WindowBlur,
@@ -1306,6 +1335,15 @@ impl PawshWorkbench {
                     });
                 });
             }));
+        });
+
+        let initial_window_bounds = window.bounds();
+        let initial_viewport_size = window.viewport_size();
+        let initial_native_hwnd = window_drag::resolve_window_native_hwnd(window);
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, _cx| {
+            this.last_window_bounds = window.bounds();
+            this.last_viewport_size = window.viewport_size();
+            this.native_hwnd = window_drag::resolve_window_native_hwnd(window);
         });
 
         // Observe cross-window global updates (live locale, appearance/motion sync,
@@ -1564,7 +1602,7 @@ impl PawshWorkbench {
 
                 let has_targets: Option<bool> = this
                     .update(cx, |wb, _| {
-                        wb.state.config.terminal.show_running_command_in_title
+                        wb.should_poll_foreground_process()
                             && wb.state.has_non_osc133_live_local_session()
                     })
                     .ok();
@@ -1580,7 +1618,7 @@ impl PawshWorkbench {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let targets: Option<Vec<(SessionId, SessionWorkerHandle)>> = this
                     .update(cx, |wb, _| {
-                        if !wb.state.config.terminal.show_running_command_in_title
+                        if !wb.should_poll_foreground_process()
                             || !wb.state.has_non_osc133_live_local_session()
                         {
                             return Vec::new();
@@ -1714,6 +1752,11 @@ impl PawshWorkbench {
             command_line_tracker: SessionCommandLineTracker::new(),
             quake_controller,
             system_tray,
+            last_window_bounds: initial_window_bounds,
+            last_viewport_size: initial_viewport_size,
+            native_hwnd: initial_native_hwnd,
+            core_tab_drag_indicator: None,
+            active_tab_drag: None,
             force_closing: false,
             popover_slot,
             overlay_slot,
@@ -1767,6 +1810,7 @@ impl PawshWorkbench {
             appearance_probe_task: None,
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,
+            _bounds_sub: bounds_sub,
             _global_sub: global_sub,
             _control_pump_task: control_pump_task,
             _observer_line_pump_task: observer_line_pump_task,
@@ -1873,34 +1917,57 @@ impl PawshWorkbench {
                 primary_session_id
             }
             PreparedStartup::Adopted(transfer) => {
-                let adopted_tab_id = transfer.tab.id;
-                let focused_pane = transfer.tab.focused_pane;
-                let leaves = transfer.tab.terminal_leaves();
+                let adopted_active_id = transfer.active_tab_id;
                 let mut sessions_bundle = transfer.sessions;
-                let mut first_sid = None;
-                for (pid, sid) in leaves {
-                    if let Some(bundle) = sessions_bundle.remove(&sid) {
-                        if first_sid.is_none() {
-                            first_sid = Some(sid);
+                let mut opened_events: Vec<(TabId, SessionId)> = Vec::new();
+                for entry in transfer.tabs {
+                    let tab_id = entry.tab.id;
+                    let is_active_tab = tab_id == adopted_active_id;
+                    let focused_pane = entry.tab.focused_pane;
+                    let leaves = entry.tab.terminal_leaves();
+                    if let Some(prog) = entry.progress {
+                        wb.state.tab_progress.insert(tab_id, prog);
+                    }
+                    let mut first_sid = None;
+                    for (pid, sid) in leaves {
+                        if let Some(bundle) = sessions_bundle.remove(&sid) {
+                            if first_sid.is_none() {
+                                first_sid = Some(sid);
+                            }
+                            wb.mount_adopted_pane(
+                                tab_id,
+                                pid,
+                                sid,
+                                bundle,
+                                is_active_tab && pid == focused_pane,
+                                is_active_tab,
+                                window,
+                                cx,
+                            );
                         }
-                        wb.mount_adopted_pane(
-                            adopted_tab_id,
-                            pid,
-                            sid,
-                            bundle,
-                            pid == focused_pane,
-                            true,
-                            window,
-                            cx,
-                        );
+                    }
+                    if let Some(sid) = first_sid {
+                        opened_events.push((tab_id, sid));
                     }
                 }
+                if let Some(tab_org_meta) = transfer.tab_org
+                    && let Some(provider) = wb
+                        .plugin_host
+                        .services()
+                        .get::<Arc<dyn TabOrganizationProvider>>()
+                {
+                    provider.apply_adopted_tab_metadata(tab_org_meta);
+                }
+                wb.sync_all_session_watermarks(cx);
                 wb.sync_workspace_hub();
+                wb.sync_all_pane_focus_and_visibility(cx);
+                wb.sync_window_title(window);
+                wb.focus_handle.focus(window, cx);
                 let mut follow = VecDeque::new();
-                if let Some(sid) = first_sid {
+                for (tab_id, sid) in opened_events {
                     wb.broadcast_host_event(
                         &HostEvent::TabOpened {
-                            tab_id: adopted_tab_id,
+                            tab_id,
                             session_id: sid,
                         },
                         &mut follow,
@@ -1908,6 +1975,12 @@ impl PawshWorkbench {
                         cx,
                     );
                 }
+                wb.broadcast_host_event(
+                    &HostEvent::ActiveTabChanged(adopted_active_id),
+                    &mut follow,
+                    window,
+                    cx,
+                );
                 startup_actions.extend(follow);
                 None
             }
@@ -1944,7 +2017,7 @@ impl PawshWorkbench {
 
         // Kick off cached full local profile discovery (vswhere + wsl) off the UI thread.
         wb.discover_local_profiles_in_background(false, cx);
-        if wb.state.config.terminal.show_running_command_in_title
+        if wb.should_poll_foreground_process()
             && wb.state.has_non_osc133_live_local_session()
         {
             wb.fg_cmd_poll_notify.notify_one();
@@ -2361,54 +2434,102 @@ impl PawshWorkbench {
             .map(|s| s.clamped())
     }
 
+    #[inline]
+    pub(super) fn should_poll_foreground_process(&self) -> bool {
+        self.state.config.terminal.show_running_command_in_title
+            || self
+                .plugin_host
+                .hook_mask()
+                .is_active(HookFlags::ON_INTELLISENSE)
+    }
+
     /// Builds [`ActiveCursorContext`] for the currently focused terminal pane (lock-free).
     fn build_active_cursor_context(&self, cx: &gpui_kit::App) -> Option<ActiveCursorContext> {
         let (pane_id, session_id) = self.state.active_pane_and_session()?;
         let pane_entity = self.pane_views.get(&pane_id)?;
         let pane = pane_entity.read(cx);
+        let meta = self.state.sessions.get(&session_id);
         let in_alt_screen = pane.in_alt_screen();
-        let in_local_remote_subshell = pane.is_local() && pane.is_running_remote_command();
-        let is_local = pane.is_local() && !in_local_remote_subshell;
+        let pane_in_mode = pane.pane_in_mode();
+        let transport_id: Arc<str> = meta.map_or_else(
+            || Arc::from(pawsh_core::LOCAL_TRANSPORT_ID),
+            |m| Arc::from(m.target.transport_id.as_str()),
+        );
+        let shell_program = pane
+            .resolved_shell_program()
+            .or_else(|| meta.and_then(|m| local_target_program(&m.target)));
+        let foreground_process: Option<Arc<str>> = meta
+            .and_then(|m| m.running_command.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Arc::from);
+        let is_wsl_profile = pane.is_local()
+            && is_wsl_shell_program(
+                shell_program.as_deref(),
+                meta.and_then(|m| m.target.subtitle.as_deref()),
+            );
+        let in_nested_remote_command = pane.is_local()
+            && (pane.is_running_remote_command()
+                || (!is_wsl_profile
+                    && foreground_process
+                        .as_deref()
+                        .is_some_and(pawsh_term::is_interactive_remote_command)));
+        let is_remote_or_wsl_subshell = is_wsl_profile || in_nested_remote_command;
+        let is_local = pane.is_local() && !is_remote_or_wsl_subshell;
         let wants_line = !in_alt_screen
+            && !pane_in_mode
             && self
                 .plugin_host
                 .hook_mask()
                 .is_active(HookFlags::ON_INTELLISENSE);
-        let (is_prompt_ready, line_before_cursor, prompt_cwd_hint) = if wants_line {
-            match pane.active_prompt_snapshot() {
-                Some(snap) => (true, snap.input.to_string(), snap.cwd_hint),
-                None => (false, String::new(), None),
-            }
-        } else {
-            (false, String::new(), None)
-        };
-        let remote_posix_hint = prompt_cwd_hint
-            .as_ref()
-            .filter(|h| {
-                let s = h.trim();
-                s == "~" || s.starts_with("~/") || s.starts_with('/')
-            })
-            .cloned();
-        let cwd = if is_local {
-            pane.snapshot().cwd.clone().or(prompt_cwd_hint)
-        } else if in_local_remote_subshell {
-            // Never leak the outer local shell's CWD into an interactive `ssh`/`docker exec` session.
-            remote_posix_hint
-        } else {
-            // Native remote transport (SSH): prefer OSC 7 CWD, falling back to a validated POSIX
-            // prompt CWD hint (e.g. `user@host:~/app$ `, `[root@srv /etc]# `) when OSC 7 is absent.
-            pane.snapshot().cwd.clone().or(remote_posix_hint)
-        };
+        let (is_prompt_ready, line_before_cursor, line_after_cursor, prompt_cwd_hint) =
+            if wants_line {
+                match pane.active_prompt_snapshot() {
+                    Some(snap) => (
+                        true,
+                        snap.input.to_string(),
+                        snap.line_after_cursor.to_string(),
+                        snap.cwd_hint,
+                    ),
+                    None => (false, String::new(), String::new(), None),
+                }
+            } else {
+                (false, String::new(), String::new(), None)
+            };
+        let cwd = resolve_active_cursor_cwd(CursorCwdInputs {
+            is_local,
+            is_wsl_profile,
+            in_nested_remote_command,
+            osc_cwd: pane.snapshot().cwd.as_ref(),
+            os_cwd: if is_local {
+                pane.cached_working_directory()
+            } else {
+                None
+            },
+            prompt_cwd_hint,
+            meta_cwd: meta.and_then(|m| m.cwd.as_deref()),
+            home_cwd: if is_local {
+                default_local_home_cwd()
+            } else {
+                None
+            },
+        });
         Some(ActiveCursorContext {
             pane_id,
             session_id,
             pane_bounds: pane.bounds(),
             cursor_rect: pane.cursor_rect(),
             line_before_cursor,
+            line_after_cursor,
             cwd,
             in_alt_screen,
             is_local,
             is_prompt_ready,
+            transport_id,
+            shell_program,
+            is_remote_or_wsl_subshell,
+            pane_in_mode,
+            foreground_process,
         })
     }
 
@@ -2559,6 +2680,7 @@ impl PawshWorkbench {
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
+            active_sessions_display: self.state.config.ui.active_sessions_display,
             tabs,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -2620,6 +2742,7 @@ impl PawshWorkbench {
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
+            active_sessions_display: self.state.config.ui.active_sessions_display,
             tabs: &self.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -2674,6 +2797,7 @@ impl PawshWorkbench {
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
+            active_sessions_display: self.state.config.ui.active_sessions_display,
             tabs: &tabs,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -3067,6 +3191,11 @@ impl PawshWorkbench {
             }
         }
         self.workspace_hub.sync_window(window_id, entries);
+        self.workspace_hub.sync_window_metadata(
+            window_id,
+            self.state.active_window_title(),
+            self.state.tabs.len(),
+        );
     }
 
     /// Opens or focuses a plugin-contributed workspace tab (e.g. SSH Tunnels or SFTP).
@@ -3255,14 +3384,20 @@ impl PawshWorkbench {
     }
 
     /// Opens an additional independent `PawshWorkbench` window sharing [`AppSharedContext`].
-    pub fn open_new_workbench_window(&mut self, cx: &mut Context<Self>) {
-        self.open_new_workbench_window_with_cwd(None, cx);
+    pub fn open_new_workbench_window(
+        &mut self,
+        source_window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_workbench_window_with_cwd(None, source_window, cx);
     }
 
-    /// Opens an additional independent `PawshWorkbench` window optionally rooted in `initial_cwd`.
+    /// Opens an additional independent `PawshWorkbench` window optionally rooted in `initial_cwd`,
+    /// cascaded relative to `source_window` when available.
     pub fn open_new_workbench_window_with_cwd(
         &mut self,
         initial_cwd: Option<PathBuf>,
+        source_window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
         let config_store = self.state.config_store.clone();
@@ -3301,9 +3436,10 @@ impl PawshWorkbench {
         }
         ui_extensions.register_batch(ui_plugins);
 
-        let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
+        let (bounds, display_id) =
+            window_drag::resolve_cascaded_window_placement(source_window, cx);
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
-        let options = pawsh_window_options(bounds, bg_appearance);
+        let options = pawsh_window_options_on_display(bounds, display_id, bg_appearance);
 
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
@@ -3621,7 +3757,7 @@ impl PawshWorkbench {
                 self.observer_bridge.set_hook_line_subscribers(hook_only);
                 self.observer_bridge
                     .attach_session(session_id, Some(pane_id), &handle);
-                if target.is_local() && self.state.config.terminal.show_running_command_in_title {
+                if target.is_local() && self.should_poll_foreground_process() {
                     self.fg_cmd_poll_notify.notify_one();
                 }
                 if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
@@ -3762,13 +3898,14 @@ impl PawshWorkbench {
         self.observer_bridge.set_hook_line_subscribers(hook_only);
         self.observer_bridge
             .attach_session(session_id, Some(pane_id), &worker_for_pane);
-        if is_local && self.state.config.terminal.show_running_command_in_title {
+        if is_local && self.should_poll_foreground_process() {
             self.fg_cmd_poll_notify.notify_one();
         }
         pane_entity.update(cx, |pane, cx| {
-            pane.bind_worker(worker_for_pane, dirty_notify, cx);
+            pane.bind_worker(worker_for_pane, Arc::clone(&dirty_notify), cx);
             pane.refresh_snapshot_from_worker(cx);
         });
+        dirty_notify.notify_one();
         self.pane_views.insert(pane_id, pane_entity);
     }
 
@@ -4060,6 +4197,18 @@ impl PawshWorkbench {
         }
 
         if self.state.tabs.is_empty() {
+            if self.workspace_hub.window_count() > 1 {
+                self.force_closing = true;
+                self.system_tray.remove_tray_icon();
+                self.workspace_hub.unregister_window(self.state.window_id);
+                self.workspace_hub
+                    .remove_window_snapshot(self.state.window_id);
+                self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+                self.bump_shared_ui_revision(cx);
+                backdrop_blur::remove_window_backdrop_blur(window, cx);
+                window.remove_window();
+                return;
+            }
             let target = self.state.default_local_target();
             self.open_new_tab(&target, window, cx);
         } else if self.state.active_tab == tab_id {
@@ -4506,49 +4655,370 @@ impl PawshWorkbench {
         cx.notify();
     }
 
-    /// Extracts a live terminal tab and all of its running session handles from this window
-    /// WITHOUT terminating any underlying PTY or SSH transport (`P0.6`).
-    fn extract_live_tab_transfer(
+    /// Resolves the ordered transferable (non-plugin-view) `TabId`s represented by `payload`.
+    pub(super) fn transferable_tabs_for_payload(&self, payload: &TabDragPayload) -> Vec<TabId> {
+        match payload {
+            TabDragPayload::Tab { tab_id, .. } => self
+                .state
+                .tabs
+                .iter()
+                .find(|t| t.id == *tab_id && !t.is_plugin_view())
+                .map_or_else(Vec::new, |t| vec![t.id]),
+            TabDragPayload::Group { group_id, .. } => {
+                let Some(provider) = self
+                    .plugin_host
+                    .services()
+                    .get::<Arc<dyn TabOrganizationProvider>>()
+                else {
+                    return Vec::new();
+                };
+                let snap = provider.snapshot();
+                let Some(group) = snap.groups.iter().find(|g| g.id == *group_id) else {
+                    return Vec::new();
+                };
+                self.state
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.is_plugin_view() && group.tab_ids.contains(&t.id))
+                    .map(|t| t.id)
+                    .collect()
+            }
+        }
+    }
+
+    /// Returns `true` if `payload` can be torn off into a brand-new window (leaves >= 1 tab open).
+    pub(super) fn can_detach_payload_to_new_window(&self, payload: &TabDragPayload) -> bool {
+        let moving = self.transferable_tabs_for_payload(payload);
+        !moving.is_empty() && moving.len() < self.state.tabs.len()
+    }
+
+    fn resolve_drag_preview_label_and_count(
+        payload: &TabDragPayload,
+        moving_ids: &[TabId],
+    ) -> (String, usize, bool) {
+        match payload {
+            TabDragPayload::Tab { title, .. } => (title.clone(), moving_ids.len().max(1), false),
+            TabDragPayload::Group { name, .. } => (name.clone(), moving_ids.len().max(1), true),
+        }
+    }
+
+    fn defer_notify_window_by_id(target_window_id: WindowId, cx: &mut Context<Self>) {
+        cx.defer(move |cx| {
+            for (handle, wb_entity) in all_workbench_windows(cx) {
+                if wb_entity.read(cx).state.window_id == target_window_id {
+                    let _ = handle.update(cx, |_, _, cx| {
+                        wb_entity.update(cx, |_, cx| cx.notify());
+                    });
+                    break;
+                }
+            }
+        });
+    }
+
+    fn clear_local_tab_drag_indicator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.core_tab_drag_indicator.take().is_some() {
+            cx.notify();
+        }
+        if let Some(provider) = self
+            .plugin_host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>()
+            && provider.drag_indicator().is_some()
+        {
+            let actions = provider.set_drag_indicator(None);
+            if !actions.is_empty() {
+                self.dispatch_host_actions(actions, window, cx);
+            }
+        }
+    }
+
+    pub(super) fn cancel_active_tab_drag(&mut self, cx: &mut Context<Self>) {
+        self.active_tab_drag = None;
+        self.core_tab_drag_indicator = None;
+        self.workspace_hub
+            .set_tab_drag_visual_mode(TabDragVisualMode::InWindow);
+        let (changed, prev_target, _) = self.workspace_hub.set_cross_window_drag_preview(None);
+        if changed && let Some(prev) = prev_target {
+            Self::defer_notify_window_by_id(prev, cx);
+        }
+        cx.notify();
+    }
+
+    /// Root-level `DispatchPhase::Capture` tracker for active tab/group drags.
+    ///
+    /// Runs continuously even when the pointer leaves the originating window (thanks to OS
+    /// mouse capture), enabling real-time cross-window drop-target previews and live drag badges.
+    pub(super) fn on_root_tab_drag_move(
         &mut self,
-        tab_id: TabId,
+        ev: &DragMoveEvent<TabDragPayload>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let payload = ev.drag(cx).clone();
+        if payload.source_window_id() != self.state.window_id {
+            return;
+        }
+        let moving_ids = self.transferable_tabs_for_payload(&payload);
+        if moving_ids.is_empty() {
+            return;
+        }
+        let pos = ev.event.position;
+        let origin_pos = self
+            .active_tab_drag
+            .as_ref()
+            .filter(|s| s.payload == payload)
+            .map_or(pos, |s| s.origin_pos);
+
+        let hit = window_drag::hit_test_other_workbench_window(
+            self.state.window_id,
+            pos,
+            window,
+            cx,
+        );
+
+        let (resolved_slot, visual_mode, next_preview) = if let Some(ref target_hit) = hit {
+            let slots = self
+                .workspace_hub
+                .window_tab_slots(target_hit.target_window_id);
+            let slot = window_drag::resolve_tab_drop_slot(
+                target_hit.target_local_pos,
+                target_hit.target_viewport_size,
+                &slots,
+            );
+            let (label, tab_count, is_group) =
+                Self::resolve_drag_preview_label_and_count(&payload, &moving_ids);
+            let preview = crate::workspace_hub::CrossWindowDragPreview {
+                source_window_id: self.state.window_id,
+                target_window_id: target_hit.target_window_id,
+                label,
+                tab_count,
+                is_group,
+                target_tab_id: slot.target_tab_id,
+                place_after: slot.place_after,
+                insertion_x: slot.insertion_x,
+                over_titlebar: slot.over_titlebar,
+            };
+            (Some(slot), TabDragVisualMode::DockIntoWindow, Some(preview))
+        } else {
+            let mode = if self.can_detach_payload_to_new_window(&payload)
+                && window_drag::should_tear_off_tab_drag(origin_pos, pos, window.viewport_size())
+            {
+                TabDragVisualMode::DetachNewWindow
+            } else {
+                TabDragVisualMode::InWindow
+            };
+            (None, mode, None)
+        };
+
+        self.workspace_hub.set_tab_drag_visual_mode(visual_mode);
+        let (preview_changed, prev_target, next_target) =
+            self.workspace_hub.set_cross_window_drag_preview(next_preview);
+        if hit.is_some() {
+            self.clear_local_tab_drag_indicator(window, cx);
+        }
+        if preview_changed {
+            if let Some(prev) = prev_target {
+                Self::defer_notify_window_by_id(prev, cx);
+            }
+            if let Some(next) = next_target
+                && Some(next) != prev_target
+            {
+                Self::defer_notify_window_by_id(next, cx);
+            }
+        }
+
+        self.active_tab_drag = Some(window_drag::ActiveTabDragSession {
+            payload,
+            origin_pos,
+            last_pos: pos,
+            last_target: hit,
+            last_slot: resolved_slot,
+        });
+    }
+
+    /// Completes an active tab/group drag on pointer release when no child `on_drop` consumed it.
+    pub(super) fn complete_tab_drag_on_mouse_up(
+        &mut self,
+        release_pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.active_tab_drag.take() else {
+            return;
+        };
+        self.core_tab_drag_indicator = None;
+        self.workspace_hub
+            .set_tab_drag_visual_mode(TabDragVisualMode::InWindow);
+        let (preview_changed, prev_target, _) =
+            self.workspace_hub.set_cross_window_drag_preview(None);
+        if preview_changed && let Some(prev) = prev_target {
+            Self::defer_notify_window_by_id(prev, cx);
+        }
+        let _ = cx.stop_active_drag(window);
+
+        let hit = window_drag::hit_test_other_workbench_window(
+            self.state.window_id,
+            release_pos,
+            window,
+            cx,
+        );
+
+        if let Some(target_hit) = hit {
+            let slots = self
+                .workspace_hub
+                .window_tab_slots(target_hit.target_window_id);
+            let slot = window_drag::resolve_tab_drop_slot(
+                target_hit.target_local_pos,
+                target_hit.target_viewport_size,
+                &slots,
+            );
+            self.transfer_payload_to_window(
+                &session.payload,
+                target_hit.target_window_id,
+                Some(target_hit.target_handle),
+                slot.target_tab_id,
+                slot.place_after,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        if self.can_detach_payload_to_new_window(&session.payload)
+            && window_drag::should_tear_off_tab_drag(
+                session.origin_pos,
+                release_pos,
+                window.viewport_size(),
+            )
+        {
+            let placement = window_drag::resolve_tear_off_window_placement(window, release_pos, cx);
+            self.detach_payload_to_new_window(&session.payload, Some(placement), window, cx);
+            return;
+        }
+
+        cx.notify();
+    }
+
+    /// Extracts one or more live terminal tabs (preserving split panes, live workers, pins,
+    /// optional group info, watermarks, and OSC 9;4 progress) WITHOUT closing any PTY/SSH session.
+    fn extract_live_tabs_transfer(
+        &mut self,
+        tab_ids: &[TabId],
+        dragged_group_id: Option<u64>,
         target_tab_id: Option<TabId>,
         place_after: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<DetachedTabTransfer> {
-        let idx = self.state.tabs.iter().position(|t| t.id == tab_id)?;
-        if self.state.tabs[idx].is_plugin_view() {
+        let moving_ids: Vec<TabId> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| !t.is_plugin_view() && tab_ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+        if moving_ids.is_empty() {
             return None;
         }
-        let tab = self.state.tabs.remove(idx);
-        self.state.tab_progress.remove(&tab_id);
-        let mut sessions = HashMap::new();
-        for (pid, sid) in tab.terminal_leaves() {
-            self.observer_bridge.detach_session(sid);
-            self.pane_views.remove(&pid);
-            self.session_workers_map.write().remove(&sid);
-            self.search_overlay_store.remove(sid);
-            self.command_line_tracker.remove_session(sid);
-            if self.state.zoomed_pane == Some(pid) {
-                self.state.zoomed_pane = None;
-            }
-            if let (Some(meta), Some((worker, dirty_slot))) = (
-                self.state.sessions.remove(&sid),
-                self.sessions.detach_session(sid),
-            ) {
-                sessions.insert(
-                    sid,
-                    DetachedSessionBundle {
-                        meta,
-                        worker,
-                        dirty_slot,
-                    },
-                );
-            }
-        }
 
-        if !self.state.tabs.is_empty() && self.state.active_tab == tab_id {
-            let next_idx = idx.min(self.state.tabs.len() - 1);
+        let org_provider = self
+            .plugin_host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>();
+        let tab_org_meta = org_provider.as_ref().map(|provider| {
+            let snap = provider.snapshot();
+            let pinned_tabs: Vec<TabId> = moving_ids
+                .iter()
+                .copied()
+                .filter(|id| snap.pinned_tabs.contains(id))
+                .collect();
+            let (group, group_tabs) = if let Some(gid) = dragged_group_id
+                && let Some(g) = snap.groups.iter().find(|g| g.id == gid)
+            {
+                (
+                    Some(AdoptedTabGroupInfo {
+                        name: g.name.clone(),
+                        color: g.color.clone(),
+                        collapsed: g.collapsed,
+                    }),
+                    moving_ids
+                        .iter()
+                        .copied()
+                        .filter(|id| g.tab_ids.contains(id))
+                        .collect(),
+                )
+            } else {
+                (None, Vec::new())
+            };
+            let tab_watermarks: Vec<_> = moving_ids
+                .iter()
+                .copied()
+                .filter_map(|id| provider.resolve_tab_watermark(id).map(|wm| (id, wm)))
+                .collect();
+            AdoptedTabOrgMetadata {
+                pinned_tabs,
+                group,
+                group_tabs,
+                tab_watermarks,
+            }
+        });
+
+        let previous_active = self.state.active_tab;
+        let first_removed_idx = self
+            .state
+            .tabs
+            .iter()
+            .position(|t| moving_ids.contains(&t.id))
+            .unwrap_or(0);
+
+        let mut extracted_tabs: Vec<DetachedTabEntry> = Vec::with_capacity(moving_ids.len());
+        let mut sessions = HashMap::new();
+        let mut closed_tab_ids = Vec::with_capacity(moving_ids.len());
+        let mut remaining_tabs = Vec::with_capacity(self.state.tabs.len());
+
+        for tab in self.state.tabs.drain(..) {
+            if !moving_ids.contains(&tab.id) {
+                remaining_tabs.push(tab);
+                continue;
+            }
+            let tab_id = tab.id;
+            closed_tab_ids.push(tab_id);
+            let progress = self.state.tab_progress.remove(&tab_id);
+            for (pid, sid) in tab.terminal_leaves() {
+                self.observer_bridge.detach_session(sid);
+                self.pane_views.remove(&pid);
+                self.session_workers_map.write().remove(&sid);
+                self.search_overlay_store.remove(sid);
+                self.command_line_tracker.remove_session(sid);
+                if self.state.zoomed_pane == Some(pid) {
+                    self.state.zoomed_pane = None;
+                }
+                if let (Some(meta), Some((worker, dirty_slot))) = (
+                    self.state.sessions.remove(&sid),
+                    self.sessions.detach_session(sid),
+                ) {
+                    sessions.insert(
+                        sid,
+                        DetachedSessionBundle {
+                            meta,
+                            worker,
+                            dirty_slot,
+                        },
+                    );
+                }
+            }
+            extracted_tabs.push(DetachedTabEntry { tab, progress });
+        }
+        self.state.tabs = remaining_tabs;
+
+        let active_tab_id = if extracted_tabs.iter().any(|e| e.tab.id == previous_active) {
+            previous_active
+        } else {
+            extracted_tabs[0].tab.id
+        };
+
+        if !self.state.tabs.is_empty() && closed_tab_ids.contains(&self.state.active_tab) {
+            let next_idx = first_removed_idx.min(self.state.tabs.len() - 1);
             self.state.active_tab = self.state.tabs[next_idx].id;
         }
         self.sync_workspace_hub();
@@ -4556,7 +5026,9 @@ impl PawshWorkbench {
         self.sync_window_title(window);
 
         let mut follow = VecDeque::new();
-        self.broadcast_host_event(&HostEvent::TabClosed { tab_id }, &mut follow, window, cx);
+        for tab_id in closed_tab_ids {
+            self.broadcast_host_event(&HostEvent::TabClosed { tab_id }, &mut follow, window, cx);
+        }
         if !self.state.tabs.is_empty() {
             let active = self.state.active_tab;
             self.broadcast_host_event(
@@ -4574,11 +5046,43 @@ impl PawshWorkbench {
 
         Some(DetachedTabTransfer {
             source_window_id: self.state.window_id,
-            tab,
+            tabs: extracted_tabs,
+            active_tab_id,
             sessions,
+            tab_org: tab_org_meta,
             target_tab_id,
             place_after,
         })
+    }
+
+    /// Tears off a single tab or tab group into a newly spawned `PawshWorkbench` window owning
+    /// the live sessions, optionally anchored at `placement`.
+    pub(super) fn detach_payload_to_new_window(
+        &mut self,
+        payload: &TabDragPayload,
+        placement: Option<(Bounds<Pixels>, Option<DisplayId>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moving_ids = self.transferable_tabs_for_payload(payload);
+        if moving_ids.is_empty() || moving_ids.len() >= self.state.tabs.len() {
+            return;
+        }
+        let dragged_group_id = match payload {
+            TabDragPayload::Group { group_id, .. } => Some(*group_id),
+            TabDragPayload::Tab { .. } => None,
+        };
+        let Some(transfer) = self.extract_live_tabs_transfer(
+            &moving_ids,
+            dragged_group_id,
+            None,
+            true,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        self.spawn_window_for_transfer(transfer, placement, window, cx);
     }
 
     /// Tears off `tab_id` into a newly spawned `PawshWorkbench` window owning the live sessions.
@@ -4591,10 +5095,21 @@ impl PawshWorkbench {
         if self.state.tabs.len() <= 1 {
             return;
         }
-        let Some(transfer) = self.extract_live_tab_transfer(tab_id, None, true, window, cx) else {
+        let Some(transfer) =
+            self.extract_live_tabs_transfer(&[tab_id], None, None, true, window, cx)
+        else {
             return;
         };
+        self.spawn_window_for_transfer(transfer, None, window, cx);
+    }
 
+    fn spawn_window_for_transfer(
+        &mut self,
+        transfer: DetachedTabTransfer,
+        placement: Option<(Bounds<Pixels>, Option<DisplayId>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let config_store = self.state.config_store.clone();
         let config = self.state.config.clone();
         let cli_opts = if cx.has_global::<AppSharedContext>() {
@@ -4626,9 +5141,10 @@ impl PawshWorkbench {
         }
         ui_extensions.register_batch(ui_plugins);
 
-        let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
+        let (bounds, display_id) = placement
+            .unwrap_or_else(|| window_drag::resolve_cascaded_window_placement(Some(window), cx));
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
-        let options = pawsh_window_options(bounds, bg_appearance);
+        let options = pawsh_window_options_on_display(bounds, display_id, bg_appearance);
         let token = self.workspace_hub.stage_detached_tab(transfer);
         let hub_for_spawn = Arc::clone(&self.workspace_hub);
 
@@ -4658,6 +5174,89 @@ impl PawshWorkbench {
             }
         })
         .detach();
+        self.schedule_workspace_state_save(window, cx);
+    }
+
+    /// Moves a tab or tab group live from THIS window directly into `target_window_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn transfer_payload_to_window(
+        &mut self,
+        payload: &TabDragPayload,
+        target_window_id: WindowId,
+        target_handle: Option<AnyWindowHandle>,
+        target_tab_id: Option<TabId>,
+        place_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target_window_id == self.state.window_id {
+            return;
+        }
+        let moving_ids = self.transferable_tabs_for_payload(payload);
+        if moving_ids.is_empty() {
+            return;
+        }
+        let dragged_group_id = match payload {
+            TabDragPayload::Group { group_id, .. } => Some(*group_id),
+            TabDragPayload::Tab { .. } => None,
+        };
+        let Some(transfer) = self.extract_live_tabs_transfer(
+            &moving_ids,
+            dragged_group_id,
+            target_tab_id,
+            place_after,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+
+        self.workspace_hub
+            .queue_incoming_tab(target_window_id, transfer);
+
+        let self_window = window.window_handle();
+        let resolved_handle = target_handle.or_else(|| {
+            other_workbench_windows(self_window, cx)
+                .into_iter()
+                .find_map(|(h, wb)| {
+                    (wb.read(cx).state.window_id == target_window_id).then_some(h)
+                })
+        });
+        if let Some(handle) = resolved_handle {
+            cx.defer(move |cx| {
+                if let Some(wb_entity) = workbench_from_window(handle, cx) {
+                    let _ = handle.update(cx, |_, target_win, cx| {
+                        wb_entity.update(cx, |wb, cx| {
+                            wb.process_pending_cross_window_tab_transfers(target_win, cx);
+                        });
+                    });
+                }
+            });
+        }
+        if cx.has_global::<AppSharedContext>() {
+            let mut next_transfer_rev = self.last_seen_tab_transfer_rev;
+            let mut next_shared_rev = self.last_seen_shared_rev;
+            cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                shared.bump_tab_transfer_revision();
+                next_transfer_rev = shared.tab_transfer_revision;
+                next_shared_rev = shared.revision;
+            });
+            self.last_seen_tab_transfer_rev = next_transfer_rev;
+            self.last_seen_shared_rev = next_shared_rev;
+        }
+
+        // If we handed away our last live tab to another existing window, close this shell cleanly.
+        if self.state.tabs.is_empty() {
+            self.force_closing = true;
+            self.system_tray.remove_tray_icon();
+            self.workspace_hub.unregister_window(self.state.window_id);
+            self.workspace_hub
+                .remove_window_snapshot(self.state.window_id);
+            self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+            backdrop_blur::remove_window_backdrop_blur(window, cx);
+            window.remove_window();
+            return;
+        }
         self.schedule_workspace_state_save(window, cx);
     }
 
@@ -4704,8 +5303,9 @@ impl PawshWorkbench {
         let outgoing = self.workspace_hub.take_adopt_requests(self.state.window_id);
         let mut sent_any = false;
         for req in outgoing {
-            if let Some(transfer) = self.extract_live_tab_transfer(
-                req.tab_id,
+            if let Some(transfer) = self.extract_live_tabs_transfer(
+                &[req.tab_id],
+                None,
                 req.target_tab_id,
                 req.place_after,
                 window,
@@ -4731,9 +5331,12 @@ impl PawshWorkbench {
             // If we handed away our last live tab to another window, close this empty shell window cleanly!
             if self.state.tabs.is_empty() {
                 self.force_closing = true;
+                self.system_tray.remove_tray_icon();
                 self.workspace_hub.unregister_window(self.state.window_id);
                 self.workspace_hub
                     .remove_window_snapshot(self.state.window_id);
+                self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+                backdrop_blur::remove_window_backdrop_blur(window, cx);
                 window.remove_window();
                 return;
             }
@@ -4752,11 +5355,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = transfer.tab;
-        let tab_id = tab.id;
-        let focused_pane = tab.focused_pane;
-        let leaves = tab.terminal_leaves();
-        let insert_idx = transfer
+        if transfer.tabs.is_empty() {
+            return;
+        }
+        let insert_base = transfer
             .target_tab_id
             .and_then(|tid| self.state.tabs.iter().position(|t| t.id == tid))
             .map_or(self.state.tabs.len(), |idx| {
@@ -4771,34 +5373,64 @@ impl PawshWorkbench {
         for (sid, bundle) in &bundles {
             self.state.sessions.insert(*sid, bundle.meta.clone());
         }
-        self.state.tabs.insert(insert_idx, tab);
-        self.state.active_tab = tab_id;
-        self.state.zoomed_pane = None;
 
-        let mut first_sid = None;
-        for (pid, sid) in leaves {
-            if let Some(bundle) = bundles.remove(&sid) {
-                if first_sid.is_none() {
-                    first_sid = Some(sid);
+        let target_active_id = transfer.active_tab_id;
+        let mut opened_events = Vec::with_capacity(transfer.tabs.len());
+
+        for (insert_idx, entry) in (insert_base..).zip(transfer.tabs) {
+            let tab = entry.tab;
+            let tab_id = tab.id;
+            let is_active_tab = tab_id == target_active_id;
+            let focused_pane = tab.focused_pane;
+            let leaves = tab.terminal_leaves();
+            if let Some(prog) = entry.progress {
+                self.state.tab_progress.insert(tab_id, prog);
+            }
+            self.state.tabs.insert(insert_idx.min(self.state.tabs.len()), tab);
+
+            let mut first_sid = None;
+            for (pid, sid) in leaves {
+                if let Some(bundle) = bundles.remove(&sid) {
+                    if first_sid.is_none() {
+                        first_sid = Some(sid);
+                    }
+                    self.mount_adopted_pane(
+                        tab_id,
+                        pid,
+                        sid,
+                        bundle,
+                        is_active_tab && pid == focused_pane,
+                        is_active_tab,
+                        window,
+                        cx,
+                    );
                 }
-                self.mount_adopted_pane(
-                    tab_id,
-                    pid,
-                    sid,
-                    bundle,
-                    pid == focused_pane,
-                    true,
-                    window,
-                    cx,
-                );
+            }
+            if let Some(sid) = first_sid {
+                opened_events.push((tab_id, sid));
             }
         }
+
+        self.state.active_tab = target_active_id;
+        self.state.zoomed_pane = None;
+
+        if let Some(tab_org_meta) = transfer.tab_org
+            && let Some(provider) = self
+                .plugin_host
+                .services()
+                .get::<Arc<dyn TabOrganizationProvider>>()
+        {
+            provider.apply_adopted_tab_metadata(tab_org_meta);
+        }
+
+        self.sync_all_session_watermarks(cx);
         self.sync_workspace_hub();
         self.sync_all_pane_focus_and_visibility(cx);
         self.sync_window_title(window);
+        self.focus_handle.focus(window, cx);
 
         let mut follow = VecDeque::new();
-        if let Some(sid) = first_sid {
+        for (tab_id, sid) in opened_events {
             self.broadcast_host_event(
                 &HostEvent::TabOpened {
                     tab_id,
@@ -4810,7 +5442,7 @@ impl PawshWorkbench {
             );
         }
         self.broadcast_host_event(
-            &HostEvent::ActiveTabChanged(tab_id),
+            &HostEvent::ActiveTabChanged(target_active_id),
             &mut follow,
             window,
             cx,
@@ -4889,6 +5521,38 @@ impl PawshWorkbench {
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
         if let Err(err) = self.state.config_store.save_workspace_state(&ws) {
             tracing::warn!(%err, "failed to flush workspace.json before close");
+        }
+    }
+
+    fn flush_workspace_state_sync_excluding(&self, excluded_window_id: WindowId, _window: &Window) {
+        if !self.state.config.workspace.restore_workspace {
+            return;
+        }
+        self.workspace_hub.remove_window_snapshot(excluded_window_id);
+        let ws = self
+            .workspace_hub
+            .collect_workspace_state(self.state.window_id, unix_epoch_ms());
+        if let Err(err) = self.state.config_store.save_workspace_state(&ws) {
+            tracing::warn!(%err, "failed to flush workspace.json after removing closed window");
+        }
+    }
+
+    fn collect_sessions_for_close_confirm(
+        &self,
+        intent: CloseConfirmIntent,
+        self_window: AnyWindowHandle,
+        cx: &gpui_kit::App,
+    ) -> Vec<close_confirm::CloseConfirmSessionItem> {
+        match intent {
+            CloseConfirmIntent::CloseWindow => self.state.active_sessions_for_close_confirm(),
+            CloseConfirmIntent::QuitApp => {
+                let mut out = self.state.active_sessions_for_close_confirm();
+                for (_, wb_entity) in other_workbench_windows(self_window, cx) {
+                    let wb = wb_entity.read(cx);
+                    out.extend(wb.state.active_sessions_for_close_confirm());
+                }
+                out
+            }
         }
     }
 
@@ -5126,7 +5790,7 @@ impl PawshWorkbench {
                     let resolved = self.state.config.ui.resolved_locale();
                     self.sync_active_locale(resolved, true, &mut follow, window, cx);
                 }
-                if self.state.config.terminal.show_running_command_in_title {
+                if self.should_poll_foreground_process() {
                     self.fg_cmd_poll_notify.notify_one();
                 }
 
@@ -5378,10 +6042,16 @@ impl PawshWorkbench {
         if self.state.config.ui.window_close_behavior == WindowCloseBehavior::ExitImmediately
             || self.state.active_sessions_for_close_confirm().is_empty()
         {
-            self.flush_workspace_state_sync(window);
+            let has_other_windows = self.workspace_hub.window_count() > 1;
+            if has_other_windows {
+                self.workspace_hub.unregister_window(self.state.window_id);
+                self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+            } else {
+                self.flush_workspace_state_sync(window);
+                self.workspace_hub.unregister_window(self.state.window_id);
+            }
             self.force_closing = true;
             self.system_tray.remove_tray_icon();
-            self.workspace_hub.unregister_window(self.state.window_id);
             self.bump_shared_ui_revision(cx);
             backdrop_blur::remove_window_backdrop_blur(window, cx);
             self.observer_bridge.detach_all();
@@ -5402,7 +6072,9 @@ impl PawshWorkbench {
     ) {
         if self.force_closing
             || self.state.config.ui.window_close_behavior == WindowCloseBehavior::ExitImmediately
-            || self.state.active_sessions_for_close_confirm().is_empty()
+            || self
+                .collect_sessions_for_close_confirm(intent, window.window_handle(), cx)
+                .is_empty()
         {
             self.perform_window_close(intent, window, cx);
             return;
@@ -5501,18 +6173,57 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.flush_workspace_state_sync(window);
         self.force_closing = true;
         self.system_tray.remove_tray_icon();
-        self.workspace_hub.unregister_window(self.state.window_id);
-        self.bump_shared_ui_revision(cx);
         backdrop_blur::remove_window_backdrop_blur(window, cx);
         match intent {
             CloseConfirmIntent::CloseWindow => {
+                let has_other_windows = self.workspace_hub.window_count() > 1;
+                if has_other_windows {
+                    self.workspace_hub.unregister_window(self.state.window_id);
+                    self.workspace_hub
+                        .remove_window_snapshot(self.state.window_id);
+                    self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+                } else {
+                    self.flush_workspace_state_sync(window);
+                    self.workspace_hub.unregister_window(self.state.window_id);
+                }
+                self.bump_shared_ui_revision(cx);
                 self.sessions.close_all();
                 window.remove_window();
             }
             CloseConfirmIntent::QuitApp => {
+                let self_window: AnyWindowHandle = window.window_handle();
+                if self.state.config.workspace.restore_workspace {
+                    for (_, wb_entity) in other_workbench_windows(self_window, cx) {
+                        let wb = wb_entity.read(cx);
+                        if wb.state.window_id != self.state.window_id {
+                            let tab_org = wb
+                                .plugin_host
+                                .services()
+                                .get::<Arc<dyn TabOrganizationProvider>>()
+                                .map(|p| p.snapshot());
+                            let bounds = wb.state.config.workspace.restore_window_bounds.then(|| {
+                                pawsh_config::WindowBoundsState {
+                                    x: f32::from(wb.last_window_bounds.origin.x),
+                                    y: f32::from(wb.last_window_bounds.origin.y),
+                                    width: f32::from(wb.last_window_bounds.size.width).max(720.0),
+                                    height: f32::from(wb.last_window_bounds.size.height).max(480.0),
+                                    maximized: false,
+                                    fullscreen: false,
+                                    display_id: None,
+                                }
+                            });
+                            let snap =
+                                capture_window_snapshot(&wb.state, bounds, tab_org.as_ref());
+                            self.workspace_hub
+                                .update_window_snapshot(wb.state.window_id, snap);
+                        }
+                    }
+                }
+                self.flush_workspace_state_sync(window);
+                self.workspace_hub.unregister_window(self.state.window_id);
+                self.bump_shared_ui_revision(cx);
                 self.plugin_host.shutdown_all();
                 self.sessions.close_all();
                 self.log_runtime.flush();
@@ -5605,7 +6316,7 @@ impl PawshWorkbench {
             .settings_snapshot_mirror
             .write()
             .update_lazy(self.state.config.clone());
-        if self.state.config.terminal.show_running_command_in_title {
+        if self.should_poll_foreground_process() {
             self.fg_cmd_poll_notify.notify_one();
         }
 
@@ -5720,7 +6431,7 @@ impl PawshWorkbench {
                         if matches!(new_state, ConnectionState::Connected)
                             && meta.target.is_local()
                             && !meta.has_osc133
-                            && self.state.config.terminal.show_running_command_in_title
+                            && self.should_poll_foreground_process()
                         {
                             self.fg_cmd_poll_notify.notify_one();
                         }
@@ -6121,6 +6832,9 @@ impl Render for PawshWorkbench {
             self.a11y.attach_gpui_window(window);
             self.a11y_window_attached = true;
         }
+        self.last_window_bounds = window.bounds();
+        self.last_viewport_size = window.viewport_size();
+        self.native_hwnd = window_drag::resolve_window_native_hwnd(window);
         if self.refresh_a11y_active_hint() {
             self.sync_active_terminal_a11y(cx);
         }
@@ -6207,6 +6921,7 @@ impl Render for PawshWorkbench {
             system_tone: self.system_tone,
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
+            active_sessions_display: self.state.config.ui.active_sessions_display,
             tabs: &self.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -6237,7 +6952,7 @@ impl Render for PawshWorkbench {
             .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES);
         let titlebar_update_badge =
             resolve_titlebar_update_badge(&update_snap, &self.state.config.update);
-        let titlebar = titlebar::render_core_titlebar(
+        let titlebar = titlebar::render_core_titlebar_with_drag(
             &view,
             &mut self.ui_extensions,
             window,
@@ -6246,6 +6961,7 @@ impl Render for PawshWorkbench {
             self.state.always_on_top,
             &self.state.tab_progress,
             titlebar_update_badge.as_ref(),
+            self.core_tab_drag_indicator,
             &sink,
         );
 
@@ -6409,7 +7125,7 @@ impl Render for PawshWorkbench {
                                                 ),
                                                 &self.theme.components,
                                             )
-                                            .icon(IconName::Sliders)
+                                            .icon(IconName::Puzzle)
                                             .motion(self.motion)
                                             .action(
                                                 i18n.msg_shared(WorkbenchKey::TooltipCloseTab),
@@ -6606,7 +7322,12 @@ impl Render for PawshWorkbench {
         let focused_a11y_node = self.a11y.focus_manager().focused();
 
         let close_confirm_modal = close_confirm_phase.is_mounted().then(|| {
-            let active_sessions = self.state.active_sessions_for_close_confirm();
+            let active_sessions =
+                self.collect_sessions_for_close_confirm(
+                    self.close_confirm_intent,
+                    window.window_handle(),
+                    cx,
+                );
             let cb = Self::make_close_confirm_callback(cx);
             render_close_confirm_modal(
                 self.close_confirm_intent,
@@ -6694,10 +7415,10 @@ impl Render for PawshWorkbench {
             let notice_phase = self.notice_slot.phase();
             let notice_exiting = self.notice_slot.is_exiting();
             let (tone, icon) = match notice_item.level {
-                NoticeLevel::Info => (Tone::Accent, IconName::Wifi),
+                NoticeLevel::Info => (Tone::Accent, IconName::Info),
                 NoticeLevel::Success => (Tone::Success, IconName::Check),
-                NoticeLevel::Warning => (Tone::Warning, IconName::ShieldAlert),
-                NoticeLevel::Error => (Tone::Danger, IconName::ShieldAlert),
+                NoticeLevel::Warning => (Tone::Warning, IconName::AlertTriangle),
+                NoticeLevel::Error => (Tone::Danger, IconName::AlertCircle),
             };
             let weak_dismiss = cx.weak_entity();
             let mut toast = Toast::new(
@@ -6828,6 +7549,41 @@ impl Render for PawshWorkbench {
 
         // Root window container with Core + dynamic plugin GPUI action bindings
         let opaque_mode = self.theme.surface_style.backdrop_mode == BackdropMode::Opaque;
+        let drag_release_wb = cx.weak_entity();
+        let drag_release_bridge = canvas(
+            |_, _, _| {},
+            move |_bounds, (), window, _cx| {
+                let wb_bubble = drag_release_wb.clone();
+                let wb_capture = drag_release_wb;
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| match phase {
+                    DispatchPhase::Capture => {
+                        let wb_cleanup = wb_capture.clone();
+                        window.defer(cx, move |_window, cx| {
+                            let _ = wb_cleanup.update(cx, |wb, cx| {
+                                if wb.active_tab_drag.is_some() && !cx.has_active_drag() {
+                                    wb.cancel_active_tab_drag(cx);
+                                }
+                            });
+                        });
+                    }
+                    DispatchPhase::Bubble => {
+                        if ev.button == MouseButton::Left && cx.has_active_drag() {
+                            let pos = ev.position;
+                            let wb_fin = wb_bubble.clone();
+                            let _ = wb_fin.update(cx, |wb, cx| {
+                                if wb.active_tab_drag.is_some() {
+                                    wb.complete_tab_drag_on_mouse_up(pos, window, cx);
+                                }
+                            });
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .w(px(0.0))
+        .h(px(0.0));
+
         let mut root = div()
             .id("pawsh-root")
             .key_context("PawshWorkbench")
@@ -6843,6 +7599,7 @@ impl Render for PawshWorkbench {
                 pawsh_ui::resolve_ui_font(window.text_system()),
                 Styled::font,
             )
+            .on_drag_move::<TabDragPayload>(cx.listener(Self::on_root_tab_drag_move))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_action(cx.listener(Self::act_quit))
@@ -6921,6 +7678,7 @@ impl Render for PawshWorkbench {
             .on_action(cx.listener(Self::act_scroll_page_down))
             .on_action(cx.listener(Self::act_scroll_to_bottom))
             .on_action(cx.listener(Self::act_dispatch_plugin_command))
+            .child(drag_release_bridge)
             .child(titlebar)
             .child(workspace_row);
 
@@ -7078,6 +7836,15 @@ impl Render for PawshWorkbench {
         .inset_0();
         root = root.child(ime_bridge);
 
+        if let Some(preview) = self
+            .workspace_hub
+            .cross_window_drag_preview_for(self.state.window_id)
+        {
+            root = root.child(window_drag::render_cross_window_drop_overlay(
+                &preview, &view,
+            ));
+        }
+
         let assembled = root.children(render_client_resize_handles(window));
         if let Some(reveal_dur) = self.initial_reveal_duration {
             let anim = self
@@ -7091,6 +7858,269 @@ impl Render for PawshWorkbench {
         } else {
             assembled.into_any_element()
         }
+    }
+}
+
+#[inline]
+fn is_posix_cwd(path: &str) -> bool {
+    let trimmed = path.trim();
+    trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with('/')
+}
+
+fn is_wsl_shell_program(program: Option<&str>, subtitle: Option<&str>) -> bool {
+    if let Some(sub) = subtitle {
+        let lower = sub.trim().to_ascii_lowercase();
+        if lower == "wsl"
+            || lower.starts_with("wsl ")
+            || lower.starts_with("wsl·")
+            || lower.starts_with("wsl:")
+            || lower.starts_with("wsl-")
+            || lower.starts_with("wsl2")
+        {
+            return true;
+        }
+    }
+    let Some(prog) = program else {
+        return false;
+    };
+    let trimmed = prog.trim().trim_matches('"');
+    let basename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    basename.eq_ignore_ascii_case("wsl") || basename.eq_ignore_ascii_case("wsl.exe")
+}
+
+fn local_target_program(target: &SessionTarget) -> Option<Arc<str>> {
+    if !target.is_local() {
+        return None;
+    }
+    target
+        .payload
+        .get("program")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Arc::from)
+}
+
+fn default_local_home_cwd() -> Option<Arc<str>> {
+    static LOCAL_HOME_CWD: std::sync::OnceLock<Option<Arc<str>>> = std::sync::OnceLock::new();
+    LOCAL_HOME_CWD
+        .get_or_init(|| {
+            dirs::home_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .map(Arc::from)
+        })
+        .clone()
+}
+
+struct CursorCwdInputs<'a> {
+    is_local: bool,
+    is_wsl_profile: bool,
+    in_nested_remote_command: bool,
+    osc_cwd: Option<&'a Arc<str>>,
+    os_cwd: Option<Arc<str>>,
+    prompt_cwd_hint: Option<Arc<str>>,
+    meta_cwd: Option<&'a str>,
+    home_cwd: Option<Arc<str>>,
+}
+
+fn resolve_active_cursor_cwd(inputs: CursorCwdInputs<'_>) -> Option<Arc<str>> {
+    let remote_posix_hint = inputs
+        .prompt_cwd_hint
+        .as_ref()
+        .filter(|h| is_posix_cwd(h))
+        .cloned();
+    if inputs.is_local {
+        inputs
+            .osc_cwd
+            .cloned()
+            .or(inputs.os_cwd)
+            .or(inputs.prompt_cwd_hint)
+            .or_else(|| {
+                inputs
+                    .meta_cwd
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Arc::from)
+            })
+            .or(inputs.home_cwd)
+    } else if inputs.in_nested_remote_command {
+        // Never leak the outer local (or WSL) shell's CWD into an interactive
+        // `ssh`/`wsl`/`docker exec`/`kubectl exec` session.
+        remote_posix_hint
+    } else if inputs.is_wsl_profile {
+        // WSL profile running Linux inside Windows: accept POSIX OSC CWD or POSIX prompt hint,
+        // never leaking Windows host paths (`C:\...`) or Windows home dir.
+        inputs
+            .osc_cwd
+            .filter(|c| is_posix_cwd(c))
+            .cloned()
+            .or(remote_posix_hint)
+    } else {
+        // Native remote transport (SSH/mosh/etc.): prefer OSC 7/9;9/1337 CWD, falling back to
+        // a validated POSIX prompt CWD hint when OSC CWD is absent.
+        inputs.osc_cwd.cloned().or(remote_posix_hint)
+    }
+}
+
+#[cfg(test)]
+mod cursor_context_helper_tests {
+    use super::*;
+
+    #[test]
+    fn wsl_detection_matches_program_and_subtitle() {
+        assert!(is_wsl_shell_program(Some("wsl.exe"), None));
+        assert!(is_wsl_shell_program(
+            Some(r"C:\Windows\System32\wsl.exe"),
+            None
+        ));
+        assert!(is_wsl_shell_program(Some("/usr/bin/wsl"), None));
+        assert!(is_wsl_shell_program(None, Some("WSL · Ubuntu")));
+        assert!(is_wsl_shell_program(Some("bash"), Some("WSL")));
+        assert!(!is_wsl_shell_program(Some("pwsh.exe"), Some("PowerShell")));
+        assert!(!is_wsl_shell_program(Some("/bin/zsh"), Some("Shell · zsh")));
+    }
+
+    #[test]
+    fn resolve_active_cursor_cwd_fallback_and_remote_isolation() {
+        let osc: Arc<str> = Arc::from("/osc/dir");
+        let os: Arc<str> = Arc::from("/os/dir");
+        let hint: Arc<str> = Arc::from("/hint/dir");
+        let home: Arc<str> = Arc::from("/home/user");
+        let win_osc: Arc<str> = Arc::from(r"C:\Users\dev");
+        let win_hint: Arc<str> = Arc::from(r"C:\Projects");
+
+        // 1. Local fallback order: OSC -> OS -> prompt hint -> meta.cwd -> home
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: true,
+                is_wsl_profile: false,
+                in_nested_remote_command: false,
+                osc_cwd: Some(&osc),
+                os_cwd: Some(Arc::clone(&os)),
+                prompt_cwd_hint: Some(Arc::clone(&hint)),
+                meta_cwd: Some("/meta/dir"),
+                home_cwd: Some(Arc::clone(&home)),
+            })
+            .as_deref(),
+            Some("/osc/dir")
+        );
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: true,
+                is_wsl_profile: false,
+                in_nested_remote_command: false,
+                osc_cwd: None,
+                os_cwd: Some(Arc::clone(&os)),
+                prompt_cwd_hint: Some(Arc::clone(&hint)),
+                meta_cwd: Some("/meta/dir"),
+                home_cwd: Some(Arc::clone(&home)),
+            })
+            .as_deref(),
+            Some("/os/dir")
+        );
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: true,
+                is_wsl_profile: false,
+                in_nested_remote_command: false,
+                osc_cwd: None,
+                os_cwd: None,
+                prompt_cwd_hint: None,
+                meta_cwd: Some("/meta/dir"),
+                home_cwd: Some(Arc::clone(&home)),
+            })
+            .as_deref(),
+            Some("/meta/dir")
+        );
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: true,
+                is_wsl_profile: false,
+                in_nested_remote_command: false,
+                osc_cwd: None,
+                os_cwd: None,
+                prompt_cwd_hint: None,
+                meta_cwd: None,
+                home_cwd: Some(Arc::clone(&home)),
+            })
+            .as_deref(),
+            Some("/home/user")
+        );
+
+        // 2. Local nested ssh/wsl subshell NEVER leaks host OSC/OS/meta/home CWD.
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: false,
+                is_wsl_profile: false,
+                in_nested_remote_command: true,
+                osc_cwd: Some(&win_osc),
+                os_cwd: Some(Arc::clone(&os)),
+                prompt_cwd_hint: Some(Arc::clone(&win_hint)),
+                meta_cwd: Some(r"C:\Users\dev"),
+                home_cwd: Some(Arc::clone(&home)),
+            }),
+            None
+        );
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: false,
+                is_wsl_profile: false,
+                in_nested_remote_command: true,
+                osc_cwd: Some(&win_osc),
+                os_cwd: None,
+                prompt_cwd_hint: Some(Arc::clone(&hint)),
+                meta_cwd: Some(r"C:\Users\dev"),
+                home_cwd: None,
+            })
+            .as_deref(),
+            Some("/hint/dir")
+        );
+
+        // 3. WSL profile accepts POSIX OSC CWD / POSIX hint but rejects Windows host CWD.
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: false,
+                is_wsl_profile: true,
+                in_nested_remote_command: false,
+                osc_cwd: Some(&win_osc),
+                os_cwd: None,
+                prompt_cwd_hint: None,
+                meta_cwd: Some(r"C:\Users\dev"),
+                home_cwd: Some(Arc::clone(&home)),
+            }),
+            None
+        );
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: false,
+                is_wsl_profile: true,
+                in_nested_remote_command: false,
+                osc_cwd: Some(&osc),
+                os_cwd: None,
+                prompt_cwd_hint: None,
+                meta_cwd: None,
+                home_cwd: None,
+            })
+            .as_deref(),
+            Some("/osc/dir")
+        );
+
+        // 4. Native remote SSH transport prefers OSC CWD, falling back to POSIX hint.
+        assert_eq!(
+            resolve_active_cursor_cwd(CursorCwdInputs {
+                is_local: false,
+                is_wsl_profile: false,
+                in_nested_remote_command: false,
+                osc_cwd: Some(&osc),
+                os_cwd: None,
+                prompt_cwd_hint: Some(Arc::clone(&hint)),
+                meta_cwd: None,
+                home_cwd: None,
+            })
+            .as_deref(),
+            Some("/osc/dir")
+        );
     }
 }
 
@@ -7211,6 +8241,7 @@ mod motion_policy_tests {
                 system_tone: ThemeTone::Dark,
                 system_accent: None,
                 terminal_settings: &term_settings,
+                active_sessions_display: ui_settings.active_sessions_display,
                 tabs: &tabs,
                 active_tab: tab_id,
                 active_pane: None,
@@ -7528,6 +8559,7 @@ mod motion_policy_tests {
 
             let appearance_sub = cx.observe_window_appearance(window, |_, _, _| {});
             let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
+            let bounds_sub = cx.observe_window_bounds(window, |_, _, _| {});
             let control_pump_task = cx.spawn(async move |_, _| {});
             let observer_line_pump_task = cx.spawn(async move |_, _| {});
             let observer_interest_task = cx.spawn(async move |_, _| {});
@@ -7568,6 +8600,11 @@ mod motion_policy_tests {
                 command_line_tracker: SessionCommandLineTracker::new(),
                 quake_controller: QuakeWindowController::new(false),
                 system_tray: SystemTrayController::new(),
+                last_window_bounds: window.bounds(),
+                last_viewport_size: window.viewport_size(),
+                native_hwnd: window_drag::resolve_window_native_hwnd(window),
+                core_tab_drag_indicator: None,
+                active_tab_drag: None,
                 force_closing: false,
                 popover_slot,
                 overlay_slot,
@@ -7626,6 +8663,7 @@ mod motion_policy_tests {
                 appearance_probe_task: None,
                 _appearance_sub: appearance_sub,
                 _activation_sub: activation_sub,
+                _bounds_sub: bounds_sub,
                 _global_sub: None,
                 _control_pump_task: control_pump_task,
                 _observer_line_pump_task: observer_line_pump_task,
@@ -7984,5 +9022,765 @@ mod motion_policy_tests {
             assert!(!wb.state.terminal_ui.font_features_focused);
         })
         .unwrap();
+    }
+
+    struct NoopTestTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl pawsh_core::SessionTransport for NoopTestTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<
+                        Output = Result<pawsh_core::TransportStreams, pawsh_core::TransportError>,
+                    > + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                let (out_tx, output_rx) = tokio::sync::mpsc::channel(4);
+                let (ctrl_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    let _keep = (out_tx, ctrl_tx);
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+                Ok(pawsh_core::TransportStreams {
+                    output_rx,
+                    control_rx,
+                })
+            })
+        }
+
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _data: &'life1 [u8],
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<(), pawsh_core::TransportError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<(), pawsh_core::TransportError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<(), pawsh_core::TransportError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.closed.store(true, Ordering::SeqCst);
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    impl PawshWorkbench {
+        pub(super) fn new_multiwindow_for_test(
+            hub: &Arc<WorkspaceHubState>,
+            runtime: &Arc<tokio::runtime::Runtime>,
+            config_dir: PathBuf,
+            num_tabs: usize,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> (
+            Self,
+            Vec<(TabId, PaneId, SessionId)>,
+            HashMap<SessionId, Arc<AtomicBool>>,
+        ) {
+            let config_store = ConfigStore::at_dir(config_dir);
+            let mut config = AppConfig::default();
+            config.logging.enabled = false;
+            config.update.auto_check = false;
+            config.workspace.restore_workspace = true;
+            config.ui.window_close_behavior = WindowCloseBehavior::ExitImmediately;
+
+            let (sessions, _control_rx) =
+                SessionManager::with_runtime_and_hub(Arc::clone(runtime), Arc::clone(hub));
+            let log_dir = config.logging.effective_log_dir(config_store.root_dir());
+            let log_runtime = LogRuntime::noop(log_dir, false);
+            let updater = UpdateManager::new(
+                Arc::clone(runtime),
+                config_store.root_dir(),
+                &config.update,
+                true,
+            );
+            let hub_tx = hub.ensure_control_router(runtime);
+            let (_power_rx, power_guard) = subscribe_power_monitor(runtime.handle());
+            let plugin_host = PluginHost::with_global_i18n();
+            let trait_arc: Arc<dyn WorkspaceHub> = hub.clone();
+            plugin_host.services().register_core(Arc::new(trait_arc));
+            let ui_extensions = UiExtensionRegistry::new();
+
+            if !cx.has_global::<AppSharedContext>() {
+                cx.set_global(AppSharedContext {
+                    revision: 0,
+                    locale_revision: 0,
+                    appearance_revision: 0,
+                    config_watch_revision: 0,
+                    last_config_watch_event: None,
+                    tab_transfer_revision: 0,
+                    #[cfg(feature = "external-plugins")]
+                    external_plugins_revision: 0,
+                    shared_motion_policy: None,
+                    ui_reduce_motion: Some(true),
+                    shared_system_accent: None,
+                    shared_plugin_configs: HashMap::new(),
+                    runtime: Arc::clone(runtime),
+                    workspace_hub: Arc::clone(hub),
+                    log_runtime: Arc::clone(&log_runtime),
+                    updater: Arc::clone(&updater),
+                    config_store: config_store.clone(),
+                    cli_opts: CliLaunchOptions::default(),
+                    config_watcher: None,
+                    ipc_server: None,
+                    #[cfg(feature = "external-plugins")]
+                    external_plugin_host: None,
+                    #[cfg(feature = "external-plugins")]
+                    external_plugin_watcher: None,
+                });
+            }
+
+            let motion = MotionPolicy::instant();
+            cx.set_global(motion);
+            cx.set_reduce_motion(true);
+            Self::ensure_terminal_advanced_action_handler(cx);
+            let theme = ResolvedTheme::core_default();
+            let focus_handle = cx.focus_handle();
+            let (mut state, pane_0, session_0) =
+                CoreState::new(config_store, config.clone(), false, None);
+            let initial_size = TerminalSize::default();
+            let default_target = state.default_local_target();
+
+            let mut tab_specs = vec![(state.tabs[0].id, pane_0, session_0)];
+            for idx in 1..num_tabs.max(1) {
+                let pid = PaneId::new();
+                let sid = SessionId::new();
+                let meta = CoreSessionMeta::new(sid, default_target.clone(), initial_size);
+                state.sessions.insert(sid, meta);
+                let tab = WorkspaceTab::single_pane(format!("Tab {}", idx + 1), pid, sid);
+                tab_specs.push((tab.id, pid, sid));
+                state.tabs.push(tab);
+            }
+
+            let settings_motion = PresenceController::for_overlay(false, &motion);
+            let close_confirm_motion = PresenceController::for_overlay(false, &motion);
+            let initial_tab_slug =
+                resolve_active_settings_tab(&state.active_settings_tab, &ui_extensions).to_string();
+            let settings_page_transition = PageTransitionController::new(initial_tab_slug);
+            let popover_slot = PresenceSlot::new(&motion);
+            let overlay_slot = PresenceSlot::new(&motion);
+            let notice_slot = PresenceSlot::new(&motion);
+
+            let appearance_sub = cx.observe_window_appearance(window, |_, _, _| {});
+            let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
+            let bounds_sub = cx.observe_window_bounds(window, |_, _, _| {});
+            let control_pump_task = cx.spawn(async move |_, _| {});
+            let observer_line_pump_task = cx.spawn(async move |_, _| {});
+            let observer_interest_task = cx.spawn(async move |_, _| {});
+            let fg_cmd_poll_task = cx.spawn(async move |_, _| {});
+            let power_monitor_task = cx.spawn(async move |_, _| {});
+            let system_accent_task = cx.spawn(async move |_, _| {});
+            let (observer_bridge, observer_line_queue) = SessionObserverBridge::new(
+                Arc::clone(runtime),
+                Arc::clone(plugin_host.output_observers()),
+            );
+
+            a11y::ensure_a11y_i18n_registered();
+            let a11y = A11yController::new(state.active_window_title(), global_i18n().locale());
+            a11y.attach_gpui_window(window);
+            let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
+            let cached_i18n_rev = global_i18n().revision();
+            let cached_i18n = global_i18n().snapshot();
+
+            let mut wb = Self {
+                state,
+                sessions,
+                plugin_host,
+                ui_extensions,
+                pane_views: HashMap::new(),
+                theme: Arc::clone(&theme),
+                motion,
+                os_reduce_motion: true,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                settings_motion,
+                settings_page_transition,
+                close_confirm_open: false,
+                close_confirm_intent: CloseConfirmIntent::CloseWindow,
+                close_confirm_remember: false,
+                close_confirm_motion,
+                command_guard_pending: None,
+                command_guard_motion: PresenceController::for_overlay(false, &motion),
+                command_line_tracker: SessionCommandLineTracker::new(),
+                quake_controller: QuakeWindowController::new(false),
+                system_tray: SystemTrayController::new(),
+                last_window_bounds: window.bounds(),
+                last_viewport_size: window.viewport_size(),
+                native_hwnd: window_drag::resolve_window_native_hwnd(window),
+                core_tab_drag_indicator: None,
+                active_tab_drag: None,
+                force_closing: false,
+                popover_slot,
+                overlay_slot,
+                notice_slot,
+                notice_seq: 0,
+                initial_reveal_duration: None,
+                focus_handle,
+                a11y,
+                a11y_window_attached: false,
+                a11y_active_hint,
+                ime_marked_text: String::new(),
+                ime_marked_selected_utf16: 0..0,
+                workspace_hub: Arc::clone(hub),
+                log_runtime,
+                updater,
+                search_overlay_store: Arc::new(SearchOverlayStore::new()),
+                session_workers_map: Arc::new(RwLock::new(HashMap::new())),
+                settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
+                    config.clone(),
+                ))),
+                keybindings_snapshot_mirror: Arc::new(RwLock::new((
+                    KeybindingsConfig::default(),
+                    Vec::new(),
+                ))),
+                cached_keybinding_conflicts: Vec::new(),
+                last_sync_config_hash: None,
+                last_sync_baseline_config: Some(config.clone()),
+                suppress_config_saved_event: false,
+                active_highlighter: None,
+                highlighter_mirror: Arc::new(RwLock::new(None)),
+                visual_effects: TerminalVisualEffects::default(),
+                observer_bridge,
+                observer_line_queue,
+                backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+                cached_i18n,
+                cached_i18n_rev,
+                last_drawer_animating: false,
+                cached_workspace_summaries_key: None,
+                cached_tab_summaries: Vec::new(),
+                cached_all_sessions: Vec::new(),
+                cached_active_session_key: None,
+                cached_active_session: None,
+                last_seen_shared_rev: 0,
+                last_seen_locale_rev: 0,
+                last_seen_appearance_rev: 0,
+                last_seen_config_watch_rev: 0,
+                last_seen_tab_transfer_rev: 0,
+                #[cfg(feature = "external-plugins")]
+                last_seen_external_plugins_rev: 0,
+                fg_cmd_poll_notify: Arc::new(Notify::new()),
+                save_debounce_task: None,
+                workspace_save_task: None,
+                notice_dismiss_task: None,
+                profile_refresh_task: None,
+                focus_probe_task: None,
+                appearance_probe_task: None,
+                _appearance_sub: appearance_sub,
+                _activation_sub: activation_sub,
+                _bounds_sub: bounds_sub,
+                _global_sub: None,
+                _control_pump_task: control_pump_task,
+                _observer_line_pump_task: observer_line_pump_task,
+                _observer_interest_task: observer_interest_task,
+                _fg_cmd_poll_task: fg_cmd_poll_task,
+                _power_monitor_task: power_monitor_task,
+                _power_monitor_guard: power_guard,
+                _system_accent_task: system_accent_task,
+                _system_accent_watcher: None,
+                _update_watch_task: None,
+            };
+
+            let mut closed_flags = HashMap::new();
+            for (idx, &(_tid, pid, sid)) in tab_specs.iter().enumerate() {
+                let closed = Arc::new(AtomicBool::new(false));
+                closed_flags.insert(sid, Arc::clone(&closed));
+                let dirty_notify = Arc::new(Notify::new());
+                let dirty_slot = Arc::new(RwLock::new(Arc::clone(&dirty_notify)));
+                let dirty_slot_cb = Arc::clone(&dirty_slot);
+                let on_dirty: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    dirty_slot_cb.read().notify_one();
+                });
+                let worker = SessionWorkerHandle::spawn(
+                    runtime.handle(),
+                    sid,
+                    Box::new(NoopTestTransport {
+                        session_id: sid,
+                        target: default_target.clone(),
+                        closed,
+                    }),
+                    pawsh_term::worker::WorkerConfig::default(),
+                    Arc::new(AtomicU64::new(0)),
+                    on_dirty,
+                    hub_tx.clone(),
+                );
+                let worker_for_pane = worker.clone();
+                wb.sessions
+                    .adopt_session(sid, worker, dirty_slot, Arc::clone(&dirty_notify));
+                wb.session_workers_map
+                    .write()
+                    .insert(sid, worker_for_pane.clone());
+
+                let sink = Self::make_action_sink(cx);
+                let on_size_changed = Some(Self::make_size_changed_callback(cx));
+                let pane_theme = Arc::clone(&theme);
+                let term_settings = config.terminal.clone();
+                let pane_entity = cx.new(|cx| {
+                    let mut pane = TerminalPaneView::new(
+                        pid,
+                        sid,
+                        initial_size,
+                        pane_theme,
+                        term_settings,
+                        false,
+                        motion,
+                        idx == 0,
+                        idx == 0,
+                        sink,
+                        on_size_changed,
+                        cx,
+                    );
+                    pane.bind_worker(worker_for_pane, dirty_notify, cx);
+                    pane
+                });
+                wb.pane_views.insert(pid, pane_entity);
+            }
+
+            wb.sync_workspace_hub();
+            wb.sync_root_a11y_focus_scope();
+            (wb, tab_specs, closed_flags)
+        }
+    }
+
+    fn test_runtime_and_hub() -> (
+        Arc<tokio::runtime::Runtime>,
+        Arc<WorkspaceHubState>,
+        PathBuf,
+    ) {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("test tokio runtime"),
+        );
+        let hub = Arc::new(WorkspaceHubState::new());
+        let dir = std::env::temp_dir().join(format!("pawsh-mw-test-{}", WindowId::new().as_u64()));
+        (rt, hub, dir)
+    }
+
+    #[gpui_kit::test]
+    fn cross_window_tab_transfer_moves_live_tab_to_target_slot_without_closing_worker(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (rt, hub, dir) = test_runtime_and_hub();
+        let mut a_tabs = Vec::new();
+        let mut a_closed = HashMap::new();
+        let mut b_tabs = Vec::new();
+        let mut win_b_id = None;
+
+        let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, tabs, closed) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                2,
+                window,
+                cx,
+            );
+            a_tabs = tabs;
+            a_closed = closed;
+            wb
+        });
+        let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, tabs, _closed) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            win_b_id = Some(wb.state.window_id);
+            b_tabs = tabs;
+            wb
+        });
+        cx.run_until_parked();
+
+        let (moved_tab_id, moved_pane_id, moved_session_id) = a_tabs[1];
+        let target_first_tab = b_tabs[0].0;
+        let target_window_id = win_b_id.expect("win_b id");
+
+        win_a
+            .update(cx, |wb, window, cx| {
+                let payload = TabDragPayload::Tab {
+                    source_window_id: wb.state.window_id,
+                    tab_id: moved_tab_id,
+                    title: "Tab 2".to_string(),
+                    color: None,
+                    pinned: false,
+                };
+                wb.transfer_payload_to_window(
+                    &payload,
+                    target_window_id,
+                    None,
+                    Some(target_first_tab),
+                    false,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        win_a
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.state.tabs.len(), 1);
+                assert_eq!(wb.state.tabs[0].id, a_tabs[0].0);
+            })
+            .unwrap();
+
+        win_b
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.state.tabs.len(), 2);
+                assert_eq!(wb.state.tabs[0].id, moved_tab_id);
+                assert_eq!(wb.state.tabs[1].id, target_first_tab);
+                assert_eq!(wb.state.active_tab, moved_tab_id);
+                assert!(wb.state.sessions.contains_key(&moved_session_id));
+                assert!(wb.pane_views.contains_key(&moved_pane_id));
+            })
+            .unwrap();
+
+        assert!(
+            !a_closed[&moved_session_id].load(Ordering::SeqCst),
+            "transferred session worker must remain alive without calling close()"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn moving_sole_tab_to_other_window_closes_source_window_and_removes_snapshot(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (rt, hub, dir) = test_runtime_and_hub();
+        let mut a_tabs = Vec::new();
+        let mut a_closed = HashMap::new();
+        let mut win_a_id = None;
+        let mut win_b_id = None;
+
+        let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, tabs, closed) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            win_a_id = Some(wb.state.window_id);
+            a_tabs = tabs;
+            a_closed = closed;
+            wb
+        });
+        let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, _tabs, _closed) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            win_b_id = Some(wb.state.window_id);
+            wb
+        });
+        cx.run_until_parked();
+
+        let win_a_id = win_a_id.expect("win_a id");
+        let win_b_id = win_b_id.expect("win_b id");
+        let (sole_tab_id, sole_pane_id, sole_session_id) = a_tabs[0];
+
+        win_a
+            .update(cx, |wb, window, cx| {
+                let payload = TabDragPayload::Tab {
+                    source_window_id: wb.state.window_id,
+                    tab_id: sole_tab_id,
+                    title: "Tab 1".to_string(),
+                    color: None,
+                    pinned: false,
+                };
+                wb.transfer_payload_to_window(
+                    &payload,
+                    win_b_id,
+                    None,
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let remaining_windows = cx.update(|cx| all_workbench_windows(cx).len());
+        assert_eq!(remaining_windows, 1);
+        assert_eq!(hub.window_count(), 1);
+        let ws = hub.collect_workspace_state(win_b_id, 1);
+        assert_eq!(ws.windows.len(), 1);
+        assert_ne!(ws.windows[0].id, format!("win-{}", win_a_id.as_u64()));
+
+        win_b
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.state.tabs.len(), 2);
+                assert!(wb.state.tabs.iter().any(|t| t.id == sole_tab_id));
+                assert!(wb.state.sessions.contains_key(&sole_session_id));
+                assert!(wb.pane_views.contains_key(&sole_pane_id));
+            })
+            .unwrap();
+        assert!(
+            !a_closed[&sole_session_id].load(Ordering::SeqCst),
+            "sole-tab handoff must keep the live session worker open"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn detach_tab_to_new_window_spawns_second_window_adopting_live_session(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (rt, hub, dir) = test_runtime_and_hub();
+        let mut a_tabs = Vec::new();
+        let mut a_closed = HashMap::new();
+        let mut win_a_id = None;
+
+        let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, tabs, closed) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                2,
+                window,
+                cx,
+            );
+            win_a_id = Some(wb.state.window_id);
+            a_tabs = tabs;
+            a_closed = closed;
+            wb
+        });
+        cx.run_until_parked();
+
+        let win_a_id = win_a_id.expect("win_a id");
+        let (detached_tab_id, detached_pane_id, detached_session_id) = a_tabs[1];
+
+        win_a
+            .update(cx, |wb, window, cx| {
+                wb.detach_tab_to_new_window(detached_tab_id, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let windows = cx.update(|cx| all_workbench_windows(cx));
+        assert_eq!(windows.len(), 2, "expected detached tab to open a new window");
+
+        win_a
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.state.tabs.len(), 1);
+                assert_eq!(wb.state.tabs[0].id, a_tabs[0].0);
+            })
+            .unwrap();
+
+        let found_adopted = cx.update(|cx| {
+            windows.iter().any(|(_, wb_entity)| {
+                let wb = wb_entity.read(cx);
+                wb.state.window_id != win_a_id
+                    && wb.state.tabs.len() == 1
+                    && wb.state.tabs[0].id == detached_tab_id
+                    && wb.state.active_tab == detached_tab_id
+                    && wb.state.sessions.contains_key(&detached_session_id)
+                    && wb.pane_views.contains_key(&detached_pane_id)
+            })
+        });
+        assert!(found_adopted, "new window must adopt the exact live tab and session");
+        assert!(
+            !a_closed[&detached_session_id].load(Ordering::SeqCst),
+            "detached session worker must remain alive"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn hit_test_other_workbench_window_maps_coordinates_between_windows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (rt, hub, dir) = test_runtime_and_hub();
+        let mut win_b_id = None;
+
+        let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            wb
+        });
+        let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (mut wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            win_b_id = Some(wb.state.window_id);
+            wb.last_window_bounds = Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
+            wb.last_viewport_size = size(px(960.0), px(640.0));
+            wb
+        });
+        cx.run_until_parked();
+        let win_b_id = win_b_id.expect("win_b id");
+        win_b
+            .update(cx, |wb, _, _| {
+                wb.last_window_bounds =
+                    Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
+                wb.last_viewport_size = size(px(960.0), px(640.0));
+            })
+            .unwrap();
+
+        win_a
+            .update(cx, |wb, window, cx| {
+                let miss = window_drag::hit_test_other_workbench_window(
+                    wb.state.window_id,
+                    point(px(200.0), px(20.0)),
+                    window,
+                    cx,
+                );
+                assert!(miss.is_none());
+
+                let hit = window_drag::hit_test_other_workbench_window(
+                    wb.state.window_id,
+                    point(px(1120.0), px(20.0)),
+                    window,
+                    cx,
+                )
+                .expect("expected hit on window B");
+                assert_eq!(hit.target_window_id, win_b_id);
+                assert_eq!(hit.target_local_pos, point(px(120.0), px(20.0)));
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn closing_secondary_window_excludes_its_snapshot_from_workspace_state(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (rt, hub, dir) = test_runtime_and_hub();
+        let mut win_a_id = None;
+        let mut win_b_id = None;
+
+        let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            win_a_id = Some(wb.state.window_id);
+            wb
+        });
+        let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(
+                &hub,
+                &rt,
+                dir.clone(),
+                1,
+                window,
+                cx,
+            );
+            win_b_id = Some(wb.state.window_id);
+            wb
+        });
+        cx.run_until_parked();
+
+        let win_a_id = win_a_id.expect("win_a id");
+        let win_b_id = win_b_id.expect("win_b id");
+
+        win_a
+            .update(cx, |wb, window, _| {
+                wb.flush_workspace_state_sync(window);
+            })
+            .unwrap();
+        win_b
+            .update(cx, |wb, window, _| {
+                wb.flush_workspace_state_sync(window);
+            })
+            .unwrap();
+
+        assert_eq!(hub.collect_workspace_state(win_a_id, 1).windows.len(), 2);
+
+        win_b
+            .update(cx, |wb, window, cx| {
+                wb.perform_window_close(CloseConfirmIntent::CloseWindow, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let ws = hub.collect_workspace_state(win_a_id, 2);
+        assert_eq!(ws.windows.len(), 1);
+        assert_eq!(ws.windows[0].id, format!("win-{}", win_a_id.as_u64()));
+        assert_ne!(ws.windows[0].id, format!("win-{}", win_b_id.as_u64()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

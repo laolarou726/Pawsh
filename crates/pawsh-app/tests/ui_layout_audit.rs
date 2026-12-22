@@ -227,6 +227,7 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(cx: &mut
                 .child(render_workspace_tab(
                     &ws,
                     &win_cfg,
+                    pawsh_config::ActiveSessionsDisplay::default(),
                     &pawsh_config::AudioBellMode::Off,
                     &i18n,
                     &self.theme,
@@ -374,6 +375,7 @@ fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(cx: &mut 
                 },
                 system_accent: Some(RgbColor::from_u32(0x38BDF8)),
                 terminal_settings: &self.term_cfg,
+                active_sessions_display: self.ui_cfg.active_sessions_display,
                 tabs: &[],
                 active_tab: TabId::new(),
                 active_pane: None,
@@ -772,6 +774,7 @@ fn snippets_drawer_renders_cleanly_across_locales_themes_and_widths(cx: &mut Tes
                 },
                 system_accent: Some(RgbColor::from_u32(0x38BDF8)),
                 terminal_settings: &term_cfg,
+                active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
                 tabs: &[],
                 active_tab: TabId::new(),
                 active_pane: None,

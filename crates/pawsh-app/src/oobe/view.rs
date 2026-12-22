@@ -2384,7 +2384,7 @@ impl OobeWindowView {
         let profile_order = [
             (
                 OobePresetBundle::Recommended,
-                IconName::Sliders,
+                IconName::Wand2,
                 OobeKey::PluginsPresetRecommendedDesc,
             ),
             (
@@ -2394,7 +2394,7 @@ impl OobeWindowView {
             ),
             (
                 OobePresetBundle::FullSuite,
-                IconName::Layers,
+                IconName::Blocks,
                 OobeKey::PluginsPresetFullSuiteDesc,
             ),
         ];
@@ -3002,7 +3002,7 @@ impl OobeWindowView {
                     SummaryRowSpec {
                         id: "oobe-summary-edit-plugins",
                         probe_key: "s4-row-features",
-                        icon: IconName::Layers,
+                        icon: IconName::Puzzle,
                         label: i18n.msg_shared(OobeKey::SummaryPluginsTitle),
                         value: div()
                             .text_size(px(12.5))
@@ -3030,7 +3030,7 @@ impl OobeWindowView {
                     SummaryRowSpec {
                         id: "oobe-summary-edit-motion",
                         probe_key: "s4-row-motion",
-                        icon: IconName::Sliders,
+                        icon: IconName::Spline,
                         label: i18n.msg_shared(OobeKey::SummaryMotionTitle),
                         value: div()
                             .text_size(px(12.5))

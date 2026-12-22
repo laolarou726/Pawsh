@@ -137,6 +137,30 @@ pawsh_core::define_catalog! {
             en: "Unpin Window from Top",
             zh_cn: "取消窗口置顶",
         },
+        TooltipNewWindow => "tooltip.new_window" {
+            en: "New Window",
+            zh_cn: "新建窗口",
+        },
+        ProfilesNewWindow => "profiles.new_window" {
+            en: "New Window",
+            zh_cn: "新建窗口",
+        },
+        DragBadgeNewWindow => "drag.badge_new_window" {
+            en: "↗ New Window",
+            zh_cn: "↗ 新窗口",
+        },
+        DragBadgeMoveToWindow => "drag.badge_move_to_window" {
+            en: "↘ Move Here",
+            zh_cn: "↘ 移至此窗口",
+        },
+        DropOverlayMoveTab => "drop_overlay.move_tab" (fn drop_overlay_move_tab(title)) {
+            en: "Drop to move \"{title}\" into this window",
+            zh_cn: "松开以将 “{title}” 移至此窗口",
+        },
+        DropOverlayMoveGroup => "drop_overlay.move_group" (fn drop_overlay_move_group(name, count)) {
+            en: "Drop to move group \"{name}\" ({count}) into this window",
+            zh_cn: "松开以将分组 “{name}”（{count}）移至此窗口",
+        },
 
         // Plugin tabs & standalone windows
         PluginViewUnavailable => "plugin_view.unavailable" {

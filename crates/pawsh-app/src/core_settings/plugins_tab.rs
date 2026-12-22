@@ -15,7 +15,7 @@ use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{
     HostAction, PluginCapabilities, PluginCategory, PluginDescriptor, PluginState,
 };
-use pawsh_ui::icons::IconName;
+use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
 use pawsh_ui::{HostActionSink, I18nUiExt, LocalizedTextExt};
 
@@ -41,7 +41,7 @@ pub fn render_plugins_tab(
             .child(
                 EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsPureCoreTitle), comp)
                     .description(i18n.msg_shared(AppSettingsKey::PluginsPureCoreDesc))
-                    .icon(IconName::Sliders)
+                    .icon(IconName::Puzzle)
                     .motion(*motion),
             )
             .into_any_element();
@@ -76,7 +76,7 @@ pub fn render_plugins_tab(
                 ButtonVariant::Secondary
             })
             .size(ControlSize::Sm)
-            .icon(IconName::Check)
+            .icon(IconName::CheckSquare)
             .disabled(active_count == total)
             .motion(*motion)
             .on_click(move |window, cx| {
@@ -257,44 +257,84 @@ fn render_plugin_card(
         );
     }
 
+    let plugin_icon = IconName::for_plugin(manifest.id.as_str()).unwrap_or(IconName::Puzzle);
+    let (icon_bg, icon_fg, icon_border) = if is_faulted {
+        comp.tone_colors(Tone::Danger)
+    } else if is_active {
+        comp.tone_colors(Tone::Accent)
+    } else {
+        (
+            theme.control_bg,
+            theme.text_muted.alpha(0.75),
+            theme.divider_hairline,
+        )
+    };
+    let icon_badge = div()
+        .w(px(26.0))
+        .h(px(26.0))
+        .mt(px(1.0))
+        .flex_shrink_0()
+        .rounded(px(6.0))
+        .bg(icon_bg)
+        .border_1()
+        .border_color(icon_border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(render_icon(plugin_icon, ICON_INLINE, icon_fg));
+
     let mut card_body = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(6.0))
         .child(
             div()
                 .w_full()
                 .flex()
-                .items_center()
-                .justify_between()
+                .items_start()
                 .gap(px(10.0))
-                .child(title_row)
-                .child(div().flex_shrink_0().child(toggle)),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .pl(px(12.0))
-                .text_size(px(11.0))
-                .text_color(if desc.enabled || is_faulted {
-                    theme.text_muted
-                } else {
-                    theme.text_muted.alpha(0.78)
-                })
-                .child(localized_desc),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .pl(px(12.0))
-                .text_size(px(10.0))
-                .text_color(theme.text_muted.alpha(0.72))
-                .whitespace_nowrap()
-                .truncate()
-                .child(meta_line),
+                .child(icon_badge)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(title_row)
+                                .child(div().flex_shrink_0().child(toggle)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(11.0))
+                                .text_color(if desc.enabled || is_faulted {
+                                    theme.text_muted
+                                } else {
+                                    theme.text_muted.alpha(0.78)
+                                })
+                                .child(localized_desc),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted.alpha(0.72))
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(meta_line),
+                        ),
+                ),
         );
 
     if let Some(reason) = &desc.fault_reason {

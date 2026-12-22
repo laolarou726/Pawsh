@@ -1645,6 +1645,7 @@ mod full_plugin_suite {
                     },
                     system_accent: None,
                     terminal_settings: &term_settings,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::Both,
                     tabs: &[],
                     active_tab: pawsh_core::TabId::new(),
                     active_pane: None,
@@ -1783,6 +1784,140 @@ mod full_plugin_suite {
                 .expect("update sidebar harness");
                 cx.run_until_parked();
             }
+        }
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn all_settings_tabs_commands_providers_and_oobe_have_valid_unique_icons() {
+        use gpui_kit::AssetSource as _;
+        use pawsh_app::oobe::full_catalog_plugin_options;
+        use pawsh_term::LocalProfileKind;
+        use pawsh_ui::{IconName, PawshAssets};
+        use std::collections::HashSet;
+
+        let root = temp_config_dir("icon-audit");
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
+        assert_eq!(domain_plugins.len(), 31);
+        assert_eq!(ui_plugins.len(), 31);
+
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+        let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
+        register_core_commands(host.commands_mut());
+
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub = Arc::new(WorkspaceHubState::new());
+        let hub_trait: Arc<dyn WorkspaceHub> = hub;
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub_trait));
+
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register built-in plugin");
+        }
+        let mut all_cfg = PluginsConfig::default();
+        all_cfg.set_enabled("pawsh.ai", true);
+        host.activate_configured(&all_cfg, &root);
+        assert_eq!(host.active_count(), 31);
+
+        let assets = PawshAssets::new();
+        assets.register_plugin_assets(host.svg_assets());
+
+        let assert_resolves = |label: &str, path: &str| {
+            let loaded = assets
+                .load(path)
+                .unwrap_or_else(|e| panic!("failed loading icon {path} for {label}: {e}"))
+                .unwrap_or_else(|| panic!("missing icon asset {path} for {label}"));
+            assert!(
+                !loaded.is_empty(),
+                "empty icon asset {path} for {label}"
+            );
+        };
+
+        // 1. Core + all built-in plugin settings tabs must resolve and be 100% unique.
+        let mut seen_tab_icons: HashSet<String> = HashSet::new();
+        for (tab_id, icon) in [
+            ("core.terminal", IconName::Terminal),
+            ("core.keybindings", IconName::Command),
+            ("core.workspace", IconName::AppWindow),
+            ("core.plugins", IconName::Puzzle),
+            ("core.about", IconName::Pawsh),
+        ] {
+            let path = icon.asset_path().to_string();
+            assert_resolves(tab_id, &path);
+            assert!(
+                seen_tab_icons.insert(path.clone()),
+                "duplicate Core settings tab icon {path} for {tab_id}"
+            );
+        }
+
+        let mut plugin_tab_count = 0usize;
+        for ui_plugin in &ui_plugins {
+            for tab in ui_plugin.settings_tabs() {
+                plugin_tab_count += 1;
+                let path = tab.icon_path.as_deref().unwrap_or_else(|| {
+                    panic!(
+                        "settings tab {} (owner {}) missing icon_path",
+                        tab.id,
+                        tab.owner.as_str()
+                    )
+                });
+                assert_resolves(&format!("settings_tab:{}", tab.id), path);
+                assert!(
+                    seen_tab_icons.insert(path.to_string()),
+                    "duplicate settings tab icon {path} for tab {} (owner {})",
+                    tab.id,
+                    tab.owner.as_str()
+                );
+            }
+        }
+        assert!(plugin_tab_count > 0);
+        assert_eq!(seen_tab_icons.len(), 5 + plugin_tab_count);
+
+        // 2. Every Core & plugin CommandSpec icon_path must resolve cleanly.
+        for cmd in host.commands().all() {
+            if let Some(ref path) = cmd.icon_path {
+                assert_resolves(&format!("command:{}", cmd.id.as_str()), path);
+            }
+        }
+
+        // 3. Every QuickConnectProvider metadata icon_path must resolve cleanly.
+        for provider in host.quick_connect_providers() {
+            let meta = provider.provider_meta();
+            if let Some(ref path) = meta.icon_path {
+                assert_resolves(&format!("quick_connect:{}", provider.provider_id()), path);
+            }
+        }
+
+        // 4. Every OOBE catalog plugin option must map to a unique resolvable icon.
+        let oobe_options = full_catalog_plugin_options();
+        let mut seen_oobe_icons: HashSet<IconName> = HashSet::new();
+        for opt in &oobe_options {
+            let icon = opt.icon();
+            assert_resolves(&format!("oobe:{}", opt.id.as_str()), icon.asset_path());
+            assert!(
+                seen_oobe_icons.insert(icon),
+                "duplicate OOBE plugin icon {icon:?} for {}",
+                opt.id.as_str()
+            );
+        }
+        assert_eq!(seen_oobe_icons.len(), oobe_options.len());
+
+        // 5. Every LocalProfileKind icon asset path must resolve cleanly.
+        for kind in [
+            LocalProfileKind::PowerShell,
+            LocalProfileKind::CommandPrompt,
+            LocalProfileKind::Wsl,
+            LocalProfileKind::VisualStudio,
+            LocalProfileKind::Conda,
+            LocalProfileKind::GitBash,
+            LocalProfileKind::UnixShell,
+            LocalProfileKind::Custom,
+        ] {
+            assert_resolves(&format!("local_profile:{kind:?}"), kind.icon_asset_path());
         }
 
         host.shutdown_all();
@@ -1964,4 +2099,395 @@ fn single_instance_ipc_server_bootstrap_and_forwarding_roundtrip() {
     server.shutdown();
     assert!(!try_forward_single_instance_launch(&root, &cli_opts));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(all(feature = "plugin-ssh", feature = "plugin-tabs"))]
+#[gpui_kit::test]
+fn active_sessions_display_controls_top_tabs_and_left_sidebar_with_grouping_and_context_menu(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::{
+        AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size,
+    };
+    use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
+    use pawsh_app::workbench::titlebar::{render_core_titlebar, should_show_top_tabs};
+    use pawsh_config::{ActiveSessionsDisplay, PluginsConfig, UiSettings};
+    use pawsh_core::{I18nRegistry, Locale, PluginId, SurfaceStyle};
+    use pawsh_plugin_api::{CommandId, TabDropIndicator, TabOrganizationProvider};
+    use pawsh_plugin_ssh::{
+        SidebarFilterCache, SshUiState, sidebar::render_ssh_sidebar,
+    };
+    use pawsh_ui::{
+        ActiveSessionSummary, TabSummary, UiExtensionRegistry, WorkspaceRenderView,
+        host_action_sink,
+    };
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    struct DisplayModeHarness {
+        theme: Arc<ResolvedTheme>,
+        i18n: Arc<pawsh_core::I18nSnapshot>,
+        ui_ext: UiExtensionRegistry,
+        host: PluginHost,
+        display: ActiveSessionsDisplay,
+        tabs: Vec<TabSummary>,
+        sessions: Vec<ActiveSessionSummary>,
+        ssh_state: SshUiState,
+        ssh_cache: SidebarFilterCache,
+    }
+
+    impl Render for DisplayModeHarness {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let motion = MotionPolicy::instant();
+            let term_settings = pawsh_config::TerminalSettings::default();
+            let view = WorkspaceRenderView {
+                window_id: pawsh_core::WindowId::new(),
+                theme: &self.theme,
+                motion: &motion,
+                i18n: &self.i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term_settings,
+                active_sessions_display: self.display,
+                tabs: &self.tabs,
+                active_tab: self.tabs[0].id,
+                active_pane: Some(self.sessions[0].pane_id),
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &self.sessions,
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: size(px(1100.0), px(720.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: self.host.commands(),
+                quick_connect: self.host.quick_connect_providers(),
+                plugin_descriptors: &[],
+                services: self.host.services(),
+            };
+            let sink = host_action_sink(|_, _, _| {});
+            let empty_prog = HashMap::new();
+            let titlebar = render_core_titlebar(
+                &view,
+                &mut self.ui_ext,
+                window,
+                false,
+                false,
+                false,
+                &empty_prog,
+                None,
+                &sink,
+            );
+            let sidebar = render_ssh_sidebar(
+                264.0,
+                &[],
+                &[],
+                &self.ssh_cache,
+                &self.ssh_state,
+                false,
+                None,
+                &view,
+                &sink,
+            );
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(titlebar)
+                .child(div().flex_1().w(px(264.0)).child(sidebar))
+        }
+    }
+
+    // Default must be TopTab only (no duplication in left list by default)
+    let default_ui = UiSettings::default();
+    assert_eq!(
+        default_ui.active_sessions_display,
+        ActiveSessionsDisplay::TopTab
+    );
+    assert!(default_ui.active_sessions_display.shows_top_tabs());
+    assert!(!default_ui.active_sessions_display.shows_left_list());
+
+    let root = temp_config_dir("active-sessions-display");
+    let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+    i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+    let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
+    let (ssh_p, ssh_ui) = pawsh_plugin_ssh::create_plugin();
+    let (tabs_p, tabs_ui) = pawsh_plugin_tabs::create_plugin();
+    host.register(ssh_p).expect("register ssh");
+    host.register(tabs_p).expect("register tabs");
+    host.activate_configured(&PluginsConfig::default(), &root);
+
+    let tab1 = pawsh_core::TabId::new();
+    let tab2 = pawsh_core::TabId::new();
+    let tab3 = pawsh_core::TabId::new();
+    let tab_plugin = pawsh_core::TabId::new();
+    let p1 = PaneId::new();
+    let p2a = PaneId::new();
+    let p2b = PaneId::new();
+    let p3 = PaneId::new();
+    let s1 = SessionId::new();
+    let s2a = SessionId::new();
+    let s2b = SessionId::new();
+    let s3 = SessionId::new();
+
+    let tabs = vec![
+        TabSummary {
+            id: tab1,
+            title: "Pinned Shell".to_string(),
+            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+            icon_path: None,
+            color_tag: Some("#3B82F6".to_string()),
+            connection_state: pawsh_core::ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(s1),
+            has_custom_title: true,
+            is_plugin_view: false,
+            running_command: None,
+        },
+        TabSummary {
+            id: tab2,
+            title: "Prod Split".to_string(),
+            transport_id: "ssh".to_string(),
+            icon_path: None,
+            color_tag: Some("#F43F5E".to_string()),
+            connection_state: pawsh_core::ConnectionState::Connected,
+            pane_count: 2,
+            is_active: false,
+            focused_session_id: Some(s2a),
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        },
+        TabSummary {
+            id: tab3,
+            title: "Local Dev".to_string(),
+            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: pawsh_core::ConnectionState::Connected,
+            pane_count: 1,
+            is_active: false,
+            focused_session_id: Some(s3),
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        },
+        TabSummary {
+            id: tab_plugin,
+            title: "SFTP · prod".to_string(),
+            transport_id: "pawsh.sftp".to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: pawsh_core::ConnectionState::Connected,
+            pane_count: 1,
+            is_active: false,
+            focused_session_id: Some(s2a),
+            has_custom_title: false,
+            is_plugin_view: true,
+            running_command: None,
+        },
+    ];
+    let sessions = vec![
+        ActiveSessionSummary {
+            tab_id: tab1,
+            pane_id: p1,
+            session_id: s1,
+            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+            icon_path: None,
+            title: "Pinned Shell".to_string(),
+            subtitle: "local".to_string(),
+            connection_state: pawsh_core::ConnectionState::Connected,
+            is_active: true,
+        },
+        ActiveSessionSummary {
+            tab_id: tab2,
+            pane_id: p2a,
+            session_id: s2a,
+            transport_id: "ssh".to_string(),
+            icon_path: None,
+            title: "prod-web-1".to_string(),
+            subtitle: "10.0.0.1:22".to_string(),
+            connection_state: pawsh_core::ConnectionState::Connected,
+            is_active: false,
+        },
+        ActiveSessionSummary {
+            tab_id: tab2,
+            pane_id: p2b,
+            session_id: s2b,
+            transport_id: "ssh".to_string(),
+            icon_path: None,
+            title: "prod-web-2".to_string(),
+            subtitle: "10.0.0.2:22".to_string(),
+            connection_state: pawsh_core::ConnectionState::Connected,
+            is_active: false,
+        },
+        ActiveSessionSummary {
+            tab_id: tab3,
+            pane_id: p3,
+            session_id: s3,
+            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+            icon_path: None,
+            title: "Local Dev".to_string(),
+            subtitle: "local".to_string(),
+            connection_state: pawsh_core::ConnectionState::Connected,
+            is_active: false,
+        },
+    ];
+
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+    let snap = i18n.snapshot();
+
+    let mut ui_ext = UiExtensionRegistry::new();
+    ui_ext.register(ssh_ui);
+    ui_ext.register(tabs_ui);
+
+    let win = cx.open_window(size(px(1100.0), px(720.0)), move |window, cx| {
+        ui_ext.activate(&PluginId::from("pawsh.ssh"), None, &root, window, cx);
+        ui_ext.activate(&PluginId::from("pawsh.tabs"), None, &root, window, cx);
+        DisplayModeHarness {
+            theme,
+            i18n: snap,
+            ui_ext,
+            host,
+            display: ActiveSessionsDisplay::TopTab,
+            tabs,
+            sessions,
+            ssh_state: SshUiState::new(),
+            ssh_cache: SidebarFilterCache::new(),
+        }
+    });
+    cx.run_until_parked();
+
+    // Verify `should_show_top_tabs` rules + populate pin/group/drag indicator via provider
+    win.update(cx, |h, window, cx| {
+        let motion = MotionPolicy::instant();
+        let term_settings = pawsh_config::TerminalSettings::default();
+        let make_view = |display: ActiveSessionsDisplay| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &h.theme,
+            motion: &motion,
+            i18n: &h.i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: display,
+            tabs: &h.tabs,
+            active_tab: tab1,
+            active_pane: Some(p1),
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &h.sessions,
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: h.host.commands(),
+            quick_connect: h.host.quick_connect_providers(),
+            plugin_descriptors: &[],
+            services: h.host.services(),
+        };
+
+        assert!(should_show_top_tabs(
+            &make_view(ActiveSessionsDisplay::TopTab),
+            &h.ui_ext
+        ));
+        assert!(should_show_top_tabs(
+            &make_view(ActiveSessionsDisplay::Both),
+            &h.ui_ext
+        ));
+        assert!(
+            !should_show_top_tabs(&make_view(ActiveSessionsDisplay::LeftList), &h.ui_ext),
+            "top tabs must hide in LeftList mode when pawsh.ssh / pawsh.tabs is active"
+        );
+
+        let pure_core_ext = UiExtensionRegistry::new();
+        assert!(
+            should_show_top_tabs(&make_view(ActiveSessionsDisplay::LeftList), &pure_core_ext),
+            "Pure Core fallback must preserve top tabs when no left session sidebar plugin is active"
+        );
+
+        // Pin tab1, group tab2 + tab_plugin, and set a drag indicator via TabOrganizationProvider
+        let provider = h
+            .host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>()
+            .expect("TabOrganizationProvider registered");
+        let mut actions = provider.toggle_pin_tab(tab1);
+        actions.extend(provider.create_group_for_tab(tab2));
+        actions.extend(provider.set_drag_indicator(Some(TabDropIndicator::AfterTab(tab3))));
+        for action in actions {
+            if let pawsh_plugin_api::HostAction::PluginMessage { plugin_id, payload } = action {
+                let _ = h.ui_ext.handle_message(&plugin_id, payload, window, cx);
+            }
+        }
+        assert!(provider.is_pinned(tab1));
+        assert_eq!(provider.snapshot().groups.len(), 1);
+        assert_eq!(
+            provider.drag_indicator(),
+            Some(TabDropIndicator::AfterTab(tab3))
+        );
+
+        // Toggle SSH sidebar closed, then verify idempotent `ssh.open_sidebar` opens it
+        let _ = h.ui_ext.handle_command(
+            &PluginId::from("pawsh.ssh"),
+            &CommandId::new(pawsh_plugin_ssh::CMD_TOGGLE_SIDEBAR),
+            &make_view(ActiveSessionsDisplay::LeftList),
+            window,
+            cx,
+        );
+        let opened = h.ui_ext.handle_command(
+            &PluginId::from("pawsh.ssh"),
+            &CommandId::new(pawsh_plugin_ssh::CMD_OPEN_SIDEBAR),
+            &make_view(ActiveSessionsDisplay::LeftList),
+            window,
+            cx,
+        );
+        assert!(
+            !opened.is_empty(),
+            "ssh.open_sidebar must open closed sidebar"
+        );
+        let already_open = h.ui_ext.handle_command(
+            &PluginId::from("pawsh.ssh"),
+            &CommandId::new(pawsh_plugin_ssh::CMD_OPEN_SIDEBAR),
+            &make_view(ActiveSessionsDisplay::LeftList),
+            window,
+            cx,
+        );
+        assert!(
+            already_open.is_empty(),
+            "ssh.open_sidebar must be idempotent when already open"
+        );
+    })
+    .unwrap();
+
+    // Render all 3 display modes end-to-end with real GPUI draw
+    for mode in [
+        ActiveSessionsDisplay::TopTab,
+        ActiveSessionsDisplay::LeftList,
+        ActiveSessionsDisplay::Both,
+    ] {
+        win.update(cx, |h, _, cx| {
+            h.display = mode;
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
 }

@@ -860,7 +860,7 @@ fn render_paste_safety_section(
                                 NumericStepper::new(
                                     "paste-threshold-stepper",
                                     threshold_display,
-                                    IconName::Minimize,
+                                    IconName::Minus,
                                     IconName::Plus,
                                     comp,
                                 )
@@ -1405,7 +1405,8 @@ fn render_default_profile_section(
             let row_muted = theme.text_muted;
             let row_accent = theme.accent;
             let profile_name = profile.name.clone();
-            let kind_label = profile.kind.label();
+            let profile_kind = profile.kind;
+            let kind_label = profile_kind.label();
             let comp_copy = *comp;
 
             list = list.child(with_hover_motion(
@@ -1441,7 +1442,11 @@ fn render_default_profile_section(
                                 .gap(px(7.0))
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .child(render_icon(IconName::Terminal, 13.0, icon_color))
+                                .child(render_icon(
+                                    crate::workbench::titlebar::local_profile_icon(profile_kind),
+                                    13.0,
+                                    icon_color,
+                                ))
                                 .child(
                                     div()
                                         .flex_1()
@@ -2111,7 +2116,7 @@ fn render_font_size_section(
                         NumericStepper::new(
                             "font-size-stepper",
                             format!("{:.1} px", terminal.font_size),
-                            IconName::Minimize,
+                            IconName::Minus,
                             IconName::Plus,
                             comp,
                         )
@@ -2194,7 +2199,7 @@ fn render_line_height_section(
                         NumericStepper::new(
                             "line-height-stepper",
                             format!("{:.2}×", terminal.line_height),
-                            IconName::Minimize,
+                            IconName::Minus,
                             IconName::Plus,
                             comp,
                         )
@@ -2538,7 +2543,7 @@ fn render_logging_section(
                 )
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
-                .icon(IconName::Folder)
+                .icon(IconName::FolderOpen)
                 .motion(*motion)
                 .on_click(move |window, cx| {
                     cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
@@ -2583,7 +2588,7 @@ fn render_setup_wizard_section(
                     )
                     .variant(ButtonVariant::Subtle)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Sliders)
+                    .icon(IconName::Wand2)
                     .motion(*motion)
                     .on_click(move |window, cx| {
                         cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);

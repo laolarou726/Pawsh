@@ -12,7 +12,9 @@ use pawsh_components::{
     ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
     SettingsGroup, ToggleRow,
 };
-use pawsh_config::{AudioBellMode, QuakeEdge, WindowSettings, WorkspaceSettings};
+use pawsh_config::{
+    ActiveSessionsDisplay, AudioBellMode, QuakeEdge, WindowSettings, WorkspaceSettings,
+};
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_ui::icons::IconName;
@@ -32,6 +34,7 @@ pub enum CoreWorkspaceAction {
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
     SetMaxClosedTabHistory(usize),
+    SetActiveSessionsDisplay(ActiveSessionsDisplay),
     SetAlwaysOnTop(bool),
     SetMinimizeToTray(bool),
     SetQuakeEnabled(bool),
@@ -65,6 +68,7 @@ fn nearest_idx_u8(presets: &[u8], val: u8) -> usize {
 pub fn render_workspace_tab(
     workspace: &WorkspaceSettings,
     window_cfg: &WindowSettings,
+    active_sessions_display: ActiveSessionsDisplay,
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -100,13 +104,35 @@ pub fn render_workspace_tab(
         }
     });
 
-    // 2. Window Modes section
+    // 2. Window Modes & Active Sessions Display section
     let always_on_top = window_cfg.always_on_top;
     let minimize_to_tray = window_cfg.minimize_to_tray;
+    let sessions_disp_cb = Rc::clone(on_action);
     let top_cb = Rc::clone(on_action);
     let tray_cb = Rc::clone(on_action);
     let bell_cb = Rc::clone(on_action);
     let bell_enabled = !matches!(audio_bell, AudioBellMode::Off);
+
+    let sessions_disp_seg = SegmentedControl::new(
+        "ws-active-sessions-display-seg",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceActiveSessionsTopTab)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceActiveSessionsLeftList)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceActiveSessionsBoth)),
+        ],
+        active_sessions_display.to_index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        sessions_disp_cb(
+            CoreWorkspaceAction::SetActiveSessionsDisplay(ActiveSessionsDisplay::from_index(idx)),
+            window,
+            cx,
+        );
+    });
 
     // 3. Quake Visor section
     let quake = &window_cfg.quake;
@@ -218,6 +244,16 @@ pub fn render_workspace_tab(
 
     let window_group = SettingsGroup::new(ct)
         .motion(*motion)
+        .child(
+            SettingRow::new(
+                "ws-active-sessions-display-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceActiveSessionsDisplayTitle),
+                ct,
+            )
+            .stacked(true)
+            .control(sessions_disp_seg)
+            .motion(*motion),
+        )
         .child(
             ToggleRow::new(
                 "ws-always-on-top",
@@ -343,7 +379,7 @@ pub fn render_workspace_tab(
                         i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession),
                         ct,
                     )
-                    .icon(IconName::Layers),
+                    .icon(IconName::PanelTop),
                 )
                 .child(session_group),
         )
@@ -355,7 +391,7 @@ pub fn render_workspace_tab(
                 .gap(px(6.0))
                 .child(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
-                        .icon(IconName::Maximize),
+                        .icon(IconName::AppWindow),
                 )
                 .child(window_group),
         )
@@ -367,7 +403,7 @@ pub fn render_workspace_tab(
                 .gap(px(6.0))
                 .child(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
-                        .icon(IconName::Terminal),
+                        .icon(IconName::PanelTopOpen),
                 )
                 .child(quake_group),
         )

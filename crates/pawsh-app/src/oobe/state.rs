@@ -375,7 +375,7 @@ impl OobePluginCategory {
             Self::Appearance => IconName::Palette,
             Self::Productivity => IconName::Zap,
             Self::RemoteSsh => IconName::Server,
-            Self::Workspace => IconName::Layers,
+            Self::Workspace => IconName::LayoutGrid,
         }
     }
 }
@@ -439,34 +439,7 @@ impl OobePluginOption {
 
     /// Returns a crisp semantic vector icon for this plugin.
     pub fn icon(&self) -> IconName {
-        match self.id.as_str() {
-            "pawsh.themes" => IconName::Palette,
-            "pawsh.window_effects" | "pawsh.status_bar" | "pawsh.minimap" | "pawsh.containers" => {
-                IconName::Layers
-            }
-            "pawsh.motion" => IconName::Sliders,
-            "pawsh.highlighter" => IconName::Eye,
-            "pawsh.command_palette" | "pawsh.search" => IconName::Search,
-            "pawsh.command_blocks" | "pawsh.serial" => IconName::Terminal,
-            "pawsh.intellisense" | "pawsh.shortcuts_hud" => IconName::Command,
-            "pawsh.broadcast" | "pawsh.telemetry" | "pawsh.notifications" | "pawsh.triggers" => {
-                IconName::Zap
-            }
-            "pawsh.cloud_sync" => IconName::RefreshCw,
-            "pawsh.snippets" => IconName::Edit,
-            "pawsh.ai" => IconName::Sparkles,
-            "pawsh.ssh" => IconName::Server,
-            "pawsh.sftp" => IconName::Folder,
-            "pawsh.scp" | "pawsh.recorder" => IconName::Download,
-            "pawsh.ssh_tunnels" | "pawsh.mosh" => IconName::Wifi,
-            "pawsh.telnet" => IconName::Globe,
-            "pawsh.split_panes" => IconName::SplitHorizontal,
-            "pawsh.mux" => IconName::SplitVertical,
-            "pawsh.tabs" => IconName::Sidebar,
-            "pawsh.env_isolation" => IconName::ShieldAlert,
-            "pawsh.external_runtime" => IconName::Settings,
-            _ => self.category.icon(),
-        }
+        IconName::for_plugin(self.id.as_str()).unwrap_or_else(|| self.category.icon())
     }
 }
 
@@ -2016,6 +1989,7 @@ mod tests {
                 oobe_completed: false,
                 reduce_motion: None,
                 window_close_behavior: pawsh_config::WindowCloseBehavior::default(),
+                active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
             },
             ..AppConfig::default()
         };

@@ -858,7 +858,7 @@ fn render_ready_body(
             )
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
-            .icon(IconName::Download)
+            .icon(IconName::Package)
             .motion(*motion)
             .on_click(move |window, cx| {
                 cb_install(CoreUpdateAction::InstallAndRestart, window, cx);
@@ -873,7 +873,7 @@ fn render_ready_body(
             )
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
-            .icon(IconName::Folder)
+            .icon(IconName::FolderOpen)
             .motion(*motion)
             .on_click(move |window, cx| {
                 cb_install(CoreUpdateAction::InstallAndRestart, window, cx);
@@ -889,7 +889,7 @@ fn render_ready_body(
         )
         .variant(ButtonVariant::Secondary)
         .size(ControlSize::Sm)
-        .icon(IconName::Folder)
+        .icon(IconName::FolderOpen)
         .motion(*motion)
         .on_click(move |window, cx| {
             cb_reveal(CoreUpdateAction::RevealFile(file_path.clone()), window, cx);
@@ -929,7 +929,7 @@ fn render_current_release_notes_section(
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
-            .icon(IconName::Terminal)
+            .icon(IconName::FileText)
             .motion(*motion)
             .on_click(move |window, cx| {
                 cb_open(
@@ -1346,19 +1346,19 @@ fn render_links_row(
         ),
         (
             "about-link-github",
-            IconName::Terminal,
+            IconName::GitBranch,
             AppSettingsKey::AboutLinkGithub,
             PROJECT_GITHUB_URL.to_string(),
         ),
         (
             "about-link-releases",
-            IconName::Download,
+            IconName::Package,
             AppSettingsKey::AboutLinkReleases,
             snapshot.releases_url.clone(),
         ),
         (
             "about-link-issues",
-            IconName::ShieldAlert,
+            IconName::Bug,
             AppSettingsKey::AboutLinkIssues,
             PROJECT_ISSUES_URL.to_string(),
         ),

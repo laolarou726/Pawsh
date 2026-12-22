@@ -121,7 +121,10 @@ pub fn apply_always_on_top(window: &Window, enabled: bool) -> bool {
             ) -> i32;
         }
 
-        if let Some(hwnd) = active_pawsh_hwnd() {
+        if let Some(hwnd) =
+            crate::workbench::window_drag::resolve_window_native_hwnd(window)
+                .or_else(active_pawsh_hwnd)
+        {
             let insert_after = if enabled {
                 HWND_TOPMOST
             } else {
@@ -177,7 +180,10 @@ pub fn apply_quake_window_geometry(window: &Window, bounds: Bounds<Pixels>, visi
             ) -> i32;
         }
 
-        if let Some(hwnd) = active_pawsh_hwnd() {
+        if let Some(hwnd) =
+            crate::workbench::window_drag::resolve_window_native_hwnd(window)
+                .or_else(active_pawsh_hwnd)
+        {
             let scale = window.scale_factor();
             let x = (f32::from(bounds.origin.x) * scale).round() as i32;
             let y = (f32::from(bounds.origin.y) * scale).round() as i32;

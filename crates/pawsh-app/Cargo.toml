@@ -100,6 +100,7 @@ pawsh-motion.workspace = true
 pawsh-plugin-api.workspace = true
 pawsh-term.workspace = true
 pawsh-ui.workspace = true
+raw-window-handle.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustc-hash.workspace = true

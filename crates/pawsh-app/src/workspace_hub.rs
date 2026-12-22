@@ -17,12 +17,15 @@ use pawsh_config::{
 };
 use pawsh_core::{PaneId, RgbColor, SessionControlEvent, SessionId, TabId, WindowId};
 use pawsh_motion::MotionPolicy;
-use pawsh_plugin_api::{BroadcastTargetInfo, WorkspaceHub};
+use pawsh_plugin_api::{
+    AdoptedTabOrgMetadata, BroadcastTargetInfo, TabDragVisualMode, TabSlotRect,
+    TerminalProgressUpdate, WorkspaceHub, WorkspaceWindowInfo,
+};
 use pawsh_term::worker::SessionWorkerHandle;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use tokio::runtime::Runtime;
 use tokio::sync::{Notify, mpsc};
 
@@ -41,14 +44,62 @@ pub struct DetachedSessionBundle {
     pub dirty_slot: Arc<RwLock<Arc<Notify>>>,
 }
 
-/// Live workspace tab and all of its owned terminal sessions staged for cross-window tear-off
-/// or drop-merge onto another open Pawsh window (`P0.6`).
+/// Single detached tab paired with its optional live OSC 9;4 progress indicator.
+pub struct DetachedTabEntry {
+    pub tab: WorkspaceTab,
+    pub progress: Option<TerminalProgressUpdate>,
+}
+
+/// Live workspace tab(s) and all of their owned terminal sessions staged for cross-window
+/// tear-off or drop-merge onto another open Pawsh window (`P0.6`).
 pub struct DetachedTabTransfer {
     pub source_window_id: WindowId,
-    pub tab: WorkspaceTab,
+    pub tabs: Vec<DetachedTabEntry>,
+    pub active_tab_id: TabId,
     pub sessions: HashMap<SessionId, DetachedSessionBundle>,
+    pub tab_org: Option<AdoptedTabOrgMetadata>,
     pub target_tab_id: Option<TabId>,
     pub place_after: bool,
+}
+
+impl DetachedTabTransfer {
+    /// Convenience constructor for transferring a single live tab without extra group metadata.
+    pub fn single(
+        source_window_id: WindowId,
+        tab: WorkspaceTab,
+        sessions: HashMap<SessionId, DetachedSessionBundle>,
+        target_tab_id: Option<TabId>,
+        place_after: bool,
+    ) -> Self {
+        let active_tab_id = tab.id;
+        Self {
+            source_window_id,
+            tabs: vec![DetachedTabEntry {
+                tab,
+                progress: None,
+            }],
+            active_tab_id,
+            sessions,
+            tab_org: None,
+            target_tab_id,
+            place_after,
+        }
+    }
+}
+
+/// Live cross-window drop preview state painted on the target window while the user drags a tab
+/// or tab group from another Pawsh window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrossWindowDragPreview {
+    pub source_window_id: WindowId,
+    pub target_window_id: WindowId,
+    pub label: String,
+    pub tab_count: usize,
+    pub is_group: bool,
+    pub target_tab_id: Option<TabId>,
+    pub place_after: bool,
+    pub insertion_x: Option<f32>,
+    pub over_titlebar: bool,
 }
 
 /// Cross-window adoption request sent by a target window when a tab dragged from `source_window_id`
@@ -102,6 +153,8 @@ struct ControlRouterState {
 #[derive(Default)]
 struct HubInner {
     window_order: Vec<WindowId>,
+    window_meta: HashMap<WindowId, (String, usize)>,
+    window_tab_slots: HashMap<WindowId, Vec<TabSlotRect>>,
     by_window: HashMap<WindowId, Vec<WindowSessionEntry>>,
     workers: HashMap<SessionId, SessionWorkerHandle>,
     control_router: Option<ControlRouterState>,
@@ -109,6 +162,7 @@ struct HubInner {
     adopt_requests: HashMap<WindowId, Vec<PendingWindowAdoptRequest>>,
     incoming_tabs: HashMap<WindowId, Vec<DetachedTabTransfer>>,
     window_snapshots: HashMap<WindowId, PersistedWindowState>,
+    cross_window_drag_preview: Option<CrossWindowDragPreview>,
 }
 
 /// Process-wide thread-safe [`WorkspaceHub`] tracking every live terminal pane across all
@@ -117,6 +171,7 @@ struct HubInner {
 pub struct WorkspaceHubState {
     inner: RwLock<HubInner>,
     next_transfer_token: AtomicU64,
+    drag_visual_mode: AtomicU8,
 }
 
 impl std::fmt::Debug for WorkspaceHubState {
@@ -197,18 +252,102 @@ impl WorkspaceHubState {
         if !guard.window_order.contains(&window_id) {
             guard.window_order.push(window_id);
         }
+        guard.window_meta.entry(window_id).or_insert_with(|| {
+            let fallback_title = entries
+                .first()
+                .map_or_else(|| "Pawsh".to_string(), |e| e.info.window_title.clone());
+            let mut distinct_tabs = Vec::new();
+            for e in &entries {
+                if !distinct_tabs.contains(&e.info.tab_id) {
+                    distinct_tabs.push(e.info.tab_id);
+                }
+            }
+            (fallback_title, distinct_tabs.len())
+        });
         guard.by_window.insert(window_id, entries);
         rebuild_worker_index(&mut guard);
+    }
+
+    /// Updates lightweight per-window title & tab count metadata displayed in cross-window menus.
+    pub fn sync_window_metadata(&self, window_id: WindowId, title: String, tab_count: usize) {
+        let mut guard = self.inner.write();
+        if !guard.window_order.contains(&window_id) {
+            guard.window_order.push(window_id);
+        }
+        guard.window_meta.insert(window_id, (title, tab_count));
     }
 
     /// Removes all entries owned by `window_id` (called when a window closes or drops).
     pub fn unregister_window(&self, window_id: WindowId) {
         let mut guard = self.inner.write();
         guard.by_window.remove(&window_id);
+        guard.window_meta.remove(&window_id);
+        guard.window_tab_slots.remove(&window_id);
         guard.window_order.retain(|id| *id != window_id);
         guard.adopt_requests.remove(&window_id);
         guard.incoming_tabs.remove(&window_id);
+        if guard.cross_window_drag_preview.as_ref().is_some_and(|p| {
+            p.source_window_id == window_id || p.target_window_id == window_id
+        }) {
+            guard.cross_window_drag_preview = None;
+            self.drag_visual_mode
+                .store(TabDragVisualMode::InWindow.to_u8(), Ordering::Release);
+        }
         rebuild_worker_index(&mut guard);
+    }
+
+    /// Returns measured tab pill hit rectangles published by `window_id`.
+    pub fn window_tab_slots(&self, window_id: WindowId) -> Vec<TabSlotRect> {
+        self.inner
+            .read()
+            .window_tab_slots
+            .get(&window_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Updates the active cross-window drop preview.
+    ///
+    /// Returns `(changed, prev_target_window_id, next_target_window_id)` so the caller only
+    /// notifies affected windows when the preview state actually transitions.
+    pub fn set_cross_window_drag_preview(
+        &self,
+        next: Option<CrossWindowDragPreview>,
+    ) -> (bool, Option<WindowId>, Option<WindowId>) {
+        let mut guard = self.inner.write();
+        if guard.cross_window_drag_preview == next {
+            let cur_target = guard
+                .cross_window_drag_preview
+                .as_ref()
+                .map(|p| p.target_window_id);
+            return (false, cur_target, cur_target);
+        }
+        let prev_target = guard
+            .cross_window_drag_preview
+            .as_ref()
+            .map(|p| p.target_window_id);
+        let next_target = next.as_ref().map(|p| p.target_window_id);
+        guard.cross_window_drag_preview = next;
+        (true, prev_target, next_target)
+    }
+
+    /// Returns the active cross-window drop preview if it targets `window_id`.
+    pub fn cross_window_drag_preview_for(
+        &self,
+        window_id: WindowId,
+    ) -> Option<CrossWindowDragPreview> {
+        self.inner
+            .read()
+            .cross_window_drag_preview
+            .as_ref()
+            .filter(|p| p.target_window_id == window_id)
+            .cloned()
+    }
+
+    /// Updates the lock-free visual drag badge mode read by floating drag preview pills.
+    #[inline]
+    pub fn set_tab_drag_visual_mode(&self, mode: TabDragVisualMode) {
+        self.drag_visual_mode.store(mode.to_u8(), Ordering::Release);
     }
 
     /// Writes `bytes` to a single live session across any open window; returns `true` if found.
@@ -403,6 +542,32 @@ impl WorkspaceHub for WorkspaceHubState {
             }
         }
         sent
+    }
+
+    fn list_windows(&self) -> Vec<WorkspaceWindowInfo> {
+        let guard = self.inner.read();
+        let mut out = Vec::with_capacity(guard.window_order.len());
+        for &window_id in &guard.window_order {
+            if let Some((title, tab_count)) = guard.window_meta.get(&window_id) {
+                out.push(WorkspaceWindowInfo {
+                    window_id,
+                    title: title.clone(),
+                    tab_count: *tab_count,
+                });
+            }
+        }
+        out
+    }
+
+    fn update_window_tab_slots(&self, window_id: WindowId, slots: Vec<TabSlotRect>) {
+        self.inner
+            .write()
+            .window_tab_slots
+            .insert(window_id, slots);
+    }
+
+    fn active_tab_drag_visual_mode(&self) -> TabDragVisualMode {
+        TabDragVisualMode::from_u8(self.drag_visual_mode.load(Ordering::Acquire))
     }
 }
 
@@ -769,15 +934,12 @@ mod tests {
                 dirty_slot,
             },
         );
-        let token = hub.stage_detached_tab(DetachedTabTransfer {
-            source_window_id: win1,
-            tab,
-            sessions,
-            target_tab_id: None,
-            place_after: true,
-        });
+        let token = hub.stage_detached_tab(DetachedTabTransfer::single(
+            win1, tab, sessions, None, true,
+        ));
         let taken = hub.take_staged_tab(token).expect("staged tab");
-        assert_eq!(taken.tab.id, tab_id);
+        assert_eq!(taken.active_tab_id, tab_id);
+        assert_eq!(taken.tabs[0].tab.id, tab_id);
         assert!(hub.take_staged_tab(token).is_none());
 
         // Re-point route to window 2; future control events arrive at window 2 and worker stays live!

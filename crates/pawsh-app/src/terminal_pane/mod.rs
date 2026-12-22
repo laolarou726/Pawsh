@@ -253,7 +253,12 @@ fn snapshot_minimap_signature(snap: &TerminalSnapshot) -> MinimapSignature {
 fn compute_cursor_signature(
     snap: &TerminalSnapshot,
     prompt: Option<&PromptSnapshot>,
+    os_cwd: Option<&str>,
+    pane_in_mode: bool,
 ) -> CursorSignature {
+    if pane_in_mode {
+        return None;
+    }
     let p = prompt?;
     let in_alt = snap.mode.contains(TerminalModeFlags::ALT_SCREEN);
     let show_cursor = snap.mode.contains(TerminalModeFlags::SHOW_CURSOR);
@@ -268,7 +273,13 @@ fn compute_cursor_signature(
     }
     let mut input_hasher = FxHasher::default();
     p.input.hash(&mut input_hasher);
+    0xff_u8.hash(&mut input_hasher);
+    p.line_after_cursor.hash(&mut input_hasher);
     let mut cwd_hasher = FxHasher::default();
+    snap.cwd.as_deref().hash(&mut cwd_hasher);
+    0xff_u8.hash(&mut cwd_hasher);
+    os_cwd.hash(&mut cwd_hasher);
+    0xff_u8.hash(&mut cwd_hasher);
     p.cwd_hint.as_deref().hash(&mut cwd_hasher);
     Some((
         snap.cursor.row,
@@ -668,12 +679,37 @@ impl TerminalPaneView {
     }
 
     /// Returns `true` when this pane's bound worker is currently running an interactive remote
-    /// command (`ssh`, `mosh`, `telnet`, `docker exec`, `kubectl exec`, etc.) inside a local shell.
+    /// command (`ssh`, `mosh`, `telnet`, `wsl`, `docker exec`, `kubectl exec`, etc.) inside a local shell.
     #[inline]
     pub fn is_running_remote_command(&self) -> bool {
         self.worker
             .as_ref()
             .is_some_and(SessionWorkerHandle::is_running_remote_command)
+    }
+
+    /// Lock-free read of the resolved local shell executable reported by the bound transport.
+    #[inline]
+    pub fn resolved_shell_program(&self) -> Option<Arc<str>> {
+        self.worker
+            .as_ref()
+            .and_then(SessionWorkerHandle::resolved_shell_program)
+    }
+
+    /// Lock-free read of the cached OS-level working directory (e.g. Linux `/proc/<pid>/cwd`
+    /// or macOS `proc_pidinfo`) refreshed asynchronously by the worker.
+    #[inline]
+    pub fn cached_working_directory(&self) -> Option<Arc<str>> {
+        self.worker
+            .as_ref()
+            .and_then(SessionWorkerHandle::cached_working_directory)
+    }
+
+    /// Returns `true` when an in-pane interactive mode (paste confirmation, Hints, or Vi mode)
+    /// owns keyboard input on this pane.
+    #[inline]
+    #[must_use]
+    pub fn pane_in_mode(&self) -> bool {
+        self.has_pending_paste() || self.is_hints_mode() || self.is_vi_mode()
     }
 
     #[inline]
@@ -875,7 +911,13 @@ impl TerminalPaneView {
                 .worker
                 .as_ref()
                 .and_then(SessionWorkerHandle::latest_prompt_snapshot);
-            compute_cursor_signature(&self.snapshot, prompt.as_ref())
+            let os_cwd = self.cached_working_directory();
+            compute_cursor_signature(
+                &self.snapshot,
+                prompt.as_ref(),
+                os_cwd.as_deref(),
+                self.pane_in_mode(),
+            )
         } else {
             None
         };
@@ -1156,7 +1198,13 @@ impl TerminalPaneView {
             && (worker.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0
         {
             let prompt = worker.latest_prompt_snapshot();
-            compute_cursor_signature(&self.snapshot, prompt.as_ref())
+            let os_cwd = worker.cached_working_directory();
+            compute_cursor_signature(
+                &self.snapshot,
+                prompt.as_ref(),
+                os_cwd.as_deref(),
+                false,
+            )
         } else {
             None
         };
@@ -1597,6 +1645,7 @@ impl TerminalPaneView {
             self.send_input_raw(&TerminalInputEvent::Paste(prompt.text), cx);
         }
         self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
+        self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
         true
     }
@@ -1611,6 +1660,7 @@ impl TerminalPaneView {
             self.send_input_raw(&TerminalInputEvent::Paste(single), cx);
         }
         self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
+        self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
         true
     }
@@ -1619,6 +1669,7 @@ impl TerminalPaneView {
     pub fn cancel_pending_paste(&mut self, cx: &mut Context<Self>) -> bool {
         if self.pending_paste.take().is_some() {
             self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
             true
         } else {
@@ -1651,6 +1702,7 @@ impl TerminalPaneView {
         self.snap_scroll_to_snapshot();
         self.last_a11y_sync_fp = 0;
         self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
+        self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
     }
 
@@ -1665,6 +1717,7 @@ impl TerminalPaneView {
         self.snap_scroll_to_snapshot();
         self.last_a11y_sync_fp = 0;
         self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
+        self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
     }
 
@@ -1704,6 +1757,7 @@ impl TerminalPaneView {
         self.hint_session = Some(HintSession::new(hints));
         self.last_a11y_sync_fp = 0;
         self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
+        self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
         true
     }
@@ -1713,6 +1767,7 @@ impl TerminalPaneView {
         if self.hint_session.take().is_some() {
             self.last_a11y_sync_fp = 0;
             self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
@@ -2108,6 +2163,7 @@ impl TerminalPaneView {
                     },
                     cx,
                 );
+                self.sync_workbench_overlays_if_changed(cx);
                 cx.notify();
                 return;
             }
@@ -3336,7 +3392,7 @@ impl TerminalPaneView {
 
         let paste_row = context_menu_item(
             ("pane-ctx-paste", self.pane_id.as_u64()),
-            IconName::Download,
+            IconName::ClipboardPaste,
             i18n.msg_shared(WorkbenchKey::ContextMenuPaste),
             Some(paste_hint),
             true,
@@ -3355,7 +3411,7 @@ impl TerminalPaneView {
 
         let select_all_row = context_menu_item(
             ("pane-ctx-select-all", self.pane_id.as_u64()),
-            IconName::Check,
+            IconName::CheckSquare,
             i18n.msg_shared(WorkbenchKey::ContextMenuSelectAll),
             None,
             true,
@@ -3386,7 +3442,7 @@ impl TerminalPaneView {
 
         let vi_row = context_menu_item(
             ("pane-ctx-vi", self.pane_id.as_u64()),
-            IconName::Terminal,
+            IconName::Keyboard,
             i18n.msg_shared(WorkbenchKey::PaneViMenuLabel),
             Some(vi_hint),
             true,
@@ -3400,7 +3456,7 @@ impl TerminalPaneView {
 
         let hints_row = context_menu_item(
             ("pane-ctx-hints", self.pane_id.as_u64()),
-            IconName::Sparkles,
+            IconName::MousePointerClick,
             i18n.msg_shared(WorkbenchKey::PaneHintsMenuLabel),
             Some(hints_hint),
             true,
@@ -3467,7 +3523,7 @@ impl TerminalPaneView {
             let link_copy = format_link_target(&link.target);
             let open_row = context_menu_item(
                 ("pane-ctx-open-link", self.pane_id.as_u64()),
-                IconName::ChevronRight,
+                IconName::ExternalLink,
                 i18n.msg_shared(WorkbenchKey::PaneLinkOpen),
                 None,
                 true,
@@ -3488,7 +3544,7 @@ impl TerminalPaneView {
             );
             let copy_link_row = context_menu_item(
                 ("pane-ctx-copy-link", self.pane_id.as_u64()),
-                IconName::Copy,
+                IconName::Link,
                 i18n.msg_shared(WorkbenchKey::PaneLinkCopy),
                 None,
                 true,

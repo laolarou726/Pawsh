@@ -23,7 +23,8 @@ use pawsh_config::{
     TerminalSettings,
 };
 use pawsh_core::{
-    CommandBlockId, Locale, PluginId, SessionId, SpatialDirection, SplitDirection, TabId, WindowId,
+    CommandBlockId, KeyCode, Locale, Modifiers, PluginId, SessionId, SpatialDirection,
+    SplitDirection, TabId, TerminalInputEvent, TerminalKeyEvent, WindowId,
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, ObserverInterest,
@@ -117,7 +118,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.new_window", owner.clone(), "New Window")
             .with_description("Open a fresh Pawsh terminal window")
             .with_category("Window")
-            .with_icon(IconName::Maximize.asset_path())
+            .with_icon(IconName::AppWindow.asset_path())
             .with_shortcut_hints("⌘N", "Ctrl+Shift+N"),
         CommandSpec::new("core.close_tab", owner.clone(), "Close Current Tab")
             .with_description("Close the active terminal tab")
@@ -138,7 +139,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         )
         .with_description("Pin or unpin the current Pawsh window above other windows")
         .with_category("Window")
-        .with_icon(IconName::ArrowUp.asset_path())
+        .with_icon(IconName::Pin.asset_path())
         .with_shortcut_hints("⌘⌥P", "Ctrl+Alt+P"),
         CommandSpec::new(
             "core.toggle_quake_window",
@@ -147,7 +148,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         )
         .with_description("Show or hide the Quake edge-docked drop-down terminal window")
         .with_category("Window")
-        .with_icon(IconName::Terminal.asset_path())
+        .with_icon(IconName::PanelTopOpen.asset_path())
         .with_shortcut_hints("^`", "Ctrl+`"),
         CommandSpec::new(
             "core.minimize_to_tray",
@@ -174,7 +175,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.quit", owner.clone(), "Quit Pawsh")
             .with_description("Close all windows and exit Pawsh")
             .with_category("Window")
-            .with_icon(IconName::Close.asset_path())
+            .with_icon(IconName::LogOut.asset_path())
             .with_shortcut_hints("⌘Q", "Ctrl+Shift+Q"),
         CommandSpec::new("core.toggle_settings", owner.clone(), "Open Preferences")
             .with_description(
@@ -186,15 +187,15 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.open_plugins", owner.clone(), "Manage Plugins")
             .with_description("Enable or disable individual Pawsh plugins live")
             .with_category("Preferences")
-            .with_icon(IconName::Sliders.asset_path()),
+            .with_icon(IconName::Puzzle.asset_path()),
         CommandSpec::new("core.open_logs", owner.clone(), "Open Logs Folder")
             .with_description("Reveal Pawsh rotating application log files in your file manager")
             .with_category("Preferences")
-            .with_icon(IconName::Terminal.asset_path()),
+            .with_icon(IconName::FolderOpen.asset_path()),
         CommandSpec::new("core.open_oobe", owner.clone(), "Run Setup Wizard…")
             .with_description("Launch the guided language, theme, color, and plugin setup wizard")
             .with_category("Preferences")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Wand2.asset_path()),
         CommandSpec::new("core.open_about", owner.clone(), "About Pawsh")
             .with_description(
                 if crate::updater::is_current_platform_auto_updater_supported() {
@@ -213,12 +214,12 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.paste_clipboard", owner.clone(), "Paste Clipboard")
             .with_description("Paste clipboard text into the focused terminal")
             .with_category("Terminal")
-            .with_icon(IconName::Copy.asset_path())
+            .with_icon(IconName::ClipboardPaste.asset_path())
             .with_shortcut_hints("⌘V", "Ctrl+Shift+V"),
         CommandSpec::new("core.select_all", owner.clone(), "Select All")
             .with_description("Select the entire scrollback and viewport buffer in the active pane")
             .with_category("Terminal")
-            .with_icon(IconName::Layers.asset_path())
+            .with_icon(IconName::CheckSquare.asset_path())
             .with_shortcut_hints("⌘⇧A", "Ctrl+Shift+A"),
         CommandSpec::new("core.clear_scrollback", owner.clone(), "Clear Scrollback")
             .with_description("Clear scrollback history in the focused terminal")
@@ -238,17 +239,17 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.scroll_to_bottom", owner.clone(), "Scroll to Bottom")
             .with_description("Jump immediately to live terminal output at the bottom")
             .with_category("Terminal")
-            .with_icon(IconName::ChevronDown.asset_path())
+            .with_icon(IconName::ArrowDownToLine.asset_path())
             .with_shortcut_hints("⇧End", "Shift+End"),
         CommandSpec::new("core.font_zoom_in", owner.clone(), "Zoom In Font")
             .with_description("Increase terminal font size")
             .with_category("View")
-            .with_icon(IconName::Type.asset_path())
+            .with_icon(IconName::ZoomIn.asset_path())
             .with_shortcut_hints("⌘+", "Ctrl++"),
         CommandSpec::new("core.font_zoom_out", owner.clone(), "Zoom Out Font")
             .with_description("Decrease terminal font size")
             .with_category("View")
-            .with_icon(IconName::Type.asset_path())
+            .with_icon(IconName::ZoomOut.asset_path())
             .with_shortcut_hints("⌘-", "Ctrl+-"),
         CommandSpec::new("core.font_zoom_reset", owner.clone(), "Reset Font Zoom")
             .with_description("Restore baseline terminal font size")
@@ -265,7 +266,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.select_tab_1_9", owner.clone(), "Switch to Tab 1–9")
             .with_description("Jump directly to tab 1 through 9 by position")
             .with_category("Navigation")
-            .with_icon(IconName::Layers.asset_path())
+            .with_icon(IconName::PanelTop.asset_path())
             .with_shortcut_hints("⌘1–9", "Alt+1–9");
     select_tab_spec.show_in_palette = false;
     registry.register(select_tab_spec);
@@ -296,7 +297,7 @@ pub fn sync_local_profile_commands(
         )
         .with_description(format!("Launch {} in a new tab", profile.kind.label()))
         .with_category("Terminal")
-        .with_icon(IconName::Terminal.asset_path());
+        .with_icon(profile.kind.icon_asset_path());
         if idx < 9 {
             spec = spec
                 .with_shortcut_hints(format!("⌘⌥{}", idx + 1), format!("Ctrl+Shift+{}", idx + 1));
@@ -1526,7 +1527,7 @@ impl PawshWorkbench {
                 cx.notify();
             }
             HostAction::OpenNewWindow => {
-                self.open_new_workbench_window(cx);
+                self.open_new_workbench_window(Some(window), cx);
             }
             HostAction::OpenPluginTab {
                 plugin_id,
@@ -1726,6 +1727,9 @@ impl PawshWorkbench {
         // Recompute appearance, motion policy, highlighter, environment styles, observer bridges, and OS window surface.
         self.ui_extensions.refresh_settings_tabs();
         self.sync_all_session_observers();
+        if self.should_poll_foreground_process() && self.state.has_non_osc133_live_local_session() {
+            self.fg_cmd_poll_notify.notify_one();
+        }
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);
@@ -1795,12 +1799,95 @@ impl PawshWorkbench {
                 self.system_tray.minimize_to_tray(window);
                 return;
             }
+            "core.ui.set_active_sessions_display:top_tab" => {
+                let follow = self.apply_active_sessions_display(
+                    pawsh_config::ActiveSessionsDisplay::TopTab,
+                    window,
+                    cx,
+                );
+                queue.extend(follow);
+                return;
+            }
+            "core.ui.set_active_sessions_display:left_list" => {
+                let follow = self.apply_active_sessions_display(
+                    pawsh_config::ActiveSessionsDisplay::LeftList,
+                    window,
+                    cx,
+                );
+                queue.extend(follow);
+                return;
+            }
+            "core.ui.set_active_sessions_display:both" => {
+                let follow = self.apply_active_sessions_display(
+                    pawsh_config::ActiveSessionsDisplay::Both,
+                    window,
+                    cx,
+                );
+                queue.extend(follow);
+                return;
+            }
             other if other.starts_with("core.tabs.detach:") => {
                 let raw_tab = &other["core.tabs.detach:".len()..];
                 if let Ok(tab_id) =
                     serde_json::from_value::<TabId>(serde_json::Value::String(raw_tab.to_string()))
                 {
                     self.detach_tab_to_new_window(tab_id, window, cx);
+                }
+                return;
+            }
+            other if other.starts_with("core.tabs.move_to_window:") => {
+                let parts: Vec<&str> = other["core.tabs.move_to_window:".len()..]
+                    .split(':')
+                    .collect();
+                if parts.len() == 2
+                    && let (Ok(tab_id), Ok(target_window_id)) = (
+                        serde_json::from_value::<TabId>(serde_json::Value::String(
+                            parts[0].to_string(),
+                        )),
+                        serde_json::from_value::<WindowId>(serde_json::Value::String(
+                            parts[1].to_string(),
+                        )),
+                    )
+                {
+                    let payload = pawsh_plugin_api::TabDragPayload::Tab {
+                        source_window_id: self.state.window_id,
+                        tab_id,
+                        title: String::new(),
+                        color: None,
+                        pinned: false,
+                    };
+                    self.transfer_payload_to_window(
+                        &payload,
+                        target_window_id,
+                        None,
+                        None,
+                        true,
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+            other if other.starts_with("core.tabs.core_drag_indicator:") => {
+                let raw = &other["core.tabs.core_drag_indicator:".len()..];
+                let next = if raw == "none" {
+                    None
+                } else if let Some((kind, id_str)) = raw.split_once(':')
+                    && let Ok(tab_id) = serde_json::from_value::<TabId>(serde_json::Value::String(
+                        id_str.to_string(),
+                    ))
+                {
+                    match kind {
+                        "before" => Some(pawsh_plugin_api::TabDropIndicator::BeforeTab(tab_id)),
+                        "after" => Some(pawsh_plugin_api::TabDropIndicator::AfterTab(tab_id)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if self.core_tab_drag_indicator != next {
+                    self.core_tab_drag_indicator = next;
+                    cx.notify();
                 }
                 return;
             }
@@ -2716,6 +2803,13 @@ impl PawshWorkbench {
                     self.state.closed_tabs.drain(..excess);
                 }
             }
+            CoreWorkspaceAction::SetActiveSessionsDisplay(mode) => {
+                let follow = self.apply_active_sessions_display(mode, window, cx);
+                for act in follow {
+                    self.dispatch_host_action(act, window, cx);
+                }
+                return;
+            }
             CoreWorkspaceAction::SetAlwaysOnTop(enabled) => {
                 self.state.config.window.always_on_top = enabled;
                 self.state.always_on_top = enabled;
@@ -2764,6 +2858,42 @@ impl PawshWorkbench {
 
         self.schedule_debounced_save(cx);
         cx.notify();
+    }
+
+    /// Updates `config.ui.active_sessions_display`, persists config, and ensures a left session
+    /// sidebar is visible when switching into `LeftList`-only mode.
+    pub(crate) fn apply_active_sessions_display(
+        &mut self,
+        mode: pawsh_config::ActiveSessionsDisplay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<HostAction> {
+        let changed = self.state.config.ui.active_sessions_display != mode;
+        self.state.config.ui.active_sessions_display = mode;
+        let mut follow = Vec::new();
+        if mode == pawsh_config::ActiveSessionsDisplay::LeftList {
+            let ssh_id = PluginId::from("pawsh.ssh");
+            let tabs_id = PluginId::from("pawsh.tabs");
+            let open_target = if self.ui_extensions.is_active(&ssh_id) {
+                Some((ssh_id, CommandId::new("ssh.open_sidebar")))
+            } else if self.ui_extensions.is_active(&tabs_id) {
+                Some((tabs_id, CommandId::new("tabs.open_sidebar")))
+            } else {
+                None
+            };
+            if let Some((owner, cmd)) = open_target {
+                let emitted = self.with_render_view(window, cx, |ui_ext, view, window, cx| {
+                    ui_ext.handle_command(&owner, &cmd, view, window, cx)
+                });
+                follow.extend(emitted);
+            }
+        }
+        if changed {
+            self.schedule_debounced_save(cx);
+            self.bump_shared_ui_revision(cx);
+        }
+        cx.notify();
+        follow
     }
 
     /// Handles actions emitted by Core's built-in `Updates` preferences tab.
@@ -3297,8 +3427,36 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.close_confirm_open || self.command_guard_pending.is_some() {
             return;
+        }
+        if action.command_id == "intellisense.trigger" {
+            // Never trigger IntelliSense while a modal, settings dialog, or popover owns focus.
+            if self.state.settings_open
+                || self.state.active_overlay.is_some()
+                || self.state.active_popover.is_some()
+            {
+                return;
+            }
+            if let Some((pane_id, _)) = self.state.active_pane_and_session()
+                && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            {
+                let (in_alt_screen, pane_in_mode) = {
+                    let p = pane.read(cx);
+                    (p.in_alt_screen(), p.pane_in_mode())
+                };
+                if in_alt_screen || pane_in_mode {
+                    // Forward Ctrl+Space (`\x00` in legacy mode, `CSI 32;5u` in Kitty keyboard
+                    // mode) directly to the active pane so tmux/vim/emacs or in-pane interactive
+                    // modes receive it instead of IntelliSense swallowing it.
+                    let ctrl_space = TerminalInputEvent::KeyEvent(TerminalKeyEvent::press(
+                        KeyCode::Char(' '),
+                        Modifiers::CTRL,
+                    ));
+                    pane.update(cx, |p, cx| p.send_input(&ctrl_space, cx));
+                    return;
+                }
+            }
         }
         let cmd_id = CommandId::new(action.command_id.clone());
         self.dispatch_host_action(HostAction::InvokeCommand(cmd_id), window, cx);

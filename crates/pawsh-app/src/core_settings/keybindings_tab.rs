@@ -422,7 +422,7 @@ pub fn render_keybindings_tab(
                     i18n.fmt_shared(AppSettingsKey::keybindings_conflict_banner(total_conflicts)),
                 )
                 .tone(Tone::Warning)
-                .icon(IconName::ShieldAlert)
+                .icon(IconName::AlertTriangle)
                 .motion(*motion),
         );
     }
@@ -510,7 +510,7 @@ pub fn render_keybindings_tab(
             )
             .title(i18n.msg_shared(AppSettingsKey::KeybindingsRecordingTitle))
             .tone(Tone::Accent)
-            .icon(IconName::Command)
+            .icon(IconName::Keyboard)
             .action(
                 i18n.msg_shared(AppSettingsKey::KeybindingsCancelRecord),
                 move |window, cx| cancel_cb(CoreKeybindingsAction::CancelRecording, window, cx),

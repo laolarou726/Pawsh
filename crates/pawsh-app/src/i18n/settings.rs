@@ -935,6 +935,22 @@ pawsh_core::define_catalog! {
             en: "WINDOW MODES & AUDIO",
             zh_cn: "窗口模式与提示音",
         },
+        WorkspaceActiveSessionsDisplayTitle => "workspace.active_sessions_display.title" {
+            en: "Active Sessions Location",
+            zh_cn: "活动会话显示位置",
+        },
+        WorkspaceActiveSessionsTopTab => "workspace.active_sessions_display.top_tab" {
+            en: "Top Tab Bar",
+            zh_cn: "顶部标签栏",
+        },
+        WorkspaceActiveSessionsLeftList => "workspace.active_sessions_display.left_list" {
+            en: "Left Sidebar",
+            zh_cn: "左侧列表",
+        },
+        WorkspaceActiveSessionsBoth => "workspace.active_sessions_display.both" {
+            en: "Both",
+            zh_cn: "两者都显示",
+        },
         WorkspaceAlwaysOnTopTitle => "workspace.always_on_top.title" {
             en: "Always on Top",
             zh_cn: "窗口置顶",

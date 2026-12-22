@@ -362,7 +362,7 @@ pub fn render_core_settings_modal(
             .child(render_nav_item(
                 TAB_TERMINAL,
                 term_label,
-                Some(IconSource::from(IconName::Type)),
+                Some(IconSource::from(IconName::Terminal)),
                 None,
                 effective_tab == TAB_TERMINAL,
                 exiting,
@@ -384,7 +384,7 @@ pub fn render_core_settings_modal(
             .child(render_nav_item(
                 TAB_WORKSPACE,
                 workspace_label,
-                Some(IconSource::from(IconName::Layers)),
+                Some(IconSource::from(IconName::AppWindow)),
                 None,
                 effective_tab == TAB_WORKSPACE,
                 exiting,
@@ -444,7 +444,7 @@ pub fn render_core_settings_modal(
         .child(render_nav_item(
             TAB_PLUGINS,
             plugins_label,
-            Some(IconSource::from(IconName::Sliders)),
+            Some(IconSource::from(IconName::Puzzle)),
             plugin_badge.as_deref(),
             effective_tab == TAB_PLUGINS,
             exiting,
@@ -504,6 +504,7 @@ pub fn render_core_settings_modal(
             TAB_WORKSPACE => workspace_tab::render_workspace_tab(
                 workspace_settings,
                 window_settings,
+                ui_settings.active_sessions_display,
                 &view.terminal_settings.audio_bell,
                 i18n,
                 theme,
@@ -820,7 +821,7 @@ fn resolve_settings_page_header(
 ) -> (Option<IconSource>, SharedString) {
     match slug {
         TAB_TERMINAL => (
-            Some(IconSource::from(IconName::Type)),
+            Some(IconSource::from(IconName::Terminal)),
             i18n.msg_shared(CoreKey::TabTerminal),
         ),
         TAB_KEYBINDINGS => (
@@ -828,11 +829,11 @@ fn resolve_settings_page_header(
             i18n.msg_shared(AppSettingsKey::TabKeybindings),
         ),
         TAB_WORKSPACE => (
-            Some(IconSource::from(IconName::Layers)),
+            Some(IconSource::from(IconName::AppWindow)),
             i18n.msg_shared(AppSettingsKey::TabWorkspace),
         ),
         TAB_PLUGINS => (
-            Some(IconSource::from(IconName::Sliders)),
+            Some(IconSource::from(IconName::Puzzle)),
             i18n.msg_shared(CoreKey::TabPlugins),
         ),
         TAB_ABOUT | TAB_UPDATES => (
@@ -846,7 +847,7 @@ fn resolve_settings_page_header(
             .map_or_else(
                 || {
                     (
-                        Some(IconSource::from(IconName::Sliders)),
+                        Some(IconSource::from(IconName::Puzzle)),
                         SharedString::new(other),
                     )
                 },
