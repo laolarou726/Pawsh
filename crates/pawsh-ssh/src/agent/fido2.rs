@@ -191,7 +191,10 @@ pub struct HardwareKeySigner {
 }
 
 impl HardwareKeySigner {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "hardware key signer bundles provider, key handle, session context, and control channel"
+    )]
     pub fn new(
         provider: Arc<dyn Fido2Provider>,
         handle: SecurityKeyHandle,
@@ -222,7 +225,7 @@ pub fn append_sk_signature_to_buffer(
 ) -> Result<(), russh::keys::ssh_encoding::Error> {
     let alg_name = alg.ssh_name();
     let inner_len = 4 + alg_name.len() + 4 + assertion.signature_blob.len() + 1 + 4;
-    (inner_len as u32).encode(buf)?;
+    u32::try_from(inner_len)?.encode(buf)?;
     alg_name.encode(buf)?;
     assertion.signature_blob.as_slice().encode(buf)?;
     assertion.flags.encode(buf)?;
@@ -354,8 +357,8 @@ fn encode_ssh_mpint(raw: &[u8], out: &mut Vec<u8>) {
         return;
     }
     let needs_pad = (trimmed[0] & 0x80) != 0;
-    let len = trimmed.len() + usize::from(needs_pad);
-    out.extend_from_slice(&(len as u32).to_be_bytes());
+    let len = u32::try_from(trimmed.len() + usize::from(needs_pad)).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
     if needs_pad {
         out.push(0x00);
     }
@@ -518,6 +521,7 @@ mod windows_webauthn {
     struct DllGuard(HMODULE);
     impl Drop for DllGuard {
         fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid `HMODULE` returned by `LoadLibraryW` and released once on drop.
             unsafe {
                 let _ = FreeLibrary(self.0);
             }
@@ -530,10 +534,13 @@ mod windows_webauthn {
 
     pub(super) fn is_webauthn_available() -> bool {
         let dll_name = to_wide_nul("webauthn.dll");
-        let Ok(module) = (unsafe { LoadLibraryW(PCWSTR::from_raw(dll_name.as_ptr())) }) else {
+        // SAFETY: `dll_name` is a valid NUL-terminated UTF-16 string.
+        let load_res = unsafe { LoadLibraryW(PCWSTR::from_raw(dll_name.as_ptr())) };
+        let Ok(module) = load_res else {
             return false;
         };
         let _guard = DllGuard(module);
+        // SAFETY: `module` is a valid loaded library and the symbol name is a NUL-terminated C string.
         let sym = unsafe {
             GetProcAddress(
                 module,
@@ -543,7 +550,9 @@ mod windows_webauthn {
         let Some(func) = sym else {
             return false;
         };
+        // SAFETY: `WebAuthNGetApiVersionNumber` in `webauthn.dll` matches the `FnGetApiVersion` ABI.
         let get_ver: FnGetApiVersion = unsafe { std::mem::transmute(func) };
+        // SAFETY: `get_ver` is a valid function pointer resolved from `webauthn.dll` with no preconditions.
         unsafe { get_ver() >= 1 }
     }
 
@@ -553,11 +562,13 @@ mod windows_webauthn {
         parent_hwnd: Option<isize>,
     ) -> Result<HardwareAssertion, TransportError> {
         let dll_name = to_wide_nul("webauthn.dll");
+        // SAFETY: `dll_name` is a valid NUL-terminated UTF-16 string.
         let module = unsafe { LoadLibraryW(PCWSTR::from_raw(dll_name.as_ptr())) }.map_err(|e| {
             TransportError::AuthFailed(format!("Windows webauthn.dll is unavailable: {e}"))
         })?;
         let _guard = DllGuard(module);
 
+        // SAFETY: `module` is a valid loaded library and the symbol name is a NUL-terminated C string.
         let get_assertion_sym = unsafe {
             GetProcAddress(
                 module,
@@ -569,6 +580,7 @@ mod windows_webauthn {
                 "WebAuthNAuthenticatorGetAssertion missing in webauthn.dll".to_string(),
             )
         })?;
+        // SAFETY: `module` is a valid loaded library and the symbol name is a NUL-terminated C string.
         let free_assertion_sym = unsafe {
             GetProcAddress(
                 module,
@@ -579,7 +591,9 @@ mod windows_webauthn {
             TransportError::AuthFailed("WebAuthNFreeAssertion missing in webauthn.dll".to_string())
         })?;
 
+        // SAFETY: `WebAuthNAuthenticatorGetAssertion` matches the `FnGetAssertion` ABI in `webauthn.h`.
         let get_assertion: FnGetAssertion = unsafe { std::mem::transmute(get_assertion_sym) };
+        // SAFETY: `WebAuthNFreeAssertion` matches the `FnFreeAssertion` ABI in `webauthn.h`.
         let free_assertion: FnFreeAssertion = unsafe { std::mem::transmute(free_assertion_sym) };
 
         let rp_id = to_wide_nul(&handle.application);
@@ -588,16 +602,23 @@ mod windows_webauthn {
         let mut client_bytes = to_sign.to_vec();
         let mut cred_id = handle.key_handle.clone();
 
+        let client_data_json_len = u32::try_from(client_bytes.len()).map_err(|_| {
+            TransportError::AuthFailed("FIDO2 client data payload exceeds u32 length".to_string())
+        })?;
+        let cred_id_len = u32::try_from(cred_id.len()).map_err(|_| {
+            TransportError::AuthFailed("FIDO2 credential handle exceeds u32 length".to_string())
+        })?;
+
         let client_data = WebAuthnClientData {
             version: WEBAUTHN_CLIENT_DATA_CURRENT_VERSION,
-            client_data_json_len: client_bytes.len() as u32,
+            client_data_json_len,
             client_data_json: client_bytes.as_mut_ptr(),
             hash_alg_id: hash_alg.as_ptr(),
         };
 
         let mut cred = WebAuthnCredential {
             version: WEBAUTHN_CREDENTIAL_CURRENT_VERSION,
-            id_len: cred_id.len() as u32,
+            id_len: cred_id_len,
             id: cred_id.as_mut_ptr(),
             credential_type: cred_type.as_ptr(),
         };
@@ -624,10 +645,14 @@ mod windows_webauthn {
 
         let hwnd = match parent_hwnd {
             Some(raw) if raw != 0 => HWND(raw as *mut c_void),
-            _ => unsafe { GetForegroundWindow() },
+            _ => {
+                // SAFETY: `GetForegroundWindow` requires no special preconditions.
+                unsafe { GetForegroundWindow() }
+            }
         };
 
         let mut assertion_ptr: *mut WebAuthnAssertion = ptr::null_mut();
+        // SAFETY: All pointers, wide strings, and buffers remain valid for the duration of the FFI call.
         let hr = unsafe {
             get_assertion(
                 hwnd,
@@ -640,7 +665,7 @@ mod windows_webauthn {
         if hr != 0 || assertion_ptr.is_null() {
             return Err(TransportError::AuthFailed(format!(
                 "FIDO2 hardware key assertion failed (HRESULT 0x{:08x})",
-                hr as u32
+                hr.cast_unsigned()
             )));
         }
 

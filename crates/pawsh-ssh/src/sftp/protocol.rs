@@ -157,7 +157,7 @@ impl PacketWriter {
     }
 
     pub fn write_bytes(&mut self, data: &[u8]) {
-        self.write_u32(data.len() as u32);
+        self.write_u32(u32::try_from(data.len()).unwrap_or(u32::MAX));
         self.buf.extend_from_slice(data);
     }
 
@@ -198,7 +198,7 @@ impl PacketWriter {
 
     /// Finalizes the 4-byte big-endian length header and returns the framed wire bytes.
     pub fn finish(mut self) -> Vec<u8> {
-        let body_len = (self.buf.len() - 4) as u32;
+        let body_len = u32::try_from(self.buf.len() - 4).unwrap_or(u32::MAX);
         self.buf[..4].copy_from_slice(&body_len.to_be_bytes());
         self.buf
     }
@@ -471,14 +471,18 @@ mod tests {
         wire.extend_from_slice(&PacketWriter::new(SSH_FXP_INIT).finish());
 
         // Packet 2: 32 KiB DATA payload.
-        let chunk: Vec<u8> = (0..(32 * 1024)).map(|i| (i % 251) as u8).collect();
+        let chunk: Vec<u8> = (0usize..(32 * 1024))
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         let mut w2 = PacketWriter::with_capacity(SSH_FXP_DATA, chunk.len() + 8);
         w2.write_u32(42);
         w2.write_bytes(&chunk);
         wire.extend_from_slice(&w2.finish());
 
         // Packet 3: large >128 KiB payload exercising lazy reserve growth.
-        let big: Vec<u8> = (0..(180 * 1024)).map(|i| ((i * 7) % 253) as u8).collect();
+        let big: Vec<u8> = (0usize..(180 * 1024))
+            .map(|i| u8::try_from((i * 7) % 253).unwrap())
+            .collect();
         let mut w3 = PacketWriter::with_capacity(SSH_FXP_DATA, big.len() + 8);
         w3.write_u32(43);
         w3.write_bytes(&big);
@@ -513,7 +517,9 @@ mod tests {
         let err = read_packet(&mut zero_len).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
-        let over = (MAX_SFTP_PACKET_LEN as u32 + 1).to_be_bytes().to_vec();
+        let over = (u32::try_from(MAX_SFTP_PACKET_LEN).unwrap() + 1)
+            .to_be_bytes()
+            .to_vec();
         let mut over_len = io::Cursor::new(over);
         let err = read_packet(&mut over_len).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);

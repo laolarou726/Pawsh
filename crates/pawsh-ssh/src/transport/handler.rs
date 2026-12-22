@@ -273,9 +273,9 @@ impl Handler for PawshClientHandler {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let Some(target) = self
-            .remote_forwards
-            .lookup(connected_address, connected_port as u16)
+        let Some(target) = u16::try_from(connected_port)
+            .ok()
+            .and_then(|port| self.remote_forwards.lookup(connected_address, port))
         else {
             tracing::debug!(
                 connected_address,

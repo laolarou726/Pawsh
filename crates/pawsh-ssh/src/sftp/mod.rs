@@ -155,6 +155,10 @@ pub struct TransferProgress {
 }
 
 impl TransferProgress {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped 0.0..=1.0 progress fraction intentionally narrows to f32 for UI display"
+    )]
     pub fn fraction(&self) -> f32 {
         if self.total_bytes == 0 {
             if self.items_total > 0 {

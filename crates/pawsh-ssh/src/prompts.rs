@@ -69,7 +69,10 @@ impl SshPromptBroker {
     /// and asynchronously awaits the user's decision.
     ///
     /// Cleans up its registration automatically if the future is dropped or the broker is closed.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "host key challenge event requires full session and host key metadata"
+    )]
     pub async fn request_host_key(
         &self,
         control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
@@ -127,7 +130,10 @@ impl SshPromptBroker {
 
     /// Emits an [`SshPluginEvent::AuthChallenge`] carrying port, save capability, and optional
     /// status hint, then asynchronously awaits the user's credentials.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "auth challenge event requires full session, target, and UI hint metadata"
+    )]
     pub async fn request_auth_with_options(
         &self,
         control_tx: &mpsc::UnboundedSender<SessionControlEvent>,

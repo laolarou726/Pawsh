@@ -337,16 +337,17 @@ where
             })?;
             let u_bytes = user.as_bytes();
             let p_bytes = pass.as_bytes();
-            if u_bytes.len() > 255 || p_bytes.len() > 255 {
+            let (Ok(u_len), Ok(p_len)) = (u8::try_from(u_bytes.len()), u8::try_from(p_bytes.len()))
+            else {
                 return Err(TransportError::AuthFailed(
                     "SOCKS5 username/password exceeds 255-byte RFC 1929 limit".to_string(),
                 ));
-            }
+            };
             let mut auth_msg = Vec::with_capacity(3 + u_bytes.len() + p_bytes.len());
             auth_msg.push(0x01); // RFC 1929 subnegotiation version
-            auth_msg.push(u_bytes.len() as u8);
+            auth_msg.push(u_len);
             auth_msg.extend_from_slice(u_bytes);
-            auth_msg.push(p_bytes.len() as u8);
+            auth_msg.push(p_len);
             auth_msg.extend_from_slice(p_bytes);
             stream.write_all(&auth_msg).await?;
             stream.flush().await?;
@@ -387,14 +388,14 @@ where
         }
     } else {
         let host_bytes = target_host.as_bytes();
-        if host_bytes.is_empty() || host_bytes.len() > 255 {
+        let Some(host_len) = u8::try_from(host_bytes.len()).ok().filter(|&n| n > 0) else {
             return Err(TransportError::ConnectionFailed(format!(
                 "invalid SOCKS5 target domain length: {}",
                 host_bytes.len()
             )));
-        }
+        };
         req.push(0x03);
-        req.push(host_bytes.len() as u8);
+        req.push(host_len);
         req.extend_from_slice(host_bytes);
     }
     req.extend_from_slice(&target_port.to_be_bytes());
@@ -465,9 +466,17 @@ fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
 
         out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);

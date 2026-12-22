@@ -234,7 +234,7 @@ mod windows_watcher {
                 code = pwr_err.0,
                 "PowerRegisterSuspendResumeNotification failed"
             );
-            // Reclaim allocations on registration failure.
+            // SAFETY: Registration failed, so Windows will never invoke the callback and we own both raw allocations.
             unsafe {
                 let _ = Box::from_raw(params_ptr);
                 let _ = Arc::from_raw(power_ctx as *const MonitorInner);
@@ -255,6 +255,7 @@ mod windows_watcher {
         };
         if net_err != WIN32_ERROR(0) {
             tracing::debug!(code = net_err.0, "NotifyIpInterfaceChange failed");
+            // SAFETY: Registration failed, so Windows will never invoke the callback and we reclaim the leaked `Arc`.
             unsafe {
                 let _ = Arc::from_raw(net_ctx.cast::<MonitorInner>());
             }
@@ -358,13 +359,15 @@ mod macos_watcher {
         if refcon.is_null() {
             return;
         }
+        // SAFETY: `refcon` points to a leaked process-lifetime `Box<MacCtx>` registered with IOKit.
         let ctx = unsafe { &*refcon.cast::<MacCtx>() };
         match message_type {
             K_IO_MESSAGE_CAN_SYSTEM_SLEEP | K_IO_MESSAGE_SYSTEM_WILL_SLEEP => {
                 let port = ctx.root_port.load(std::sync::atomic::Ordering::Acquire);
                 if port != 0 {
+                    // SAFETY: `port` is a valid IOKit root power domain port and `message_arg` is IOKit's notification ID.
                     unsafe {
-                        let _ = IOAllowPowerChange(port, message_arg as isize);
+                        let _ = IOAllowPowerChange(port, message_arg.addr().cast_signed());
                     }
                 }
             }
@@ -379,6 +382,7 @@ mod macos_watcher {
 
     extern "C" fn net_cb(_store: SCDynamicStoreRef, _changed_keys: CFArrayRef, info: *mut c_void) {
         if !info.is_null() {
+            // SAFETY: `info` points to a leaked process-lifetime `Arc<MonitorInner>` stored in `SCDynamicStoreContext`.
             let inner = unsafe { &*info.cast::<MonitorInner>() };
             inner.emit(SystemResumeEvent::NetworkChanged);
         }
@@ -387,74 +391,78 @@ mod macos_watcher {
     pub(super) fn start(inner: Arc<MonitorInner>) {
         let _ = std::thread::Builder::new()
             .name("pawsh-ssh-macos-lifecycle".to_string())
-            .spawn(move || unsafe {
-                let rl = CFRunLoopGetCurrent();
-                let mac_ctx = Box::into_raw(Box::new(MacCtx {
-                    inner: Arc::clone(&inner),
-                    root_port: std::sync::atomic::AtomicU32::new(0),
-                }));
+            .spawn(move || {
+                // SAFETY: Registers process-lifetime IOKit power and SystemConfiguration network
+                // callbacks on a dedicated CoreFoundation run-loop thread.
+                unsafe {
+                    let rl = CFRunLoopGetCurrent();
+                    let mac_ctx = Box::into_raw(Box::new(MacCtx {
+                        inner: Arc::clone(&inner),
+                        root_port: std::sync::atomic::AtomicU32::new(0),
+                    }));
 
-                let mut notify_port: IONotificationPortRef = ptr::null_mut();
-                let mut notifier: u32 = 0;
-                let root_port = IORegisterForSystemPower(
-                    mac_ctx.cast::<c_void>(),
-                    &raw mut notify_port,
-                    power_cb,
-                    &raw mut notifier,
-                );
-                if root_port != 0 && !notify_port.is_null() {
-                    (*mac_ctx)
-                        .root_port
-                        .store(root_port, std::sync::atomic::Ordering::Release);
-                    let src = IONotificationPortGetRunLoopSource(notify_port);
-                    if !src.is_null() {
-                        CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
+                    let mut notify_port: IONotificationPortRef = ptr::null_mut();
+                    let mut notifier: u32 = 0;
+                    let root_port = IORegisterForSystemPower(
+                        mac_ctx.cast::<c_void>(),
+                        &raw mut notify_port,
+                        power_cb,
+                        &raw mut notifier,
+                    );
+                    if root_port != 0 && !notify_port.is_null() {
+                        (*mac_ctx)
+                            .root_port
+                            .store(root_port, std::sync::atomic::Ordering::Release);
+                        let src = IONotificationPortGetRunLoopSource(notify_port);
+                        if !src.is_null() {
+                            CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
+                        }
                     }
-                }
 
-                let name = b"com.pawsh.ssh.netmon";
-                let cf_name = CFStringCreateWithBytes(
-                    ptr::null(),
-                    name.as_ptr(),
-                    name.len() as isize,
-                    K_CF_STRING_ENCODING_UTF8,
-                    0,
-                );
-                let mut sc_ctx = SCDynamicStoreContext {
-                    version: 0,
-                    info: Arc::into_raw(inner).cast_mut().cast::<c_void>(),
-                    retain: None,
-                    release: None,
-                    copy_description: None,
-                };
-                let store = SCDynamicStoreCreate(ptr::null(), cf_name, net_cb, &raw mut sc_ctx);
-                if !store.is_null() {
-                    let k4 = b"State:/Network/Global/IPv4";
-                    let k6 = b"State:/Network/Global/IPv6";
-                    let cf_k4 = CFStringCreateWithBytes(
+                    let name = b"com.pawsh.ssh.netmon";
+                    let cf_name = CFStringCreateWithBytes(
                         ptr::null(),
-                        k4.as_ptr(),
-                        k4.len() as isize,
+                        name.as_ptr(),
+                        isize::try_from(name.len()).unwrap_or(0),
                         K_CF_STRING_ENCODING_UTF8,
                         0,
                     );
-                    let cf_k6 = CFStringCreateWithBytes(
-                        ptr::null(),
-                        k6.as_ptr(),
-                        k6.len() as isize,
-                        K_CF_STRING_ENCODING_UTF8,
-                        0,
-                    );
-                    let keys = [cf_k4, cf_k6];
-                    let cf_arr = CFArrayCreate(ptr::null(), keys.as_ptr(), 2, ptr::null());
-                    SCDynamicStoreSetNotificationKeys(store, cf_arr, ptr::null());
-                    let net_src = SCDynamicStoreCreateRunLoopSource(ptr::null(), store, 0);
-                    if !net_src.is_null() {
-                        CFRunLoopAddSource(rl, net_src, kCFRunLoopDefaultMode);
+                    let mut sc_ctx = SCDynamicStoreContext {
+                        version: 0,
+                        info: Arc::into_raw(inner).cast_mut().cast::<c_void>(),
+                        retain: None,
+                        release: None,
+                        copy_description: None,
+                    };
+                    let store = SCDynamicStoreCreate(ptr::null(), cf_name, net_cb, &raw mut sc_ctx);
+                    if !store.is_null() {
+                        let k4 = b"State:/Network/Global/IPv4";
+                        let k6 = b"State:/Network/Global/IPv6";
+                        let cf_k4 = CFStringCreateWithBytes(
+                            ptr::null(),
+                            k4.as_ptr(),
+                            isize::try_from(k4.len()).unwrap_or(0),
+                            K_CF_STRING_ENCODING_UTF8,
+                            0,
+                        );
+                        let cf_k6 = CFStringCreateWithBytes(
+                            ptr::null(),
+                            k6.as_ptr(),
+                            isize::try_from(k6.len()).unwrap_or(0),
+                            K_CF_STRING_ENCODING_UTF8,
+                            0,
+                        );
+                        let keys = [cf_k4, cf_k6];
+                        let cf_arr = CFArrayCreate(ptr::null(), keys.as_ptr(), 2, ptr::null());
+                        SCDynamicStoreSetNotificationKeys(store, cf_arr, ptr::null());
+                        let net_src = SCDynamicStoreCreateRunLoopSource(ptr::null(), store, 0);
+                        if !net_src.is_null() {
+                            CFRunLoopAddSource(rl, net_src, kCFRunLoopDefaultMode);
+                        }
                     }
-                }
 
-                CFRunLoopRun();
+                    CFRunLoopRun();
+                }
             });
     }
 }
@@ -468,50 +476,57 @@ mod linux_watcher {
     pub(super) fn start(inner: Arc<MonitorInner>) {
         let _ = std::thread::Builder::new()
             .name("pawsh-ssh-netlink".to_string())
-            .spawn(move || unsafe {
-                let fd = libc::socket(
-                    libc::AF_NETLINK,
-                    libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                    libc::NETLINK_ROUTE,
-                );
-                if fd < 0 {
-                    tracing::debug!("failed to open AF_NETLINK route socket for network monitor");
-                    return;
-                }
-
-                let mut addr: libc::sockaddr_nl = std::mem::zeroed();
-                addr.nl_family = libc::AF_NETLINK as u16;
-                addr.nl_groups = (libc::RTMGRP_LINK
-                    | libc::RTMGRP_IPV4_IFADDR
-                    | libc::RTMGRP_IPV6_IFADDR
-                    | libc::RTMGRP_IPV4_ROUTE
-                    | libc::RTMGRP_IPV6_ROUTE) as u32;
-
-                if libc::bind(
-                    fd,
-                    (&raw const addr).cast::<libc::sockaddr>(),
-                    size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-                ) < 0
-                {
-                    tracing::debug!("failed to bind AF_NETLINK route socket");
-                    libc::close(fd);
-                    return;
-                }
-
-                let mut buf = [0u8; 4096];
-                while !inner.shutdown.load(Ordering::Acquire) {
-                    let n = libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0);
-                    if n > 0 {
-                        inner.emit(SystemResumeEvent::NetworkChanged);
-                    } else if n < 0 {
-                        let err = std::io::Error::last_os_error();
-                        if err.kind() == std::io::ErrorKind::Interrupted {
-                            continue;
-                        }
-                        break;
+            .spawn(move || {
+                // SAFETY: Opens and reads from a dedicated AF_NETLINK route socket owned exclusively
+                // by this background thread, closing the descriptor before returning.
+                unsafe {
+                    let fd = libc::socket(
+                        libc::AF_NETLINK,
+                        libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+                        libc::NETLINK_ROUTE,
+                    );
+                    if fd < 0 {
+                        tracing::debug!(
+                            "failed to open AF_NETLINK route socket for network monitor"
+                        );
+                        return;
                     }
+
+                    let mut addr: libc::sockaddr_nl = std::mem::zeroed();
+                    addr.nl_family = u16::try_from(libc::AF_NETLINK).unwrap_or(0);
+                    addr.nl_groups = (libc::RTMGRP_LINK
+                        | libc::RTMGRP_IPV4_IFADDR
+                        | libc::RTMGRP_IPV6_IFADDR
+                        | libc::RTMGRP_IPV4_ROUTE
+                        | libc::RTMGRP_IPV6_ROUTE)
+                        .cast_unsigned();
+
+                    if libc::bind(
+                        fd,
+                        (&raw const addr).cast::<libc::sockaddr>(),
+                        libc::socklen_t::try_from(size_of::<libc::sockaddr_nl>()).unwrap_or(0),
+                    ) < 0
+                    {
+                        tracing::debug!("failed to bind AF_NETLINK route socket");
+                        libc::close(fd);
+                        return;
+                    }
+
+                    let mut buf = [0u8; 4096];
+                    while !inner.shutdown.load(Ordering::Acquire) {
+                        let n = libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0);
+                        if n > 0 {
+                            inner.emit(SystemResumeEvent::NetworkChanged);
+                        } else if n < 0 {
+                            let err = std::io::Error::last_os_error();
+                            if err.kind() == std::io::ErrorKind::Interrupted {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    libc::close(fd);
                 }
-                libc::close(fd);
             });
     }
 }

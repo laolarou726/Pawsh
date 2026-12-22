@@ -765,7 +765,8 @@ impl SftpClient {
             }
 
             while inflight.len() < pipeline_depth {
-                let already_scheduled = (next_req_offset - start_offset) as usize;
+                let already_scheduled =
+                    usize::try_from(next_req_offset - start_offset).unwrap_or(usize::MAX);
                 let remaining_to_schedule = max_bytes.saturating_sub(already_scheduled);
                 if remaining_to_schedule == 0 {
                     break;
@@ -778,7 +779,7 @@ impl SftpClient {
                     w.write_u32(id);
                     w.write_bytes(handle);
                     w.write_u64(next_req_offset);
-                    w.write_u32(req_len as u32);
+                    w.write_u32(u32::try_from(req_len).unwrap_or(u32::MAX));
                     t.send_request(id, w.finish()).await?
                 };
                 inflight.push_back((next_req_offset, req_len, rx));
@@ -1528,7 +1529,7 @@ impl SftpClient {
                         w.write_u32(id);
                         w.write_bytes(&handle);
                         w.write_u64(next_req_offset);
-                        w.write_u32(SFTP_CHUNK_SIZE as u32);
+                        w.write_u32(u32::try_from(SFTP_CHUNK_SIZE).unwrap_or(u32::MAX));
                         t.send_request(id, w.finish()).await?
                     };
                     inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, rx));
@@ -1754,7 +1755,7 @@ impl SftpClient {
                         w.write_u32(id);
                         w.write_bytes(&handle);
                         w.write_u64(next_req_offset);
-                        w.write_u32(SFTP_CHUNK_SIZE as u32);
+                        w.write_u32(u32::try_from(SFTP_CHUNK_SIZE).unwrap_or(u32::MAX));
                         t.send_request(id, w.finish()).await?
                     };
                     inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, rx));
@@ -2093,7 +2094,10 @@ enum SftpUploadOp {
     File {
         local_path: PathBuf,
         name: String,
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "file size is retained in the upload plan for diagnostics and progress accounting"
+        )]
         size: u64,
         mode: u32,
     },
@@ -2145,7 +2149,10 @@ fn build_sftp_upload_plan(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive upload-plan traversal threads mutable accumulators without extra allocations"
+)]
 fn collect_sftp_path_ops(
     path: &Path,
     depth: usize,
@@ -2353,9 +2360,9 @@ mod tests {
 
     #[test]
     fn validate_sftp_entry_name_rejects_traversal_and_separators() {
-        assert!(validate_sftp_entry_name("report.txt").is_ok());
-        assert!(validate_sftp_entry_name(".bashrc").is_ok());
-        assert!(validate_sftp_entry_name("my file (1).tar.gz").is_ok());
+        validate_sftp_entry_name("report.txt").unwrap();
+        validate_sftp_entry_name(".bashrc").unwrap();
+        validate_sftp_entry_name("my file (1).tar.gz").unwrap();
 
         for bad in [
             "",
@@ -3031,8 +3038,8 @@ mod tests {
         let client = SftpClient::from_stream(client_stream).await.unwrap();
 
         // 1. Pipelined write_file_bytes + read_file_bytes roundtrip over 512 KiB (16 chunks).
-        let payload: Vec<u8> = (0..(512 * 1024))
-            .map(|i| ((i * 17 + 3) % 251) as u8)
+        let payload: Vec<u8> = (0usize..(512 * 1024))
+            .map(|i| u8::try_from((i * 17 + 3) % 251).unwrap())
             .collect();
         client.write_file_bytes("/big.bin", &payload).await.unwrap();
         let read_back = client

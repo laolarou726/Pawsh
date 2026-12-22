@@ -348,6 +348,6 @@ mod tests {
             .map(|i| format!("hop{i}.example.com"))
             .collect::<Vec<_>>()
             .join(",");
-        assert!(parse_jump_chain(&spec).is_err());
+        parse_jump_chain(&spec).unwrap_err();
     }
 }

@@ -346,7 +346,16 @@ impl LiveSshSession {
         {
             Ok(returned_port) => {
                 let actual_port = if bind_port == 0 || returned_port != 0 {
-                    returned_port as u16
+                    if let Ok(port) = u16::try_from(returned_port) {
+                        port
+                    } else {
+                        if bind_port != 0 {
+                            self.inner.remote_forwards.unregister(bind_host, bind_port);
+                        }
+                        return Err(TransportError::ConnectionFailed(format!(
+                            "server returned out-of-range remote forward port {returned_port}"
+                        )));
+                    }
                 } else {
                     bind_port
                 };

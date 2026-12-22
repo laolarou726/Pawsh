@@ -61,7 +61,7 @@ impl TunnelCounters {
             Some((prev_tx, prev_rx, elapsed_secs)) if elapsed_secs > 0.001 => {
                 let dt = bytes_tx.saturating_sub(prev_tx) as f64 / elapsed_secs;
                 let dr = bytes_rx.saturating_sub(prev_rx) as f64 / elapsed_secs;
-                (dt.round() as u64, dr.round() as u64)
+                (rate_to_u64(dt), rate_to_u64(dr))
             }
             _ => (0, 0),
         };
@@ -75,6 +75,15 @@ impl TunnelCounters {
             failed_connections: self.failed_connections.load(Ordering::Relaxed),
         }
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "non-negative throughput rate is clamped to >= 0.0 and saturates on f64-to-u64 conversion"
+)]
+fn rate_to_u64(rate: f64) -> u64 {
+    rate.max(0.0).round() as u64
 }
 
 /// RAII guard decrementing `TunnelCounters::active_connections` when a forwarded connection ends.

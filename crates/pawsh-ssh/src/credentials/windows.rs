@@ -52,14 +52,17 @@ impl WindowsHelloCredentialBackend {
             }
         }
 
-        // SAFETY: `GetForegroundWindow` and `GetWindowThreadProcessId` require no special preconditions.
+        // SAFETY: `GetForegroundWindow` requires no special preconditions.
         let fg = unsafe { GetForegroundWindow() };
         if !fg.0.is_null() {
             let mut pid: u32 = 0;
+            // SAFETY: `fg` is a non-null HWND and `pid` is a valid out-pointer.
             unsafe {
                 GetWindowThreadProcessId(fg, Some(&raw mut pid));
             }
-            if pid == unsafe { GetCurrentProcessId() } {
+            // SAFETY: `GetCurrentProcessId` has no preconditions and returns the current process ID.
+            let current_pid = unsafe { GetCurrentProcessId() };
+            if pid == current_pid {
                 return Some(fg);
             }
         }
@@ -296,12 +299,18 @@ fn store_sync(key: &CredentialKey, secret: &SecretString) -> Result<(), Credenti
         (CRED_MAX_STRING_LENGTH as usize).saturating_sub(1),
     );
 
+    let cred_blob_size =
+        u32::try_from(secret_bytes.len()).map_err(|_| CredentialError::SecretTooLarge {
+            len: secret_bytes.len(),
+            max,
+        })?;
+
     let cred = CREDENTIALW {
         Flags: CRED_FLAGS(0),
         Type: CRED_TYPE_GENERIC,
         TargetName: PWSTR::from_raw(target.as_mut_ptr()),
         Comment: PWSTR::from_raw(comment.as_mut_ptr()),
-        CredentialBlobSize: secret_bytes.len() as u32,
+        CredentialBlobSize: cred_blob_size,
         CredentialBlob: secret_bytes.as_ptr().cast_mut(),
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         UserName: PWSTR::from_raw(username.as_mut_ptr()),
@@ -329,6 +338,7 @@ fn has_target_sync(target_utf16: &[u16]) -> Result<bool, CredentialError> {
     } {
         Ok(()) => {
             if !cred_ptr.is_null() {
+                // SAFETY: `CredReadW` succeeded and allocated `cred_ptr`, which must be released via `CredFree`.
                 unsafe { CredFree(cred_ptr.cast()) };
             }
             Ok(true)
@@ -404,7 +414,10 @@ impl CredentialStore for WindowsHelloCredentialBackend {
     }
 
     async fn probe_status(&self) -> VaultStatus {
-        let availability = run_blocking(check_windows_hello_availability).await;
+        let availability = match run_blocking(check_windows_hello_availability).await {
+            Ok(av) => av,
+            Err(err) => HelloAvailability::Unavailable(err.to_string()),
+        };
         match availability {
             HelloAvailability::Available => VaultStatus {
                 backend: CredentialBackendKind::WindowsHello,
@@ -483,7 +496,7 @@ impl CredentialStore for WindowsHelloCredentialBackend {
 
             read_target_sync(&target)
         })
-        .await
+        .await?
     }
 
     async fn store(
@@ -493,17 +506,17 @@ impl CredentialStore for WindowsHelloCredentialBackend {
     ) -> Result<(), CredentialError> {
         let key = key.clone();
         let secret = secret.clone();
-        run_blocking(move || store_sync(&key, &secret)).await
+        run_blocking(move || store_sync(&key, &secret)).await?
     }
 
     async fn delete(&self, key: &CredentialKey) -> Result<(), CredentialError> {
         let key = key.clone();
-        run_blocking(move || delete_credential_sync(&key)).await
+        run_blocking(move || delete_credential_sync(&key)).await?
     }
 
     async fn has(&self, key: &CredentialKey) -> Result<bool, CredentialError> {
         let target = to_wide_nul(&target_name(key));
-        run_blocking(move || has_target_sync(&target)).await
+        run_blocking(move || has_target_sync(&target)).await?
     }
 
     fn set_parent_window_handle(&self, raw_hwnd: isize) {

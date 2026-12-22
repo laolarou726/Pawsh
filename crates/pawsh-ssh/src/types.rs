@@ -394,12 +394,18 @@ fn default_ssh_port() -> u16 {
     22
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // Required by serde `skip_serializing_if`
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "required by serde skip_serializing_if callback signature"
+)]
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[allow(clippy::unnecessary_wraps)] // Required by serde `default = "..."` for Option<u64>
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "required by serde default callback for Option<u64>"
+)]
 fn default_keepalive_secs() -> Option<u64> {
     Some(30)
 }

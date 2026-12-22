@@ -410,18 +410,17 @@ pub trait CredentialStore: Send + Sync {
 /// Runs a blocking closure off the async worker when inside a Tokio runtime,
 /// or executes inline when already running on a non-Tokio background thread (e.g. GPUI).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(crate) async fn run_blocking<F, R>(f: F) -> R
+pub(crate) async fn run_blocking<F, R>(f: F) -> Result<R, CredentialError>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        match handle.spawn_blocking(f).await {
-            Ok(value) => value,
-            Err(err) => panic!("credential backend blocking task failed: {err}"),
-        }
+        handle.spawn_blocking(f).await.map_err(|err| {
+            CredentialError::Backend(format!("credential backend blocking task failed: {err}"))
+        })
     } else {
-        f()
+        Ok(f())
     }
 }
 

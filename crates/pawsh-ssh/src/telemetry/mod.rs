@@ -21,7 +21,10 @@ const INITIAL_HEADER_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Live state published by [`RemoteTelemetryHandle`] via a `tokio::sync::watch` channel.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Active is the primary steady-state status variant published over watch channel"
+)]
 pub enum RemoteTelemetryStatus {
     Connecting,
     Paused,

@@ -264,7 +264,8 @@ impl SshTransport {
     }
 
     fn closed_or_failed_error(&self) -> TransportError {
-        if let Some(err) = self.last_error.lock().clone() {
+        let last_error = self.last_error.lock().clone();
+        if let Some(err) = last_error {
             TransportError::ConnectionFailed(err)
         } else {
             TransportError::Closed

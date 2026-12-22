@@ -16,7 +16,10 @@ const ATYP_IPV6: u8 = 0x04;
 
 pub(crate) const REP_SUCCEEDED: u8 = 0x00;
 pub(crate) const REP_GENERAL_FAILURE: u8 = 0x01;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "RFC 1928 reply code retained alongside other SOCKS5 status constants"
+)]
 pub(crate) const REP_HOST_UNREACHABLE: u8 = 0x04;
 pub(crate) const REP_CONNECTION_REFUSED: u8 = 0x05;
 pub(crate) const REP_COMMAND_NOT_SUPPORTED: u8 = 0x07;
@@ -191,7 +194,7 @@ mod tests {
         assert_eq!(choice, [0x05, 0x00]);
 
         let domain = b"example.com";
-        let mut req = vec![0x05, 0x01, 0x00, 0x03, domain.len() as u8];
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, u8::try_from(domain.len()).unwrap()];
         req.extend_from_slice(domain);
         req.extend_from_slice(&443u16.to_be_bytes());
         client.write_all(&req).await.unwrap();

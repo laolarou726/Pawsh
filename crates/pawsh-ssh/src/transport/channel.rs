@@ -572,8 +572,8 @@ async fn open_interactive_shell(
         .request_pty(
             true,
             "xterm-256color",
-            size.cols.max(1) as u32,
-            size.rows.max(1) as u32,
+            u32::from(size.cols.max(1)),
+            u32::from(size.rows.max(1)),
             0,
             0,
             &[(russh::Pty::IUTF8, 1)],
@@ -598,7 +598,10 @@ async fn open_interactive_shell(
     Ok(channel)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "PTY I/O loop coordinates session channels, reconnect policy, and lifecycle events"
+)]
 async fn run_pty_io_loop(
     session_id: SessionId,
     channel: russh::Channel<client::Msg>,
@@ -629,7 +632,7 @@ async fn run_pty_io_loop(
                         }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
-                        exit_code = Some(exit_status as i32);
+                        exit_code = Some(exit_status.cast_signed());
                         let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
                     }
                     Some(ChannelMsg::ExitSignal { signal_name, error_message, .. }) => {
@@ -676,10 +679,10 @@ async fn run_pty_io_loop(
                         *current_size = new_size;
                         if let Err(err) = write_half
                             .window_change(
-                                new_size.cols.max(1) as u32,
-                                new_size.rows.max(1) as u32,
-                                new_size.pixel_width() as u32,
-                                new_size.pixel_height() as u32,
+                                u32::from(new_size.cols.max(1)),
+                                u32::from(new_size.rows.max(1)),
+                                u32::from(new_size.pixel_width()),
+                                u32::from(new_size.pixel_height()),
                             )
                             .await
                         {
@@ -821,7 +824,10 @@ enum ReconnectOutcome {
     Failed(String),
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "reconnect loop preserves full session transport state across connection epochs"
+)]
 async fn run_reconnect_loop(
     session_id: SessionId,
     profile: &SshProfile,
@@ -873,7 +879,7 @@ async fn run_reconnect_loop(
             host: profile.host.clone(),
             state: ReconnectNoticeState::Reconnecting {
                 attempt,
-                next_retry_ms: backoff.as_millis() as u64,
+                next_retry_ms: u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
                 reason: reason_text,
             },
         };
@@ -966,7 +972,8 @@ async fn run_reconnect_loop(
         match attempt_result {
             Ok(generation) => {
                 *epoch = next_epoch;
-                let downtime_ms = downtime_start.elapsed().as_millis() as u64;
+                let downtime_ms =
+                    u64::try_from(downtime_start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 return ReconnectOutcome::Reconnected {
                     generation,
                     downtime_ms,
@@ -1085,7 +1092,10 @@ fn should_probe_on_network_change(policy: &ReconnectPolicy) -> bool {
 
 /// Resolves an optional proxy password from the zeroized in-session cache, OS credential store,
 /// or interactive prompt (caching interactive answers in `auth_cache` for silent reconnects).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "proxy password resolution coordinates auth cache, OS store, policy, and prompt broker"
+)]
 async fn resolve_proxy_password(
     proxy: &ProxyConfig,
     session_id: SessionId,

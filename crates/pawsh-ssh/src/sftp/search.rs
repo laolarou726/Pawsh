@@ -306,7 +306,7 @@ pub async fn search_remote(
                 if entry.metadata.size > options.max_file_size_bytes {
                     continue;
                 }
-                let max_read = options.max_file_size_bytes.min(usize::MAX as u64) as usize;
+                let max_read = usize::try_from(options.max_file_size_bytes).unwrap_or(usize::MAX);
                 let Ok(bytes) = client.read_file_bytes(&entry.path, max_read).await else {
                     continue;
                 };
@@ -984,9 +984,9 @@ mod tests {
         let negated = SimpleRegex::compile(r"[^0-9]+", true).unwrap();
         assert_eq!(negated.find("123abc456"), Some((3, 6)));
 
-        assert!(SimpleRegex::compile("[unclosed", true).is_err());
-        assert!(SimpleRegex::compile("(unclosed", true).is_err());
-        assert!(SimpleRegex::compile("*dangling", true).is_err());
+        SimpleRegex::compile("[unclosed", true).unwrap_err();
+        SimpleRegex::compile("(unclosed", true).unwrap_err();
+        SimpleRegex::compile("*dangling", true).unwrap_err();
     }
 
     #[test]

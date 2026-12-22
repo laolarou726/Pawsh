@@ -140,7 +140,10 @@ enum AuthAttemptOutcome {
     Failed(Option<MethodSet>),
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "top-level SSH authentication orchestrates profile, credential store, prompts, FIDO2, and auth cache"
+)]
 pub(crate) async fn authenticate_handle(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
@@ -534,7 +537,10 @@ fn method_allowed(remaining: Option<&MethodSet>, kind: MethodKind) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive multi-factor partial authentication threads full session auth state and remaining methods"
+)]
 fn complete_partial_auth<'a>(
     handle: &'a mut Handle<PawshClientHandler>,
     session_id: SessionId,
@@ -635,7 +641,10 @@ pub(crate) fn load_matching_user_certificate(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "key authentication coordinates loaded key, optional certificate, FIDO2 provider, RSA cache, and events"
+)]
 async fn authenticate_with_loaded_key(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
@@ -758,7 +767,10 @@ async fn try_store_credential(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "private key decryption coordinates OS vault lookup, session cache, interactive prompt broker, and policy"
+)]
 async fn load_private_key_with_prompt(
     path: &Path,
     prompt_immediately: bool,
@@ -1075,7 +1087,10 @@ pub(crate) fn is_password_like_kbi_prompt(prompt: &str, echo: bool) -> bool {
     !NON_PASSWORD_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "password and keyboard-interactive fallback threads auth state, credential policy, and partial-auth depth"
+)]
 async fn authenticate_password_or_kbi(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
@@ -1377,7 +1392,10 @@ async fn authenticate_password_or_kbi(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "keyboard-interactive loop coordinates OS credential reuse, session cache, prompts, and MFA depth"
+)]
 async fn authenticate_keyboard_interactive(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,

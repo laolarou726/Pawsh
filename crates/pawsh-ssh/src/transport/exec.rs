@@ -106,10 +106,10 @@ impl SessionTransport for SshExecTransport {
                 ch.request_pty(
                     true,
                     "xterm-256color",
-                    initial_size.cols.max(1) as u32,
-                    initial_size.rows.max(1) as u32,
-                    initial_size.pixel_width() as u32,
-                    initial_size.pixel_height() as u32,
+                    u32::from(initial_size.cols.max(1)),
+                    u32::from(initial_size.rows.max(1)),
+                    u32::from(initial_size.pixel_width()),
+                    u32::from(initial_size.pixel_height()),
                     &[(russh::Pty::IUTF8, 1)],
                 )
                 .await
@@ -174,7 +174,7 @@ impl SessionTransport for SshExecTransport {
                                 }
                             }
                             Some(ChannelMsg::ExitStatus { exit_status }) => {
-                                exit_code = Some(exit_status as i32);
+                                exit_code = Some(exit_status.cast_signed());
                                 let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
                             }
                             Some(ChannelMsg::ExitSignal { signal_name, error_message, .. }) => {
@@ -218,10 +218,10 @@ impl SessionTransport for SshExecTransport {
                                 if allocate_pty
                                     && let Err(err) = write_half
                                         .window_change(
-                                            size.cols.max(1) as u32,
-                                            size.rows.max(1) as u32,
-                                            size.pixel_width() as u32,
-                                            size.pixel_height() as u32,
+                                            u32::from(size.cols.max(1)),
+                                            u32::from(size.rows.max(1)),
+                                            u32::from(size.pixel_width()),
+                                            u32::from(size.pixel_height()),
                                         )
                                         .await
                                 {
@@ -315,7 +315,8 @@ impl SessionTransport for SshExecTransport {
 impl Drop for SshExecTransport {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
-        if let Some(active) = self.active.lock().take() {
+        let active = self.active.lock().take();
+        if let Some(active) = active {
             let _ = active.cancel_tx.send(true);
             let _ = active.cmd_tx.send(ExecCommand::Close);
         }

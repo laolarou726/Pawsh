@@ -532,9 +532,15 @@ struct HostBlock {
     forward_agent: Option<bool>,
     forward_x11: Option<bool>,
     forward_x11_trusted: Option<bool>,
-    #[allow(clippy::option_option)] // Tri-state: unset / explicitly `none` / jump spec
+    #[allow(
+        clippy::option_option,
+        reason = "tri-state: unset, explicitly none, or jump spec"
+    )]
     proxy_jump: Option<Option<String>>,
-    #[allow(clippy::option_option)] // Tri-state: unset / explicitly `none` / command string
+    #[allow(
+        clippy::option_option,
+        reason = "tri-state: unset, explicitly none, or command string"
+    )]
     proxy_command: Option<Option<String>>,
     set_env: Vec<(String, String)>,
     send_env: Vec<String>,
@@ -626,7 +632,10 @@ impl HostBlock {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive Include parser threads config resolution state and output accumulators"
+)]
 fn parse_blocks(
     contents: &str,
     base_dir: Option<&Path>,

@@ -344,7 +344,13 @@ fn percent_decode(raw: &str) -> String {
 }
 
 /// Parses `reg.exe query HKCU\Software\SimonTatham\PuTTY\Sessions /s` stdout into session maps.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "Windows registry output parser is only called at runtime on Windows and in unit tests"
+    )
+)]
 fn parse_reg_query_output(output: &str) -> Vec<(String, HashMap<String, RegValue>)> {
     let mut sessions: Vec<(String, HashMap<String, RegValue>)> = Vec::new();
     let mut current: Option<(String, HashMap<String, RegValue>)> = None;

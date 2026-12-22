@@ -52,6 +52,7 @@ fn store_sync(key: &CredentialKey, secret: &SecretString) -> Result<(), Credenti
             kSecValueData,
         )
     };
+    // SAFETY: Reading immutable constants exported by Security.framework.
     let (generic_pw, when_unlocked) = unsafe {
         (
             kSecClassGenericPassword,
@@ -92,6 +93,7 @@ fn store_sync(key: &CredentialKey, secret: &SecretString) -> Result<(), Credenti
     if add_status == errSecSuccess {
         Ok(())
     } else if add_status == errSecDuplicateItem {
+        // SAFETY: Dictionaries map Security attribute keys to valid CoreFoundation values.
         let retry = unsafe { SecItemUpdate(query.as_opaque(), update_attrs.as_opaque()) };
         if retry == errSecSuccess {
             Ok(())
@@ -272,7 +274,7 @@ impl CredentialStore for AppleKeychainBackend {
         _opts: &CredentialReadOptions,
     ) -> Result<Option<SecretString>, CredentialError> {
         let key = key.clone();
-        run_blocking(move || get_sync(&key)).await
+        run_blocking(move || get_sync(&key)).await?
     }
 
     async fn store(
@@ -282,16 +284,16 @@ impl CredentialStore for AppleKeychainBackend {
     ) -> Result<(), CredentialError> {
         let key = key.clone();
         let secret = secret.clone();
-        run_blocking(move || store_sync(&key, &secret)).await
+        run_blocking(move || store_sync(&key, &secret)).await?
     }
 
     async fn delete(&self, key: &CredentialKey) -> Result<(), CredentialError> {
         let key = key.clone();
-        run_blocking(move || delete_sync(&key)).await
+        run_blocking(move || delete_sync(&key)).await?
     }
 
     async fn has(&self, key: &CredentialKey) -> Result<bool, CredentialError> {
         let key = key.clone();
-        run_blocking(move || has_sync(&key)).await
+        run_blocking(move || has_sync(&key)).await?
     }
 }

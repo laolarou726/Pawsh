@@ -52,7 +52,11 @@ impl RemoteTelemetrySample {
         if self.mem_total_bytes == 0 {
             0.0
         } else {
-            (self.mem_used_bytes as f64 / self.mem_total_bytes as f64).clamp(0.0, 1.0) as f32
+            f64_to_f32_clamped(
+                self.mem_used_bytes as f64 / self.mem_total_bytes as f64,
+                0.0,
+                1.0,
+            )
         }
     }
 
@@ -62,7 +66,7 @@ impl RemoteTelemetrySample {
         if total == 0 {
             Some(0.0)
         } else {
-            Some((used as f64 / total as f64).clamp(0.0, 1.0) as f32)
+            Some(f64_to_f32_clamped(used as f64 / total as f64, 0.0, 1.0))
         }
     }
 }
@@ -120,8 +124,11 @@ impl TelemetryDeltaState {
             if cur.cpu_total > prev.cpu_total {
                 let d_total = cur.cpu_total - prev.cpu_total;
                 let d_busy = cur.cpu_busy.saturating_sub(prev.cpu_busy);
-                cpu_percent =
-                    Some(((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32);
+                cpu_percent = Some(f64_to_f32_clamped(
+                    (d_busy as f64 / d_total as f64) * 100.0,
+                    0.0,
+                    100.0,
+                ));
             }
 
             let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
@@ -129,11 +136,11 @@ impl TelemetryDeltaState {
                 let dt_secs = dt_ms as f64 / 1000.0;
                 if cur.net_rx_bytes >= prev.net_rx_bytes {
                     net_rx_bps =
-                        ((cur.net_rx_bytes - prev.net_rx_bytes) as f64 / dt_secs).round() as u64;
+                        rate_to_u64((cur.net_rx_bytes - prev.net_rx_bytes) as f64 / dt_secs);
                 }
                 if cur.net_tx_bytes >= prev.net_tx_bytes {
                     net_tx_bps =
-                        ((cur.net_tx_bytes - prev.net_tx_bytes) as f64 / dt_secs).round() as u64;
+                        rate_to_u64((cur.net_tx_bytes - prev.net_tx_bytes) as f64 / dt_secs);
                 }
             }
         }
@@ -259,10 +266,27 @@ fn parse_f32_opt(s: &str) -> Option<f32> {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "telemetry ratios and percentages are clamped to finite ranges before narrowing to f32"
+)]
+fn f64_to_f32_clamped(value: f64, min: f64, max: f64) -> f32 {
+    value.clamp(min, max) as f32
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "non-negative throughput rate is clamped to >= 0.0 and saturates on f64-to-u64 conversion"
+)]
+fn rate_to_u64(rate: f64) -> u64 {
+    rate.max(0.0).round() as u64
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Builds the POSIX shell probe command targeting Linux (`/proc`), macOS (`sysctl`/`vm_stat`/`netstat`),

@@ -331,9 +331,9 @@ mod tests {
         );
 
         // CVE-2023-51385 style metacharacter injection in host/user is rejected.
-        assert!(expand_proxy_command("nc %h %p", "evil.com;id", 22, "alice").is_err());
-        assert!(expand_proxy_command("nc %h %p", "evil.com", 22, "alice$(whoami)").is_err());
-        assert!(expand_proxy_command("nc %h %p", "evil.com`id`", 22, "alice").is_err());
+        expand_proxy_command("nc %h %p", "evil.com;id", 22, "alice").unwrap_err();
+        expand_proxy_command("nc %h %p", "evil.com", 22, "alice$(whoami)").unwrap_err();
+        expand_proxy_command("nc %h %p", "evil.com`id`", 22, "alice").unwrap_err();
     }
 
     #[tokio::test]

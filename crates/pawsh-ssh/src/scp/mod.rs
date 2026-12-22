@@ -489,7 +489,7 @@ where
                     if cancel.is_cancelled() {
                         return Err(ScpError::Cancelled);
                     }
-                    let want = (remaining as usize).min(buf.len());
+                    let want = usize::try_from(remaining).map_or(buf.len(), |r| r.min(buf.len()));
                     let n = file.read(&mut buf[..want]).await?;
                     if n == 0 {
                         return Err(ScpError::Io(std::io::Error::new(
@@ -650,7 +650,7 @@ where
                         let _ = tokio::fs::remove_file(&dest_file).await;
                         return Err(ScpError::Cancelled);
                     }
-                    let want = (remaining as usize).min(buf.len());
+                    let want = usize::try_from(remaining).map_or(buf.len(), |r| r.min(buf.len()));
                     let n = reader.read(&mut buf[..want]).await?;
                     if n == 0 {
                         return Err(ScpError::Protocol(
@@ -820,13 +820,13 @@ mod tests {
             shell_quote_posix("it's $(rm -rf /)").unwrap(),
             "'it'\\''s $(rm -rf /)'"
         );
-        assert!(shell_quote_posix("bad\0path").is_err());
+        shell_quote_posix("bad\0path").unwrap_err();
     }
 
     #[test]
     fn validate_scp_entry_name_blocks_traversal_and_control_chars() {
-        assert!(validate_scp_entry_name("report.pdf").is_ok());
-        assert!(validate_scp_entry_name(".env").is_ok());
+        validate_scp_entry_name("report.pdf").unwrap();
+        validate_scp_entry_name(".env").unwrap();
         assert!(validate_scp_entry_name("").is_err());
         assert!(validate_scp_entry_name(".").is_err());
         assert!(validate_scp_entry_name("..").is_err());
@@ -879,7 +879,7 @@ mod tests {
                 } else if let Some(rest) = trimmed.strip_prefix('C') {
                     let (_m, sz, fname) = parse_scp_cd_line(rest).unwrap();
                     w.write_all(&[0u8]).await.unwrap();
-                    let mut body = vec![0u8; sz as usize];
+                    let mut body = vec![0u8; usize::try_from(sz).unwrap()];
                     reader.read_exact(&mut body).await.unwrap();
                     let mut zero = [0u8; 1];
                     reader.read_exact(&mut zero).await.unwrap();

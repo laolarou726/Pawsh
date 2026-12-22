@@ -86,7 +86,10 @@ impl AgentDiscovery {
         };
         #[cfg(not(unix))]
         let _ = home;
-        #[allow(unused_mut)]
+        #[allow(
+            unused_mut,
+            reason = "paths is populated only inside cfg-gated Unix branches"
+        )]
         let mut paths = Vec::new();
         #[cfg(target_os = "macos")]
         {
