@@ -14,6 +14,94 @@ use tokio::sync::mpsc;
 /// Transport scheme identifier reserved for Pawsh's built-in local PTY shell.
 pub const LOCAL_TRANSPORT_ID: &str = "local";
 
+/// Default POSIX UTF-8 locale injected into spawned PTYs when no valid UTF-8 locale is present.
+pub const DEFAULT_UTF8_LOCALE: &str = "en_US.UTF-8";
+
+/// Default `LESSCHARSET` injected into spawned PTYs when unset so `less` (including `git log`)
+/// renders UTF-8 characters directly instead of escaping bytes as `<XX>`.
+pub const DEFAULT_LESSCHARSET: &str = "utf-8";
+
+/// Returns `true` for bare macOS-style `"UTF-8"` / `"utf8"` locale tags that lack a
+/// `language_TERRITORY.` prefix and cause GNU/MSYS2/Linux `setlocale()` to fall back to `C`.
+pub fn is_bare_utf8_locale(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.eq_ignore_ascii_case("utf-8") || trimmed.eq_ignore_ascii_case("utf8")
+}
+
+/// Returns `true` when `value` is a full POSIX UTF-8 locale specifier such as `en_US.UTF-8`,
+/// `zh_CN.utf8`, `C.UTF-8`, or `zh_CN.utf8@cjknarrow` (excluding bare `"UTF-8"`).
+pub fn is_valid_utf8_locale(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some((prefix, rest)) = trimmed.split_once('.') else {
+        return false;
+    };
+    if prefix.trim().is_empty() {
+        return false;
+    }
+    let codeset = rest.split_once('@').map_or(rest, |(cs, _)| cs).trim();
+    codeset.eq_ignore_ascii_case("utf-8") || codeset.eq_ignore_ascii_case("utf8")
+}
+
+/// Computed locale and pager charset environment adjustments for a UTF-8 PTY session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Utf8LocaleEnvPlan {
+    pub remove: Vec<&'static str>,
+    pub set: Vec<(&'static str, String)>,
+}
+
+/// Computes the minimal environment adjustments needed so interactive editors (`vim`, `nano`,
+/// `emacs`) and pagers (`less`, `git log`) inside Pawsh's UTF-8 terminal render non-English
+/// characters directly rather than escaping them as `<e4><b8><ad>` / `<4e2d>` / `\344\270\255`.
+///
+/// Callers should apply the returned plan *before* any explicit profile/user `env` overrides so
+/// user-configured variables always take precedence.
+pub fn plan_utf8_pty_locale_env<'a, F>(get_env: F) -> Utf8LocaleEnvPlan
+where
+    F: Fn(&str) -> Option<&'a str>,
+{
+    let mut plan = Utf8LocaleEnvPlan::default();
+
+    let lc_all = get_env("LC_ALL").map(str::trim).filter(|s| !s.is_empty());
+    let lc_ctype = get_env("LC_CTYPE").map(str::trim).filter(|s| !s.is_empty());
+    let lang = get_env("LANG").map(str::trim).filter(|s| !s.is_empty());
+    let lesscharset = get_env("LESSCHARSET")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if lc_all.is_some_and(is_valid_utf8_locale) {
+        // `LC_ALL` already enforces a valid UTF-8 locale; still strip bare `LC_CTYPE=UTF-8`
+        // (macOS GUI launch default) so it cannot poison remote `SendEnv LC_*`.
+        if lc_ctype.is_some_and(is_bare_utf8_locale) {
+            plan.remove.push("LC_CTYPE");
+        }
+    } else {
+        // Drop non-UTF-8 or bare `"UTF-8"` `LC_ALL` (`C`, `POSIX`, `UTF-8`) so it cannot override
+        // `LANG` and force editors/pagers back into ASCII/Latin-1 escaping.
+        if lc_all.is_some() {
+            plan.remove.push("LC_ALL");
+        }
+
+        // Keep any valid UTF-8 `LC_CTYPE` (e.g. `zh_CN.UTF-8`), but remove bare `"UTF-8"` or
+        // non-UTF-8 values (`C`, `POSIX`, `en_US`) that override `LANG`.
+        if let Some(ctype) = lc_ctype
+            && !is_valid_utf8_locale(ctype)
+        {
+            plan.remove.push("LC_CTYPE");
+        }
+
+        if !lang.is_some_and(is_valid_utf8_locale) {
+            plan.set.push(("LANG", DEFAULT_UTF8_LOCALE.to_string()));
+        }
+    }
+
+    if lesscharset.is_none() {
+        plan.set
+            .push(("LESSCHARSET", DEFAULT_LESSCHARSET.to_string()));
+    }
+
+    plan
+}
+
 /// Default bounded output channel capacity (`64` chunks × up to `64 KiB` ≈ `4 MiB` max in flight).
 pub const DEFAULT_OUTPUT_CHANNEL_CAPACITY: usize = 64;
 
@@ -442,5 +530,89 @@ mod tests {
             TerminalProtocolEvent::from_plugin_event(&wrapped_n),
             Some(TerminalProtocolEvent::Notification(n)) if n == notif
         ));
+    }
+
+    #[test]
+    fn utf8_locale_predicates_classify_valid_bare_and_non_utf8_values() {
+        assert!(is_bare_utf8_locale("UTF-8"));
+        assert!(is_bare_utf8_locale("utf-8"));
+        assert!(is_bare_utf8_locale("utf8"));
+        assert!(!is_bare_utf8_locale("en_US.UTF-8"));
+        assert!(!is_bare_utf8_locale("C.UTF-8"));
+
+        assert!(is_valid_utf8_locale("en_US.UTF-8"));
+        assert!(is_valid_utf8_locale("zh_CN.utf8"));
+        assert!(is_valid_utf8_locale("C.UTF-8"));
+        assert!(is_valid_utf8_locale("C.utf8"));
+        assert!(is_valid_utf8_locale("zh_CN.utf8@cjknarrow"));
+        assert!(!is_valid_utf8_locale("UTF-8"));
+        assert!(!is_valid_utf8_locale(".UTF-8"));
+        assert!(!is_valid_utf8_locale("C"));
+        assert!(!is_valid_utf8_locale("POSIX"));
+        assert!(!is_valid_utf8_locale("en_US"));
+        assert!(!is_valid_utf8_locale("zh_CN.GBK"));
+        assert!(!is_valid_utf8_locale(""));
+    }
+
+    #[test]
+    fn plan_utf8_pty_locale_env_covers_windows_macos_and_posix_c_fallbacks() {
+        // 1. Unset environment (Windows default / macOS GUI .app default).
+        let plan = plan_utf8_pty_locale_env(|_| None);
+        assert_eq!(plan.remove, Vec::<&str>::new());
+        assert_eq!(
+            plan.set,
+            vec![
+                ("LANG", DEFAULT_UTF8_LOCALE.to_string()),
+                ("LESSCHARSET", DEFAULT_LESSCHARSET.to_string()),
+            ]
+        );
+
+        // 2. macOS GUI launch with bare `LC_CTYPE=UTF-8` and unset `LANG`.
+        let plan = plan_utf8_pty_locale_env(|k| match k {
+            "LC_CTYPE" => Some("UTF-8"),
+            _ => None,
+        });
+        assert_eq!(plan.remove, vec!["LC_CTYPE"]);
+        assert_eq!(
+            plan.set,
+            vec![
+                ("LANG", DEFAULT_UTF8_LOCALE.to_string()),
+                ("LESSCHARSET", DEFAULT_LESSCHARSET.to_string()),
+            ]
+        );
+
+        // 3. Existing valid UTF-8 `LANG` and `LESSCHARSET` are preserved untouched.
+        let plan = plan_utf8_pty_locale_env(|k| match k {
+            "LANG" => Some("zh_CN.UTF-8"),
+            "LESSCHARSET" => Some("utf-8"),
+            _ => None,
+        });
+        assert_eq!(plan.remove, Vec::<&str>::new());
+        assert_eq!(plan.set, Vec::<(&str, String)>::new());
+
+        // 4. Non-UTF-8 `LC_ALL=C` + `LC_CTYPE=POSIX` stripped while preserving valid `LANG`.
+        let plan = plan_utf8_pty_locale_env(|k| match k {
+            "LC_ALL" => Some("C"),
+            "LC_CTYPE" => Some("POSIX"),
+            "LANG" => Some("ja_JP.UTF-8"),
+            _ => None,
+        });
+        assert_eq!(plan.remove, vec!["LC_ALL", "LC_CTYPE"]);
+        assert_eq!(
+            plan.set,
+            vec![("LESSCHARSET", DEFAULT_LESSCHARSET.to_string())]
+        );
+
+        // 5. Valid UTF-8 `LC_ALL` stays intact while bare `LC_CTYPE=UTF-8` is still stripped.
+        let plan = plan_utf8_pty_locale_env(|k| match k {
+            "LC_ALL" => Some("C.UTF-8"),
+            "LC_CTYPE" => Some("UTF-8"),
+            _ => None,
+        });
+        assert_eq!(plan.remove, vec!["LC_CTYPE"]);
+        assert_eq!(
+            plan.set,
+            vec![("LESSCHARSET", DEFAULT_LESSCHARSET.to_string())]
+        );
     }
 }

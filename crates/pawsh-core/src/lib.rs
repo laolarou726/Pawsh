@@ -60,10 +60,12 @@ pub use palette::{
 };
 pub use session::{
     CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
-    DEFAULT_OUTPUT_CHANNEL_CAPACITY, LOCAL_TRANSPORT_ID, LocalShellConfig, NoticeLevel,
-    SessionControlEvent, SessionNotice, SessionTarget, TERMINAL_EVENT_CLIPBOARD_LOAD,
-    TERMINAL_EVENT_NOTIFICATION, TERMINAL_EVENT_PROGRESS, TERMINAL_EVENT_SOURCE_ID,
-    TerminalProtocolEvent, TransportControl, TransportPluginEvent, TransportStreams,
+    DEFAULT_LESSCHARSET, DEFAULT_OUTPUT_CHANNEL_CAPACITY, DEFAULT_UTF8_LOCALE, LOCAL_TRANSPORT_ID,
+    LocalShellConfig, NoticeLevel, SessionControlEvent, SessionNotice, SessionTarget,
+    TERMINAL_EVENT_CLIPBOARD_LOAD, TERMINAL_EVENT_NOTIFICATION, TERMINAL_EVENT_PROGRESS,
+    TERMINAL_EVENT_SOURCE_ID, TerminalProtocolEvent, TransportControl, TransportPluginEvent,
+    TransportStreams, Utf8LocaleEnvPlan, is_bare_utf8_locale, is_valid_utf8_locale,
+    plan_utf8_pty_locale_env,
 };
 pub use terminal::{
     CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
