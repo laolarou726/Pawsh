@@ -64,7 +64,7 @@ jobs:
       notify_website: ${{ steps.meta.outputs.notify_website }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -168,7 +168,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Upload prepared release notes
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes-bundle
           path: .release-notes/*
@@ -235,10 +235,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download prepared release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes-bundle
           path: .release-notes
@@ -385,7 +385,7 @@ jobs:
             --appimagetool /usr/local/bin/appimagetool
 
       - name: Upload built artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pawsh-${{ matrix.name }}
           path: dist/*
@@ -401,17 +401,17 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: pawsh-*
           path: dist
           merge-multiple: true
 
       - name: Download prepared release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes-bundle
           path: .release-notes
@@ -450,7 +450,7 @@ jobs:
           find package-manifests -type f | sort
 
       - name: Upload package manager manifests artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: package-manifests
           path: package-manifests
