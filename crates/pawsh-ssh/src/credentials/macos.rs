@@ -145,7 +145,7 @@ fn get_sync(key: &CredentialKey) -> Result<Option<SecretString>, CredentialError
 
     let mut result: *const CFType = ptr::null();
     // SAFETY: `result` is a valid out-pointer; Security follows the Create rule on success.
-    let status = unsafe { SecItemCopyMatching(query.as_opaque(), &mut result) };
+    let status = unsafe { SecItemCopyMatching(query.as_opaque(), &raw mut result) };
     if status == errSecItemNotFound {
         return Ok(None);
     }
@@ -209,7 +209,7 @@ fn has_sync(key: &CredentialKey) -> Result<bool, CredentialError> {
 
     let mut result: *const CFType = ptr::null();
     // SAFETY: `result` is a valid out-pointer; release any returned CF object immediately.
-    let status = unsafe { SecItemCopyMatching(query.as_opaque(), &mut result) };
+    let status = unsafe { SecItemCopyMatching(query.as_opaque(), &raw mut result) };
     if let Some(nn) = ptr::NonNull::new(result.cast_mut()) {
         // SAFETY: `SecItemCopyMatching` follows the Create rule, so we own this reference.
         let _owned = unsafe { CFRetained::from_raw(nn) };

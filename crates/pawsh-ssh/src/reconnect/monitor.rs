@@ -398,9 +398,9 @@ mod macos_watcher {
                 let mut notifier: u32 = 0;
                 let root_port = IORegisterForSystemPower(
                     mac_ctx.cast::<c_void>(),
-                    &mut notify_port,
+                    &raw mut notify_port,
                     power_cb,
-                    &mut notifier,
+                    &raw mut notifier,
                 );
                 if root_port != 0 && !notify_port.is_null() {
                     (*mac_ctx)
@@ -427,7 +427,7 @@ mod macos_watcher {
                     release: None,
                     copy_description: None,
                 };
-                let store = SCDynamicStoreCreate(ptr::null(), cf_name, net_cb, &mut sc_ctx);
+                let store = SCDynamicStoreCreate(ptr::null(), cf_name, net_cb, &raw mut sc_ctx);
                 if !store.is_null() {
                     let k4 = b"State:/Network/Global/IPv4";
                     let k6 = b"State:/Network/Global/IPv6";

@@ -1991,7 +1991,7 @@ mod tests {
 
         while !(saw_title && saw_exit) {
             tokio::select! {
-                _ = &mut deadline => panic!("timed out waiting for worker title/exit"),
+                () = &mut deadline => panic!("timed out waiting for worker title/exit"),
                 ev = ctrl_rx.recv() => match ev {
                     Some((_, SessionControlEvent::TitleChanged(t))) if t == "worker-title" => {
                         saw_title = true;

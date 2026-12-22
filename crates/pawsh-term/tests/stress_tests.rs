@@ -324,7 +324,7 @@ async fn e2e_pty_flood_bounded_memory_and_pacing() {
         let mut frames_painted = 0usize;
         while !ui_done_flag.load(Ordering::Acquire) {
             tokio::select! {
-                _ = ui_notify.notified() => {
+                () = ui_notify.notified() => {
                     // Simulate 120Hz vsync frame boundary (8.33ms) before clearing dirty_gate.
                     tokio::time::sleep(Duration::from_micros(8_333)).await;
                     if ui_worker.take_dirty() {
@@ -333,7 +333,7 @@ async fn e2e_pty_flood_bounded_memory_and_pacing() {
                         frames_painted += 1;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
         frames_painted
@@ -345,7 +345,7 @@ async fn e2e_pty_flood_bounded_memory_and_pacing() {
 
     loop {
         tokio::select! {
-            _ = &mut deadline => panic!(
+            () = &mut deadline => panic!(
                 "timed out waiting for PTY flood to finish; parsed={} bytes",
                 worker.total_bytes_parsed()
             ),
