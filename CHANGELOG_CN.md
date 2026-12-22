@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-22
+
+### 亮点
+
+修复 GPUI 窗口内终端高级设置动作的分发问题，使字体连字、OpenType 字体特性、剪贴板读取策略、粘贴安全与音频响铃等配置立即生效并同步至所有活动终端窗格；同时统一终端设置文本框的焦点互斥、剪贴板复制粘贴及配置热重载同步行为。
+
+### 修复
+
+- **终端高级设置动作分发（`pawsh-app`）**：将 `TerminalAdvancedActionHandler` 由 `window.defer` 切换为 `cx.defer`（并在分发失败时记录警告日志），修复在「偏好设置 → 终端」中点击高级选项时因窗口已被借用导致静默报 `"window not found"` 而失效的问题，确保配置实时同步至全部终端窗格。
+- **终端设置输入框焦点、自动回填与剪贴板（`pawsh-app`）**：新增 `CoreTerminalUiState::clear_input_focus` 与 `sync_inputs_from_terminal`，确保 `font_input`、`font_features_input` 与 `audio_bell_path_input` 之间焦点互斥并自动收起选区；聚焦或选中空输入框时自动从当前配置回填内容；关闭连字或将音频响铃切离自定义模式时清除隐藏/禁用输入框焦点；`SetFontFeatures` 后始终规范化显示文本；并为这些输入框接入复制/粘贴快捷键及配置热重载与云同步刷新，附带无头 GPUI 回归测试。
+
 ## [1.3.0] - 2026-12-22
 
 ### 亮点

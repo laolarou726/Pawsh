@@ -4678,7 +4678,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-app"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4752,7 +4752,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-components"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "image",
@@ -4762,7 +4762,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-config"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "dirs 7.0.0",
  "pawsh-core",
@@ -4777,7 +4777,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-core"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4798,7 +4798,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-motion"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "serde",
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-ai"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "gpui",
@@ -4831,7 +4831,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-api"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4849,7 +4849,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-broadcast"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -4864,7 +4864,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-cloud-sync"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "argon2",
  "async-trait",
@@ -4895,7 +4895,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-command-blocks"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "dirs 7.0.0",
  "gpui",
@@ -4912,7 +4912,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-command-palette"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "pawsh-core",
@@ -4925,7 +4925,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-containers"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4945,7 +4945,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-env-isolation"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -4961,7 +4961,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-highlighter"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -4981,7 +4981,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-intellisense"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "criterion",
  "dirs 7.0.0",
@@ -5001,7 +5001,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-minimap"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5015,7 +5015,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-mosh"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-motion"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "pawsh-core",
@@ -5049,7 +5049,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-mux"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5073,7 +5073,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-notifications"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5087,7 +5087,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-recorder"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "dirs 7.0.0",
  "gpui",
@@ -5108,7 +5108,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-runtime"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -5126,7 +5126,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-scp"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5143,7 +5143,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-search"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5158,7 +5158,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-serial"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5178,7 +5178,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-sftp"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "dirs 7.0.0",
  "gpui",
@@ -5196,7 +5196,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-shortcuts-hud"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5211,7 +5211,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-snippets"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "jiff",
@@ -5229,7 +5229,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-split-panes"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "pawsh-core",
@@ -5242,7 +5242,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-ssh"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "gpui",
@@ -5263,7 +5263,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-ssh-tunnels"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5280,7 +5280,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-status-bar"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "pawsh-core",
@@ -5293,7 +5293,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-tabs"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",
@@ -5307,7 +5307,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-telemetry"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "criterion",
  "gpui",
@@ -5324,7 +5324,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-telnet"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5344,7 +5344,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-themes"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "pawsh-config",
@@ -5361,7 +5361,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-triggers"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -5382,7 +5382,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-window-effects"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "pawsh-config",
@@ -5396,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-ssh"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5423,7 +5423,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-term"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "aho-corasick",
  "alacritty_terminal",
@@ -5449,7 +5449,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-ui"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "gpui",
  "parking_lot 0.13.0",

@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-22
+
+### Highlights
+
+Fixes Wave 2 advanced terminal settings dispatch inside GPUI windows so font ligatures, OpenType font features, clipboard read policy, paste safety, and audio bell controls apply immediately to config and live terminal panes, alongside unified focus isolation, clipboard copy/paste, and config-reload synchronization for terminal settings text inputs.
+
+### Fixed
+
+- **Advanced Terminal Settings Dispatch (`pawsh-app`)**: Switched `TerminalAdvancedActionHandler` from `window.defer` to `cx.defer` (with warning telemetry on failure), resolving silent `"window not found"` drops when clicking advanced controls in Preferences → Terminal and ensuring live propagation to all open terminal panes.
+- **Terminal Settings Text Input Focus, Re-Seeding & Clipboard (`pawsh-app`)**: Added `CoreTerminalUiState::clear_input_focus` and `sync_inputs_from_terminal`, enforced mutually exclusive focus and selection collapse across `font_input`, `font_features_input`, and `audio_bell_path_input`, re-seeded empty inputs from config on focus/selection, cleared focus when hiding or disabling controls (toggling ligatures off or switching audio bell away from Custom), normalized `font_features_input` on `SetFontFeatures`, and wired `CopySelection` / `PasteClipboard` plus config hot-reload and cloud-sync input synchronization with a headless GPUI regression test.
+
 ## [1.3.0] - 2026-12-22
 
 ### Highlights
