@@ -723,6 +723,17 @@ impl SessionWorkerHandle {
             .map(ToOwned::to_owned)
     }
 
+    /// Returns `true` if the currently executing OSC 133 command is an interactive remote session
+    /// launcher (`ssh`, `mosh`, `telnet`, `docker exec`, `kubectl exec`, etc.) (lock-free).
+    #[inline]
+    pub fn is_running_remote_command(&self) -> bool {
+        self.shared
+            .latest_running_command
+            .load()
+            .as_deref()
+            .is_some_and(crate::engine::is_interactive_remote_command)
+    }
+
     /// Returns `true` if any OSC 133 semantic shell marker has been observed in this session (lock-free).
     #[inline]
     pub fn has_osc133(&self) -> bool {

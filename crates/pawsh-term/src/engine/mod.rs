@@ -59,7 +59,9 @@ pub use hyperlinks::{
 };
 pub use input::{encode_input_with_protocols, encode_key_event};
 pub use minimap::MAX_MINIMAP_BUCKETS;
-pub use osc133::MAX_COMMAND_BLOCKS;
+pub use osc133::{
+    MAX_COMMAND_BLOCKS, is_interactive_remote_command, is_interactive_subshell_command,
+};
 pub use search::{
     EXTRACT_SLICE_ROWS, MAX_SEARCH_MATCHES, SEARCH_PAGE_LINES, SearchIndex, TextPage,
     nearest_match_index,
@@ -1169,7 +1171,34 @@ impl TerminalEngine {
         let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
         let need_cwd_hint = self.blocks.cwd().is_none();
 
-        let extract_heuristic = || -> Option<PromptSnapshot> {
+        let extract_multiline_cwd_hint = |line_abs: u64, cur_prefix: &str| -> Option<Arc<str>> {
+            if line_abs == 0
+                || is_soft_wrapped_continuation(
+                    &self.term,
+                    &self.abs_tracker,
+                    line_abs - 1,
+                    line_abs,
+                )
+            {
+                return None;
+            }
+            let cols = self.term.grid().columns().min(u16::MAX as usize) as u16;
+            let prev = extract_grid_range_text(
+                &self.term,
+                &self.abs_tracker,
+                line_abs - 1,
+                0,
+                line_abs - 1,
+                cols,
+                true,
+            );
+            if !osc133::looks_like_multiline_prompt_header(&prev, cur_prefix) {
+                return None;
+            }
+            osc133::extract_cwd_hint_from_prompt_prefix(&prev).map(Arc::from)
+        };
+
+        let extract_heuristic = |force_cwd_hint: bool| -> Option<PromptSnapshot> {
             let raw = extract_grid_range_text(
                 &self.term,
                 &self.abs_tracker,
@@ -1180,10 +1209,15 @@ impl TerminalEngine {
                 false,
             );
             let (delim, after) = osc133::find_heuristic_prompt_split(&raw)?;
-            let cwd_hint = need_cwd_hint
-                .then(|| osc133::extract_cwd_hint_from_prompt_prefix(&raw[..delim]))
-                .flatten()
-                .map(Arc::from);
+            let want_cwd = need_cwd_hint || force_cwd_hint;
+            let prefix = &raw[..delim];
+            let cwd_hint = if want_cwd {
+                osc133::extract_cwd_hint_from_prompt_prefix(prefix)
+                    .map(Arc::from)
+                    .or_else(|| extract_multiline_cwd_hint(cur_abs, prefix))
+            } else {
+                None
+            };
             Some(PromptSnapshot {
                 input: Arc::from(&raw[after..]),
                 cwd_hint,
@@ -1191,7 +1225,18 @@ impl TerminalEngine {
         };
 
         if self.blocks.has_osc133() {
-            let prompt_block = self.blocks.active_prompt_block()?;
+            let Some(prompt_block) = self.blocks.active_prompt_block() else {
+                // Inside an interactive remote session or nested subshell (e.g. `ssh`, `sudo -i`,
+                // `docker exec`) launched from an OSC 133 shell, the outer block stays `Running`
+                // while the inner shell prints its own prompt without OSC 133 markers.
+                if self
+                    .running_command()
+                    .is_some_and(is_interactive_subshell_command)
+                {
+                    return extract_heuristic(true);
+                }
+                return None;
+            };
             if self.blocks.active_prompt_has_command_start() {
                 let start_abs = prompt_block.command_start_abs_line;
                 let start_col = prompt_block.command_start_col;
@@ -1213,17 +1258,23 @@ impl TerminalEngine {
                         cur_col,
                         false,
                     );
-                    let cwd_hint = if need_cwd_hint && start_col > 0 {
-                        let prefix = extract_grid_range_text(
-                            &self.term,
-                            &self.abs_tracker,
-                            start_abs,
-                            0,
-                            start_abs,
-                            start_col,
-                            false,
-                        );
-                        osc133::extract_cwd_hint_from_prompt_prefix(&prefix).map(Arc::from)
+                    let cwd_hint = if need_cwd_hint {
+                        let prefix = if start_col > 0 {
+                            extract_grid_range_text(
+                                &self.term,
+                                &self.abs_tracker,
+                                start_abs,
+                                0,
+                                start_abs,
+                                start_col,
+                                false,
+                            )
+                        } else {
+                            String::new()
+                        };
+                        osc133::extract_cwd_hint_from_prompt_prefix(&prefix)
+                            .map(Arc::from)
+                            .or_else(|| extract_multiline_cwd_hint(start_abs, &prefix))
                     } else {
                         None
                     };
@@ -1235,14 +1286,14 @@ impl TerminalEngine {
                 // Recover cleanly after `Ctrl+L` or terminal resize moving the cursor above or
                 // before the recorded OSC 133 `B` origin, while still rejecting hard `\r\n` lines.
                 if cur_abs < start_abs || (cur_abs == start_abs && cur_col < start_col) {
-                    return extract_heuristic();
+                    return extract_heuristic(false);
                 }
                 return None;
             }
-            return extract_heuristic();
+            return extract_heuristic(false);
         }
 
-        extract_heuristic()
+        extract_heuristic(false)
     }
 
     /// Extracts the active command line text preceding the cursor when the terminal is

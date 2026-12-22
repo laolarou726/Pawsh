@@ -18,6 +18,7 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, LocalShellConfig, SessionControlEvent,
     SessionId, SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
+    plan_utf8_pty_locale_env,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -207,9 +208,16 @@ impl LocalPtyTransport {
         cmd.env("TERM_PROGRAM", "Pawsh");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
 
-        #[cfg(not(target_os = "windows"))]
-        if std::env::var_os("LANG").is_none() {
-            cmd.env("LANG", "en_US.UTF-8");
+        // Ensure a valid UTF-8 locale and pager charset across Windows, macOS, and Linux so
+        // editors (`vim`, `nano`, `emacs`) and pagers (`less`, `git log`) render non-English
+        // characters directly instead of escaping them as `<e4><b8><ad>` / `<4e2d>`.
+        let locale_plan =
+            plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
+        for key in locale_plan.remove {
+            cmd.env_remove(key);
+        }
+        for (key, value) in locale_plan.set {
+            cmd.env(key, value);
         }
 
         for (key, value) in &self.config.env {
@@ -1431,5 +1439,180 @@ mod tests {
             .expect("close must not hang even when child ignores SIGHUP")
             .expect("close should succeed");
         assert!(transport.is_closed());
+    }
+
+    #[test]
+    fn build_command_injects_utf8_locale_and_lesscharset_and_honors_overrides() {
+        let default_transport =
+            LocalPtyTransport::new(SessionId::new(), LocalShellConfig::default());
+        let (_, cmd) = default_transport.build_command();
+        let lang = cmd
+            .get_env("LANG")
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("LANG must be set for UTF-8 editors/pagers");
+        assert!(
+            pawsh_core::is_valid_utf8_locale(lang),
+            "expected valid UTF-8 LANG, got {lang:?}"
+        );
+        let lesscharset = cmd
+            .get_env("LESSCHARSET")
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("LESSCHARSET must be set for git log / less");
+        assert_ne!(lesscharset.trim(), "");
+
+        // Explicit `LocalShellConfig.env` overrides always win over defaults.
+        let mut custom_env = std::collections::BTreeMap::new();
+        custom_env.insert("LANG".to_string(), "zh_CN.UTF-8".to_string());
+        custom_env.insert("LESSCHARSET".to_string(), "latin1".to_string());
+        let custom_transport = LocalPtyTransport::new(
+            SessionId::new(),
+            LocalShellConfig {
+                env: custom_env,
+                ..LocalShellConfig::default()
+            },
+        );
+        let (_, custom_cmd) = custom_transport.build_command();
+        assert_eq!(
+            custom_cmd.get_env("LANG").and_then(std::ffi::OsStr::to_str),
+            Some("zh_CN.UTF-8")
+        );
+        assert_eq!(
+            custom_cmd
+                .get_env("LESSCHARSET")
+                .and_then(std::ffi::OsStr::to_str),
+            Some("latin1")
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_conpty_vim_and_less_render_utf8_without_escaping() {
+        use crate::TerminalEngine;
+        use pawsh_core::CellFlags;
+        use std::path::Path;
+        use std::time::Duration;
+
+        async fn run_conpty_until<F: Fn(&str) -> bool>(cfg: LocalShellConfig, ready: F) -> String {
+            let mut transport = LocalPtyTransport::new(SessionId::new(), cfg);
+            let mut streams = transport
+                .start(TerminalSize::new(100, 24))
+                .await
+                .expect("ConPTY process should start");
+            let mut engine = TerminalEngine::with_default_scrollback(TerminalSize::new(100, 24));
+            let mut raw_collected = Vec::new();
+            let mut snapshot_text = String::new();
+
+            let deadline = tokio::time::sleep(Duration::from_secs(10));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    () = &mut deadline => panic!(
+                        "timed out waiting for ConPTY output; snapshot={snapshot_text:?} raw={:?}",
+                        String::from_utf8_lossy(&raw_collected)
+                    ),
+                    maybe_bytes = streams.output_rx.recv() => {
+                        let Some(bytes) = maybe_bytes else {
+                            break;
+                        };
+                        raw_collected.extend_from_slice(&bytes);
+                        engine.process_bytes(&bytes);
+                        // Answer ConPTY's initial DSR (`\x1b[6n`) / DA queries just like SessionWorker.
+                        for reply in engine.take_pty_writes() {
+                            let _ = transport.write(&reply).await;
+                        }
+                        let snap = engine.snapshot();
+                        snapshot_text.clear();
+                        for r in 0..snap.size.rows as usize {
+                            let line: String = snap
+                                .row_cells(r)
+                                .iter()
+                                .filter(|c| !c.flags.contains(CellFlags::WIDE_CHAR_SPACER))
+                                .map(|c| c.ch)
+                                .collect();
+                            snapshot_text.push_str(line.trim_end());
+                            snapshot_text.push('\n');
+                        }
+                        if ready(&snapshot_text) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let _ = transport.close().await;
+            snapshot_text
+        }
+
+        // 1. Verify live ConPTY shell receives UTF-8 `LANG` and `LESSCHARSET`.
+        let out = run_conpty_until(
+            LocalShellConfig {
+                program: Some("cmd.exe".to_string()),
+                args: vec![
+                    "/C".to_string(),
+                    "echo PAWSH_LOCALE:%LANG%:%LESSCHARSET%".to_string(),
+                ],
+                ..Default::default()
+            },
+            |text| text.contains("PAWSH_LOCALE:"),
+        )
+        .await;
+        assert!(
+            out.contains("UTF-8") || out.contains("utf8") || out.contains("utf-8"),
+            "expected UTF-8 locale in ConPTY output, got: {out:?}"
+        );
+        assert!(
+            out.contains("utf-8"),
+            "expected LESSCHARSET=utf-8 in ConPTY output, got: {out:?}"
+        );
+
+        // 2. When Git for Windows `vim.exe` is installed, verify Vim opens in UTF-8 mode
+        //    (`encoding=utf-8`) instead of `latin1` inside Pawsh's ConPTY.
+        let git_vim = Path::new(r"C:\Program Files\Git\usr\bin\vim.exe");
+        if git_vim.is_file() {
+            let vim_out = run_conpty_until(
+                LocalShellConfig {
+                    program: Some(git_vim.to_string_lossy().into_owned()),
+                    args: vec![
+                        "--clean".to_string(),
+                        "-Nu".to_string(),
+                        "NONE".to_string(),
+                        "-es".to_string(),
+                        "-c".to_string(),
+                        "redir => out | silent set encoding? | redir END | put =out | %print | q!"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+                |text| text.contains("encoding="),
+            )
+            .await;
+            assert!(
+                vim_out.contains("encoding=utf-8"),
+                "expected Vim to initialize encoding=utf-8 in Pawsh ConPTY, got: {vim_out:?}"
+            );
+        }
+
+        // 3. When Git for Windows `less.exe` is installed, verify `less` renders UTF-8 CJK
+        //    characters directly in ConPTY instead of escaping them as `<E4><B8><AD>`.
+        let git_less = Path::new(r"C:\Program Files\Git\usr\bin\less.exe");
+        if git_less.is_file() {
+            let tmp_path = std::env::temp_dir()
+                .join(format!("pawsh_utf8_less_test_{}.txt", std::process::id()));
+            std::fs::write(&tmp_path, "中文测试 UTF8_OK\n").expect("write temp utf8 file");
+            let less_out = run_conpty_until(
+                LocalShellConfig {
+                    program: Some(git_less.to_string_lossy().into_owned()),
+                    args: vec!["-FX".to_string(), tmp_path.to_string_lossy().into_owned()],
+                    ..Default::default()
+                },
+                |text| text.contains("UTF8_OK"),
+            )
+            .await;
+            let _ = std::fs::remove_file(&tmp_path);
+            assert!(
+                less_out.contains("中文测试") && !less_out.contains("<E4>"),
+                "expected less to render UTF-8 Chinese characters without <E4> escaping, got: {less_out:?}"
+            );
+        }
     }
 }

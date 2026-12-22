@@ -24,8 +24,9 @@ pub use engine::{
     TerminalEngine, TextPage, ViKeyOutcome, ViModeState, ViMotionKind, ViSearchDirection,
     ViSelectionMode, decode_base64_bounded, decode_bmp, decode_png, decode_sixel,
     decompress_zlib_bounded, encode_input_with_protocols, encode_key_event, generate_hint_labels,
-    link_at_cell, nearest_match_index, parse_file_path_target, parse_iterm2_file_payload,
-    scan_row_links, scan_viewport_hints, scan_viewport_links,
+    is_interactive_remote_command, is_interactive_subshell_command, link_at_cell,
+    nearest_match_index, parse_file_path_target, parse_iterm2_file_payload, scan_row_links,
+    scan_viewport_hints, scan_viewport_links,
 };
 pub use export::{ExportFormat, ExportOptions, ExportScope, export_engine_transcript};
 pub use observers::{

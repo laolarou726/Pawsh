@@ -1678,6 +1678,85 @@ fn active_prompt_snapshot_handles_modern_prompts_cwd_hints_and_ctrl_l_recovery()
 }
 
 #[test]
+fn active_prompt_snapshot_handles_remote_ssh_prompts_multiline_and_nested_ssh() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(120, 12), 100);
+
+    // 1. Remote Linux/macOS SSH prompt styles (Oh-My-Zsh robbyrussell clean & dirty, Powerline/
+    //    Agnoster, CentOS/RHEL brackets, Alpine root, and arrow-in-prefix Starship prompts).
+    for (line, expected_input, expected_cwd) in [
+        ("➜  ~ git st", "git st", Some("~")),
+        ("➜  ~ ", "", Some("~")),
+        ("➜  pawsh git:(main) git st", "git st", None),
+        ("➜  pawsh git:(main) ✗ git st", "git st", None),
+        ("➜  /etc/nginx git:(main) ls", "ls", Some("/etc/nginx")),
+        ("[user@centos ~]$ cd ", "cd ", Some("~")),
+        ("[root@rhel /etc/nginx]# cat ", "cat ", Some("/etc/nginx")),
+        (
+            "user@host \u{e0b0} ~/app \u{e0b0} git st",
+            "git st",
+            Some("~/app"),
+        ),
+        (
+            "user@host \u{e0b4} /var/log \u{e0b4} tail -f",
+            "tail -f",
+            Some("/var/log"),
+        ),
+        ("alpine# apk add", "apk add", None),
+        ("main → origin ❯ git push", "git push", None),
+    ] {
+        engine.reset();
+        engine.process_bytes(line.as_bytes());
+        let snap = engine
+            .active_prompt_snapshot()
+            .unwrap_or_else(|| panic!("expected Some prompt snapshot for {line:?}"));
+        assert_eq!(
+            snap.input.as_ref(),
+            expected_input,
+            "input mismatch for {line:?}"
+        );
+        assert_eq!(
+            snap.cwd_hint.as_deref(),
+            expected_cwd,
+            "cwd_hint mismatch for {line:?}"
+        );
+    }
+
+    // 2. Multi-line Starship & Kali prompts recover CWD from the header line above.
+    engine.reset();
+    engine.process_bytes("~/projects/app on \u{e0a0} main\r\n❯ cd ".as_bytes());
+    let starship = engine
+        .active_prompt_snapshot()
+        .expect("starship multiline prompt");
+    assert_eq!(starship.input.as_ref(), "cd ");
+    assert_eq!(starship.cwd_hint.as_deref(), Some("~/projects/app"));
+
+    engine.reset();
+    engine.process_bytes("┌──(kali㉿kali)-[/var/log]\r\n└─$ ls ".as_bytes());
+    let kali = engine
+        .active_prompt_snapshot()
+        .expect("kali multiline prompt");
+    assert_eq!(kali.input.as_ref(), "ls ");
+    assert_eq!(kali.cwd_hint.as_deref(), Some("/var/log"));
+
+    // 3. Running `ssh` inside an OSC 133 local shell falls back to heuristic extraction
+    //    (while ordinary commands like `run` remain suppressed).
+    engine.reset();
+    engine.process_bytes(
+        b"\x1b]7;file:///C:/Users/dev\x07\x1b]133;A\x07PS C:\\Users\\dev> \x1b]133;B\x07ssh ubuntu@prod\r\n\x1b]133;C\x07ubuntu@prod:~/srv$ git ch",
+    );
+    let nested_ssh = engine
+        .active_prompt_snapshot()
+        .expect("nested ssh inside OSC 133 shell should extract remote prompt");
+    assert_eq!(nested_ssh.input.as_ref(), "git ch");
+    assert_eq!(nested_ssh.cwd_hint.as_deref(), Some("~/srv"));
+    assert!(is_interactive_remote_command("ssh ubuntu@prod"));
+    assert!(is_interactive_remote_command(
+        "sudo docker exec -it web bash"
+    ));
+    assert!(!is_interactive_remote_command("cargo test"));
+}
+
+#[test]
 fn overscan_top_row_returns_line_above_viewport_and_handles_boundaries() {
     let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 50);
 
