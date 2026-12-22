@@ -221,7 +221,10 @@ fn resolve_initial_window_background(
 /// When `close_after_open` is provided (first-run OOBE handoff), the OOBE window is removed
 /// ONLY after the main workbench window finishes opening so `QuitMode::LastWindowClosed`
 /// never terminates the process mid-transition.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "window bootstrap threads owned config, plugin host, CLI options, and handoff state"
+)]
 fn spawn_main_workbench_window(
     config_store: ConfigStore,
     config: AppConfig,

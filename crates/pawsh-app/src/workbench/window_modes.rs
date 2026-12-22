@@ -179,14 +179,29 @@ pub fn apply_quake_window_geometry(window: &Window, bounds: Bounds<Pixels>, visi
             ) -> i32;
         }
 
+        #[inline]
+        fn f32_to_win32_i32(v: f32) -> i32 {
+            if !v.is_finite() {
+                return 0;
+            }
+            let clamped = f64::from(v.round()).clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "rounded Win32 pixel coordinate/dimension is clamped strictly within i32 range via exact f64 bounds"
+            )]
+            {
+                clamped as i32
+            }
+        }
+
         if let Some(hwnd) = crate::workbench::window_drag::resolve_window_native_hwnd(window)
             .or_else(active_pawsh_hwnd)
         {
             let scale = window.scale_factor();
-            let x = (f32::from(bounds.origin.x) * scale).round() as i32;
-            let y = (f32::from(bounds.origin.y) * scale).round() as i32;
-            let w = (f32::from(bounds.size.width) * scale).round().max(320.0) as i32;
-            let h = (f32::from(bounds.size.height) * scale).round().max(180.0) as i32;
+            let x = f32_to_win32_i32(f32::from(bounds.origin.x) * scale);
+            let y = f32_to_win32_i32(f32::from(bounds.origin.y) * scale);
+            let w = f32_to_win32_i32((f32::from(bounds.size.width) * scale).max(320.0));
+            let h = f32_to_win32_i32((f32::from(bounds.size.height) * scale).max(180.0));
             let flags = if visible {
                 SWP_SHOWWINDOW
             } else {
@@ -515,7 +530,7 @@ fn win32_tray_add_icon(hwnd: isize, tooltip: &str) -> bool {
     unsafe {
         let icon = LoadIconW(0, IDI_APPLICATION as *const u16);
         let data = NotifyIconDataW {
-            cb_size: size_of::<NotifyIconDataW>() as u32,
+            cb_size: u32::try_from(size_of::<NotifyIconDataW>()).unwrap_or(u32::MAX),
             hwnd,
             u_id: 0x5041_5753, // "PAWS"
             u_flags: NIF_ICON | NIF_TIP,
@@ -537,7 +552,7 @@ fn win32_tray_remove_icon(hwnd: isize) {
     }
 
     let data = NotifyIconDataW {
-        cb_size: size_of::<NotifyIconDataW>() as u32,
+        cb_size: u32::try_from(size_of::<NotifyIconDataW>()).unwrap_or(u32::MAX),
         hwnd,
         u_id: 0x5041_5753,
         u_flags: 0,
@@ -548,6 +563,39 @@ fn win32_tray_remove_icon(hwnd: isize) {
     // SAFETY: `data` is stack-local with exact `cb_size` matching `win32_tray_add_icon`.
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
+    }
+}
+
+/// Nudges Win32 `WM_SETCURSOR` when a hovered GPUI window changes its overlay state without
+/// pointer movement (working around `gpui_platform_windows::handle_cursor_changed` only invoking
+/// `SetCursor` on cursor visibility toggles rather than transitions between two visible cursors).
+pub fn refresh_native_cursor_if_hovered(native_hwnd: Option<isize>, window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        const WM_SETCURSOR: u32 = 0x0020;
+        const WM_MOUSEMOVE: isize = 0x0200;
+        const HTCLIENT: isize = 1;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        if !window.is_window_hovered() {
+            return;
+        }
+        let Some(hwnd) = native_hwnd.filter(|&h| h != 0) else {
+            return;
+        };
+        // SAFETY: `hwnd` is the live native handle for this GPUI window; posting `WM_SETCURSOR`
+        // with `(hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE))` queues a standard cursor refresh
+        // behind GPUI's `WM_GPUI_CURSOR_STYLE_CHANGED` message in FIFO order.
+        unsafe {
+            let lparam = HTCLIENT | (WM_MOUSEMOVE << 16);
+            let _ = PostMessageW(hwnd, WM_SETCURSOR, hwnd.cast_unsigned(), lparam);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (native_hwnd, window);
     }
 }
 

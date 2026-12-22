@@ -117,504 +117,528 @@ fn temp_config_dir(tag: &str) -> PathBuf {
     dir
 }
 
-#[gpui_kit::test]
-fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(cx: &mut TestAppContext) {
-    struct RowProbeHarness {
-        locale: Locale,
-        theme: Arc<ResolvedTheme>,
-        content_w: f32,
-        row_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
-        ctrl_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
-        tab_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    impl Render for RowProbeHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let i18n = make_i18n(self.locale);
-            let ct = &self.theme.components;
-            let motion = MotionPolicy::instant();
-
-            let row_specs: Vec<(&'static str, &'static str, Vec<String>)> = vec![
-                (
-                    "ws-closed-history-seg",
-                    "core.workspace.closed_history.title",
-                    [10, 20, 50, 100]
-                        .into_iter()
-                        .map(|n| n.to_string())
-                        .collect(),
-                ),
-                (
-                    "ws-quake-edge-seg",
-                    "core.workspace.quake.edge.label",
-                    vec![
-                        i18n.t("core.workspace.quake.edge.top").into_owned(),
-                        i18n.t("core.workspace.quake.edge.bottom").into_owned(),
-                        i18n.t("core.workspace.quake.edge.left").into_owned(),
-                        i18n.t("core.workspace.quake.edge.right").into_owned(),
-                    ],
-                ),
-                (
-                    "ws-quake-height-seg",
-                    "core.workspace.quake.height.label",
-                    [30, 40, 50, 65]
-                        .into_iter()
-                        .map(|p| format!("{p}%"))
-                        .collect(),
-                ),
-            ];
-
-            let mut group = SettingsGroup::new(ct).motion(motion);
-            for (seg_id, title_key, labels) in row_specs {
-                let cb = Rc::clone(&self.ctrl_bounds);
-                let rb = Rc::clone(&self.row_bounds);
-                let items: Vec<SegmentedItem> =
-                    labels.into_iter().map(SegmentedItem::new).collect();
-                let seg = div()
-                    .relative()
-                    .flex_shrink_0()
-                    .child(
-                        SegmentedControl::new(seg_id, items, 0, ct)
-                            .size(ControlSize::Xs)
-                            .compact()
-                            .pill_style(SegmentedPillStyle::Elevated)
-                            .motion(motion),
-                    )
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                cb.borrow_mut().insert(seg_id, bounds);
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    );
-
-                let row = div()
-                    .relative()
-                    .w_full()
-                    .child(
-                        SettingRow::new(
-                            format!("{seg_id}-row"),
-                            i18n.t(title_key).into_owned(),
-                            ct,
-                        )
-                        .indent(seg_id != "ws-closed-history-seg")
-                        .control(seg)
-                        .motion(motion),
-                    )
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                rb.borrow_mut().insert(seg_id, bounds);
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    );
-                group = group.child(row);
-            }
-
-            let ws = WorkspaceSettings::default();
-            let mut win_cfg = WindowSettings::default();
-            win_cfg.quake.enabled = true;
-            let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
-            let tb = Rc::clone(&self.tab_bounds);
-            let real_tab = div()
-                .relative()
-                .w(px(self.content_w))
-                .child(render_workspace_tab(
-                    &ws,
-                    &win_cfg,
-                    pawsh_config::ActiveSessionsDisplay::default(),
-                    &pawsh_config::AudioBellMode::Off,
-                    &i18n,
-                    &self.theme,
-                    &motion,
-                    &on_ws,
-                ))
-                .child(
-                    canvas(
-                        move |bounds, _, _| *tb.borrow_mut() = Some(bounds),
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-
-            div()
-                .w(px(self.content_w))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(group)
-                .child(real_tab)
+    #[gpui_kit::test]
+    fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
+        cx: &mut TestAppContext,
+    ) {
+        struct RowProbeHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            content_w: f32,
+            row_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+            ctrl_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+            tab_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
         }
-    }
 
-    for (theme_name, theme) in make_all_themes() {
-        for locale in [Locale::En, Locale::ZhCn] {
-            let (modal_w, _modal_h, nav_w) = compute_settings_modal_geometry(640.0, 480.0);
-            let narrow_content_w = (modal_w - nav_w - 32.0).max(320.0);
-            for content_w in [narrow_content_w, 580.0] {
-                let row_bounds = Rc::new(RefCell::new(HashMap::new()));
-                let ctrl_bounds = Rc::new(RefCell::new(HashMap::new()));
-                let tab_bounds = Rc::new(RefCell::new(None));
+        impl Render for RowProbeHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let ct = &self.theme.components;
+                let motion = MotionPolicy::instant();
 
-                let win = cx.open_window(size(px(content_w + 40.0), px(1200.0)), {
-                    let theme = Arc::clone(&theme);
-                    let rb = Rc::clone(&row_bounds);
-                    let cb = Rc::clone(&ctrl_bounds);
-                    let tb = Rc::clone(&tab_bounds);
-                    move |_, _| RowProbeHarness {
-                        locale,
-                        theme,
-                        content_w,
-                        row_bounds: rb,
-                        ctrl_bounds: cb,
-                        tab_bounds: tb,
-                    }
-                });
-                cx.run_until_parked();
-                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
-                    .unwrap();
+                let row_specs: Vec<(&'static str, &'static str, Vec<String>)> = vec![
+                    (
+                        "ws-closed-history-seg",
+                        "core.workspace.closed_history.title",
+                        [10, 20, 50, 100]
+                            .into_iter()
+                            .map(|n| n.to_string())
+                            .collect(),
+                    ),
+                    (
+                        "ws-quake-edge-seg",
+                        "core.workspace.quake.edge.label",
+                        vec![
+                            i18n.t("core.workspace.quake.edge.top").into_owned(),
+                            i18n.t("core.workspace.quake.edge.bottom").into_owned(),
+                            i18n.t("core.workspace.quake.edge.left").into_owned(),
+                            i18n.t("core.workspace.quake.edge.right").into_owned(),
+                        ],
+                    ),
+                    (
+                        "ws-quake-height-seg",
+                        "core.workspace.quake.height.label",
+                        [30, 40, 50, 65]
+                            .into_iter()
+                            .map(|p| format!("{p}%"))
+                            .collect(),
+                    ),
+                ];
 
-                let rbs = row_bounds.borrow();
-                let cbs = ctrl_bounds.borrow();
-                assert_eq!(rbs.len(), 3, "expected 3 probed workspace rows");
-                assert_eq!(cbs.len(), 3, "expected 3 probed compact segmented controls");
+                let mut group = SettingsGroup::new(ct).motion(motion);
+                for (seg_id, title_key, labels) in row_specs {
+                    let cb = Rc::clone(&self.ctrl_bounds);
+                    let rb = Rc::clone(&self.row_bounds);
+                    let items: Vec<SegmentedItem> =
+                        labels.into_iter().map(SegmentedItem::new).collect();
+                    let seg = div()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(
+                            SegmentedControl::new(seg_id, items, 0, ct)
+                                .size(ControlSize::Xs)
+                                .compact()
+                                .pill_style(SegmentedPillStyle::Elevated)
+                                .motion(motion),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    cb.borrow_mut().insert(seg_id, bounds);
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        );
 
-                for id in [
-                    "ws-closed-history-seg",
-                    "ws-quake-edge-seg",
-                    "ws-quake-height-seg",
-                ] {
-                    let rb = rbs.get(id).expect("missing row bounds");
-                    let cb = cbs.get(id).expect("missing ctrl bounds");
-                    let pad_x = if id == "ws-closed-history-seg" {
-                        24.0
-                    } else {
-                        38.0
-                    };
-                    let label_col_w =
-                        f32::from(rb.size.width) - f32::from(cb.size.width) - pad_x - 14.0;
-                    let row_h = f32::from(rb.size.height);
-                    assert!(
-                        label_col_w >= 140.0,
-                        "[{theme_name} {locale:?} w={content_w}] {id} label column squished: {label_col_w:.1}px (row={:.1}, ctrl={:.1})",
-                        f32::from(rb.size.width),
-                        f32::from(cb.size.width)
-                    );
-                    assert!(
-                        row_h <= 64.0,
-                        "[{theme_name} {locale:?} w={content_w}] {id} row height too tall (vertical wrapping): {row_h:.1}px"
-                    );
+                    let row = div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            SettingRow::new(
+                                format!("{seg_id}-row"),
+                                i18n.t(title_key).into_owned(),
+                                ct,
+                            )
+                            .indent(seg_id != "ws-closed-history-seg")
+                            .control(seg)
+                            .motion(motion),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    rb.borrow_mut().insert(seg_id, bounds);
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        );
+                    group = group.child(row);
                 }
 
-                let tab_b = tab_bounds.borrow().expect("workspace tab should prepaint");
-                assert!(
-                    f32::from(tab_b.size.width) <= content_w + 1.0,
-                    "[{theme_name} {locale:?} w={content_w}] workspace tab overflowed width: {:.1}px",
-                    f32::from(tab_b.size.width)
-                );
-                assert!(
-                    f32::from(tab_b.size.height) <= 900.0,
-                    "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
-                    f32::from(tab_b.size.height)
-                );
+                let ws = WorkspaceSettings::default();
+                let mut win_cfg = WindowSettings::default();
+                win_cfg.quake.enabled = true;
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+                let tb = Rc::clone(&self.tab_bounds);
+                let real_tab = div()
+                    .relative()
+                    .w(px(self.content_w))
+                    .child(render_workspace_tab(
+                        &ws,
+                        &win_cfg,
+                        pawsh_config::ActiveSessionsDisplay::default(),
+                        &pawsh_config::AudioBellMode::Off,
+                        &i18n,
+                        &self.theme,
+                        &motion,
+                        &on_ws,
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *tb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(self.content_w))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(group)
+                    .child(real_tab)
+            }
+        }
+
+        for (theme_name, theme) in make_all_themes() {
+            for locale in [Locale::En, Locale::ZhCn] {
+                let (modal_w, _modal_h, nav_w) = compute_settings_modal_geometry(640.0, 480.0);
+                let narrow_content_w = (modal_w - nav_w - 32.0).max(320.0);
+                for content_w in [narrow_content_w, 580.0] {
+                    let row_bounds = Rc::new(RefCell::new(HashMap::new()));
+                    let ctrl_bounds = Rc::new(RefCell::new(HashMap::new()));
+                    let tab_bounds = Rc::new(RefCell::new(None));
+
+                    let win = cx.open_window(size(px(content_w + 40.0), px(1200.0)), {
+                        let theme = Arc::clone(&theme);
+                        let rb = Rc::clone(&row_bounds);
+                        let cb = Rc::clone(&ctrl_bounds);
+                        let tb = Rc::clone(&tab_bounds);
+                        move |_, _| RowProbeHarness {
+                            locale,
+                            theme,
+                            content_w,
+                            row_bounds: rb,
+                            ctrl_bounds: cb,
+                            tab_bounds: tb,
+                        }
+                    });
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+
+                    let rbs = row_bounds.borrow();
+                    let cbs = ctrl_bounds.borrow();
+                    assert_eq!(rbs.len(), 3, "expected 3 probed workspace rows");
+                    assert_eq!(cbs.len(), 3, "expected 3 probed compact segmented controls");
+
+                    for id in [
+                        "ws-closed-history-seg",
+                        "ws-quake-edge-seg",
+                        "ws-quake-height-seg",
+                    ] {
+                        let rb = rbs.get(id).expect("missing row bounds");
+                        let cb = cbs.get(id).expect("missing ctrl bounds");
+                        let pad_x = if id == "ws-closed-history-seg" {
+                            24.0
+                        } else {
+                            38.0
+                        };
+                        let label_col_w =
+                            f32::from(rb.size.width) - f32::from(cb.size.width) - pad_x - 14.0;
+                        let row_h = f32::from(rb.size.height);
+                        assert!(
+                            label_col_w >= 140.0,
+                            "[{theme_name} {locale:?} w={content_w}] {id} label column squished: {label_col_w:.1}px (row={:.1}, ctrl={:.1})",
+                            f32::from(rb.size.width),
+                            f32::from(cb.size.width)
+                        );
+                        assert!(
+                            row_h <= 64.0,
+                            "[{theme_name} {locale:?} w={content_w}] {id} row height too tall (vertical wrapping): {row_h:.1}px"
+                        );
+                    }
+
+                    let tab_b = tab_bounds.borrow().expect("workspace tab should prepaint");
+                    assert!(
+                        f32::from(tab_b.size.width) <= content_w + 1.0,
+                        "[{theme_name} {locale:?} w={content_w}] workspace tab overflowed width: {:.1}px",
+                        f32::from(tab_b.size.width)
+                    );
+                    assert!(
+                        f32::from(tab_b.size.height) <= 900.0,
+                        "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
+                        f32::from(tab_b.size.height)
+                    );
+                }
             }
         }
     }
-}
 
-#[gpui_kit::test]
-fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(cx: &mut TestAppContext) {
-    struct PrefsHarness {
-        active_tab: String,
-        locale: Locale,
-        theme: Arc<ResolvedTheme>,
-        vp_w: f32,
-        vp_h: f32,
-        ui_ext: Rc<RefCell<UiExtensionRegistry>>,
-        terminal_ui: CoreTerminalUiState,
-        kb_ui: CoreKeybindingsUiState,
-        kb_cfg: KeybindingsConfig,
-        ws_cfg: WorkspaceSettings,
-        win_cfg: WindowSettings,
-        ui_cfg: UiSettings,
-        term_cfg: TerminalSettings,
-        log_cfg: LogConfig,
-        profiles: LocalProfileCatalog,
-        update_snap: UpdateSnapshot,
-        update_cfg: UpdateSettings,
-        commands: CommandRegistry,
-        services: ServiceRegistry,
-        pages: PageTransitionController<String>,
-        root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    }
+    #[gpui_kit::test]
+    fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(
+        cx: &mut TestAppContext,
+    ) {
+        struct PrefsHarness {
+            active_tab: String,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            ui_ext: Rc<RefCell<UiExtensionRegistry>>,
+            terminal_ui: CoreTerminalUiState,
+            kb_ui: CoreKeybindingsUiState,
+            kb_cfg: KeybindingsConfig,
+            ws_cfg: WorkspaceSettings,
+            win_cfg: WindowSettings,
+            ui_cfg: UiSettings,
+            term_cfg: TerminalSettings,
+            log_cfg: LogConfig,
+            profiles: LocalProfileCatalog,
+            update_snap: UpdateSnapshot,
+            update_cfg: UpdateSettings,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            pages: PageTransitionController<String>,
+            root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
 
-    impl Render for PrefsHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let i18n = make_i18n(self.locale);
-            let motion = MotionPolicy::instant();
-            let sink = host_action_sink(|_, _, _| {});
-            let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
-            let on_kb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
-            let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
-            let on_upd: CoreUpdateCallback = Rc::new(|_, _, _| {});
-            let view = WorkspaceRenderView {
-                window_id: WindowId::new(),
-                theme: &self.theme,
-                motion: &motion,
-                i18n: &i18n,
-                system_tone: if self.theme.palette.is_light {
-                    ThemeTone::Light
-                } else {
-                    ThemeTone::Dark
-                },
-                system_accent: Some(RgbColor::from_u32(0x38BDF8)),
-                terminal_settings: &self.term_cfg,
-                active_sessions_display: self.ui_cfg.active_sessions_display,
-                tabs: &[],
-                active_tab: TabId::new(),
-                active_pane: None,
-                active_session: None,
-                active_cursor: None,
-                active_env_style: None,
-                all_sessions: &[],
-                zoomed_pane: None,
-                font_zoom_percent: None,
-                window_focused: true,
-                viewport_size: size(px(self.vp_w), px(self.vp_h)),
-                active_overlay: None,
-                active_popover: None,
-                settings_open: true,
-                active_settings_tab: Some(self.active_tab.as_str()),
-                reduce_motion: false,
-                commands: &self.commands,
-                quick_connect: &[],
-                plugin_descriptors: &[],
-                services: &self.services,
-            };
-            let modal_motion = SettingsModalMotion {
-                presence_phase: PresencePhase::Entered,
-                presence_progress: 1.0,
-                page_transition: &self.pages,
-            };
-            let ui_ext = self.ui_ext.borrow();
-            let el = render_core_settings_modal(
-                &self.active_tab,
-                &modal_motion,
-                &self.terminal_ui,
-                &self.kb_ui,
-                &self.kb_cfg,
-                &[],
-                &self.ws_cfg,
-                &self.win_cfg,
-                &self.ui_cfg,
-                &self.log_cfg,
-                PathBuf::from(".").as_path(),
-                &self.profiles,
-                &self.update_snap,
-                &self.update_cfg,
-                &view,
-                &ui_ext,
-                &sink,
-                &on_term,
-                &on_kb,
-                &on_ws,
-                &on_upd,
-            );
-            let rb = Rc::clone(&self.root_bounds);
-            div()
-                .relative()
-                .w(px(self.vp_w))
-                .h(px(self.vp_h))
-                .child(el)
-                .child(
-                    canvas(
-                        move |bounds, _, _| *rb.borrow_mut() = Some(bounds),
-                        |_, (), _, _| {},
+        impl Render for PrefsHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
+                let on_kb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+                let on_upd: CoreUpdateCallback = Rc::new(|_, _, _| {});
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &self.term_cfg,
+                    active_sessions_display: self.ui_cfg.active_sessions_display,
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(self.active_tab.as_str()),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+                let modal_motion = SettingsModalMotion {
+                    presence_phase: PresencePhase::Entered,
+                    presence_progress: 1.0,
+                    page_transition: &self.pages,
+                };
+                let ui_ext = self.ui_ext.borrow();
+                let el = render_core_settings_modal(
+                    &self.active_tab,
+                    &modal_motion,
+                    &self.terminal_ui,
+                    &self.kb_ui,
+                    &self.kb_cfg,
+                    &[],
+                    &self.ws_cfg,
+                    &self.win_cfg,
+                    &self.ui_cfg,
+                    &self.log_cfg,
+                    PathBuf::from(".").as_path(),
+                    &self.profiles,
+                    &self.update_snap,
+                    &self.update_cfg,
+                    &view,
+                    &ui_ext,
+                    &sink,
+                    &on_term,
+                    &on_kb,
+                    &on_ws,
+                    &on_upd,
+                );
+                let rb = Rc::clone(&self.root_bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(el)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *rb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .absolute()
-                    .inset_0(),
-                )
+            }
         }
-    }
 
-    let cfg_dir = temp_config_dir("prefs-matrix");
-    let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
-    let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
-    let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
-    {
-        let mut reg = ui_ext.borrow_mut();
-        for p in ui_plugins {
-            reg.register(p);
-        }
-    }
-
-    let init_win = cx.open_window(size(px(1100.0), px(760.0)), {
-        let ui_ext = Rc::clone(&ui_ext);
-        let root_bounds = Rc::new(RefCell::new(None));
-        move |window, cx| {
+        let cfg_dir = temp_config_dir("prefs-matrix");
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
+        let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+        let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+        {
             let mut reg = ui_ext.borrow_mut();
-            for pid in &plugin_ids {
-                let _ = reg.activate(pid, None, &cfg_dir, window, cx);
-            }
-            drop(reg);
-            PrefsHarness {
-                active_tab: TAB_TERMINAL.to_string(),
-                locale: Locale::En,
-                theme: make_dark_acrylic_theme(),
-                vp_w: 1100.0,
-                vp_h: 760.0,
-                ui_ext,
-                terminal_ui: CoreTerminalUiState::default(),
-                kb_ui: CoreKeybindingsUiState::default(),
-                kb_cfg: KeybindingsConfig::default(),
-                ws_cfg: WorkspaceSettings::default(),
-                win_cfg: WindowSettings::default(),
-                ui_cfg: UiSettings::default(),
-                term_cfg: TerminalSettings::default(),
-                log_cfg: LogConfig::default(),
-                profiles: LocalProfileCatalog::default(),
-                update_snap: make_update_snapshot(),
-                update_cfg: UpdateSettings::default(),
-                commands: CommandRegistry::new(),
-                services: ServiceRegistry::new(),
-                pages: PageTransitionController::new(TAB_TERMINAL.to_string()),
-                root_bounds,
+            for p in ui_plugins {
+                reg.register(p);
             }
         }
-    });
 
-    let mut tab_ids: Vec<String> = vec![
-        TAB_TERMINAL.to_string(),
-        TAB_KEYBINDINGS.to_string(),
-        TAB_WORKSPACE.to_string(),
-        TAB_PLUGINS.to_string(),
-        TAB_ABOUT.to_string(),
-    ];
-    for tab in ui_ext.borrow().settings_tabs() {
-        if !tab_ids.contains(&tab.id) {
-            tab_ids.push(tab.id.clone());
+        let init_win = cx.open_window(size(px(1100.0), px(760.0)), {
+            let ui_ext = Rc::clone(&ui_ext);
+            let root_bounds = Rc::new(RefCell::new(None));
+            move |window, cx| {
+                let mut reg = ui_ext.borrow_mut();
+                for pid in &plugin_ids {
+                    let _ = reg.activate(pid, None, &cfg_dir, window, cx);
+                }
+                drop(reg);
+                PrefsHarness {
+                    active_tab: TAB_TERMINAL.to_string(),
+                    locale: Locale::En,
+                    theme: make_dark_acrylic_theme(),
+                    vp_w: 1100.0,
+                    vp_h: 760.0,
+                    ui_ext,
+                    terminal_ui: CoreTerminalUiState::default(),
+                    kb_ui: CoreKeybindingsUiState::default(),
+                    kb_cfg: KeybindingsConfig::default(),
+                    ws_cfg: WorkspaceSettings::default(),
+                    win_cfg: WindowSettings::default(),
+                    ui_cfg: UiSettings::default(),
+                    term_cfg: TerminalSettings::default(),
+                    log_cfg: LogConfig::default(),
+                    profiles: LocalProfileCatalog::default(),
+                    update_snap: make_update_snapshot(),
+                    update_cfg: UpdateSettings::default(),
+                    commands: CommandRegistry::new(),
+                    services: ServiceRegistry::new(),
+                    pages: PageTransitionController::new(TAB_TERMINAL.to_string()),
+                    root_bounds,
+                }
+            }
+        });
+
+        let mut tab_ids: Vec<String> = vec![
+            TAB_TERMINAL.to_string(),
+            TAB_KEYBINDINGS.to_string(),
+            TAB_WORKSPACE.to_string(),
+            TAB_PLUGINS.to_string(),
+            TAB_ABOUT.to_string(),
+        ];
+        for tab in ui_ext.borrow().settings_tabs() {
+            if !tab_ids.contains(&tab.id) {
+                tab_ids.push(tab.id.clone());
+            }
         }
-    }
-    assert!(
-        tab_ids.len() >= 5,
-        "expected at least 5 core preferences tabs, got {}",
-        tab_ids.len()
-    );
+        assert!(
+            tab_ids.len() >= 5,
+            "expected at least 5 core preferences tabs, got {}",
+            tab_ids.len()
+        );
 
-    for (theme_name, theme) in make_all_themes() {
-        for locale in [Locale::En, Locale::ZhCn] {
-            for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
-                cx.update_window(init_win.into(), |_, window, _cx| {
-                    window.resize(size(px(vp_w), px(vp_h)));
-                })
-                .unwrap();
+        for (theme_name, theme) in make_all_themes() {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                    cx.update_window(init_win.into(), |_, window, _cx| {
+                        window.resize(size(px(vp_w), px(vp_h)));
+                    })
+                    .unwrap();
 
-                for tab_id in &tab_ids {
-                    init_win
-                        .update(cx, |view, _, cx| {
-                            view.active_tab = tab_id.clone();
-                            view.locale = locale;
-                            view.theme = Arc::clone(&theme);
-                            view.vp_w = vp_w;
-                            view.vp_h = vp_h;
-                            view.pages = PageTransitionController::new(tab_id.clone());
-                            *view.root_bounds.borrow_mut() = None;
-                            cx.notify();
+                    for tab_id in &tab_ids {
+                        init_win
+                            .update(cx, |view, _, cx| {
+                                view.active_tab = tab_id.clone();
+                                view.locale = locale;
+                                view.theme = Arc::clone(&theme);
+                                view.vp_w = vp_w;
+                                view.vp_h = vp_h;
+                                view.pages = PageTransitionController::new(tab_id.clone());
+                                *view.root_bounds.borrow_mut() = None;
+                                cx.notify();
+                            })
+                            .unwrap();
+                        cx.run_until_parked();
+                        cx.update_window(init_win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
                         })
                         .unwrap();
-                    cx.run_until_parked();
-                    cx.update_window(init_win.into(), |_, window, cx| window.draw(cx).clear(cx))
-                        .unwrap();
 
-                    let rb = init_win
+                        let rb = init_win
                         .read_with(cx, |v, _| *v.root_bounds.borrow())
                         .unwrap()
                         .unwrap_or_else(|| {
                             panic!("missing bounds for tab={tab_id} {theme_name} {locale:?} {vp_w}x{vp_h}")
                         });
-                    assert!(
-                        f32::from(rb.size.width) <= vp_w + 1.0
-                            && f32::from(rb.size.height) <= vp_h + 1.0,
-                        "modal root overflow on tab={tab_id} {theme_name} {locale:?} {vp_w}x{vp_h}: {:?}",
-                        rb.size
-                    );
+                        assert!(
+                            f32::from(rb.size.width) <= vp_w + 1.0
+                                && f32::from(rb.size.height) <= vp_h + 1.0,
+                            "modal root overflow on tab={tab_id} {theme_name} {locale:?} {vp_w}x{vp_h}: {:?}",
+                            rb.size
+                        );
+                    }
                 }
             }
         }
     }
-}
 
-#[gpui_kit::test]
-fn oobe_all_four_steps_render_at_default_and_min_sizes_in_en_and_zh(cx: &mut TestAppContext) {
-    ensure_oobe_i18n_registered();
-    for (win_w, win_h) in [
-        (OOBE_WINDOW_WIDTH, OOBE_WINDOW_HEIGHT),
-        (OOBE_MIN_WIDTH, OOBE_MIN_HEIGHT),
-    ] {
-        for locale in [Locale::En, Locale::ZhCn] {
-            let launch = OobeLaunchConfig {
-                initial_locale: Some(locale),
-                system_tone: ThemeTone::Dark,
-                system_accent: Some(RgbColor::from_u32(0x38BDF8)),
-                initial_use_system_accent: false,
-                themes: default_theme_options(),
-                plugins: Some(full_catalog_plugin_options()),
-                initial_cursor_blink_style: CursorBlinkStyle::Solid,
-                initial_motion_settings: MotionSettings::from_preset(MotionPreset::Off),
-                motion_plugin_enabled: true,
-                core_reduce_motion: None,
-                os_reduce_motion: false,
-            };
-            let win = cx.open_window(size(px(win_w), px(win_h)), move |window, cx| {
-                let cb: OobeFinishCallback = Box::new(|_, _, _| {});
-                OobeWindowView::new(launch, cb, window, cx)
-            });
+    #[gpui_kit::test]
+    fn oobe_all_four_steps_render_at_default_and_min_sizes_in_en_and_zh(cx: &mut TestAppContext) {
+        ensure_oobe_i18n_registered();
+        for (win_w, win_h) in [
+            (OOBE_WINDOW_WIDTH, OOBE_WINDOW_HEIGHT),
+            (OOBE_MIN_WIDTH, OOBE_MIN_HEIGHT),
+        ] {
+            for locale in [Locale::En, Locale::ZhCn] {
+                let launch = OobeLaunchConfig {
+                    initial_locale: Some(locale),
+                    system_tone: ThemeTone::Dark,
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    initial_use_system_accent: false,
+                    themes: default_theme_options(),
+                    plugins: Some(full_catalog_plugin_options()),
+                    initial_cursor_blink_style: CursorBlinkStyle::Solid,
+                    initial_motion_settings: MotionSettings::from_preset(MotionPreset::Off),
+                    motion_plugin_enabled: true,
+                    core_reduce_motion: None,
+                    os_reduce_motion: false,
+                };
+                let win = cx.open_window(size(px(win_w), px(win_h)), move |window, cx| {
+                    let cb: OobeFinishCallback = Box::new(|_, _, _| {});
+                    OobeWindowView::new(launch, cb, window, cx)
+                });
 
-            for step in [
-                OobeStep::Language,
-                OobeStep::ThemeAndColors,
-                OobeStep::Plugins,
-                OobeStep::Ready,
-            ] {
-                win.update(cx, |v, _, cx| {
-                    v.go_to_step(step, cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                for step in [
+                    OobeStep::Language,
+                    OobeStep::ThemeAndColors,
+                    OobeStep::Plugins,
+                    OobeStep::Ready,
+                ] {
+                    win.update(cx, |v, _, cx| {
+                        v.go_to_step(step, cx);
+                    })
                     .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+                }
             }
         }
     }
-}
 
-#[gpui_kit::test]
-fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut TestAppContext) {
-    struct ModalsHarness {
-        mode_guard: bool,
-        locale: Locale,
-        theme: Arc<ResolvedTheme>,
-        vp_w: f32,
-        vp_h: f32,
-        bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    }
+    #[gpui_kit::test]
+    fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(
+        cx: &mut TestAppContext,
+    ) {
+        struct ModalsHarness {
+            mode_guard: bool,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
 
-    impl Render for ModalsHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let i18n = make_i18n(self.locale);
-            let motion = MotionPolicy::instant();
-            let el = if self.mode_guard {
-                let long_cmd = format!(
-                    "kubectl --context=prod-us-east-1-primary-cluster delete namespace critical-billing-pipeline --grace-period=0 --force && rm -rf /var/lib/production/data/{}",
-                    "segment/".repeat(60)
-                );
-                let pending = PendingCommandGuard {
+        impl Render for ModalsHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let el = if self.mode_guard {
+                    let long_cmd = format!(
+                        "kubectl --context=prod-us-east-1-primary-cluster delete namespace critical-billing-pipeline --grace-period=0 --force && rm -rf /var/lib/production/data/{}",
+                        "segment/".repeat(60)
+                    );
+                    let pending = PendingCommandGuard {
                     session_id: SessionId::new(),
                     pane_id: PaneId::new(),
                     command: long_cmd,
@@ -632,18 +656,18 @@ fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut
                     typed_input: TextEditState::default(),
                     pending_enter_event: TerminalInputEvent::RawBytes(vec![b'\r']),
                 };
-                let cb: CommandGuardCallback = Rc::new(|_, _, _| {});
-                render_command_guard_modal(
-                    &pending,
-                    None,
-                    (PresencePhase::Entered, 1.0),
-                    &i18n,
-                    &self.theme,
-                    motion,
-                    &cb,
-                )
-            } else {
-                let sessions = vec![
+                    let cb: CommandGuardCallback = Rc::new(|_, _, _| {});
+                    render_command_guard_modal(
+                        &pending,
+                        None,
+                        (PresencePhase::Entered, 1.0),
+                        &i18n,
+                        &self.theme,
+                        motion,
+                        &cb,
+                    )
+                } else {
+                    let sessions = vec![
                     CloseConfirmSessionItem {
                         tab_id: TabId::new(),
                         pane_id: PaneId::new(),
@@ -665,198 +689,202 @@ fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut
                         running_command: Some("cargo build --release --workspace".to_string()),
                     },
                 ];
-                let cb: CloseConfirmCallback = Rc::new(|_, _, _| {});
-                render_close_confirm_modal(
-                    CloseConfirmIntent::CloseWindow,
-                    &sessions,
-                    false,
-                    None,
-                    (PresencePhase::Entered, 1.0),
-                    &i18n,
-                    &self.theme,
-                    motion,
-                    &cb,
-                )
-            };
-
-            let b = Rc::clone(&self.bounds);
-            div()
-                .relative()
-                .w(px(self.vp_w))
-                .h(px(self.vp_h))
-                .child(el)
-                .child(
-                    canvas(
-                        move |bounds, _, _| *b.borrow_mut() = Some(bounds),
-                        |_, (), _, _| {},
+                    let cb: CloseConfirmCallback = Rc::new(|_, _, _| {});
+                    render_close_confirm_modal(
+                        CloseConfirmIntent::CloseWindow,
+                        &sessions,
+                        false,
+                        None,
+                        (PresencePhase::Entered, 1.0),
+                        &i18n,
+                        &self.theme,
+                        motion,
+                        &cb,
                     )
-                    .absolute()
-                    .inset_0(),
-                )
+                };
+
+                let b = Rc::clone(&self.bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(el)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
         }
-    }
 
-    for mode_guard in [false, true] {
-        for (theme_name, theme) in make_all_themes() {
-            for locale in [Locale::En, Locale::ZhCn] {
-                for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
-                    let bounds = Rc::new(RefCell::new(None));
-                    let win = cx.open_window(size(px(vp_w), px(vp_h)), {
-                        let theme = Arc::clone(&theme);
-                        let b = Rc::clone(&bounds);
-                        move |_, _| ModalsHarness {
-                            mode_guard,
-                            locale,
-                            theme,
-                            vp_w,
-                            vp_h,
-                            bounds: b,
-                        }
-                    });
-                    cx.run_until_parked();
-                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
-                        .unwrap();
+        for mode_guard in [false, true] {
+            for (theme_name, theme) in make_all_themes() {
+                for locale in [Locale::En, Locale::ZhCn] {
+                    for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                        let bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let b = Rc::clone(&bounds);
+                            move |_, _| ModalsHarness {
+                                mode_guard,
+                                locale,
+                                theme,
+                                vp_w,
+                                vp_h,
+                                bounds: b,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
 
-                    let b = bounds.borrow().expect("modal wrapper should prepaint");
-                    let name = if mode_guard {
-                        "command_guard"
-                    } else {
-                        "close_confirm"
-                    };
-                    assert!(
-                        f32::from(b.size.width) <= vp_w + 1.0
-                            && f32::from(b.size.height) <= vp_h + 1.0,
-                        "[{name} {theme_name} {locale:?} {vp_w}x{vp_h}] modal overflowed viewport: {:?}",
-                        b.size
-                    );
+                        let b = bounds.borrow().expect("modal wrapper should prepaint");
+                        let name = if mode_guard {
+                            "command_guard"
+                        } else {
+                            "close_confirm"
+                        };
+                        assert!(
+                            f32::from(b.size.width) <= vp_w + 1.0
+                                && f32::from(b.size.height) <= vp_h + 1.0,
+                            "[{name} {theme_name} {locale:?} {vp_w}x{vp_h}] modal overflowed viewport: {:?}",
+                            b.size
+                        );
+                    }
                 }
             }
         }
     }
-}
 
-#[cfg(feature = "plugin-snippets")]
-#[gpui_kit::test]
-fn snippets_drawer_renders_cleanly_across_locales_themes_and_widths(cx: &mut TestAppContext) {
-    use pawsh_core::PluginId;
-    use pawsh_plugin_snippets::drawer::{render_snippet_card, render_snippets_drawer};
-    use pawsh_plugin_snippets::model::{DEFAULT_DRAWER_WIDTH_PX, SnippetEntry};
-    use pawsh_plugin_snippets::state::SnippetsRuntime;
+    #[cfg(feature = "plugin-snippets")]
+    #[gpui_kit::test]
+    fn snippets_drawer_renders_cleanly_across_locales_themes_and_widths(cx: &mut TestAppContext) {
+        use pawsh_core::PluginId;
+        use pawsh_plugin_snippets::drawer::{render_snippet_card, render_snippets_drawer};
+        use pawsh_plugin_snippets::model::{DEFAULT_DRAWER_WIDTH_PX, SnippetEntry};
+        use pawsh_plugin_snippets::state::SnippetsRuntime;
 
-    struct SnippetsDrawerHarness {
-        locale: Locale,
-        theme: Arc<ResolvedTheme>,
-        vp_w: f32,
-        vp_h: f32,
-        state: SnippetsRuntime,
-        long_snippet: SnippetEntry,
-        commands: CommandRegistry,
-        services: ServiceRegistry,
-        drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-        card_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    }
-
-    impl Render for SnippetsDrawerHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let i18n = make_i18n(self.locale);
-            let motion = MotionPolicy::instant();
-            let sink = host_action_sink(|_, _, _| {});
-            let term_cfg = TerminalSettings::default();
-            let view = WorkspaceRenderView {
-                window_id: WindowId::new(),
-                theme: &self.theme,
-                motion: &motion,
-                i18n: &i18n,
-                system_tone: if self.theme.palette.is_light {
-                    ThemeTone::Light
-                } else {
-                    ThemeTone::Dark
-                },
-                system_accent: Some(RgbColor::from_u32(0x38BDF8)),
-                terminal_settings: &term_cfg,
-                active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
-                tabs: &[],
-                active_tab: TabId::new(),
-                active_pane: None,
-                active_session: None,
-                active_cursor: None,
-                active_env_style: None,
-                all_sessions: &[],
-                zoomed_pane: None,
-                font_zoom_percent: None,
-                window_focused: true,
-                viewport_size: size(px(self.vp_w), px(self.vp_h)),
-                active_overlay: None,
-                active_popover: None,
-                settings_open: false,
-                active_settings_tab: None,
-                reduce_motion: false,
-                commands: &self.commands,
-                quick_connect: &[],
-                plugin_descriptors: &[],
-                services: &self.services,
-            };
-
-            let db = Rc::clone(&self.drawer_bounds);
-            let drawer = div()
-                .relative()
-                .h(px(self.vp_h))
-                .child(render_snippets_drawer(&self.state, 1.0, &view, &sink))
-                .child(
-                    canvas(
-                        move |bounds, _, _| *db.borrow_mut() = Some(bounds),
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-
-            let cb = Rc::clone(&self.card_bounds);
-            let card_probe = div()
-                .relative()
-                .w(px(308.0))
-                .child(render_snippet_card(
-                    99,
-                    &self.long_snippet,
-                    None,
-                    None,
-                    None,
-                    None,
-                    &[],
-                    &view,
-                    &sink,
-                ))
-                .child(
-                    canvas(
-                        move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-
-            div()
-                .w(px(self.vp_w))
-                .h(px(self.vp_h))
-                .flex()
-                .flex_row()
-                .items_start()
-                .justify_between()
-                .child(card_probe)
-                .child(drawer)
+        struct SnippetsDrawerHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            state: SnippetsRuntime,
+            long_snippet: SnippetEntry,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            card_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
         }
-    }
 
-    global_i18n().register_bundles(
-        &PluginId::from(pawsh_plugin_snippets::PLUGIN_ID),
-        pawsh_plugin_snippets::i18n::BUNDLES,
-    );
+        impl Render for SnippetsDrawerHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let term_cfg = TerminalSettings::default();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
 
-    let long_cmd = format!(
-        "kubectl get pods -n {{{{namespace|Kubernetes namespace|default}}}} --selector app=web-frontend --output=wide {}",
-        " --field-selector=status.phase=Running".repeat(3)
-    );
-    let long_snippet = SnippetEntry {
+                let db = Rc::clone(&self.drawer_bounds);
+                let drawer = div()
+                    .relative()
+                    .h(px(self.vp_h))
+                    .child(render_snippets_drawer(&self.state, 1.0, &view, &sink))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let cb = Rc::clone(&self.card_bounds);
+                let card_probe = div()
+                    .relative()
+                    .w(px(308.0))
+                    .child(render_snippet_card(
+                        99,
+                        &self.long_snippet,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        &view,
+                        &sink,
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .child(card_probe)
+                    .child(drawer)
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_snippets::PLUGIN_ID),
+            pawsh_plugin_snippets::i18n::BUNDLES,
+        );
+
+        let long_cmd = format!(
+            "kubectl get pods -n {{{{namespace|Kubernetes namespace|default}}}} --selector app=web-frontend --output=wide {}",
+            " --field-selector=status.phase=Running".repeat(3)
+        );
+        let long_snippet = SnippetEntry {
         id: "audit.long".to_string(),
         title: "Extremely Long Snippet Title For Layout Truncation Verification".to_string(),
         command: long_cmd,
@@ -873,74 +901,293 @@ fn snippets_drawer_renders_cleanly_across_locales_themes_and_widths(cx: &mut Tes
         ..SnippetEntry::default()
     };
 
-    let mut state = SnippetsRuntime::default();
-    state.activate_with(None);
-    state.drawer_open = true;
-    state.config.drawer_open = true;
-    state.config.snippets.push(long_snippet.clone());
-    state.config.snippets.push(SnippetEntry {
-        id: "audit.multiline".to_string(),
-        title: "Multiline Deploy Check".to_string(),
-        command: "git status -s\ndocker ps --format '{{.Names}}'".to_string(),
-        description: "Check working tree and running containers".to_string(),
-        folder: Some("System".to_string()),
-        tags: vec!["deploy".to_string()],
-        favorite: false,
-        ..SnippetEntry::default()
-    });
+        let mut state = SnippetsRuntime::default();
+        state.activate_with(None);
+        state.drawer_open = true;
+        state.config.drawer_open = true;
+        state.config.snippets.push(long_snippet.clone());
+        state.config.snippets.push(SnippetEntry {
+            id: "audit.multiline".to_string(),
+            title: "Multiline Deploy Check".to_string(),
+            command: "git status -s\ndocker ps --format '{{.Names}}'".to_string(),
+            description: "Check working tree and running containers".to_string(),
+            folder: Some("System".to_string()),
+            tags: vec!["deploy".to_string()],
+            favorite: false,
+            ..SnippetEntry::default()
+        });
 
-    for (theme_name, theme) in make_all_themes() {
-        for locale in [Locale::En, Locale::ZhCn] {
-            for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
-                let drawer_bounds = Rc::new(RefCell::new(None));
-                let card_bounds = Rc::new(RefCell::new(None));
-                let win = cx.open_window(size(px(vp_w), px(vp_h)), {
-                    let theme = Arc::clone(&theme);
-                    let state = state.clone();
-                    let long_snippet = long_snippet.clone();
-                    let db = Rc::clone(&drawer_bounds);
-                    let cb = Rc::clone(&card_bounds);
-                    move |_, _| SnippetsDrawerHarness {
-                        locale,
-                        theme,
-                        vp_w,
-                        vp_h,
-                        state,
-                        long_snippet,
-                        commands: CommandRegistry::new(),
-                        services: ServiceRegistry::new(),
-                        drawer_bounds: db,
-                        card_bounds: cb,
-                    }
-                });
-                cx.run_until_parked();
-                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
-                    .unwrap();
+        for (theme_name, theme) in make_all_themes() {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                    let drawer_bounds = Rc::new(RefCell::new(None));
+                    let card_bounds = Rc::new(RefCell::new(None));
+                    let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                        let theme = Arc::clone(&theme);
+                        let state = state.clone();
+                        let long_snippet = long_snippet.clone();
+                        let db = Rc::clone(&drawer_bounds);
+                        let cb = Rc::clone(&card_bounds);
+                        move |_, _| SnippetsDrawerHarness {
+                            locale,
+                            theme,
+                            vp_w,
+                            vp_h,
+                            state,
+                            long_snippet,
+                            commands: CommandRegistry::new(),
+                            services: ServiceRegistry::new(),
+                            drawer_bounds: db,
+                            card_bounds: cb,
+                        }
+                    });
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
 
-                let db = drawer_bounds.borrow().expect("drawer should prepaint");
-                let cb = card_bounds.borrow().expect("card should prepaint");
-                let expected_max_w = (vp_w * 0.45).clamp(240.0, 520.0);
-                assert!(
-                    f32::from(db.size.width) <= expected_max_w + 1.0
-                        && f32::from(db.size.width) <= vp_w + 1.0
-                        && f32::from(db.size.height) <= vp_h + 1.0,
-                    "[snippets-drawer {theme_name} {locale:?} {vp_w}x{vp_h}] drawer bounds out of range: {:?} (expected max_w {expected_max_w})",
-                    db.size
-                );
-                if vp_w >= 1000.0 {
+                    let db = drawer_bounds.borrow().expect("drawer should prepaint");
+                    let cb = card_bounds.borrow().expect("card should prepaint");
+                    let expected_max_w = (vp_w * 0.45).clamp(240.0, 520.0);
                     assert!(
-                        (f32::from(db.size.width) - DEFAULT_DRAWER_WIDTH_PX).abs() <= 1.0,
-                        "[snippets-drawer {theme_name} {locale:?} {vp_w}x{vp_h}] expected default width {DEFAULT_DRAWER_WIDTH_PX}, got {:?}",
-                        db.size.width
+                        f32::from(db.size.width) <= expected_max_w + 1.0
+                            && f32::from(db.size.width) <= vp_w + 1.0
+                            && f32::from(db.size.height) <= vp_h + 1.0,
+                        "[snippets-drawer {theme_name} {locale:?} {vp_w}x{vp_h}] drawer bounds out of range: {:?} (expected max_w {expected_max_w})",
+                        db.size
+                    );
+                    if vp_w >= 1000.0 {
+                        assert!(
+                            (f32::from(db.size.width) - DEFAULT_DRAWER_WIDTH_PX).abs() <= 1.0,
+                            "[snippets-drawer {theme_name} {locale:?} {vp_w}x{vp_h}] expected default width {DEFAULT_DRAWER_WIDTH_PX}, got {:?}",
+                            db.size.width
+                        );
+                    }
+                    let card_w = f32::from(cb.size.width);
+                    let card_h = f32::from(cb.size.height);
+                    assert!(
+                        card_w <= 308.5 && (115.0..=195.0).contains(&card_h),
+                        "[snippets-card {theme_name} {locale:?} {vp_w}x{vp_h}] unexpected card bounds: {card_w}x{card_h}"
                     );
                 }
-                let card_w = f32::from(cb.size.width);
-                let card_h = f32::from(cb.size.height);
-                assert!(
-                    card_w <= 308.5 && (115.0..=195.0).contains(&card_h),
-                    "[snippets-card {theme_name} {locale:?} {vp_w}x{vp_h}] unexpected card bounds: {card_w}x{card_h}"
-                );
             }
         }
+    }
+
+    #[cfg(feature = "plugin-ssh")]
+    #[gpui_kit::test]
+    fn connections_sidebar_renders_cleanly_across_locales_themes_and_narrow_widths(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::PluginId;
+        use pawsh_plugin_api::{OverlayId, QuickConnectProvider};
+        use pawsh_plugin_ssh::{
+            HostEditorDraft, HostEnvironmentChoice, OVERLAY_NEW_CONNECTION_MENU,
+            OVERLAY_TYPE_FILTER_MENU, SidebarFilterCache, SshUiState,
+            sidebar::{
+                render_new_connection_menu_popover, render_ssh_sidebar, render_type_filter_popover,
+            },
+        };
+
+        struct SidebarAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            sidebar_w: f32,
+            vp_h: f32,
+            shared: Arc<parking_lot::RwLock<pawsh_plugin_ssh::SshSharedState>>,
+            cache: SidebarFilterCache,
+            ui_state: SshUiState,
+            providers: Vec<Arc<dyn QuickConnectProvider>>,
+            active_popover_id: Option<&'static str>,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for SidebarAuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let term_cfg = TerminalSettings::default();
+                let pop_id = self.active_popover_id.map(OverlayId::new);
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(960.0), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: pop_id.as_ref(),
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &self.providers,
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let b = Rc::clone(&self.bounds);
+                let st = self.shared.read();
+                let saved_count = st.saved_profiles.len();
+                let sidebar = div()
+                    .relative()
+                    .w(px(self.sidebar_w))
+                    .h(px(self.vp_h))
+                    .child(render_ssh_sidebar(
+                        self.sidebar_w,
+                        &st.saved_profiles,
+                        &st.imported_profiles,
+                        &self.cache,
+                        &self.ui_state,
+                        true,
+                        None,
+                        &view,
+                        &sink,
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                drop(st);
+
+                let mut root = div()
+                    .relative()
+                    .w(px(960.0))
+                    .h(px(self.vp_h))
+                    .child(sidebar);
+                if self.active_popover_id == Some(OVERLAY_NEW_CONNECTION_MENU) {
+                    root = root.child(render_new_connection_menu_popover(
+                        self.sidebar_w,
+                        &view,
+                        &sink,
+                    ));
+                } else if self.active_popover_id == Some(OVERLAY_TYPE_FILTER_MENU) {
+                    root = root.child(render_type_filter_popover(
+                        self.sidebar_w,
+                        saved_count,
+                        &self.ui_state,
+                        &view,
+                        &sink,
+                    ));
+                }
+                root
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_ssh::PLUGIN_ID),
+            pawsh_plugin_ssh::i18n::BUNDLES,
+        );
+
+        let (ssh_domain, _) = pawsh_plugin_ssh::create_plugin_pair();
+        let shared = Arc::clone(ssh_domain.shared_state());
+        let mut draft = HostEditorDraft::new_blank();
+        draft.name = "TencentCloud-EasyOA".to_string();
+        draft.hostname = "43.161.200.237".to_string();
+        draft.username = "ubuntu".to_string();
+        draft.favorite = true;
+        draft.sync_with_ssh_config = true;
+        draft.env_choice = HostEnvironmentChoice::Production;
+        let profile = draft.validate_and_build().expect("valid audit SSH profile");
+        shared.write().upsert_saved_profile(profile);
+
+        let mut cache = SidebarFilterCache::new();
+        {
+            let st = shared.read();
+            cache.ensure_fresh(
+                "",
+                st.profiles_version,
+                &st.saved_profiles,
+                &st.imported_profiles,
+            );
+        }
+
+        let cfg_dir = temp_config_dir("sidebar-audit");
+        let (domain_plugins, _) = create_builtin_plugins(&cfg_dir);
+        let mut host = pawsh_plugin_api::PluginHost::new();
+        for plugin in domain_plugins {
+            let _ = host.register(plugin);
+        }
+        host.activate_configured(&pawsh_config::PluginsConfig::default(), &cfg_dir);
+        let providers: Vec<Arc<dyn QuickConnectProvider>> = host.quick_connect_providers().to_vec();
+
+        for (theme_name, theme) in make_all_themes() {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for sidebar_w in [210.0_f32, 264.0_f32] {
+                    for (popover_id, type_filter) in [
+                        (None, None),
+                        (Some(OVERLAY_TYPE_FILTER_MENU), None),
+                        (Some(OVERLAY_NEW_CONNECTION_MENU), None),
+                        (None, Some("containers".to_string())),
+                    ] {
+                        let bounds = Rc::new(RefCell::new(None));
+                        let mut ui_state = SshUiState::new();
+                        ui_state.sidebar_type_filter = type_filter;
+                        let win = cx.open_window(size(px(960.0), px(640.0)), {
+                            let theme = Arc::clone(&theme);
+                            let shared = Arc::clone(&shared);
+                            let cache = cache.clone();
+                            let providers = providers.clone();
+                            let b = Rc::clone(&bounds);
+                            move |_, _| SidebarAuditHarness {
+                                locale,
+                                theme,
+                                sidebar_w,
+                                vp_h: 640.0,
+                                shared,
+                                cache,
+                                ui_state,
+                                providers,
+                                active_popover_id: popover_id,
+                                commands: CommandRegistry::new(),
+                                services: ServiceRegistry::new(),
+                                bounds: b,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+
+                        let sb = bounds.borrow().expect("sidebar should prepaint");
+                        assert!(
+                            (f32::from(sb.size.width) - sidebar_w).abs() <= 1.0
+                                && (f32::from(sb.size.height) - 640.0).abs() <= 1.0,
+                            "[sidebar {theme_name} {locale:?} w={sidebar_w}] unexpected sidebar bounds: {:?}",
+                            sb.size
+                        );
+                    }
+                }
+            }
+        }
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&cfg_dir);
     }
 }

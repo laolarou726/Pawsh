@@ -319,7 +319,10 @@ fn localized_spec_title(spec: &CommandSpec, i18n: &I18nSnapshot) -> SharedString
 }
 
 /// Renders Core's interactive **Preferences -> Keybindings** tab.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI keybindings tab threads independent state slices, theme, and callback"
+)]
 pub fn render_keybindings_tab(
     ui_state: &CoreKeybindingsUiState,
     commands: &CommandRegistry,
@@ -551,7 +554,10 @@ pub fn render_keybindings_tab(
     root.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI row renderer receives independent display state, theme, and callback"
+)]
 fn render_keybinding_row(
     row: &EditableKeybindingRow,
     is_recording: bool,

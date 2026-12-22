@@ -154,7 +154,7 @@ async fn exchange_frames<S>(
     envelope: &IpcEnvelope,
 ) -> Result<IpcResponse, IpcClientError>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     write_json_frame(&mut stream, envelope).await?;
     let resp: IpcResponse = read_json_frame(&mut stream).await?;

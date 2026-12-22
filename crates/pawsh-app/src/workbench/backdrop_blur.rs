@@ -119,9 +119,58 @@ pub fn remove_window_backdrop_blur(window: &mut Window, cx: &mut App) {
     }
 }
 
+#[inline]
+fn f32_to_u32_clamped(v: f32, min: u32, max: u32) -> u32 {
+    if !v.is_finite() {
+        return min;
+    }
+    let clamped = v.clamp(min as f32, max as f32);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "value is finite and clamped into non-negative u32 range [min, max]"
+    )]
+    {
+        clamped as u32
+    }
+}
+
+#[inline]
+fn f32_to_i32_clamped(v: f32) -> i32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    let clamped = f64::from(v).clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is finite and clamped strictly within i32 bounds via exact f64 bounds"
+    )]
+    {
+        clamped as i32
+    }
+}
+
+#[inline]
+fn f32_to_usize_clamped(v: f32, min: usize, max: usize) -> usize {
+    let hi = max.max(min);
+    if !v.is_finite() || v <= 0.0 {
+        return min;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "value is finite and non-negative; output is clamped into [min, max]"
+    )]
+    let raw = v as usize;
+    raw.clamp(min, hi)
+}
+
 /// Rebuilds and publishes the downsampled blurred workspace snapshot when acrylic mode is active
 /// and the viewport, theme, blur radius, or visible pane content changed.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "backdrop blur sync threads cache, theme, active tab, pane map, chrome flags, and GPUI context"
+)]
 pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     cache: &mut BackdropBlurCache,
     theme: &ResolvedTheme,
@@ -170,10 +219,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     let mut struct_hasher = FxHasher::default();
     let mut content_hasher = FxHasher::default();
 
-    (vp_w.round() as u32).hash(&mut struct_hasher);
-    (vp_h.round() as u32).hash(&mut struct_hasher);
+    f32_to_u32_clamped(vp_w.round(), 0, u32::MAX).hash(&mut struct_hasher);
+    f32_to_u32_clamped(vp_h.round(), 0, u32::MAX).hash(&mut struct_hasher);
     theme.theme_gen.hash(&mut struct_hasher);
-    ((style.blur_radius * 10.0).round() as u32).hash(&mut struct_hasher);
+    f32_to_u32_clamped((style.blur_radius * 10.0).round(), 0, u32::MAX).hash(&mut struct_hasher);
     active_tab.map(|t| t.id.as_u64()).hash(&mut struct_hasher);
     active_tab
         .is_some_and(WorkspaceTab::is_plugin_view)
@@ -192,10 +241,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             let by: f32 = b.origin.y.into();
             let bw: f32 = b.size.width.into();
             let bh: f32 = b.size.height.into();
-            (bx.round() as i32).hash(&mut struct_hasher);
-            (by.round() as i32).hash(&mut struct_hasher);
-            (bw.round() as u32).hash(&mut struct_hasher);
-            (bh.round() as u32).hash(&mut struct_hasher);
+            f32_to_i32_clamped(bx.round()).hash(&mut struct_hasher);
+            f32_to_i32_clamped(by.round()).hash(&mut struct_hasher);
+            f32_to_u32_clamped(bw.round(), 0, u32::MAX).hash(&mut struct_hasher);
+            f32_to_u32_clamped(bh.round(), 0, u32::MAX).hash(&mut struct_hasher);
             let snap = pane.snapshot();
             snap.generation.hash(&mut content_hasher);
             snap.display_offset.hash(&mut content_hasher);
@@ -227,12 +276,8 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         }
     }
 
-    let buf_w = (vp_w / DOWNSCALE_FACTOR)
-        .round()
-        .clamp(MIN_BUF_W as f32, MAX_BUF_W as f32) as u32;
-    let buf_h = (vp_h / DOWNSCALE_FACTOR)
-        .round()
-        .clamp(MIN_BUF_H as f32, MAX_BUF_H as f32) as u32;
+    let buf_w = f32_to_u32_clamped((vp_w / DOWNSCALE_FACTOR).round(), MIN_BUF_W, MAX_BUF_W);
+    let buf_h = f32_to_u32_clamped((vp_h / DOWNSCALE_FACTOR).round(), MIN_BUF_H, MAX_BUF_H);
     let sx = buf_w as f32 / vp_w;
     let sy = buf_h as f32 / vp_h;
     let effective_scale = f32::midpoint(vp_w / buf_w as f32, vp_h / buf_h as f32);
@@ -260,11 +305,11 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     );
 
     // Top titlebar chrome strip with subtle active-tab accent rhythm.
-    let tb_y1 = ((TITLEBAR_HEIGHT * sy).round() as usize).min(bh);
+    let tb_y1 = f32_to_usize_clamped((TITLEBAR_HEIGHT * sy).round(), 0, bh);
     fill_rect(rgb, bw, bh, 0, 0, bw, tb_y1, chrome_rgb);
     if tb_y1 > 2 {
-        let tab_x0 = ((72.0 * sx).round() as usize).min(bw);
-        let tab_x1 = ((216.0 * sx).round() as usize).min(bw);
+        let tab_x0 = f32_to_usize_clamped((72.0 * sx).round(), 0, bw);
+        let tab_x1 = f32_to_usize_clamped((216.0 * sx).round(), 0, bw);
         if tab_x1 > tab_x0 {
             let tab_hi = c.elevated.lerp(c.accent, 0.14);
             fill_rect(rgb, bw, bh, tab_x0, 1, tab_x1, tb_y1 - 1, tab_hi);
@@ -273,7 +318,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
 
     // Bottom status bar chrome strip.
     let sb_y0 = if has_bottom_bar {
-        bh.saturating_sub((STATUSBAR_HEIGHT * sy).round() as usize)
+        bh.saturating_sub(f32_to_usize_clamped((STATUSBAR_HEIGHT * sy).round(), 0, bh))
     } else {
         bh
     };
@@ -297,7 +342,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         );
         fill_vertical_gradient(rgb, bw, bh, 0, mid_y, bw, sb_y0, c.surface, c.bg);
         if has_left_sidebar {
-            let sb_w = ((240.0 * sx).round() as usize).min(bw);
+            let sb_w = f32_to_usize_clamped((240.0 * sx).round(), 0, bw);
             fill_rect(
                 rgb,
                 bw,
@@ -358,10 +403,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             let pw: f32 = pb.size.width.into();
             let ph: f32 = pb.size.height.into();
 
-            let px0 = ((origin_x * sx).floor() as i32).clamp(0, bw as i32) as usize;
-            let py0 = ((origin_y * sy).floor() as i32).clamp(0, bh as i32) as usize;
-            let px1 = (((origin_x + pw) * sx).ceil() as i32).clamp(0, bw as i32) as usize;
-            let py1 = (((origin_y + ph) * sy).ceil() as i32).clamp(0, bh as i32) as usize;
+            let px0 = f32_to_usize_clamped((origin_x * sx).floor(), 0, bw);
+            let py0 = f32_to_usize_clamped((origin_y * sy).floor(), 0, bh);
+            let px1 = f32_to_usize_clamped(((origin_x + pw) * sx).ceil(), 0, bw);
+            let py1 = f32_to_usize_clamped(((origin_y + ph) * sy).ceil(), 0, bh);
             if has_valid_bounds {
                 saw_valid_pane_bounds = true;
                 min_px0 = min_px0.min(px0);
@@ -392,14 +437,14 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             let line_h = metrics.line_height.max(1.0);
             let grid_left = origin_x + padding;
             let grid_top = origin_y + padding;
-            let max_rows = (((ph - padding).max(0.0)) / line_h).ceil() as usize;
+            let max_rows =
+                f32_to_usize_clamped((((ph - padding).max(0.0)) / line_h).ceil(), 0, usize::MAX);
             let visible_rows = (snap.size.rows as usize).min(snap.rows.len()).min(max_rows);
 
             for (row_idx, row) in snap.rows.iter().take(visible_rows).enumerate() {
                 let row_top = grid_top + row_idx as f32 * line_h;
-                let ry0 = ((row_top * sy).floor() as i32).clamp(py0 as i32, py1 as i32) as usize;
-                let ry1 = (((row_top + line_h) * sy).ceil() as i32).clamp(py0 as i32, py1 as i32)
-                    as usize;
+                let ry0 = f32_to_usize_clamped((row_top * sy).floor(), py0, py1);
+                let ry1 = f32_to_usize_clamped(((row_top + line_h) * sy).ceil(), py0, py1);
                 if ry1 <= ry0 {
                     continue;
                 }
@@ -411,14 +456,26 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
 
             // Soft cursor glow spot.
             if snap.cursor.visible {
-                let cx0 = (((grid_left + snap.cursor.col as f32 * cell_w) * sx).floor() as i32)
-                    .clamp(px0 as i32, px1 as i32) as usize;
-                let cx1 = (((grid_left + (snap.cursor.col + 1) as f32 * cell_w) * sx).ceil() as i32)
-                    .clamp(px0 as i32, px1 as i32) as usize;
-                let cy0 = (((grid_top + snap.cursor.row as f32 * line_h) * sy).floor() as i32)
-                    .clamp(py0 as i32, py1 as i32) as usize;
-                let cy1 = (((grid_top + (snap.cursor.row + 1) as f32 * line_h) * sy).ceil() as i32)
-                    .clamp(py0 as i32, py1 as i32) as usize;
+                let cx0 = f32_to_usize_clamped(
+                    ((grid_left + snap.cursor.col as f32 * cell_w) * sx).floor(),
+                    px0,
+                    px1,
+                );
+                let cx1 = f32_to_usize_clamped(
+                    ((grid_left + (snap.cursor.col + 1) as f32 * cell_w) * sx).ceil(),
+                    px0,
+                    px1,
+                );
+                let cy0 = f32_to_usize_clamped(
+                    ((grid_top + snap.cursor.row as f32 * line_h) * sy).floor(),
+                    py0,
+                    py1,
+                );
+                let cy1 = f32_to_usize_clamped(
+                    ((grid_top + (snap.cursor.row + 1) as f32 * line_h) * sy).ceil(),
+                    py0,
+                    py1,
+                );
                 if cx1 > cx0 && cy1 > cy0 {
                     fill_rect(
                         rgb,
@@ -466,11 +523,11 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                     sidebar_wash,
                 );
                 // Subtle sidebar section header rhythm bands.
-                let row_step = (28.0 * sy).round().max(6.0) as usize;
-                let row_h = (6.0 * sy).round().max(2.0) as usize;
+                let row_step = f32_to_usize_clamped((28.0 * sy).round(), 6, usize::MAX);
+                let row_h = f32_to_usize_clamped((6.0 * sy).round(), 2, usize::MAX);
                 let row_ink = chrome_rgb.lerp(c.text_muted, 0.16);
                 let mut ry = tb_y1 + accent_band_h + row_step / 2;
-                let pad_x = (12.0 * sx).round() as usize;
+                let pad_x = f32_to_usize_clamped((12.0 * sx).round(), 0, usize::MAX);
                 let row_x1 = min_px0.saturating_sub(pad_x * 2);
                 while ry + row_h < sb_y0 && row_x1 > pad_x {
                     fill_rect(rgb, bw, bh, pad_x, ry, row_x1, ry + row_h, row_ink);
@@ -536,7 +593,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
 /// - Coalesces adjacent explicit/inverse background spans into single [`fill_rgb_rect`] fills.
 /// - Clamps glyph rasterization strictly to `0..=last_visible_col` and coalesces consecutive
 ///   block-drawing glyphs with identical painted RGB.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "row rasterizer threads RGB buffer dimensions, clipped bounds, scaling, and terminal palette"
+)]
 fn rasterize_terminal_row(
     rgb: &mut [u8],
     bw: usize,
@@ -579,9 +639,8 @@ fn rasterize_terminal_row(
             }
 
             let col_left = grid_left + col_idx as f32 * cell_w;
-            let cx0 = ((col_left * sx).floor() as i32).clamp(px0 as i32, px1 as i32) as usize;
-            let cx1 =
-                (((col_left + cell_w) * sx).ceil() as i32).clamp(px0 as i32, px1 as i32) as usize;
+            let cx0 = f32_to_usize_clamped((col_left * sx).floor(), px0, px1);
+            let cx1 = f32_to_usize_clamped(((col_left + cell_w) * sx).ceil(), px0, px1);
             if cx1 <= cx0 {
                 continue;
             }
@@ -613,10 +672,8 @@ fn rasterize_terminal_row(
     }
 
     // Pass 2: paint visible glyphs strictly within `0..visible_end` (`0..=last_visible_col`).
-    let glyph_ry0 =
-        (((row_top + line_h * 0.15) * sy).floor() as i32).clamp(ry0 as i32, ry1 as i32) as usize;
-    let glyph_ry1 = (((row_top + line_h * 0.85) * sy).ceil() as i32)
-        .clamp(glyph_ry0 as i32, ry1 as i32) as usize;
+    let glyph_ry0 = f32_to_usize_clamped(((row_top + line_h * 0.15) * sy).floor(), ry0, ry1);
+    let glyph_ry1 = f32_to_usize_clamped(((row_top + line_h * 0.85) * sy).ceil(), glyph_ry0, ry1);
     let gy0 = glyph_ry0.min(ry1.saturating_sub(1));
     let gy1 = glyph_ry1.max(gy0 + 1).min(ry1);
 
@@ -632,8 +689,8 @@ fn rasterize_terminal_row(
         }
 
         let col_left = grid_left + col_idx as f32 * cell_w;
-        let cx0 = ((col_left * sx).floor() as i32).clamp(px0 as i32, px1 as i32) as usize;
-        let cx1 = (((col_left + cell_w) * sx).ceil() as i32).clamp(px0 as i32, px1 as i32) as usize;
+        let cx0 = f32_to_usize_clamped((col_left * sx).floor(), px0, px1);
+        let cx1 = f32_to_usize_clamped(((col_left + cell_w) * sx).ceil(), px0, px1);
         if cx1 <= cx0 {
             continue;
         }
@@ -666,10 +723,8 @@ fn rasterize_terminal_row(
             if let Some((bx0, bx1, color)) = block_span.take() {
                 fill_rect(rgb, bw, bh, bx0, ry0, bx1, ry1, color);
             }
-            let gx0 = (((col_left + cell_w * 0.08) * sx).floor() as i32)
-                .clamp(cx0 as i32, cx1 as i32) as usize;
-            let gx1 = (((col_left + cell_w * 0.92) * sx).ceil() as i32)
-                .clamp(gx0 as i32, cx1 as i32) as usize;
+            let gx0 = f32_to_usize_clamped(((col_left + cell_w * 0.08) * sx).floor(), cx0, cx1);
+            let gx1 = f32_to_usize_clamped(((col_left + cell_w * 0.92) * sx).ceil(), gx0, cx1);
             fill_rect(
                 rgb,
                 bw,
@@ -713,7 +768,10 @@ fn resolve_packed_rgb(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "thin RGB gradient fill wrapper forwards flat rectangle coordinates and endpoint colors"
+)]
 #[inline]
 fn fill_vertical_gradient(
     rgb: &mut [u8],
@@ -739,7 +797,10 @@ fn fill_vertical_gradient(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "thin RGB rect fill wrapper forwards flat buffer dimensions, rect bounds, and color"
+)]
 #[inline]
 fn fill_rect(
     rgb: &mut [u8],
@@ -796,12 +857,8 @@ mod tests {
     fn padded_viewport_bounds_aligns_at_2x_downscale() {
         let vp_w = 1280.0f32;
         let vp_h = 800.0f32;
-        let buf_w = (vp_w / DOWNSCALE_FACTOR)
-            .round()
-            .clamp(MIN_BUF_W as f32, MAX_BUF_W as f32) as u32;
-        let buf_h = (vp_h / DOWNSCALE_FACTOR)
-            .round()
-            .clamp(MIN_BUF_H as f32, MAX_BUF_H as f32) as u32;
+        let buf_w = f32_to_u32_clamped((vp_w / DOWNSCALE_FACTOR).round(), MIN_BUF_W, MAX_BUF_W);
+        let buf_h = f32_to_u32_clamped((vp_h / DOWNSCALE_FACTOR).round(), MIN_BUF_H, MAX_BUF_H);
         assert_eq!(buf_w, 640);
         assert_eq!(buf_h, 400);
 

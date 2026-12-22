@@ -519,7 +519,9 @@ fn resolve_titlebar_update_badge(
             ..
         } => {
             let pct = total_bytes.filter(|&t| t > 0).map_or(0, |t| {
-                ((*downloaded_bytes as f64 / t as f64) * 100.0).round() as u32
+                let clamped = u128::from((*downloaded_bytes).min(t));
+                let denom = u128::from(t);
+                u32::try_from((clamped * 100 + denom / 2) / denom).unwrap_or(100)
             });
             Some(titlebar::TitlebarUpdateBadge {
                 label: format!("{pct}%"),
@@ -799,6 +801,7 @@ pub struct PawshWorkbench {
     cached_i18n: Arc<I18nSnapshot>,
     cached_i18n_rev: u64,
     last_drawer_animating: bool,
+    last_has_interactive_overlay: bool,
     cached_workspace_summaries_key: Option<u64>,
     cached_tab_summaries: Vec<TabSummary>,
     cached_all_sessions: Vec<ActiveSessionSummary>,
@@ -868,7 +871,10 @@ impl PawshWorkbench {
 
     /// Constructs the live workbench supporting fresh startup (with CLI `--cwd`), restored
     /// workspace snapshots (`P0.6`), or cross-window live tab adoption (`P0.6`).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "workbench constructor threads config, plugin host, UI extensions, CLI options, and startup mode"
+    )]
     pub fn new_with_startup(
         config_store: ConfigStore,
         config: AppConfig,
@@ -1792,6 +1798,7 @@ impl PawshWorkbench {
             cached_i18n,
             cached_i18n_rev,
             last_drawer_animating: false,
+            last_has_interactive_overlay: false,
             cached_workspace_summaries_key: None,
             cached_tab_summaries: Vec::new(),
             cached_all_sessions: Vec::new(),
@@ -3200,7 +3207,10 @@ impl PawshWorkbench {
     }
 
     /// Opens or focuses a plugin-contributed workspace tab (e.g. SSH Tunnels or SFTP).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "plugin tab opener threads plugin identity, metadata, bound session, and GPUI context"
+    )]
     pub fn open_plugin_tab(
         &mut self,
         plugin_id: PluginId,
@@ -3246,7 +3256,10 @@ impl PawshWorkbench {
     }
 
     /// Opens a standalone GPUI OS window hosting a plugin's workspace view (e.g. standalone SFTP).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standalone plugin window opener threads plugin identity, dimensions, and GPUI context"
+    )]
     pub fn open_plugin_window(
         &self,
         plugin_id: PluginId,
@@ -3634,7 +3647,10 @@ impl PawshWorkbench {
         self.save_debounce_task = Some(task);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "pane factory threads pane/session IDs, target, size, visibility flags, and GPUI context"
+    )]
     fn create_and_start_pane(
         &mut self,
         pane_id: PaneId,
@@ -3795,7 +3811,10 @@ impl PawshWorkbench {
 
     /// Mounts a fresh `TerminalPaneView` bound to an already-running detached session worker
     /// transferred from another window (`P0.6`) with zero PTY/SSH interruption.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "cross-window pane adoption threads tab/pane/session IDs, detached bundle, and GPUI context"
+    )]
     fn mount_adopted_pane(
         &mut self,
         tab_id: TabId,
@@ -4412,7 +4431,10 @@ impl PawshWorkbench {
 
     // --- P0.5 Production Dangerous-Command Guard Modal ---
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "command guard modal opener threads session context, intercept decision, and deferred input"
+    )]
     pub(super) fn open_command_guard_modal(
         &mut self,
         session_id: SessionId,
@@ -5171,7 +5193,10 @@ impl PawshWorkbench {
     }
 
     /// Moves a tab or tab group live from THIS window directly into `target_window_id`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "cross-window tab transfer threads drag payload, target window/tab, placement, and GPUI context"
+    )]
     pub(super) fn transfer_payload_to_window(
         &mut self,
         payload: &TabDragPayload,
@@ -7251,6 +7276,22 @@ impl Render for PawshWorkbench {
             cx,
         );
 
+        let has_interactive_overlay = (settings_phase.is_mounted() && !settings_phase.is_exiting())
+            || (self.popover_slot.rendered().is_some() && !self.popover_slot.is_exiting())
+            || (self.overlay_slot.rendered().is_some() && !self.overlay_slot.is_exiting())
+            || (close_confirm_phase.is_mounted() && !close_confirm_phase.is_exiting())
+            || (command_guard_phase.is_mounted()
+                && !command_guard_phase.is_exiting()
+                && self.command_guard_pending.is_some())
+            || has_pane_context_menu;
+        if has_interactive_overlay != self.last_has_interactive_overlay {
+            self.last_has_interactive_overlay = has_interactive_overlay;
+            let hwnd = self.native_hwnd;
+            window.defer(cx, move |window, _cx| {
+                window_modes::refresh_native_cursor_if_hovered(hwnd, window);
+            });
+        }
+
         // 7. Floating Popover & Modal Overlays via PresenceSlot (smooth click-through exits!)
         let popover_phase = self.popover_slot.phase();
         let popover_exiting = self.popover_slot.is_exiting();
@@ -7316,6 +7357,12 @@ impl Render for PawshWorkbench {
         });
 
         let focused_a11y_node = self.a11y.focus_manager().focused();
+        // Match CSS `:focus-visible` for button/checkbox confirmation dialogs so opening the modal
+        // via mouse click does not immediately draw a keyboard focus ring on the first control.
+        let close_confirm_focused_node = window
+            .last_input_was_keyboard()
+            .then_some(focused_a11y_node)
+            .flatten();
 
         let close_confirm_modal = close_confirm_phase.is_mounted().then(|| {
             let active_sessions = self.collect_sessions_for_close_confirm(
@@ -7328,7 +7375,7 @@ impl Render for PawshWorkbench {
                 self.close_confirm_intent,
                 &active_sessions,
                 self.close_confirm_remember,
-                focused_a11y_node,
+                close_confirm_focused_node,
                 (close_confirm_phase, close_confirm_progress),
                 i18n,
                 &self.theme,
@@ -7778,10 +7825,14 @@ impl Render for PawshWorkbench {
                 let dismiss_left_sink = sink.clone();
                 let dismiss_right_sink = sink.clone();
                 pop_layer = pop_layer
+                    .occlude()
+                    .cursor_default()
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
                         dismiss_left_sink(HostAction::ClosePopover, window, cx);
                     })
                     .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                        cx.stop_propagation();
                         dismiss_right_sink(HostAction::ClosePopover, window, cx);
                     })
                     .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -7790,7 +7841,15 @@ impl Render for PawshWorkbench {
         }
 
         if let Some(modal) = overlay_el {
-            root = root.child(modal);
+            let mut overlay_layer = div()
+                .id("pawsh-overlay-layer")
+                .absolute()
+                .inset_0()
+                .child(modal);
+            if !overlay_exiting {
+                overlay_layer = overlay_layer.occlude().cursor_default();
+            }
+            root = root.child(overlay_layer);
         }
 
         if let Some(modal) = close_confirm_modal {
@@ -8637,6 +8696,7 @@ mod motion_policy_tests {
                 cached_i18n,
                 cached_i18n_rev,
                 last_drawer_animating: false,
+                last_has_interactive_overlay: false,
                 cached_workspace_summaries_key: None,
                 cached_tab_summaries: Vec::new(),
                 cached_all_sessions: Vec::new(),
@@ -9286,6 +9346,7 @@ mod motion_policy_tests {
                 cached_i18n,
                 cached_i18n_rev,
                 last_drawer_animating: false,
+                last_has_interactive_overlay: false,
                 cached_workspace_summaries_key: None,
                 cached_tab_summaries: Vec::new(),
                 cached_all_sessions: Vec::new(),
@@ -9710,6 +9771,147 @@ mod motion_policy_tests {
         assert_eq!(ws.windows.len(), 1);
         assert_eq!(ws.windows[0].id, format!("win-{}", win_a_id.as_u64()));
         assert_ne!(ws.windows[0].id, format!("win-{}", win_b_id.as_u64()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn workbench_overlays_occlude_terminal_ibeam_cursor(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Modifiers, MouseMoveEvent, PlatformInput};
+
+        let (rt, hub, dir) = test_runtime_and_hub();
+        let win = cx.open_window(size(px(1024.0), px(720.0)), |window, cx| {
+            let (mut wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+            wb.motion = MotionPolicy::instant();
+            wb.settings_motion = PresenceController::for_overlay(false, &wb.motion);
+            wb.close_confirm_motion = PresenceController::for_overlay(false, &wb.motion);
+            wb.popover_slot = PresenceSlot::new(&wb.motion);
+            wb.overlay_slot = PresenceSlot::new(&wb.motion);
+            wb
+        });
+        cx.run_until_parked();
+
+        let cursor_at = |cx: &mut gpui_kit::TestAppContext, pos: Point<Pixels>| -> String {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: pos,
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            })
+            .expect("dispatch mouse move");
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let state = cx.debug_state();
+                state["windows"][0]["cursor_style"]
+                    .as_str()
+                    .unwrap_or("Arrow")
+                    .to_string()
+            })
+        };
+
+        let current_cursor = |cx: &mut gpui_kit::TestAppContext| -> String {
+            cx.update(|cx| {
+                let state = cx.debug_state();
+                state["windows"][0]["cursor_style"]
+                    .as_str()
+                    .unwrap_or("Arrow")
+                    .to_string()
+            })
+        };
+
+        let terminal_center = point(px(512.0), px(360.0));
+        let settings_header = point(px(400.0), px(72.0));
+        let scrim_corner = point(px(24.0), px(120.0));
+
+        // 1. Terminal area shows IBeam cursor when no overlay panel is open.
+        assert_eq!(cursor_at(cx, terminal_center), "IBeam");
+
+        // 2. Opening Core Settings overlay panel resets cursor immediately (even before moving
+        //    the mouse) and shows Arrow over non-interactive panel regions and the scrim.
+        win.update(cx, |wb, _, cx| {
+            wb.set_settings_open(true, cx);
+            cx.notify();
+        })
+        .expect("open settings");
+        cx.run_until_parked();
+        assert_ne!(
+            current_cursor(cx),
+            "IBeam",
+            "Opening Settings over stationary cursor must immediately clear terminal IBeam"
+        );
+        assert_eq!(
+            cursor_at(cx, settings_header),
+            "Arrow",
+            "Settings overlay header must show Arrow cursor instead of terminal IBeam"
+        );
+        assert_eq!(
+            cursor_at(cx, scrim_corner),
+            "Arrow",
+            "Settings scrim over terminal must show Arrow cursor instead of terminal IBeam"
+        );
+
+        // 3. Closing Settings restores terminal IBeam cursor.
+        win.update(cx, |wb, _, cx| {
+            wb.set_settings_open(false, cx);
+            cx.notify();
+        })
+        .expect("close settings");
+        cx.run_until_parked();
+        assert_eq!(cursor_at(cx, terminal_center), "IBeam");
+
+        // 4. Opening Popover layer resets cursor over terminal area (both stationary and moved).
+        win.update(cx, |wb, _, cx| {
+            wb.set_active_popover(
+                Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                cx,
+            );
+            cx.notify();
+        })
+        .expect("open popover");
+        cx.run_until_parked();
+        assert_eq!(
+            current_cursor(cx),
+            "Arrow",
+            "Open popover layer must immediately clear terminal IBeam cursor"
+        );
+        assert_eq!(
+            cursor_at(cx, terminal_center),
+            "Arrow",
+            "Open popover layer must not leak terminal IBeam cursor"
+        );
+
+        win.update(cx, |wb, _, cx| {
+            wb.set_active_popover(None, cx);
+            cx.notify();
+        })
+        .expect("close popover");
+        cx.run_until_parked();
+        assert_eq!(cursor_at(cx, terminal_center), "IBeam");
+
+        // 5. Opening Close Confirm modal resets cursor over both modal card and scrim.
+        win.update(cx, |wb, _, cx| {
+            wb.close_confirm_open = true;
+            wb.close_confirm_motion
+                .set_open_at(true, cx.background_executor().now());
+            cx.notify();
+        })
+        .expect("open close confirm modal");
+        cx.run_until_parked();
+        assert_ne!(
+            cursor_at(cx, terminal_center),
+            "IBeam",
+            "Close confirm modal must not show terminal IBeam cursor"
+        );
+        assert_eq!(
+            cursor_at(cx, scrim_corner),
+            "Arrow",
+            "Close confirm scrim must show Arrow cursor instead of terminal IBeam"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

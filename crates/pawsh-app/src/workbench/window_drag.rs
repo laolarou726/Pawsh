@@ -35,7 +35,10 @@ const TEAR_OFF_PULL_DOWN_PX: f32 = 72.0;
 
 /// Hit-test result identifying another live Pawsh window directly under the pointer.
 #[derive(Clone, Debug)]
-#[allow(clippy::struct_field_names)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "target_ prefix distinguishes drop-target fields from source drag coordinates"
+)]
 pub struct CrossWindowHit {
     pub target_window_id: WindowId,
     pub target_handle: gpui_kit::AnyWindowHandle,
@@ -426,76 +429,87 @@ fn win32_hit_test_other_workbench_window(
 
     // SAFETY: Standard Win32 Z-order traversal with valid stack-local out-parameters.
     let mut cur = unsafe { GetTopWindow(0) };
+    let cloaked_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
     let mut steps = 0usize;
     while cur != 0 && steps < 4096 {
         steps += 1;
-        let is_pawsh_target = targets.contains_key(&cur);
-        if cur == source_hwnd || is_pawsh_target {
-            let visible = unsafe { IsWindowVisible(cur) } != 0;
-            let iconic = unsafe { IsIconic(cur) } != 0;
-            let mut cloaked = 0u32;
-            let is_cloaked = unsafe {
-                DwmGetWindowAttribute(
-                    cur,
-                    DWMWA_CLOAKED,
-                    (&raw mut cloaked).cast(),
-                    size_of::<u32>() as u32,
-                )
-            } == 0
-                && cloaked != 0;
-            if visible && !iconic && !is_cloaked {
-                let mut rc = RectW::default();
-                if unsafe { GetWindowRect(cur, &raw mut rc) } != 0
-                    && cursor.x >= rc.left
-                    && cursor.x < rc.right
-                    && cursor.y >= rc.top
-                    && cursor.y < rc.bottom
-                {
-                    if cur == source_hwnd {
-                        return None;
+        // SAFETY: `cur` is a non-null HWND returned by Win32 Z-order traversal.
+        let visible = unsafe { IsWindowVisible(cur) } != 0;
+        // SAFETY: `cur` is a non-null HWND returned by Win32 Z-order traversal.
+        let iconic = unsafe { IsIconic(cur) } != 0;
+        if visible && !iconic {
+            let is_pawsh_target = targets.contains_key(&cur);
+            if cur == source_hwnd || is_pawsh_target {
+                let mut cloaked = 0u32;
+                // SAFETY: `cloaked` is a valid stack-local `u32` whose byte size equals `cloaked_size`.
+                let dwm_hr = unsafe {
+                    DwmGetWindowAttribute(
+                        cur,
+                        DWMWA_CLOAKED,
+                        (&raw mut cloaked).cast(),
+                        cloaked_size,
+                    )
+                };
+                let is_cloaked = dwm_hr == 0 && cloaked != 0;
+                if !is_cloaked {
+                    let mut rc = RectW::default();
+                    // SAFETY: `rc` is a valid stack-allocated `RECT` out-parameter.
+                    let has_rect = unsafe { GetWindowRect(cur, &raw mut rc) } != 0;
+                    if has_rect
+                        && cursor.x >= rc.left
+                        && cursor.x < rc.right
+                        && cursor.y >= rc.top
+                        && cursor.y < rc.bottom
+                    {
+                        if cur == source_hwnd {
+                            return None;
+                        }
+                        let (target_window_id, target_handle) = targets.remove(&cur)?;
+                        let mut client_pt = cursor;
+                        // SAFETY: `client_pt` is a valid stack-allocated `POINT` out-parameter.
+                        let _ = unsafe { ScreenToClient(cur, &raw mut client_pt) };
+                        let mut client_rc = RectW::default();
+                        // SAFETY: `client_rc` is a valid stack-allocated `RECT` out-parameter.
+                        let _ = unsafe { GetClientRect(cur, &raw mut client_rc) };
+                        // SAFETY: `cur` is a live top-level HWND returned by Win32 enumeration.
+                        let dpi = unsafe { GetDpiForWindow(cur) };
+                        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+                        let local_pos = point(
+                            px(client_pt.x as f32 / scale),
+                            px(client_pt.y as f32 / scale),
+                        );
+                        let vp_w = ((client_rc.right - client_rc.left).max(0) as f32) / scale;
+                        let vp_h = ((client_rc.bottom - client_rc.top).max(0) as f32) / scale;
+                        return Some(CrossWindowHit {
+                            target_window_id,
+                            target_handle,
+                            target_local_pos: local_pos,
+                            target_viewport_size: size(px(vp_w), px(vp_h)),
+                        });
                     }
-                    let (target_window_id, target_handle) = targets.remove(&cur)?;
-                    let mut client_pt = cursor;
-                    let _ = unsafe { ScreenToClient(cur, &raw mut client_pt) };
-                    let mut client_rc = RectW::default();
-                    let _ = unsafe { GetClientRect(cur, &raw mut client_rc) };
-                    let dpi = unsafe { GetDpiForWindow(cur) };
-                    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-                    let local_pos = point(
-                        px(client_pt.x as f32 / scale),
-                        px(client_pt.y as f32 / scale),
-                    );
-                    let vp_w = ((client_rc.right - client_rc.left).max(0) as f32) / scale;
-                    let vp_h = ((client_rc.bottom - client_rc.top).max(0) as f32) / scale;
-                    return Some(CrossWindowHit {
-                        target_window_id,
-                        target_handle,
-                        target_local_pos: local_pos,
-                        target_viewport_size: size(px(vp_w), px(vp_h)),
-                    });
                 }
-            }
-        } else {
-            let visible = unsafe { IsWindowVisible(cur) } != 0;
-            let iconic = unsafe { IsIconic(cur) } != 0;
-            if visible && !iconic {
+            } else {
+                // SAFETY: `cur` is a non-null HWND returned by Win32 Z-order traversal.
                 let ex_style = unsafe { GetWindowLongPtrW(cur, GWL_EXSTYLE) };
                 let skip_overlay =
                     (ex_style & WS_EX_TRANSPARENT) != 0 || (ex_style & WS_EX_TOOLWINDOW) != 0;
                 if !skip_overlay {
                     let mut cloaked = 0u32;
-                    let is_cloaked = unsafe {
+                    // SAFETY: `cloaked` is a valid stack-local `u32` whose byte size equals `cloaked_size`.
+                    let dwm_hr = unsafe {
                         DwmGetWindowAttribute(
                             cur,
                             DWMWA_CLOAKED,
                             (&raw mut cloaked).cast(),
-                            size_of::<u32>() as u32,
+                            cloaked_size,
                         )
-                    } == 0
-                        && cloaked != 0;
+                    };
+                    let is_cloaked = dwm_hr == 0 && cloaked != 0;
                     if !is_cloaked {
                         let mut rc = RectW::default();
-                        if unsafe { GetWindowRect(cur, &raw mut rc) } != 0
+                        // SAFETY: `rc` is a valid stack-allocated `RECT` out-parameter.
+                        let has_rect = unsafe { GetWindowRect(cur, &raw mut rc) } != 0;
+                        if has_rect
                             && cursor.x >= rc.left
                             && cursor.x < rc.right
                             && cursor.y >= rc.top
@@ -508,6 +522,7 @@ fn win32_hit_test_other_workbench_window(
                 }
             }
         }
+        // SAFETY: `cur` is a valid HWND handle from Win32 Z-order traversal.
         cur = unsafe { GetWindow(cur, GW_HWNDNEXT) };
     }
 
@@ -617,7 +632,7 @@ fn win32_tear_off_placement(
         return None;
     }
     let mut info = MonitorInfoW {
-        cb_size: size_of::<MonitorInfoW>() as u32,
+        cb_size: u32::try_from(size_of::<MonitorInfoW>()).unwrap_or(u32::MAX),
         rc_monitor: RectW::default(),
         rc_work: RectW::default(),
         dw_flags: 0,
@@ -652,7 +667,7 @@ fn win32_tear_off_placement(
         px(pt.y as f32 / scale - TITLEBAR_HEIGHT * 0.5),
     );
     let bounds = clamp_window_bounds_to_work_area(origin, desired_size, work_area);
-    let target_id = DisplayId::new(hmon as u64);
+    let target_id = DisplayId::new(hmon.cast_unsigned() as u64);
     let matched_display = cx
         .displays()
         .into_iter()

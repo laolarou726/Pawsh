@@ -393,7 +393,10 @@ impl CoreState {
 
     /// Initializes Core workspace state pre-populated with custom tabs/sessions (used for
     /// workspace restoration and cross-window live tab tear-off).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "state constructor threads restored tabs, sessions, closed history, and settings flags"
+    )]
     pub fn from_tabs(
         config_store: ConfigStore,
         config: AppConfig,
@@ -482,7 +485,15 @@ impl CoreState {
         if (ratio - 1.0).abs() < 0.015 {
             None
         } else {
-            Some((ratio * 100.0).round() as u16)
+            let pct = (ratio * 100.0).round().clamp(0.0, f32::from(u16::MAX));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "zoom percentage is rounded and clamped into non-negative u16 bounds"
+            )]
+            {
+                Some(pct as u16)
+            }
         }
     }
 

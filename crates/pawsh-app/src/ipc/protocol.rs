@@ -329,14 +329,16 @@ where
 /// Writes one length-prefixed JSON frame (`[u32 BE len][UTF-8 JSON]`).
 pub async fn write_json_frame<W, T>(writer: &mut W, value: &T) -> Result<(), IpcFrameError>
 where
-    W: AsyncWrite + Unpin,
-    T: Serialize,
+    W: AsyncWrite + Unpin + Send,
+    T: Serialize + Sync,
 {
     let payload = serde_json::to_vec(value)?;
     if payload.len() > MAX_IPC_FRAME_BYTES {
         return Err(IpcFrameError::FrameTooLarge(payload.len()));
     }
-    let len_bytes = (payload.len() as u32).to_be_bytes();
+    let payload_len =
+        u32::try_from(payload.len()).map_err(|_| IpcFrameError::FrameTooLarge(payload.len()))?;
+    let len_bytes = payload_len.to_be_bytes();
     writer.write_all(&len_bytes).await?;
     writer.write_all(&payload).await?;
     writer.flush().await?;

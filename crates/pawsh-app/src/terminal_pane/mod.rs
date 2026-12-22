@@ -479,8 +479,51 @@ pub struct TerminalPaneView {
     cursor_trail_task: Option<Task<()>>,
 }
 
+#[inline]
+fn f32_to_usize_clamped(v: f32, max: usize) -> usize {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "value is finite and non-negative; upper bound is enforced by `.min(max)`"
+    )]
+    let idx = v as usize;
+    idx.min(max)
+}
+
+#[inline]
+fn f32_to_u16_min1(v: f32) -> u16 {
+    if !v.is_finite() {
+        return 1;
+    }
+    let clamped = v.round().clamp(1.0, f32::from(u16::MAX));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded pixel dimension is clamped into 1..=u16::MAX"
+    )]
+    {
+        clamped as u16
+    }
+}
+
+#[inline]
+fn scroll_line_delta(target: usize, current: usize) -> i32 {
+    if target >= current {
+        i32::try_from(target - current).unwrap_or(i32::MAX)
+    } else {
+        let mag = i32::try_from(current - target).unwrap_or(i32::MAX);
+        -mag
+    }
+}
+
 impl TerminalPaneView {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "terminal pane view constructor threads IDs, initial size, theme, settings, motion, and callbacks"
+    )]
     pub fn new(
         pane_id: PaneId,
         session_id: SessionId,
@@ -1077,7 +1120,10 @@ impl TerminalPaneView {
     }
 
     /// Triggers a lightweight repaint when search highlights for this session update.
-    #[allow(clippy::unused_self)]
+    #[allow(
+        clippy::unused_self,
+        reason = "GPUI entity update method requires &mut self to invoke cx.notify()"
+    )]
     pub fn notify_search_overlay_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
@@ -1299,11 +1345,11 @@ impl TerminalPaneView {
 
         if !self.motion.allows_smooth_scrolling() || self.reduce_motion {
             let max_history = self.snapshot.history_size;
-            let snapped = (self.scroll_axis.target.round().max(0.0) as usize).min(max_history);
+            let snapped = f32_to_usize_clamped(self.scroll_axis.target.round(), max_history);
             if snapped != self.snapshot.display_offset
                 && let Some(worker) = &self.worker
             {
-                let delta = snapped as i32 - self.snapshot.display_offset as i32;
+                let delta = scroll_line_delta(snapped, self.snapshot.display_offset);
                 worker.with_engine(|engine| engine.scroll_lines(delta));
                 self.snapshot = worker.latest_snapshot();
             }
@@ -1502,8 +1548,8 @@ impl TerminalPaneView {
             self.last_synced_theme_gen = self.theme.theme_gen;
         }
         let metrics = self.current_metrics();
-        let cw = metrics.cell_width.round().max(1.0) as u16;
-        let ch = metrics.line_height.round().max(1.0) as u16;
+        let cw = f32_to_u16_min1(metrics.cell_width);
+        let ch = f32_to_u16_min1(metrics.line_height);
         if self.last_synced_cell_px != Some((cw, ch)) {
             worker.set_cell_pixel_size(cw, ch);
             self.last_synced_cell_px = Some((cw, ch));
@@ -2378,9 +2424,12 @@ impl TerminalPaneView {
             self.scroll_axis
                 .clamp_range(0.0, max_history, pos_eps, vel_eps);
         } else {
-            let ext_delta =
-                self.snapshot.display_offset as i64 - self.last_synced_display_offset as i64;
-            self.scroll_axis.shift(ext_delta as f32, 0.0, max_history);
+            let ext_delta = if self.snapshot.display_offset >= self.last_synced_display_offset {
+                (self.snapshot.display_offset - self.last_synced_display_offset) as f32
+            } else {
+                -((self.last_synced_display_offset - self.snapshot.display_offset) as f32)
+            };
+            self.scroll_axis.shift(ext_delta, 0.0, max_history);
             self.last_synced_display_offset = self.snapshot.display_offset;
             self.overscan_top_cache = None;
         }
@@ -2395,12 +2444,12 @@ impl TerminalPaneView {
             return false;
         };
         let max_history = self.snapshot.history_size;
-        let base = (self.scroll_axis.current.max(0.0).floor() as usize).min(max_history);
+        let base = f32_to_usize_clamped(self.scroll_axis.current.floor(), max_history);
         let current_offset = self.snapshot.display_offset;
         if base == current_offset {
             return false;
         }
-        let delta = base as i32 - current_offset as i32;
+        let delta = scroll_line_delta(base, current_offset);
         let (overscan_gen, overscan) = worker.with_engine(|engine| {
             engine.scroll_lines(delta);
             (engine.generation(), engine.overscan_top_row())
@@ -2469,7 +2518,7 @@ impl TerminalPaneView {
             return;
         }
         if self.smooth_scrolling_active() {
-            let page = self.snapshot.size.rows.max(1) as f32;
+            let page = f32::from(self.snapshot.size.rows.max(1));
             let max_history = self.snapshot.history_size as f32;
             let (pos_eps, vel_eps) = self.scroll_line_epsilons();
             if !self.scroll_axis.animating {
@@ -2499,7 +2548,7 @@ impl TerminalPaneView {
             return;
         }
         if self.smooth_scrolling_active() {
-            let page = self.snapshot.size.rows.max(1) as f32;
+            let page = f32::from(self.snapshot.size.rows.max(1));
             let max_history = self.snapshot.history_size as f32;
             let (pos_eps, vel_eps) = self.scroll_line_epsilons();
             if !self.scroll_axis.animating {
@@ -2529,7 +2578,7 @@ impl TerminalPaneView {
             return;
         }
         if self.smooth_scrolling_active() && self.scroll_axis.current > 0.0 {
-            let page = self.snapshot.size.rows.max(1) as f32;
+            let page = f32::from(self.snapshot.size.rows.max(1));
             let max_history = self.snapshot.history_size as f32;
             let (pos_eps, vel_eps) = self.scroll_line_epsilons();
             if self.scroll_axis.current > page * 2.0 {
@@ -2653,9 +2702,10 @@ impl TerminalPaneView {
             cx.notify();
             return;
         }
-        let target_offset = ((1.0 - frac) * max_offset as f32).round() as usize;
+        let target_offset =
+            f32_to_usize_clamped(((1.0 - frac) * max_offset as f32).round(), max_offset);
         let current_offset = self.snapshot.display_offset;
-        let delta = target_offset as i32 - current_offset as i32;
+        let delta = scroll_line_delta(target_offset, current_offset);
         if delta == 0 {
             return;
         }
@@ -3993,6 +4043,7 @@ impl TerminalPaneView {
             .items_center()
             .justify_center()
             .occlude()
+            .cursor_default()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -4025,6 +4076,11 @@ impl TerminalPaneView {
             .border_1()
             .border_color(theme.accent)
             .shadow(ct.popover_shadow(&self.motion))
+            .occlude()
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .justify_between()
@@ -4219,6 +4275,11 @@ impl TerminalPaneView {
                 .border_1()
                 .border_color(theme.accent)
                 .shadow(ct.popover_shadow(&self.motion))
+                .occlude()
+                .cursor_default()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .flex()
                 .items_center()
                 .justify_between()
@@ -4263,6 +4324,8 @@ impl TerminalPaneView {
             .border_1()
             .border_color(theme.accent)
             .shadow(ct.popover_shadow(&self.motion))
+            .occlude()
+            .cursor_default()
             .text_size(px(11.0))
             .text_color(theme.text)
             .whitespace_nowrap()
@@ -4382,15 +4445,14 @@ impl TerminalPaneView {
                 let lh = metrics.line_height.max(12.0);
                 let delta_lines = py / lh;
                 let next = (self.scroll_axis.current + delta_lines).clamp(0.0, max_history);
+                self.scroll_axis.snap(next);
                 if matches!(event.touch_phase, TouchPhase::Ended) {
-                    self.scroll_axis.snap(next);
                     self.scroll_axis
                         .set_target(next.round(), 0.0, max_history, pos_eps, vel_eps);
                     if self.scroll_axis.animating {
                         self.scroll_last_step_at = Some(now);
                     }
                 } else {
-                    self.scroll_axis.snap(next);
                     self.scroll_wake_task = None;
                     self.scroll_last_step_at = None;
                 }

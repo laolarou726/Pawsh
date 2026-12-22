@@ -26,9 +26,15 @@ pub type PendingIpcCommand = (IpcRequest, oneshot::Sender<IpcResponse>);
 /// Construction performs **zero** disk, network, or OS backdrop I/O; plugins load external
 /// resources lazily only inside `activate()` / `on_activate()` when enabled.
 pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
-    #[allow(unused_mut)]
+    #[allow(
+        unused_mut,
+        reason = "vectors are populated only when plugin features are enabled"
+    )]
     let mut domain: Vec<Box<dyn PawshPlugin>> = Vec::new();
-    #[allow(unused_mut)]
+    #[allow(
+        unused_mut,
+        reason = "vectors are populated only when plugin features are enabled"
+    )]
     let mut ui: Vec<Box<dyn UiPlugin>> = Vec::new();
     let _ = config_root;
 

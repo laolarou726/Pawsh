@@ -13,6 +13,21 @@ pub struct ScrollAccumulator {
     last_event: Option<Instant>,
 }
 
+#[inline]
+fn scroll_lines_to_i32(v: f32) -> i32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    let clamped = f64::from(v).clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "scroll delta is finite and clamped strictly within i32 range via exact f64 bounds"
+    )]
+    {
+        clamped as i32
+    }
+}
+
 impl ScrollAccumulator {
     pub fn consume(
         &mut self,
@@ -32,19 +47,19 @@ impl ScrollAccumulator {
         match delta {
             ScrollDelta::Lines(p) => {
                 self.remainder_px = 0.0;
-                if p.y.abs() < f32::EPSILON {
+                if !p.y.is_finite() || p.y.abs() < f32::EPSILON {
                     return 0;
                 }
-                let scaled = (p.y * 3.0).round() as i32;
+                let scaled = scroll_lines_to_i32((p.y * 3.0).round());
                 if scaled == 0 {
-                    p.y.signum() as i32
+                    if p.y.is_sign_positive() { 1 } else { -1 }
                 } else {
                     scaled
                 }
             }
             ScrollDelta::Pixels(p) => {
                 let py: f32 = p.y.into();
-                if py.abs() < f32::EPSILON {
+                if !py.is_finite() || py.abs() < f32::EPSILON {
                     return 0;
                 }
                 // Clear stale remainder immediately on direction reversal so scroll feels crisp.
@@ -53,7 +68,7 @@ impl ScrollAccumulator {
                 }
                 self.remainder_px += py;
                 let step = line_height.max(12.0);
-                let lines = (self.remainder_px / step).trunc() as i32;
+                let lines = scroll_lines_to_i32((self.remainder_px / step).trunc());
                 if lines != 0 {
                     self.remainder_px -= lines as f32 * step;
                 }

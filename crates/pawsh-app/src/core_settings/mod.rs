@@ -214,7 +214,10 @@ pub fn resolve_active_settings_tab<'a>(
 
 /// Renders Core's floating centered Preferences modal with a grouped scrollable left
 /// navigation rail, vertical directional tab transitions, and presence-driven enter/exit motion.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI preferences modal threads independent tab states, configs, and callbacks"
+)]
 pub fn render_core_settings_modal(
     active_tab: &str,
     modal_motion: &SettingsModalMotion<'_>,
@@ -697,6 +700,8 @@ pub fn render_core_settings_modal(
         let blur_bell_path = terminal_ui.audio_bell_path_focused;
         let cb_blur = on_terminal_action.clone();
         modal_card = modal_card
+            .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 if blur_font_input {
@@ -750,6 +755,8 @@ pub fn render_core_settings_modal(
         let scrim_left_sink = sink.clone();
         let scrim_right_sink = sink.clone();
         scrim = scrim
+            .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 scrim_left_sink(HostAction::CloseSettings, window, cx);
@@ -765,7 +772,10 @@ pub fn render_core_settings_modal(
 }
 
 /// Backward-compatible alias for [`render_core_settings_modal`].
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "backward-compatible alias forwards all preferences modal render parameters"
+)]
 pub fn render_core_settings_drawer(
     active_tab: &str,
     modal_motion: &SettingsModalMotion<'_>,
@@ -877,7 +887,10 @@ fn resolve_about_nav_badge(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI nav item renderer receives independent display, state, theme, and sink parameters"
+)]
 fn render_nav_item(
     tab_id: &str,
     label: SharedString,

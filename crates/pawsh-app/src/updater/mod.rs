@@ -183,7 +183,10 @@ impl UpdateManager {
     }
 
     /// Creates an [`UpdateManager`] with explicit endpoint/platform parameters (useful for tests).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructor accepts explicit runtime, endpoint, platform, and install parameters for testing"
+    )]
     pub fn with_endpoint(
         runtime: Arc<Runtime>,
         config_root: &Path,

@@ -131,7 +131,10 @@ pub struct TerminalCanvas {
 }
 
 impl TerminalCanvas {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "GPUI terminal canvas constructor threads snapshot, theme, font bundle, cursor settings, and caches"
+    )]
     pub fn new(
         id: impl Into<ElementId>,
         snapshot: Arc<TerminalSnapshot>,
@@ -332,7 +335,10 @@ pub struct TerminalCanvasPrepaint {
     cursor_quad: Option<PaintQuad>,
     cursor_glyph: Option<CursorGlyphPaint>,
     scrollbar_quad: Option<PaintQuad>,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "retained for prepaint performance telemetry and profiling inspection"
+    )]
     prep_stats: FramePrepStats,
 }
 
@@ -401,8 +407,18 @@ impl Element for TerminalCanvas {
         let grid_top = origin_y + padding;
         let effective_grid_top = grid_top + self.scroll_offset_y;
 
-        let max_visible_rows =
-            (((bounds_h - padding).max(0.0)) / metrics.line_height.max(1.0)).ceil() as usize + 1;
+        let max_visible_rows_f =
+            (((bounds_h - padding).max(0.0)) / metrics.line_height.max(1.0)).ceil();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped viewport row count is finite, non-negative, and bounded by u16::MAX"
+        )]
+        let max_visible_rows = if max_visible_rows_f.is_finite() {
+            (max_visible_rows_f.clamp(0.0, f32::from(u16::MAX)) as usize).saturating_add(1)
+        } else {
+            1
+        };
         let visible_rows = (self.snapshot.size.rows as usize)
             .min(self.snapshot.rows.len())
             .min(max_visible_rows);
@@ -917,8 +933,8 @@ fn paint_row_bg(
         return;
     }
     for span in bg_spans {
-        let x = grid_left + span.start_col as f32 * cell_width;
-        let w = (span.end_col - span.start_col) as f32 * cell_width;
+        let x = grid_left + f32::from(span.start_col) * cell_width;
+        let w = f32::from(span.end_col - span.start_col) * cell_width;
         window.paint_quad(fill(
             Bounds::new(point(px(x), px(row_y)), size(px(w), line_height_px)),
             span.color,
@@ -926,7 +942,10 @@ fn paint_row_bg(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "hot-path row foreground painter threads precomputed font metrics, scratch buffer, and window"
+)]
 #[inline]
 fn paint_row_foreground(
     visual: &CachedRowVisual<ShapedLine>,
@@ -953,7 +972,7 @@ fn paint_row_foreground(
             let row_y_px = px(row_y);
             for draw in glyphs {
                 if let Some(entry) = font_bundle.ascii_glyph(draw.style_idx, draw.byte) {
-                    let gx = grid_left + draw.col as f32 * cell_width;
+                    let gx = grid_left + f32::from(draw.col) * cell_width;
                     let _ = window.paint_glyph(
                         point(px(gx), row_y_px + baseline_offset_y + entry.y_offset),
                         entry.font_id,
@@ -965,8 +984,8 @@ fn paint_row_foreground(
             }
 
             for dec in decorations {
-                let dx = grid_left + dec.start_col as f32 * cell_width;
-                let dw = px((dec.end_col - dec.start_col) as f32 * cell_width);
+                let dx = grid_left + f32::from(dec.start_col) * cell_width;
+                let dw = px(f32::from(dec.end_col - dec.start_col) * cell_width);
                 match dec.kind {
                     DecorationKind::Underline => {
                         window.paint_underline(
@@ -1020,7 +1039,7 @@ fn paint_row_foreground(
             ..
         } => {
             for seg in segments {
-                let sx = grid_left + seg.start_col as f32 * cell_width;
+                let sx = grid_left + f32::from(seg.start_col) * cell_width;
                 let _ = seg.line.paint(
                     point(px(sx), px(row_y)),
                     line_height_px,
@@ -1048,7 +1067,10 @@ fn paint_row_foreground(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Vi cursor builder threads snapshot, theme, font bundle, grid coordinates, and window"
+)]
 fn build_vi_cursor_visual(
     snapshot: &TerminalSnapshot,
     theme: &ResolvedTheme,
@@ -1088,9 +1110,10 @@ fn build_vi_cursor_visual(
         let style_idx = ResolvedFontBundle::style_index(bold, italic);
         let cp = c.ch as u32;
         if !c.flags.contains(CellFlags::HAS_ZEROWIDTH)
-            && cp > ASCII_ATLAS_START as u32
-            && cp <= ASCII_ATLAS_END as u32
-            && let Some(entry) = font_bundle.ascii_glyph(style_idx, cp as u8)
+            && cp > u32::from(ASCII_ATLAS_START)
+            && cp <= u32::from(ASCII_ATLAS_END)
+            && let Ok(ascii_byte) = u8::try_from(cp)
+            && let Some(entry) = font_bundle.ascii_glyph(style_idx, ascii_byte)
         {
             return Some(CursorGlyphPaint::Direct {
                 origin: point(
@@ -1131,7 +1154,10 @@ fn build_vi_cursor_visual(
     (Some(quad), glyph)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "cursor builder threads snapshot, theme, font bundle, style, opacity, and window"
+)]
 fn build_cursor_visual(
     snapshot: &TerminalSnapshot,
     theme: &ResolvedTheme,
@@ -1207,9 +1233,10 @@ fn build_cursor_visual(
                     // Fast Tier 1 ASCII direct glyph under solid Block cursor (0 shaping calls!)
                     let cp = c.ch as u32;
                     if !c.flags.contains(CellFlags::HAS_ZEROWIDTH)
-                        && cp > ASCII_ATLAS_START as u32
-                        && cp <= ASCII_ATLAS_END as u32
-                        && let Some(entry) = font_bundle.ascii_glyph(style_idx, cp as u8)
+                        && cp > u32::from(ASCII_ATLAS_START)
+                        && cp <= u32::from(ASCII_ATLAS_END)
+                        && let Ok(ascii_byte) = u8::try_from(cp)
+                        && let Some(entry) = font_bundle.ascii_glyph(style_idx, ascii_byte)
                     {
                         return Some(CursorGlyphPaint::Direct {
                             origin: point(
@@ -1273,7 +1300,10 @@ fn build_cursor_visual(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "scrollbar quad builder threads snapshot, theme, viewport bounds, and animation state"
+)]
 fn build_scrollbar_quad(
     snapshot: &TerminalSnapshot,
     theme: &ResolvedTheme,
@@ -1293,7 +1323,7 @@ fn build_scrollbar_quad(
         return None;
     }
 
-    let visible_rows = snapshot.size.rows.max(1) as f32;
+    let visible_rows = f32::from(snapshot.size.rows.max(1));
     let total_lines = visible_rows + snapshot.history_size as f32;
     let bounds_h: f32 = bounds.size.height.into();
     let track_pad = 6.0;
@@ -1338,7 +1368,10 @@ fn build_scrollbar_quad(
 ///
 /// Runs in `O(log M + K)` where `K` is the count of matches currently inside the viewport,
 /// never touching or invalidating `TerminalCanvasCache` shaped-line entries.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "search highlight painter threads match snapshot, grid metrics, theme polarity, and window"
+)]
 fn paint_search_highlights(
     search: &SearchMatchSnapshot,
     snapshot: &TerminalSnapshot,

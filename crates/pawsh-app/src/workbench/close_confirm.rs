@@ -58,7 +58,10 @@ pub fn partition_visible_sessions(
 }
 
 /// Renders the Z5 blocking close-window confirmation modal using `pawsh-components` primitives.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI modal renderer threads independent close intent, session list, theme, and callback"
+)]
 pub fn render_close_confirm_modal(
     intent: CloseConfirmIntent,
     sessions: &[CloseConfirmSessionItem],

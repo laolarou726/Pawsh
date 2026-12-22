@@ -142,7 +142,8 @@ fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
     if (1..=4).contains(&hashes) {
         let rest = &trimmed[hashes..];
         if let Some(title) = rest.strip_prefix(' ') {
-            return Some((hashes as u8, title.trim()));
+            let level = u8::try_from(hashes).ok()?;
+            return Some((level, title.trim()));
         }
     }
     None

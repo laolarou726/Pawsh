@@ -87,7 +87,10 @@ pub fn should_show_top_tabs(
 /// When all plugins are disabled, ONLY platform insets, the Core tab strip, `+` New Local
 /// Tab, drag spacer, New Window, Always on Top, Core `⚙` Preferences button, and native
 /// platform window controls appear.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI titlebar renderer threads workspace view, window flags, progress map, and sink"
+)]
 pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &mut UiExtensionRegistry,
@@ -114,7 +117,10 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
 }
 
 /// Renders Core's 38px titlebar with Core-mode tab drag insertion indicator support.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI titlebar renderer threads workspace view, window flags, drag indicator, and sink"
+)]
 pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &mut UiExtensionRegistry,
@@ -935,6 +941,7 @@ pub fn render_local_profiles_popover(
     if !exiting {
         anchor = anchor
             .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -1076,7 +1083,10 @@ fn move_tab_to_end(order: &[TabId], dragged: TabId) -> Option<Vec<TabId>> {
     Some(next)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI tab pill renderer threads tab summary, progress, drag state, theme tokens, and sink"
+)]
 fn render_tab_pill(
     tab: &TabSummary,
     progress: Option<TerminalProgressUpdate>,
@@ -1318,7 +1328,7 @@ fn render_tab_pill(
             TerminalProgressState::Indeterminate => (theme.components.accent, 0.42),
             TerminalProgressState::Hidden => (theme.components.accent, 0.0),
         };
-        let fill_pct = (frac.clamp(0.08, 1.0) * 100.0).round() as u8;
+        let fill_frac = (frac.clamp(0.08, 1.0) * 100.0).round() / 100.0;
         wrap = wrap.child(
             div()
                 .absolute()
@@ -1332,7 +1342,7 @@ fn render_tab_pill(
                 .child(
                     div()
                         .h_full()
-                        .w(gpui_kit::relative(f32::from(fill_pct) / 100.0))
+                        .w(gpui_kit::relative(fill_frac))
                         .rounded_full()
                         .bg(bar_color),
                 ),

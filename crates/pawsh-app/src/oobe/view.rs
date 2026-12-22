@@ -560,7 +560,10 @@ impl OobeWindowView {
     }
 
     /// Sets the active motion preset live inside the OOBE window.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "OOBE controller helper used by tests and motion integrations"
+    )]
     pub fn set_motion_preset(&mut self, preset: MotionPreset, cx: &mut Context<Self>) {
         if self.exit_guard.is_exiting_or_done() || !self.state.motion_plugin_enabled {
             return;
@@ -571,7 +574,10 @@ impl OobeWindowView {
     }
 
     /// Cycles the active motion preset (`Balanced -> LowEnd -> Off -> Ultra -> Balanced`).
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "OOBE controller helper used by tests and motion integrations"
+    )]
     pub fn cycle_motion_preset(&mut self, cx: &mut Context<Self>) {
         if self.exit_guard.is_exiting_or_done() || !self.state.motion_plugin_enabled {
             return;
@@ -582,7 +588,10 @@ impl OobeWindowView {
     }
 
     /// Enables every compiled plugin (`FullSuite`).
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "OOBE controller helper used by tests and plugin integrations"
+    )]
     pub fn enable_all_plugins(&mut self, cx: &mut Context<Self>) {
         if self.exit_guard.is_exiting_or_done() {
             return;
@@ -597,7 +606,13 @@ impl OobeWindowView {
         self.bounds_probe = Some(probe);
     }
 
-    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            clippy::unused_self,
+            reason = "self.bounds_probe is read only in test builds"
+        )
+    )]
     fn probe_layer(&self, key: &'static str) -> Option<AnyElement> {
         #[cfg(test)]
         if let Some(ref map) = self.bounds_probe {

@@ -4,6 +4,11 @@
 //! and scroll-resilient content-hash LRU) across 7 workloads × 3 layouts (21 exact IDs
 //! matching the Wave 2.0 `before` baseline).
 
+#![allow(
+    clippy::print_stderr,
+    reason = "benchmark harness prints diagnostic summary to stderr"
+)]
+
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use pawsh_app::terminal_pane::graphics::rgba_to_render_image;
 use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
@@ -33,16 +38,20 @@ static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
 static GLOBAL: TrackingAlloc = TrackingAlloc;
 
+// SAFETY: `TrackingAlloc` forwards every call straight to `std::alloc::System` without
+// modifying layout, alignment, or pointer provenance, upholding `GlobalAlloc`'s contract.
 unsafe impl GlobalAlloc for TrackingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if TRACKING.load(Ordering::Relaxed) {
             ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
         }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` preconditions for `layout`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` preconditions (`ptr` came from `System.alloc` with `layout`).
         unsafe { System.dealloc(ptr, layout) }
     }
 
@@ -51,8 +60,24 @@ unsafe impl GlobalAlloc for TrackingAlloc {
             ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
         }
+        // SAFETY: Caller upholds `GlobalAlloc::realloc` preconditions for `(ptr, layout, new_size)`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
+}
+
+#[inline]
+fn usize_to_u16_sat(v: usize) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+#[inline]
+fn usize_to_low_u8(v: usize) -> u8 {
+    v.to_le_bytes()[0]
+}
+
+#[inline]
+fn u64_to_usize_sat(v: u64) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
 }
 
 fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
@@ -177,7 +202,7 @@ fn finalize_row(cells: Vec<CompactCell>, generation: u64) -> Arc<TerminalRow> {
             || cell.flags.intersects(DECORATION_MASK)
             || cell.flags.contains(CellFlags::WIDE_CHAR)
         {
-            last_vis = Some(col as u16);
+            last_vis = Some(usize_to_u16_sat(col));
         }
     }
 
@@ -250,9 +275,9 @@ fn build_truecolor_row(
     let mut cells = vec![CompactCell::blank(); cols];
     for (c, cell) in cells.iter_mut().enumerate() {
         let ch = b"0123456789ABCDEFabcdef#*=+-:."[(row_idx * 13 + c * 7 + seed) % 29] as char;
-        let r = (((c * 255) / cols.max(1)) ^ (seed & 0x7F)) as u8;
-        let g = (((row_idx * 255) / 60) ^ ((seed * 3) & 0x7F)) as u8;
-        let b = (((c + row_idx + seed) * 19) & 0xFF) as u8;
+        let r = usize_to_low_u8(((c * 255) / cols.max(1)) ^ (seed & 0x7F));
+        let g = usize_to_low_u8(((row_idx * 255) / 60) ^ ((seed * 3) & 0x7F));
+        let b = usize_to_low_u8((c + row_idx + seed) * 19);
         *cell = CompactCell {
             ch,
             fg: PackedColor::from(ColorSpec::Rgb(RgbColor::new(255 - r / 2, 255 - g / 2, 200))),
@@ -390,7 +415,7 @@ fn build_snapshot(kind: WorkloadKind, cols: usize, rows: usize, gen_base: u64) -
         Some(TerminalSelection {
             start: SelectionPoint { line: 2, col: 4 },
             end: SelectionPoint {
-                line: (rows.saturating_sub(1)).min(16) as i32,
+                line: i32::try_from((rows.saturating_sub(1)).min(16)).unwrap_or(16),
                 col: cols.saturating_sub(8),
             },
             block: false,
@@ -400,7 +425,7 @@ fn build_snapshot(kind: WorkloadKind, cols: usize, rows: usize, gen_base: u64) -
     };
 
     TerminalSnapshot {
-        size: TerminalSize::new(cols as u16, rows as u16),
+        size: TerminalSize::new(usize_to_u16_sat(cols), usize_to_u16_sat(rows)),
         rows: snap_rows.into(),
         cursor: CursorState {
             col: 12.min(cols.saturating_sub(1)),
@@ -429,16 +454,20 @@ fn step_workload_snapshot(
 ) -> TerminalSnapshot {
     let cols = base.size.cols as usize;
     let rows = base.size.rows as usize;
+    let tick_usize = u64_to_usize_sat(tick);
     match kind {
         WorkloadKind::IdleCursorBlink => base.clone(),
         WorkloadKind::OneRowDirtyAscii => {
             let mut next_rows: Vec<Arc<TerminalRow>> = base.rows.iter().cloned().collect();
             let last = rows.saturating_sub(1);
-            next_rows[last] = build_ascii_row(cols, (tick as usize) + 1000, 10_000 + tick);
+            next_rows[last] = build_ascii_row(cols, tick_usize.wrapping_add(1000), 10_000 + tick);
             TerminalSnapshot {
                 rows: next_rows.into(),
                 generation: base.generation + tick,
-                damaged_rows_hint: 1u64.checked_shl(last as u32).unwrap_or(0),
+                damaged_rows_hint: u32::try_from(last)
+                    .ok()
+                    .and_then(|shift| 1u64.checked_shl(shift))
+                    .unwrap_or(0),
                 ..base.clone()
             }
         }
@@ -447,7 +476,7 @@ fn step_workload_snapshot(
                 .map(|r| {
                     build_ascii_row(
                         cols,
-                        r + (tick as usize) * (rows + 17),
+                        r + tick_usize * (rows + 17),
                         100_000 + tick * (rows as u64) + r as u64,
                     )
                 })
@@ -465,7 +494,7 @@ fn step_workload_snapshot(
                     build_truecolor_row(
                         cols,
                         r,
-                        tick as usize,
+                        tick_usize,
                         200_000 + tick * (rows as u64) + r as u64,
                     )
                 })
@@ -483,7 +512,7 @@ fn step_workload_snapshot(
                     build_cjk_emoji_icon_row(
                         cols,
                         r,
-                        tick as usize,
+                        tick_usize,
                         300_000 + tick * (rows as u64) + r as u64,
                     )
                 })
@@ -500,11 +529,7 @@ fn step_workload_snapshot(
             if rows > 1 {
                 next_rows.extend(base.rows[1..].iter().cloned());
             }
-            next_rows.push(build_ascii_row(
-                cols,
-                50_000 + tick as usize,
-                400_000 + tick,
-            ));
+            next_rows.push(build_ascii_row(cols, 50_000 + tick_usize, 400_000 + tick));
             TerminalSnapshot {
                 rows: next_rows.into(),
                 generation: base.generation + tick,
@@ -514,11 +539,11 @@ fn step_workload_snapshot(
         }
         WorkloadKind::SelectionDrag15Rows => {
             let mut next = base.clone();
-            let end_col = ((cols.saturating_sub(14)) + (tick as usize % 12)).min(cols - 1);
+            let end_col = ((cols.saturating_sub(14)) + (tick_usize % 12)).min(cols - 1);
             next.selection = Some(TerminalSelection {
                 start: SelectionPoint { line: 2, col: 4 },
                 end: SelectionPoint {
-                    line: (rows.saturating_sub(1)).min(16) as i32,
+                    line: i32::try_from((rows.saturating_sub(1)).min(16)).unwrap_or(16),
                     col: end_col,
                 },
                 block: false,
@@ -759,9 +784,9 @@ impl RowHighlighter for BenchLogHighlighter {
                 let byte_end = byte_start + needle.len();
                 let (sc, ec) = match col_map {
                     Some(map) => (map[byte_start], map[byte_end]),
-                    None => (byte_start as u16, byte_end as u16),
+                    None => (usize_to_u16_sat(byte_start), usize_to_u16_sat(byte_end)),
                 };
-                out.push(HighlightSpan::new(sc, ec, *style, prio as u16));
+                out.push(HighlightSpan::new(sc, ec, *style, usize_to_u16_sat(prio)));
                 offset = byte_end;
             }
         }
@@ -951,7 +976,7 @@ fn bench_vector_glyphs_and_graphics(c: &mut Criterion) {
     let mut gfx_group = c.benchmark_group("graphics");
     for (label, w, h) in [("256x256", 256u32, 256u32), ("1024x768", 1024, 768)] {
         let rgba: Vec<u8> = (0..(w as usize * h as usize * 4))
-            .map(|i| (i.wrapping_mul(31) & 0xFF) as u8)
+            .map(|i| usize_to_low_u8(i.wrapping_mul(31)))
             .collect();
         gfx_group.bench_with_input(
             BenchmarkId::new("rgba_to_render_image", label),

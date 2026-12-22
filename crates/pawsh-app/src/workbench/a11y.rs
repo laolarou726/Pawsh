@@ -316,7 +316,10 @@ pub fn command_guard_focus_entries(
 }
 
 /// Pushes a blocking Dangerous-Command Guard (`PROD`/`STAGING`) modal focus trap onto `ctrl`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "modal focus scope helper accepts independent dialog title, guard flags, and locale"
+)]
 pub fn push_command_guard_modal_scope(
     ctrl: &mut A11yController,
     title: &str,

@@ -90,7 +90,10 @@ pub(crate) fn sync_command_line_tracker_for_input(
 
 /// Classifies a terminal input event so IntelliSense can distinguish typing intent
 /// from deletion, command submission, history/cursor navigation, shortcuts, and paste.
-#[allow(clippy::match_same_arms)]
+#[allow(
+    clippy::match_same_arms,
+    reason = "explicit arms document distinct input variants mapped to ControlOrPaste"
+)]
 pub(crate) fn classify_terminal_input(event: &TerminalInputEvent) -> TerminalInputKind {
     match event {
         TerminalInputEvent::Text(_) => TerminalInputKind::Text,
@@ -1633,7 +1636,13 @@ mod tests {
         let themes_tmp_dir_for_win = themes_tmp_dir.clone();
 
         let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
-            #[cfg_attr(not(feature = "plugin-themes"), allow(unused_mut))]
+            #[cfg_attr(
+                not(feature = "plugin-themes"),
+                allow(
+                    unused_mut,
+                    reason = "wb is mutated only when plugin-themes is enabled to register the theme plugin"
+                )
+            )]
             let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
             wb.focus_handle.focus(window, cx);
 

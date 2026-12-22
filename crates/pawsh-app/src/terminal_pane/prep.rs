@@ -62,6 +62,21 @@ pub fn is_pua_or_icon_glyph(ch: char) -> bool {
 }
 
 /// Computes the inclusive selected column range `(start_col, end_col)` for logical grid `line`
+#[inline]
+fn usize_to_u16_sat(v: usize) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+#[inline]
+fn viewport_row_to_logical_line(row: usize, display_offset: usize) -> i32 {
+    if row >= display_offset {
+        i32::try_from(row - display_offset).unwrap_or(i32::MAX)
+    } else {
+        let mag = i32::try_from(display_offset - row).unwrap_or(i32::MAX);
+        -mag
+    }
+}
+
 /// in **O(1)** time (negative lines sit in scrollback above the live screen).
 #[inline]
 pub fn selection_cols_for_line(
@@ -84,7 +99,7 @@ pub fn selection_cols_for_line(
         if min_c > max_c {
             return None;
         }
-        Some((min_c as u16, max_c as u16))
+        Some((usize_to_u16_sat(min_c), usize_to_u16_sat(max_c)))
     } else {
         let c0 = if line == start.line { start.col } else { 0 };
         let c1 = if line == end.line {
@@ -95,7 +110,7 @@ pub fn selection_cols_for_line(
         if c0 > c1 {
             return None;
         }
-        Some((c0 as u16, c1 as u16))
+        Some((usize_to_u16_sat(c0), usize_to_u16_sat(c1)))
     }
 }
 
@@ -108,7 +123,11 @@ pub fn selection_cols_for_row(
     row: usize,
     cols: usize,
 ) -> Option<(u16, u16)> {
-    selection_cols_for_line(selection, row as i32 - display_offset as i32, cols)
+    selection_cols_for_line(
+        selection,
+        viewport_row_to_logical_line(row, display_offset),
+        cols,
+    )
 }
 
 /// Point-wise selection test retained for unit test clarity and compatibility.
@@ -122,7 +141,7 @@ pub fn is_cell_selected(
     let Some(sel) = selection else {
         return false;
     };
-    let line = row as i32 - display_offset as i32;
+    let line = viewport_row_to_logical_line(row, display_offset);
     let (start, end) = sel.ordered();
     if sel.block {
         let min_col = start.col.min(end.col);
@@ -291,7 +310,10 @@ struct LastFrameKey {
 
 impl LastFrameKey {
     #[inline]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "fast-path frame cache key compares independent snapshot and rendering generation fields"
+    )]
     fn matches(
         &self,
         snapshot: &TerminalSnapshot,
@@ -708,7 +730,19 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     let rel = m.abs_line.saturating_sub(oldest_abs) as f32;
                     let frac = (rel / denom).clamp(0.0, 1.0);
                     let rel_y = frac * span_h;
-                    let bucket = (rel_y * 0.5).floor() as i32;
+                    let bucket_f = (rel_y * 0.5).floor();
+                    let bucket = if bucket_f.is_finite() {
+                        let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "scrollbar search-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
+                        )]
+                        {
+                            clamped as i32
+                        }
+                    } else {
+                        i32::MAX
+                    };
                     if bucket == last_bucket {
                         continue;
                     }
@@ -782,7 +816,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     ///
     /// When `highlighter` is `Some` and enabled, rules are evaluated ONLY on dirty/uncached
     /// rows using reusable scratch buffers (`0` matcher calls & `0` allocs on slot/LRU hits).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "frame prep entry point threads snapshot, theme, fonts, highlighter, and generic shaper"
+    )]
     pub fn prepare_frame<S: RowTextShaper<TLine>>(
         &mut self,
         snapshot: &TerminalSnapshot,
@@ -897,7 +934,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 content_hash: row.content_hash,
                 last_visible_col: row.last_visible_col,
                 row_flags: row.row_flags.bits(),
-                cols: row.cells.len().min(u16::MAX as usize) as u16,
+                cols: usize_to_u16_sat(row.cells.len()),
                 sel_range,
                 theme_gen: theme.theme_gen,
                 font_gen,
@@ -991,7 +1028,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     /// Prepares a single overscan scrollback row sitting immediately above `rows[0]`
     /// (`line = -(display_offset as i32) - 1`), sharing `self.shaped_row_lru` so when
     /// it crosses into `rows[0]` on the next whole-line boundary it hits the LRU in O(1).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "overscan row prep threads snapshot, theme, fonts, highlighter, and generic shaper"
+    )]
     pub fn prepare_overscan_row<S: RowTextShaper<TLine>>(
         &mut self,
         row: &TerminalRow,
@@ -1007,7 +1047,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let active_highlighter = highlighter.filter(|h| h.is_enabled());
         let highlight_gen = active_highlighter.map_or(0, |h| h.revision().max(1));
         let cols = snapshot.size.cols as usize;
-        let overscan_line = -(snapshot.display_offset as i32) - 1;
+        let overscan_line =
+            viewport_row_to_logical_line(0, snapshot.display_offset).saturating_sub(1);
         let sel_range = selection_cols_for_line(snapshot.selection, overscan_line, cols);
 
         if row.last_visible_col.is_none()
@@ -1021,7 +1062,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             content_hash: row.content_hash,
             last_visible_col: row.last_visible_col,
             row_flags: row.row_flags.bits(),
-            cols: row.cells.len().min(u16::MAX as usize) as u16,
+            cols: usize_to_u16_sat(row.cells.len()),
             sel_range,
             theme_gen: theme.theme_gen,
             font_gen,
@@ -1152,13 +1193,12 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             let before = self.scratch_hl_text.len();
             self.scratch_hl_text.push(ch);
             let added = self.scratch_hl_text.len() - before;
-            let col_u16 = col.min(u16::MAX as usize) as u16;
+            let col_u16 = usize_to_u16_sat(col);
             for _ in 0..added {
                 self.scratch_hl_col_map.push(col_u16);
             }
         }
-        self.scratch_hl_col_map
-            .push(end.min(u16::MAX as usize) as u16);
+        self.scratch_hl_col_map.push(usize_to_u16_sat(end));
 
         hl.highlight_row(
             &self.scratch_hl_text,
@@ -1231,7 +1271,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let mut hl_cursor = 0usize;
 
         for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
-            let col_u16 = col as u16;
+            let col_u16 = usize_to_u16_sat(col);
             let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
             let (mut fg, mut maybe_bg) =
                 resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
@@ -1258,9 +1298,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
 
             if last_vis.is_some_and(|lv| col <= lv) {
                 let code = cell.ch as u32;
-                if code > ASCII_ATLAS_START as u32
-                    && code <= ASCII_ATLAS_END as u32
+                if code > u32::from(ASCII_ATLAS_START)
+                    && code <= u32::from(ASCII_ATLAS_END)
                     && !cell.flags.contains(CellFlags::HIDDEN)
+                    && let Ok(byte) = u8::try_from(code)
                 {
                     let bold =
                         cell.flags.contains(CellFlags::BOLD) || hl_style.is_some_and(|s| s.bold);
@@ -1269,7 +1310,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     let style_idx = ResolvedFontBundle::style_index(bold, italic);
                     self.scratch_glyphs.push(AsciiGlyphDraw {
                         col: col_u16,
-                        byte: code as u8,
+                        byte,
                         style_idx,
                         fg,
                     });
@@ -1345,7 +1386,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     /// - Coalesces `RunStyleKey`s BEFORE cloning `Font`s into `TextRun`s.
     /// - Batches contiguous `WIDE_CHAR` CJK cells into one `SegmentStride::Wide` segment.
     /// - Caches isolated PUA icons & combining/ZWJ graphemes in `grapheme_lru` (cap 1024).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tier 2 shaped row builder threads row, selection, theme, fonts, highlighter, shaper, and stats"
+    )]
     fn build_tier2_shaped_row<S: RowTextShaper<TLine>>(
         &mut self,
         row: &TerminalRow,
@@ -1403,7 +1447,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let mut active_seg: Option<(u16, SegmentStride)> = None;
 
         for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
-            let col_u16 = col as u16;
+            let col_u16 = usize_to_u16_sat(col);
             let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
             let (mut fg, mut maybe_bg) =
                 resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
@@ -1621,7 +1665,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "segment flush helper mutates reusable scratch buffers alongside font array, shaper, and stats"
+)]
 fn flush_active_segment<TLine, S: RowTextShaper<TLine>>(
     active_seg: &mut Option<(u16, SegmentStride)>,
     scratch_text: &mut String,
@@ -1928,7 +1975,7 @@ mod tests {
                 || cell.flags.intersects(DECORATION_FLAG_MASK)
                 || cell.flags.contains(CellFlags::WIDE_CHAR)
             {
-                last_vis = Some(col as u16);
+                last_vis = Some(usize_to_u16_sat(col));
             }
         }
 
@@ -1972,7 +2019,7 @@ mod tests {
             snap_rows.push(make_row_from_cells(cells, gen_base + r as u64));
         }
         TerminalSnapshot {
-            size: TerminalSize::new(cols as u16, rows as u16),
+            size: TerminalSize::new(usize_to_u16_sat(cols), usize_to_u16_sat(rows)),
             rows: snap_rows.into(),
             cursor: CursorState::default(),
             mode: TerminalModeFlags::empty(),
@@ -1998,7 +2045,8 @@ mod tests {
         for row in 0..4 {
             let range = selection_cols_for_row(Some(sel), 0, row, 10);
             for col in 0..10 {
-                let fast = range.is_some_and(|(s, e)| col as u16 >= s && col as u16 <= e);
+                let col_u16 = usize_to_u16_sat(col);
+                let fast = range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
                 assert_eq!(fast, is_cell_selected(Some(sel), 0, col, row));
             }
         }
@@ -2011,7 +2059,8 @@ mod tests {
         for row in 0..4 {
             let range = selection_cols_for_row(Some(block_sel), 0, row, 10);
             for col in 0..10 {
-                let fast = range.is_some_and(|(s, e)| col as u16 >= s && col as u16 <= e);
+                let col_u16 = usize_to_u16_sat(col);
+                let fast = range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
                 assert_eq!(fast, is_cell_selected(Some(block_sel), 0, col, row));
             }
         }
@@ -2170,8 +2219,8 @@ mod tests {
             ) {
                 self.calls.fetch_add(1, Ordering::Relaxed);
                 if let Some(pos) = row_text.find("hello") {
-                    let start = col_map.map_or(pos as u16, |m| m[pos]);
-                    let end = col_map.map_or((pos + 5) as u16, |m| m[pos + 5]);
+                    let start = col_map.map_or_else(|| usize_to_u16_sat(pos), |m| m[pos]);
+                    let end = col_map.map_or_else(|| usize_to_u16_sat(pos + 5), |m| m[pos + 5]);
                     out.push(HighlightSpan::new(
                         start,
                         end,
@@ -2429,8 +2478,10 @@ mod tests {
         let rows = 10usize;
         let theme = ResolvedTheme::core_default();
         let mut prep = HeadlessPanePrep::new();
-        let mut engine =
-            pawsh_term::TerminalEngine::new(TerminalSize::new(cols as u16, rows as u16), 500);
+        let mut engine = pawsh_term::TerminalEngine::new(
+            TerminalSize::new(usize_to_u16_sat(cols), usize_to_u16_sat(rows)),
+            500,
+        );
 
         let mut payload = String::new();
         for i in 0..40 {
@@ -2542,8 +2593,10 @@ mod tests {
         let fonts = HeadlessPanePrep::new().fonts;
         let mut cache: TerminalCanvasCache<String> = TerminalCanvasCache::new();
         let mut shaper = RecordingShaper;
-        let mut engine =
-            pawsh_term::TerminalEngine::new(TerminalSize::new(cols as u16, rows as u16), 200);
+        let mut engine = pawsh_term::TerminalEngine::new(
+            TerminalSize::new(usize_to_u16_sat(cols), usize_to_u16_sat(rows)),
+            200,
+        );
 
         let mut stream = String::new();
         for b in 0..5 {

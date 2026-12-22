@@ -159,7 +159,10 @@ impl SessionCommandLineTracker {
 }
 
 /// Renders the high-visibility bilingual Z5 dangerous-command confirmation modal.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI modal renderer threads pending guard state, focus, motion, theme, and callback"
+)]
 pub fn render_command_guard_modal(
     pending: &PendingCommandGuard,
     focused_a11y_node: Option<A11yNodeId>,
@@ -434,13 +437,15 @@ pub fn render_command_guard_modal(
         .footer(footer)
         .child(body);
 
-    div()
+    let mut layer = div()
         .id("pawsh-command-guard-layer")
         .absolute()
         .inset_0()
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(modal)
-        .into_any_element()
+        .child(modal);
+    if !exiting {
+        layer = layer.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+    }
+    layer.into_any_element()
 }
 
 #[cfg(test)]

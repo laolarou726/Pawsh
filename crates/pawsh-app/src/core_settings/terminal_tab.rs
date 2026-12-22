@@ -298,7 +298,10 @@ impl CoreTerminalUiState {
 }
 
 /// Renders Core's built-in `Terminal` preferences tab (localized in `en` & `zh-CN`).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI terminal settings tab threads independent config slices, theme, and callback"
+)]
 pub fn render_terminal_tab(
     ui: &CoreTerminalUiState,
     local_profiles: &LocalProfileCatalog,

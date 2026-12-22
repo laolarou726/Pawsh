@@ -171,7 +171,10 @@ impl ReleaseInfo {
 }
 
 /// Installs `rustls`'s pure-Rust `ring` crypto provider once before building any `reqwest` client.
-#[allow(deprecated)] // Intentional: avoids aws-lc-sys/CMake/NASM across all 6 CI targets
+#[allow(
+    deprecated,
+    reason = "pure-Rust ring provider avoids aws-lc-sys/CMake/NASM across all 6 CI targets"
+)]
 pub fn ensure_rustls_ring_provider() {
     RUSTLS_PROVIDER_INIT.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1227,26 +1230,22 @@ mod tests {
         assert!(is_newer_version("0.2.0-alpha.1", "0.2.0-beta.1").unwrap());
         assert!(!is_newer_version("0.2.0", "0.2.0").unwrap());
         assert!(!is_newer_version("0.2.0", "0.1.9").unwrap());
-        assert!(parse_semver("not-a-version").is_err());
+        parse_semver("not-a-version").unwrap_err();
     }
 
     #[test]
     fn validate_download_url_enforces_https_and_trusted_hosts() {
-        assert!(
-            validate_download_url(
-                "https://github.com/laolarou726/Pawsh/releases/latest/download/release-manifest.json",
-                None
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_download_url("https://objects.githubusercontent.com/some/asset", None).is_ok()
-        );
+        validate_download_url(
+            "https://github.com/laolarou726/Pawsh/releases/latest/download/release-manifest.json",
+            None,
+        )
+        .unwrap();
+        validate_download_url("https://objects.githubusercontent.com/some/asset", None).unwrap();
         assert!(validate_download_url("http://github.com/laolarou726/Pawsh", None).is_err());
         assert!(validate_download_url("https://evil.example.com/pawsh.exe", None).is_err());
         assert!(validate_download_url("https://user:pass@github.com/file", None).is_err());
         assert!(validate_download_url("http://127.0.0.1:8080/a", None).is_err());
-        assert!(validate_download_url("http://127.0.0.1:8080/a", Some("127.0.0.1")).is_ok());
+        validate_download_url("http://127.0.0.1:8080/a", Some("127.0.0.1")).unwrap();
     }
 
     #[test]
@@ -1268,7 +1267,7 @@ mod tests {
         );
 
         let bad = r#"{"schemaVersion":2,"version":"0.2.0","tag":"v0.2.0","releaseUrl":"https://github.com"}"#;
-        assert!(parse_release_manifest_json(bad).is_err());
+        parse_release_manifest_json(bad).unwrap_err();
     }
 
     #[test]

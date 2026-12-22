@@ -1118,7 +1118,10 @@ pub fn compiled_plugin_options() -> Vec<OobePluginOption> {
         .collect()
 }
 
-#[allow(clippy::match_like_matches_macro)]
+#[allow(
+    clippy::match_like_matches_macro,
+    reason = "one arm per plugin feature flag keeps compile-time feature mapping readable"
+)]
 fn is_plugin_compiled(plugin_id: &str) -> bool {
     match plugin_id {
         "pawsh.themes" => cfg!(feature = "plugin-themes"),

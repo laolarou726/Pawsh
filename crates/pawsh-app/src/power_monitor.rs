@@ -121,8 +121,8 @@ async fn run_monitor_loop(tx: broadcast::Sender<PowerNetEvent>) {
         if wake_detected && debounce_elapsed(last_emit, now_mono) {
             last_emit = Some(now_mono);
             tracing::info!(
-                mono_ms = mono_dt.as_millis() as u64,
-                wall_ms = wall_dt.as_millis() as u64,
+                mono_ms = u64::try_from(mono_dt.as_millis()).unwrap_or(u64::MAX),
+                wall_ms = u64::try_from(wall_dt.as_millis()).unwrap_or(u64::MAX),
                 "system sleep/hibernation resume detected"
             );
             if tx.send(PowerNetEvent::SystemWake).is_err() {

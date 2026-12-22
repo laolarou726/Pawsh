@@ -25,137 +25,141 @@ fn temp_config_dir(name: &str) -> PathBuf {
     dir
 }
 
-#[test]
-fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
-    let root = temp_config_dir("core-only");
-    let store = ConfigStore::at_dir(&root);
+#[cfg(test)]
+mod core_tests {
+    use super::*;
 
-    let mut host = PluginHost::new();
-    register_core_commands(host.commands_mut());
-    let ui_ext = UiExtensionRegistry::new();
+    #[test]
+    fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
+        let root = temp_config_dir("core-only");
+        let store = ConfigStore::at_dir(&root);
 
-    // Pure Core mode: zero plugins registered or active.
-    assert_eq!(host.active_count(), 0);
-    assert!(host.hook_mask().is_empty());
-    assert!(host.transport_provider("ssh").is_none());
-    assert!(host.quick_connect_providers().is_empty());
-    assert!(
-        host.commands()
-            .all()
+        let mut host = PluginHost::new();
+        register_core_commands(host.commands_mut());
+        let ui_ext = UiExtensionRegistry::new();
+
+        // Pure Core mode: zero plugins registered or active.
+        assert_eq!(host.active_count(), 0);
+        assert!(host.hook_mask().is_empty());
+        assert!(host.transport_provider("ssh").is_none());
+        assert!(host.quick_connect_providers().is_empty());
+        assert!(
+            host.commands()
+                .all()
+                .iter()
+                .all(|c| c.owner.as_str() == CORE_OWNER_ID)
+        );
+        assert!(!ui_ext.has_bottom_bar());
+        assert!(!ui_ext.has_surface_decorator());
+        assert_eq!(ui_ext.settings_tabs(), []);
+
+        // Core defaults: opaque surface, static Core theme, instant 0ms motion.
+        let resolved = ui_ext.resolve_appearance();
+        assert_eq!(resolved.palette.id, ThemePalette::core_default().id);
+        assert_eq!(resolved.surface_style.backdrop_mode, BackdropMode::Opaque);
+        assert_eq!(resolved.eff_window_opacity, 1.0);
+        assert_eq!(resolved.eff_chrome_opacity, 1.0);
+        assert_eq!(
+            resolved.palette.colors,
+            ResolvedTheme::core_default().palette.colors
+        );
+
+        let motion = ui_ext.resolve_motion_policy();
+        assert!(!motion.enabled);
+        assert!(motion.panel_duration.is_zero());
+        assert_eq!(
+            motion.cursor_tick_interval,
+            MotionPolicy::instant().cursor_tick_interval
+        );
+        assert_eq!(
+            ui_ext.resolve_motion_policy_for(false),
+            MotionPolicy::instant()
+        );
+        assert_eq!(
+            ui_ext.resolve_motion_policy_for(true),
+            MotionPolicy::instant()
+        );
+        assert_eq!(
+            resolve_workbench_motion_policy(&ui_ext, false, None),
+            MotionPolicy::instant()
+        );
+        assert_eq!(
+            resolve_workbench_motion_policy(&ui_ext, false, Some(false)),
+            MotionPolicy::instant()
+        );
+
+        // Core CLI `--no-plugins` / `--safe-mode` parsing.
+        let cli = parse_cli_args(
+            ["--no-plugins", "--settings-tab", "plugins"],
+            host.cli_flags(),
+        );
+        assert!(cli.no_plugins);
+        assert!(cli.open_settings);
+        assert_eq!(cli.settings_tab.as_deref(), Some("plugins"));
+
+        // Split promotion preserves every running shell when split panes are turned off.
+        let (mut state, p1, s1) = CoreState::new(store, AppConfig::default(), false, None);
+        let p2 = PaneId::new();
+        let s2 = SessionId::new();
+        state.sessions.insert(
+            s2,
+            CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default()),
+        );
+        assert!(state.active_tab_mut().unwrap().layout.split_pane(
+            p1,
+            SplitDirection::Horizontal,
+            p2,
+            s2
+        ));
+        assert!(state.promote_splits_to_tabs());
+        assert_eq!(state.tabs.len(), 2);
+        let sessions: Vec<SessionId> = state
+            .tabs
             .iter()
-            .all(|c| c.owner.as_str() == CORE_OWNER_ID)
-    );
-    assert!(!ui_ext.has_bottom_bar());
-    assert!(!ui_ext.has_surface_decorator());
-    assert_eq!(ui_ext.settings_tabs(), []);
+            .flat_map(|t| layout_leaves(&t.layout).into_iter().map(|(_, s)| s))
+            .collect();
+        assert!(sessions.contains(&s1));
+        assert!(sessions.contains(&s2));
 
-    // Core defaults: opaque surface, static Core theme, instant 0ms motion.
-    let resolved = ui_ext.resolve_appearance();
-    assert_eq!(resolved.palette.id, ThemePalette::core_default().id);
-    assert_eq!(resolved.surface_style.backdrop_mode, BackdropMode::Opaque);
-    assert_eq!(resolved.eff_window_opacity, 1.0);
-    assert_eq!(resolved.eff_chrome_opacity, 1.0);
-    assert_eq!(
-        resolved.palette.colors,
-        ResolvedTheme::core_default().palette.colors
-    );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-    let motion = ui_ext.resolve_motion_policy();
-    assert!(!motion.enabled);
-    assert!(motion.panel_duration.is_zero());
-    assert_eq!(
-        motion.cursor_tick_interval,
-        MotionPolicy::instant().cursor_tick_interval
-    );
-    assert_eq!(
-        ui_ext.resolve_motion_policy_for(false),
-        MotionPolicy::instant()
-    );
-    assert_eq!(
-        ui_ext.resolve_motion_policy_for(true),
-        MotionPolicy::instant()
-    );
-    assert_eq!(
-        resolve_workbench_motion_policy(&ui_ext, false, None),
-        MotionPolicy::instant()
-    );
-    assert_eq!(
-        resolve_workbench_motion_policy(&ui_ext, false, Some(false)),
-        MotionPolicy::instant()
-    );
+    #[test]
+    fn core_only_resolve_appearance_for_adapts_system_accent_and_accent_fg() {
+        let ui_ext = UiExtensionRegistry::new();
 
-    // Core CLI `--no-plugins` / `--safe-mode` parsing.
-    let cli = parse_cli_args(
-        ["--no-plugins", "--settings-tab", "plugins"],
-        host.cli_flags(),
-    );
-    assert!(cli.no_plugins);
-    assert!(cli.open_settings);
-    assert_eq!(cli.settings_tab.as_deref(), Some("plugins"));
+        // Bright yellow on Dark stays vibrant with dark ink button text; on Light clamps <= 0.42
+        let yellow = RgbColor::from_u32(0xFFCC00);
+        let dark_yellow = ui_ext.resolve_appearance_for(ThemeTone::Dark, Some(yellow));
+        assert!(!dark_yellow.palette.is_light);
+        assert_eq!(dark_yellow.palette.colors.accent, yellow);
+        assert_eq!(dark_yellow.accent, rgb_to_hsla(yellow, 1.0));
+        assert_eq!(dark_yellow.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
 
-    // Split promotion preserves every running shell when split panes are turned off.
-    let (mut state, p1, s1) = CoreState::new(store, AppConfig::default(), false, None);
-    let p2 = PaneId::new();
-    let s2 = SessionId::new();
-    state.sessions.insert(
-        s2,
-        CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default()),
-    );
-    assert!(state.active_tab_mut().unwrap().layout.split_pane(
-        p1,
-        SplitDirection::Horizontal,
-        p2,
-        s2
-    ));
-    assert!(state.promote_splits_to_tabs());
-    assert_eq!(state.tabs.len(), 2);
-    let sessions: Vec<SessionId> = state
-        .tabs
-        .iter()
-        .flat_map(|t| layout_leaves(&t.layout).into_iter().map(|(_, s)| s))
-        .collect();
-    assert!(sessions.contains(&s1));
-    assert!(sessions.contains(&s2));
+        let light_yellow = ui_ext.resolve_appearance_for(ThemeTone::Light, Some(yellow));
+        let expected_light_yellow = adapt_accent_for_tone(yellow, ThemeTone::Light);
+        assert!(light_yellow.palette.is_light);
+        assert_eq!(light_yellow.palette.colors.accent, expected_light_yellow);
+        assert!(
+            contrast_ratio(
+                accent_foreground_rgb(light_yellow.palette.colors.accent),
+                light_yellow.palette.colors.accent,
+            ) >= 4.5
+        );
 
-    let _ = std::fs::remove_dir_all(&root);
-}
+        // Mid-dark Windows blue uses crisp white button text across both tones
+        let win_blue = RgbColor::from_u32(0x0078D4);
+        let dark_blue = ui_ext.resolve_appearance_for(ThemeTone::Dark, Some(win_blue));
+        assert_eq!(dark_blue.palette.colors.accent, win_blue);
+        assert_eq!(dark_blue.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
+    }
 
-#[test]
-fn core_only_resolve_appearance_for_adapts_system_accent_and_accent_fg() {
-    let ui_ext = UiExtensionRegistry::new();
+    #[test]
+    fn legacy_v0_config_auto_migrates_to_namespaced_plugin_settings() {
+        let root = temp_config_dir("legacy-v0");
+        let store = ConfigStore::at_dir(&root);
 
-    // Bright yellow on Dark stays vibrant with dark ink button text; on Light clamps <= 0.42
-    let yellow = RgbColor::from_u32(0xFFCC00);
-    let dark_yellow = ui_ext.resolve_appearance_for(ThemeTone::Dark, Some(yellow));
-    assert!(!dark_yellow.palette.is_light);
-    assert_eq!(dark_yellow.palette.colors.accent, yellow);
-    assert_eq!(dark_yellow.accent, rgb_to_hsla(yellow, 1.0));
-    assert_eq!(dark_yellow.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
-
-    let light_yellow = ui_ext.resolve_appearance_for(ThemeTone::Light, Some(yellow));
-    let expected_light_yellow = adapt_accent_for_tone(yellow, ThemeTone::Light);
-    assert!(light_yellow.palette.is_light);
-    assert_eq!(light_yellow.palette.colors.accent, expected_light_yellow);
-    assert!(
-        contrast_ratio(
-            accent_foreground_rgb(light_yellow.palette.colors.accent),
-            light_yellow.palette.colors.accent,
-        ) >= 4.5
-    );
-
-    // Mid-dark Windows blue uses crisp white button text across both tones
-    let win_blue = RgbColor::from_u32(0x0078D4);
-    let dark_blue = ui_ext.resolve_appearance_for(ThemeTone::Dark, Some(win_blue));
-    assert_eq!(dark_blue.palette.colors.accent, win_blue);
-    assert_eq!(dark_blue.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
-}
-
-#[test]
-fn legacy_v0_config_auto_migrates_to_namespaced_plugin_settings() {
-    let root = temp_config_dir("legacy-v0");
-    let store = ConfigStore::at_dir(&root);
-
-    let legacy_toml = r#"
+        let legacy_toml = r#"
 active_theme = "tokyo-night"
 sidebar_open = true
 sidebar_width = 290.0
@@ -182,78 +186,80 @@ host = "10.0.0.10"
 port = 2222
 username = "deploy"
 "#;
-    std::fs::write(store.config_path(), legacy_toml).expect("write legacy config");
+        std::fs::write(store.config_path(), legacy_toml).expect("write legacy config");
 
-    let migrated = store.load_config().expect("load and migrate v0 config");
-    assert_eq!(migrated.terminal.font_family, "JetBrains Mono");
-    assert!((migrated.terminal.font_size - 14.5).abs() < 0.01);
-    assert_eq!(migrated.terminal.scrollback_lines, 20_000);
+        let migrated = store.load_config().expect("load and migrate v0 config");
+        assert_eq!(migrated.terminal.font_family, "JetBrains Mono");
+        assert!((migrated.terminal.font_size - 14.5).abs() < 0.01);
+        assert_eq!(migrated.terminal.scrollback_lines, 20_000);
 
-    // Verify every migrated plugin settings namespace is populated cleanly.
-    let themes_cfg = migrated
-        .plugins
-        .raw_settings("pawsh.themes")
-        .and_then(|v| v.as_table())
-        .expect("migrated pawsh.themes settings");
-    assert_eq!(
-        themes_cfg.get("active_theme").and_then(|v| v.as_str()),
-        Some("tokyo-night")
-    );
+        // Verify every migrated plugin settings namespace is populated cleanly.
+        let themes_cfg = migrated
+            .plugins
+            .raw_settings("pawsh.themes")
+            .and_then(|v| v.as_table())
+            .expect("migrated pawsh.themes settings");
+        assert_eq!(
+            themes_cfg.get("active_theme").and_then(|v| v.as_str()),
+            Some("tokyo-night")
+        );
 
-    let fx_cfg = migrated
-        .plugins
-        .raw_settings("pawsh.window_effects")
-        .and_then(|v| v.as_table())
-        .expect("migrated pawsh.window_effects settings");
-    assert_eq!(
-        fx_cfg.get("backdrop_mode").and_then(|v| v.as_str()),
-        Some("transparent")
-    );
+        let fx_cfg = migrated
+            .plugins
+            .raw_settings("pawsh.window_effects")
+            .and_then(|v| v.as_table())
+            .expect("migrated pawsh.window_effects settings");
+        assert_eq!(
+            fx_cfg.get("backdrop_mode").and_then(|v| v.as_str()),
+            Some("transparent")
+        );
 
-    let status_cfg = migrated
-        .plugins
-        .raw_settings("pawsh.status_bar")
-        .and_then(|v| v.as_table())
-        .expect("migrated pawsh.status_bar settings");
-    assert_eq!(
-        status_cfg.get("visible").and_then(toml::Value::as_bool),
-        Some(false)
-    );
+        let status_cfg = migrated
+            .plugins
+            .raw_settings("pawsh.status_bar")
+            .and_then(|v| v.as_table())
+            .expect("migrated pawsh.status_bar settings");
+        assert_eq!(
+            status_cfg.get("visible").and_then(toml::Value::as_bool),
+            Some(false)
+        );
 
-    let ssh_cfg = migrated
-        .plugins
-        .raw_settings("pawsh.ssh")
-        .and_then(|v| v.as_table())
-        .expect("migrated pawsh.ssh settings");
-    assert_eq!(
-        ssh_cfg.get("sidebar_open").and_then(toml::Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        ssh_cfg
-            .get("hosts")
-            .and_then(|v| v.as_array())
-            .map(Vec::len),
-        Some(1)
-    );
+        let ssh_cfg = migrated
+            .plugins
+            .raw_settings("pawsh.ssh")
+            .and_then(|v| v.as_table())
+            .expect("migrated pawsh.ssh settings");
+        assert_eq!(
+            ssh_cfg.get("sidebar_open").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            ssh_cfg
+                .get("hosts")
+                .and_then(|v| v.as_array())
+                .map(Vec::len),
+            Some(1)
+        );
 
-    // Verify all compiled-in default-enabled plugins activate cleanly on the migrated config
-    // while opt-in plugins (`pawsh.ai` with `enabled_by_default == false`) stay inactive!
-    let (domain, _) = create_builtin_plugins(&root);
-    let mut host = PluginHost::new();
-    let expected_default_active = domain
-        .iter()
-        .filter(|p| p.manifest().enabled_by_default)
-        .count();
-    for p in domain {
-        host.register(p).expect("register plugin");
+        // Verify all compiled-in default-enabled plugins activate cleanly on the migrated config
+        // while opt-in plugins (`pawsh.ai` with `enabled_by_default == false`) stay inactive!
+        let (domain, _) = create_builtin_plugins(&root);
+        let mut host = PluginHost::new();
+        let expected_default_active = domain
+            .iter()
+            .filter(|p| p.manifest().enabled_by_default)
+            .count();
+        for p in domain {
+            host.register(p).expect("register plugin");
+        }
+        host.activate_configured(&migrated.plugins, &root);
+        assert_eq!(host.active_count(), expected_default_active);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
-    host.activate_configured(&migrated.plugins, &root);
-    assert_eq!(host.active_count(), expected_default_active);
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(test)]
 #[cfg(all(
     feature = "plugin-ssh",
     feature = "plugin-split-panes",
@@ -360,7 +366,7 @@ mod full_plugin_suite {
             cell.bg.raw_bits().hash(&mut hasher);
             cell.flags.bits().hash(&mut hasher);
             if cell.ch != ' ' {
-                last_vis = Some(col as u16);
+                last_vis = Some(u16::try_from(col).unwrap_or(u16::MAX));
             }
         }
         Arc::new(TerminalRow {
@@ -1607,8 +1613,10 @@ mod full_plugin_suite {
         };
         use pawsh_plugin_api::{OverlayId, QuickConnectProvider};
         use pawsh_plugin_ssh::{
-            OVERLAY_NEW_CONNECTION_MENU, SidebarFilterCache, SshUiState,
-            sidebar::{render_new_connection_menu_popover, render_ssh_sidebar},
+            OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TYPE_FILTER_MENU, SidebarFilterCache, SshUiState,
+            sidebar::{
+                render_new_connection_menu_popover, render_ssh_sidebar, render_type_filter_popover,
+            },
         };
         use pawsh_ui::{ActiveSessionSummary, WorkspaceRenderView, host_action_sink};
 
@@ -1619,7 +1627,7 @@ mod full_plugin_suite {
             cache: SidebarFilterCache,
             providers: Vec<Arc<dyn QuickConnectProvider>>,
             sessions: Vec<ActiveSessionSummary>,
-            popover_open: bool,
+            active_popover_id: Option<&'static str>,
         }
 
         impl Render for MultiProtocolSidebarHarness {
@@ -1632,7 +1640,7 @@ mod full_plugin_suite {
                 let term_settings = pawsh_config::TerminalSettings::default();
                 let commands = pawsh_plugin_api::CommandRegistry::new();
                 let services = pawsh_plugin_api::ServiceRegistry::new();
-                let pop_id = OverlayId::new(OVERLAY_NEW_CONNECTION_MENU);
+                let pop_id = self.active_popover_id.map(OverlayId::new);
                 let view = WorkspaceRenderView {
                     window_id: pawsh_core::WindowId::new(),
                     theme: &self.theme,
@@ -1658,7 +1666,7 @@ mod full_plugin_suite {
                     window_focused: true,
                     viewport_size: size(px(960.0), px(680.0)),
                     active_overlay: None,
-                    active_popover: self.popover_open.then_some(&pop_id),
+                    active_popover: pop_id.as_ref(),
                     settings_open: false,
                     active_settings_tab: None,
                     reduce_motion: false,
@@ -1683,8 +1691,16 @@ mod full_plugin_suite {
                             &view,
                             &sink,
                         )));
-                if self.popover_open {
+                if self.active_popover_id == Some(OVERLAY_NEW_CONNECTION_MENU) {
                     root = root.child(render_new_connection_menu_popover(264.0, &view, &sink));
+                } else if self.active_popover_id == Some(OVERLAY_TYPE_FILTER_MENU) {
+                    root = root.child(render_type_filter_popover(
+                        264.0,
+                        2,
+                        &self.ui_state,
+                        &view,
+                        &sink,
+                    ));
                 }
                 root
             }
@@ -1764,19 +1780,20 @@ mod full_plugin_suite {
                     cache: SidebarFilterCache::new(),
                     providers,
                     sessions,
-                    popover_open: true,
+                    active_popover_id: Some(OVERLAY_NEW_CONNECTION_MENU),
                 }
             });
             cx.run_until_parked();
 
-            // Filter to Telnet (empty provider state), then Serial, then zero-match direct target
-            for (filter, query) in [
-                (Some("telnet".to_string()), String::new()),
-                (Some("serial".to_string()), String::new()),
-                (None, "telnet://192.168.1.9:2323".to_string()),
+            // Open Type Filter popover, then filter to Telnet (empty provider state), Serial, and zero-match direct target
+            for (popover, filter, query) in [
+                (Some(OVERLAY_TYPE_FILTER_MENU), None, String::new()),
+                (None, Some("telnet".to_string()), String::new()),
+                (None, Some("serial".to_string()), String::new()),
+                (None, None, "telnet://192.168.1.9:2323".to_string()),
             ] {
                 win.update(cx, |v, _, cx| {
-                    v.popover_open = false;
+                    v.active_popover_id = popover;
                     v.ui_state.sidebar_type_filter = filter;
                     v.ui_state.sidebar_filter = query;
                     cx.notify();
@@ -1922,32 +1939,36 @@ mod full_plugin_suite {
     }
 }
 
-#[cfg(feature = "external-plugins")]
-#[test]
-fn external_plugin_host_loads_lua_plugin_and_isolates_faulting_plugin_from_core() {
-    use pawsh_app::bootstrap::{create_external_plugin_host, register_external_plugin_host};
-    use pawsh_config::PluginsConfig;
-    use pawsh_core::PluginId;
-    use pawsh_plugin_api::{CommandId, PluginState};
+#[cfg(test)]
+mod runtime_and_ui_tests {
+    use super::*;
 
-    let root = temp_config_dir("external-runtime-smoke");
+    #[cfg(feature = "external-plugins")]
+    #[test]
+    fn external_plugin_host_loads_lua_plugin_and_isolates_faulting_plugin_from_core() {
+        use pawsh_app::bootstrap::{create_external_plugin_host, register_external_plugin_host};
+        use pawsh_config::PluginsConfig;
+        use pawsh_core::PluginId;
+        use pawsh_plugin_api::{CommandId, PluginState};
 
-    // 1. Empty/absent `<config_dir>/plugins/external/` has zero overhead (zero highlighters / items).
-    let empty_ext = create_external_plugin_host(&root);
-    assert_eq!(empty_ext.descriptors().len(), 0);
-    assert!(!empty_ext.row_highlighter().is_enabled());
-    assert_eq!(
-        empty_ext.quick_connect_provider().search_entries("").len(),
-        0
-    );
+        let root = temp_config_dir("external-runtime-smoke");
 
-    // 2. Stage a healthy `.lua` plugin alongside a fuel-exhausting faulting `.lua` plugin.
-    let ext_root = pawsh_plugin_runtime::external_plugins_dir(&root);
-    let good_dir = ext_root.join("hello-lua");
-    std::fs::create_dir_all(&good_dir).expect("create good lua dir");
-    std::fs::write(
-        good_dir.join("plugin.toml"),
-        r#"
+        // 1. Empty/absent `<config_dir>/plugins/external/` has zero overhead (zero highlighters / items).
+        let empty_ext = create_external_plugin_host(&root);
+        assert_eq!(empty_ext.descriptors().len(), 0);
+        assert!(!empty_ext.row_highlighter().is_enabled());
+        assert_eq!(
+            empty_ext.quick_connect_provider().search_entries("").len(),
+            0
+        );
+
+        // 2. Stage a healthy `.lua` plugin alongside a fuel-exhausting faulting `.lua` plugin.
+        let ext_root = pawsh_plugin_runtime::external_plugins_dir(&root);
+        let good_dir = ext_root.join("hello-lua");
+        std::fs::create_dir_all(&good_dir).expect("create good lua dir");
+        std::fs::write(
+            good_dir.join("plugin.toml"),
+            r#"
 id = "com.example.hello_lua"
 name = "Hello Lua"
 version = "0.1.0"
@@ -1956,9 +1977,9 @@ author = "Pawsh"
 entry = "init.lua"
 capabilities = ["COMMANDS", "STATUS_BAR", "ROW_HIGHLIGHTER", "QUICK_CONNECT"]
 "#,
-    )
-    .expect("write good manifest");
-    std::fs::write(
+        )
+        .expect("write good manifest");
+        std::fs::write(
         good_dir.join("init.lua"),
         r##"
 pawsh.register_command({
@@ -1974,11 +1995,11 @@ pawsh.register_quick_connect({ id = "ext_shell", title = "Lua Local", subtitle =
     )
     .expect("write good lua script");
 
-    let bad_dir = ext_root.join("faulty-lua");
-    std::fs::create_dir_all(&bad_dir).expect("create faulty lua dir");
-    std::fs::write(
-        bad_dir.join("plugin.toml"),
-        r#"
+        let bad_dir = ext_root.join("faulty-lua");
+        std::fs::create_dir_all(&bad_dir).expect("create faulty lua dir");
+        std::fs::write(
+            bad_dir.join("plugin.toml"),
+            r#"
 id = "com.example.faulty_lua"
 name = "Faulty Lua"
 version = "0.1.0"
@@ -1986,384 +2007,384 @@ entry = "spin.lua"
 capabilities = []
 max_fuel = 1000
 "#,
-    )
-    .expect("write faulty manifest");
-    std::fs::write(bad_dir.join("spin.lua"), "while true do end").expect("write spin script");
+        )
+        .expect("write faulty manifest");
+        std::fs::write(bad_dir.join("spin.lua"), "while true do end").expect("write spin script");
 
-    // 3. Register ExternalPluginHost bridge into Core's PluginHost and activate it!
-    let ext_host = create_external_plugin_host(&root);
-    let mut core_host = PluginHost::new();
-    register_core_commands(core_host.commands_mut());
-    let bridge_id = register_external_plugin_host(&mut core_host, &ext_host)
-        .expect("register external plugin runtime bridge");
-    core_host
-        .activate_plugin(&bridge_id, &PluginsConfig::default(), &root)
-        .expect("activate external runtime bridge");
-
-    // Healthy Lua plugin works seamlessly while faulting plugin is strictly isolated!
-    assert_eq!(
-        ext_host.state_of(&PluginId::from("com.example.hello_lua")),
-        Some(PluginState::Active)
-    );
-    assert_eq!(
-        ext_host.state_of(&PluginId::from("com.example.faulty_lua")),
-        Some(PluginState::Faulted)
-    );
-    assert!(
+        // 3. Register ExternalPluginHost bridge into Core's PluginHost and activate it!
+        let ext_host = create_external_plugin_host(&root);
+        let mut core_host = PluginHost::new();
+        register_core_commands(core_host.commands_mut());
+        let bridge_id = register_external_plugin_host(&mut core_host, &ext_host)
+            .expect("register external plugin runtime bridge");
         core_host
-            .commands()
-            .get(&CommandId::from("ext.hello.greet"))
-            .is_some()
-    );
-    let cmd_out = ext_host
-        .invoke_command(&CommandId::from("ext.hello.greet"), r#"{"target":"world"}"#)
-        .expect("invoke lua command")
-        .expect("lua return json");
-    let parsed: serde_json::Value = serde_json::from_str(&cmd_out).expect("parse lua json");
-    assert_eq!(parsed["greeting"], serde_json::json!("hi world"));
+            .activate_plugin(&bridge_id, &PluginsConfig::default(), &root)
+            .expect("activate external runtime bridge");
 
-    let hl = ext_host.row_highlighter();
-    assert!(hl.is_enabled());
-    let mut spans = Vec::new();
-    hl.highlight_row("deploy SUCCESS", None, &mut spans);
-    assert_eq!(spans.len(), 1);
+        // Healthy Lua plugin works seamlessly while faulting plugin is strictly isolated!
+        assert_eq!(
+            ext_host.state_of(&PluginId::from("com.example.hello_lua")),
+            Some(PluginState::Active)
+        );
+        assert_eq!(
+            ext_host.state_of(&PluginId::from("com.example.faulty_lua")),
+            Some(PluginState::Faulted)
+        );
+        assert!(
+            core_host
+                .commands()
+                .get(&CommandId::from("ext.hello.greet"))
+                .is_some()
+        );
+        let cmd_out = ext_host
+            .invoke_command(&CommandId::from("ext.hello.greet"), r#"{"target":"world"}"#)
+            .expect("invoke lua command")
+            .expect("lua return json");
+        let parsed: serde_json::Value = serde_json::from_str(&cmd_out).expect("parse lua json");
+        assert_eq!(parsed["greeting"], serde_json::json!("hi world"));
 
-    let qc_entries: Vec<_> = core_host
-        .quick_connect_providers()
-        .iter()
-        .flat_map(|p| p.search_entries("Lua"))
-        .collect();
-    assert_eq!(qc_entries.len(), 1);
+        let hl = ext_host.row_highlighter();
+        assert!(hl.is_enabled());
+        let mut spans = Vec::new();
+        hl.highlight_row("deploy SUCCESS", None, &mut spans);
+        assert_eq!(spans.len(), 1);
 
-    // Deactivating the runtime bridge purges everything cleanly with zero residue!
-    core_host
-        .deactivate_plugin(&bridge_id)
-        .expect("deactivate external runtime bridge");
-    assert!(!ext_host.row_highlighter().is_enabled());
-    assert!(core_host.quick_connect_providers().is_empty());
-    assert!(
+        let qc_count = core_host
+            .quick_connect_providers()
+            .iter()
+            .flat_map(|p| p.search_entries("Lua"))
+            .count();
+        assert_eq!(qc_count, 1);
+
+        // Deactivating the runtime bridge purges everything cleanly with zero residue!
         core_host
-            .commands()
-            .get(&CommandId::from("ext.hello.greet"))
-            .is_none()
-    );
+            .deactivate_plugin(&bridge_id)
+            .expect("deactivate external runtime bridge");
+        assert!(!ext_host.row_highlighter().is_enabled());
+        assert!(core_host.quick_connect_providers().is_empty());
+        assert!(
+            core_host
+                .commands()
+                .get(&CommandId::from("ext.hello.greet"))
+                .is_none()
+        );
 
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn single_instance_ipc_server_bootstrap_and_forwarding_roundtrip() {
-    use pawsh_app::bootstrap::start_app_ipc_server;
-    use pawsh_app::ipc::{
-        IpcRequest, IpcResponse, IpcResponseData, try_forward_single_instance_launch,
-    };
-    use pawsh_app::session_manager::create_shared_io_runtime;
-
-    let root = temp_config_dir("ipc-single-instance");
-    let rt = create_shared_io_runtime().expect("create io runtime");
-    let (server, mut cmd_rx) =
-        start_app_ipc_server(rt.handle(), &root).expect("start app IPC server");
-
-    let received = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<IpcRequest>::new()));
-    let received_bg = std::sync::Arc::clone(&received);
-    rt.handle().spawn(async move {
-        while let Some((req, reply_tx)) = cmd_rx.recv().await {
-            received_bg.lock().push(req);
-            let _ = reply_tx.send(IpcResponse::ok(IpcResponseData::TabOpened {
-                window_id: "w-1".to_string(),
-                tab_id: "t-1".to_string(),
-                pane_id: "p-1".to_string(),
-                session_id: "s-1".to_string(),
-            }));
-        }
-    });
-
-    let cli_opts = parse_cli_args(["--reuse-instance", "--cwd", "/srv/project"], &[]);
-    assert!(cli_opts.should_try_single_instance_reuse(false));
-    assert!(try_forward_single_instance_launch(&root, &cli_opts));
-
-    let captured = received.lock().clone();
-    assert_eq!(captured.len(), 1);
-    assert_eq!(
-        captured[0],
-        IpcRequest::NewTab {
-            cwd: Some("/srv/project".to_string()),
-            profile: None,
-            command: None,
-        }
-    );
-
-    server.shutdown();
-    assert!(!try_forward_single_instance_launch(&root, &cli_opts));
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[cfg(all(feature = "plugin-ssh", feature = "plugin-tabs"))]
-#[gpui_kit::test]
-fn active_sessions_display_controls_top_tabs_and_left_sidebar_with_grouping_and_context_menu(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    use gpui_kit::{
-        AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size,
-    };
-    use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
-    use pawsh_app::workbench::titlebar::{render_core_titlebar, should_show_top_tabs};
-    use pawsh_config::{ActiveSessionsDisplay, PluginsConfig, UiSettings};
-    use pawsh_core::{I18nRegistry, Locale, PluginId, SurfaceStyle};
-    use pawsh_plugin_api::{CommandId, TabDropIndicator, TabOrganizationProvider};
-    use pawsh_plugin_ssh::{SidebarFilterCache, SshUiState, sidebar::render_ssh_sidebar};
-    use pawsh_ui::{
-        ActiveSessionSummary, TabSummary, UiExtensionRegistry, WorkspaceRenderView,
-        host_action_sink,
-    };
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
-    struct DisplayModeHarness {
-        theme: Arc<ResolvedTheme>,
-        i18n: Arc<pawsh_core::I18nSnapshot>,
-        ui_ext: UiExtensionRegistry,
-        host: PluginHost,
-        display: ActiveSessionsDisplay,
-        tabs: Vec<TabSummary>,
-        sessions: Vec<ActiveSessionSummary>,
-        ssh_state: SshUiState,
-        ssh_cache: SidebarFilterCache,
+        let _ = std::fs::remove_dir_all(&root);
     }
 
-    impl Render for DisplayModeHarness {
-        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let motion = MotionPolicy::instant();
-            let term_settings = pawsh_config::TerminalSettings::default();
-            let view = WorkspaceRenderView {
-                window_id: pawsh_core::WindowId::new(),
-                theme: &self.theme,
-                motion: &motion,
-                i18n: &self.i18n,
-                system_tone: ThemeTone::Dark,
-                system_accent: None,
-                terminal_settings: &term_settings,
-                active_sessions_display: self.display,
-                tabs: &self.tabs,
-                active_tab: self.tabs[0].id,
-                active_pane: Some(self.sessions[0].pane_id),
-                active_session: None,
-                active_cursor: None,
-                active_env_style: None,
-                all_sessions: &self.sessions,
-                zoomed_pane: None,
-                font_zoom_percent: None,
-                window_focused: true,
-                viewport_size: size(px(1100.0), px(720.0)),
-                active_overlay: None,
-                active_popover: None,
-                settings_open: false,
-                active_settings_tab: None,
-                reduce_motion: false,
-                commands: self.host.commands(),
-                quick_connect: self.host.quick_connect_providers(),
-                plugin_descriptors: &[],
-                services: self.host.services(),
-            };
-            let sink = host_action_sink(|_, _, _| {});
-            let empty_prog = HashMap::new();
-            let titlebar = render_core_titlebar(
-                &view,
-                &mut self.ui_ext,
-                window,
-                false,
-                false,
-                false,
-                &empty_prog,
-                None,
-                &sink,
-            );
-            let sidebar = render_ssh_sidebar(
-                264.0,
-                &[],
-                &[],
-                &self.ssh_cache,
-                &self.ssh_state,
-                false,
-                None,
-                &view,
-                &sink,
-            );
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(titlebar)
-                .child(div().flex_1().w(px(264.0)).child(sidebar))
-        }
+    #[test]
+    fn single_instance_ipc_server_bootstrap_and_forwarding_roundtrip() {
+        use pawsh_app::bootstrap::start_app_ipc_server;
+        use pawsh_app::ipc::{
+            IpcRequest, IpcResponse, IpcResponseData, try_forward_single_instance_launch,
+        };
+        use pawsh_app::session_manager::create_shared_io_runtime;
+
+        let root = temp_config_dir("ipc-single-instance");
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let (server, mut cmd_rx) =
+            start_app_ipc_server(rt.handle(), &root).expect("start app IPC server");
+
+        let received = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<IpcRequest>::new()));
+        let received_bg = std::sync::Arc::clone(&received);
+        rt.handle().spawn(async move {
+            while let Some((req, reply_tx)) = cmd_rx.recv().await {
+                received_bg.lock().push(req);
+                let _ = reply_tx.send(IpcResponse::ok(IpcResponseData::TabOpened {
+                    window_id: "w-1".to_string(),
+                    tab_id: "t-1".to_string(),
+                    pane_id: "p-1".to_string(),
+                    session_id: "s-1".to_string(),
+                }));
+            }
+        });
+
+        let cli_opts = parse_cli_args(["--reuse-instance", "--cwd", "/srv/project"], &[]);
+        assert!(cli_opts.should_try_single_instance_reuse(false));
+        assert!(try_forward_single_instance_launch(&root, &cli_opts));
+
+        let captured = received.lock().clone();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            captured[0],
+            IpcRequest::NewTab {
+                cwd: Some("/srv/project".to_string()),
+                profile: None,
+                command: None,
+            }
+        );
+
+        server.shutdown();
+        assert!(!try_forward_single_instance_launch(&root, &cli_opts));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
-    // Default must be TopTab only (no duplication in left list by default)
-    let default_ui = UiSettings::default();
-    assert_eq!(
-        default_ui.active_sessions_display,
-        ActiveSessionsDisplay::TopTab
-    );
-    assert!(default_ui.active_sessions_display.shows_top_tabs());
-    assert!(!default_ui.active_sessions_display.shows_left_list());
+    #[cfg(all(feature = "plugin-ssh", feature = "plugin-tabs"))]
+    #[gpui_kit::test]
+    fn active_sessions_display_controls_top_tabs_and_left_sidebar_with_grouping_and_context_menu(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size,
+        };
+        use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
+        use pawsh_app::workbench::titlebar::{render_core_titlebar, should_show_top_tabs};
+        use pawsh_config::{ActiveSessionsDisplay, PluginsConfig, UiSettings};
+        use pawsh_core::{I18nRegistry, Locale, PluginId, SurfaceStyle};
+        use pawsh_plugin_api::{CommandId, TabDropIndicator, TabOrganizationProvider};
+        use pawsh_plugin_ssh::{SidebarFilterCache, SshUiState, sidebar::render_ssh_sidebar};
+        use pawsh_ui::{
+            ActiveSessionSummary, TabSummary, UiExtensionRegistry, WorkspaceRenderView,
+            host_action_sink,
+        };
+        use std::collections::HashMap;
+        use std::sync::Arc;
 
-    let root = temp_config_dir("active-sessions-display");
-    let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
-    i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
-    let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
-    let (ssh_p, ssh_ui) = pawsh_plugin_ssh::create_plugin();
-    let (tabs_p, tabs_ui) = pawsh_plugin_tabs::create_plugin();
-    host.register(ssh_p).expect("register ssh");
-    host.register(tabs_p).expect("register tabs");
-    host.activate_configured(&PluginsConfig::default(), &root);
-
-    let tab1 = pawsh_core::TabId::new();
-    let tab2 = pawsh_core::TabId::new();
-    let tab3 = pawsh_core::TabId::new();
-    let tab_plugin = pawsh_core::TabId::new();
-    let p1 = PaneId::new();
-    let p2a = PaneId::new();
-    let p2b = PaneId::new();
-    let p3 = PaneId::new();
-    let s1 = SessionId::new();
-    let s2a = SessionId::new();
-    let s2b = SessionId::new();
-    let s3 = SessionId::new();
-
-    let tabs = vec![
-        TabSummary {
-            id: tab1,
-            title: "Pinned Shell".to_string(),
-            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
-            icon_path: None,
-            color_tag: Some("#3B82F6".to_string()),
-            connection_state: pawsh_core::ConnectionState::Connected,
-            pane_count: 1,
-            is_active: true,
-            focused_session_id: Some(s1),
-            has_custom_title: true,
-            is_plugin_view: false,
-            running_command: None,
-        },
-        TabSummary {
-            id: tab2,
-            title: "Prod Split".to_string(),
-            transport_id: "ssh".to_string(),
-            icon_path: None,
-            color_tag: Some("#F43F5E".to_string()),
-            connection_state: pawsh_core::ConnectionState::Connected,
-            pane_count: 2,
-            is_active: false,
-            focused_session_id: Some(s2a),
-            has_custom_title: false,
-            is_plugin_view: false,
-            running_command: None,
-        },
-        TabSummary {
-            id: tab3,
-            title: "Local Dev".to_string(),
-            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
-            icon_path: None,
-            color_tag: None,
-            connection_state: pawsh_core::ConnectionState::Connected,
-            pane_count: 1,
-            is_active: false,
-            focused_session_id: Some(s3),
-            has_custom_title: false,
-            is_plugin_view: false,
-            running_command: None,
-        },
-        TabSummary {
-            id: tab_plugin,
-            title: "SFTP · prod".to_string(),
-            transport_id: "pawsh.sftp".to_string(),
-            icon_path: None,
-            color_tag: None,
-            connection_state: pawsh_core::ConnectionState::Connected,
-            pane_count: 1,
-            is_active: false,
-            focused_session_id: Some(s2a),
-            has_custom_title: false,
-            is_plugin_view: true,
-            running_command: None,
-        },
-    ];
-    let sessions = vec![
-        ActiveSessionSummary {
-            tab_id: tab1,
-            pane_id: p1,
-            session_id: s1,
-            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
-            icon_path: None,
-            title: "Pinned Shell".to_string(),
-            subtitle: "local".to_string(),
-            connection_state: pawsh_core::ConnectionState::Connected,
-            is_active: true,
-        },
-        ActiveSessionSummary {
-            tab_id: tab2,
-            pane_id: p2a,
-            session_id: s2a,
-            transport_id: "ssh".to_string(),
-            icon_path: None,
-            title: "prod-web-1".to_string(),
-            subtitle: "10.0.0.1:22".to_string(),
-            connection_state: pawsh_core::ConnectionState::Connected,
-            is_active: false,
-        },
-        ActiveSessionSummary {
-            tab_id: tab2,
-            pane_id: p2b,
-            session_id: s2b,
-            transport_id: "ssh".to_string(),
-            icon_path: None,
-            title: "prod-web-2".to_string(),
-            subtitle: "10.0.0.2:22".to_string(),
-            connection_state: pawsh_core::ConnectionState::Connected,
-            is_active: false,
-        },
-        ActiveSessionSummary {
-            tab_id: tab3,
-            pane_id: p3,
-            session_id: s3,
-            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
-            icon_path: None,
-            title: "Local Dev".to_string(),
-            subtitle: "local".to_string(),
-            connection_state: pawsh_core::ConnectionState::Connected,
-            is_active: false,
-        },
-    ];
-
-    let theme = Arc::new(ResolvedTheme::resolve(
-        &ThemePalette::core_default(),
-        &SurfaceStyle::core_opaque(),
-    ));
-    let snap = i18n.snapshot();
-
-    let mut ui_ext = UiExtensionRegistry::new();
-    ui_ext.register(ssh_ui);
-    ui_ext.register(tabs_ui);
-
-    let win = cx.open_window(size(px(1100.0), px(720.0)), move |window, cx| {
-        ui_ext.activate(&PluginId::from("pawsh.ssh"), None, &root, window, cx);
-        ui_ext.activate(&PluginId::from("pawsh.tabs"), None, &root, window, cx);
-        DisplayModeHarness {
-            theme,
-            i18n: snap,
-            ui_ext,
-            host,
-            display: ActiveSessionsDisplay::TopTab,
-            tabs,
-            sessions,
-            ssh_state: SshUiState::new(),
-            ssh_cache: SidebarFilterCache::new(),
+        struct DisplayModeHarness {
+            theme: Arc<ResolvedTheme>,
+            i18n: Arc<pawsh_core::I18nSnapshot>,
+            ui_ext: UiExtensionRegistry,
+            host: PluginHost,
+            display: ActiveSessionsDisplay,
+            tabs: Vec<TabSummary>,
+            sessions: Vec<ActiveSessionSummary>,
+            ssh_state: SshUiState,
+            ssh_cache: SidebarFilterCache,
         }
-    });
-    cx.run_until_parked();
 
-    // Verify `should_show_top_tabs` rules + populate pin/group/drag indicator via provider
-    win.update(cx, |h, window, cx| {
+        impl Render for DisplayModeHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let motion = MotionPolicy::instant();
+                let term_settings = pawsh_config::TerminalSettings::default();
+                let view = WorkspaceRenderView {
+                    window_id: pawsh_core::WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &self.i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term_settings,
+                    active_sessions_display: self.display,
+                    tabs: &self.tabs,
+                    active_tab: self.tabs[0].id,
+                    active_pane: Some(self.sessions[0].pane_id),
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &self.sessions,
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(1100.0), px(720.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: self.host.commands(),
+                    quick_connect: self.host.quick_connect_providers(),
+                    plugin_descriptors: &[],
+                    services: self.host.services(),
+                };
+                let sink = host_action_sink(|_, _, _| {});
+                let empty_prog = HashMap::new();
+                let titlebar = render_core_titlebar(
+                    &view,
+                    &mut self.ui_ext,
+                    window,
+                    false,
+                    false,
+                    false,
+                    &empty_prog,
+                    None,
+                    &sink,
+                );
+                let sidebar = render_ssh_sidebar(
+                    264.0,
+                    &[],
+                    &[],
+                    &self.ssh_cache,
+                    &self.ssh_state,
+                    false,
+                    None,
+                    &view,
+                    &sink,
+                );
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(titlebar)
+                    .child(div().flex_1().w(px(264.0)).child(sidebar))
+            }
+        }
+
+        // Default must be TopTab only (no duplication in left list by default)
+        let default_ui = UiSettings::default();
+        assert_eq!(
+            default_ui.active_sessions_display,
+            ActiveSessionsDisplay::TopTab
+        );
+        assert!(default_ui.active_sessions_display.shows_top_tabs());
+        assert!(!default_ui.active_sessions_display.shows_left_list());
+
+        let root = temp_config_dir("active-sessions-display");
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+        let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
+        let (ssh_p, ssh_ui) = pawsh_plugin_ssh::create_plugin();
+        let (tabs_p, tabs_ui) = pawsh_plugin_tabs::create_plugin();
+        host.register(ssh_p).expect("register ssh");
+        host.register(tabs_p).expect("register tabs");
+        host.activate_configured(&PluginsConfig::default(), &root);
+
+        let tab1 = pawsh_core::TabId::new();
+        let tab2 = pawsh_core::TabId::new();
+        let tab3 = pawsh_core::TabId::new();
+        let tab_plugin = pawsh_core::TabId::new();
+        let p1 = PaneId::new();
+        let p2a = PaneId::new();
+        let p2b = PaneId::new();
+        let p3 = PaneId::new();
+        let s1 = SessionId::new();
+        let s2a = SessionId::new();
+        let s2b = SessionId::new();
+        let s3 = SessionId::new();
+
+        let tabs = vec![
+            TabSummary {
+                id: tab1,
+                title: "Pinned Shell".to_string(),
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                color_tag: Some("#3B82F6".to_string()),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                pane_count: 1,
+                is_active: true,
+                focused_session_id: Some(s1),
+                has_custom_title: true,
+                is_plugin_view: false,
+                running_command: None,
+            },
+            TabSummary {
+                id: tab2,
+                title: "Prod Split".to_string(),
+                transport_id: "ssh".to_string(),
+                icon_path: None,
+                color_tag: Some("#F43F5E".to_string()),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                pane_count: 2,
+                is_active: false,
+                focused_session_id: Some(s2a),
+                has_custom_title: false,
+                is_plugin_view: false,
+                running_command: None,
+            },
+            TabSummary {
+                id: tab3,
+                title: "Local Dev".to_string(),
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                color_tag: None,
+                connection_state: pawsh_core::ConnectionState::Connected,
+                pane_count: 1,
+                is_active: false,
+                focused_session_id: Some(s3),
+                has_custom_title: false,
+                is_plugin_view: false,
+                running_command: None,
+            },
+            TabSummary {
+                id: tab_plugin,
+                title: "SFTP · prod".to_string(),
+                transport_id: "pawsh.sftp".to_string(),
+                icon_path: None,
+                color_tag: None,
+                connection_state: pawsh_core::ConnectionState::Connected,
+                pane_count: 1,
+                is_active: false,
+                focused_session_id: Some(s2a),
+                has_custom_title: false,
+                is_plugin_view: true,
+                running_command: None,
+            },
+        ];
+        let sessions = vec![
+            ActiveSessionSummary {
+                tab_id: tab1,
+                pane_id: p1,
+                session_id: s1,
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                title: "Pinned Shell".to_string(),
+                subtitle: "local".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: true,
+            },
+            ActiveSessionSummary {
+                tab_id: tab2,
+                pane_id: p2a,
+                session_id: s2a,
+                transport_id: "ssh".to_string(),
+                icon_path: None,
+                title: "prod-web-1".to_string(),
+                subtitle: "10.0.0.1:22".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: false,
+            },
+            ActiveSessionSummary {
+                tab_id: tab2,
+                pane_id: p2b,
+                session_id: s2b,
+                transport_id: "ssh".to_string(),
+                icon_path: None,
+                title: "prod-web-2".to_string(),
+                subtitle: "10.0.0.2:22".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: false,
+            },
+            ActiveSessionSummary {
+                tab_id: tab3,
+                pane_id: p3,
+                session_id: s3,
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                title: "Local Dev".to_string(),
+                subtitle: "local".to_string(),
+                connection_state: pawsh_core::ConnectionState::Connected,
+                is_active: false,
+            },
+        ];
+
+        let theme = Arc::new(ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::core_opaque(),
+        ));
+        let snap = i18n.snapshot();
+
+        let mut ui_ext = UiExtensionRegistry::new();
+        ui_ext.register(ssh_ui);
+        ui_ext.register(tabs_ui);
+
+        let win = cx.open_window(size(px(1100.0), px(720.0)), move |window, cx| {
+            ui_ext.activate(&PluginId::from("pawsh.ssh"), None, &root, window, cx);
+            ui_ext.activate(&PluginId::from("pawsh.tabs"), None, &root, window, cx);
+            DisplayModeHarness {
+                theme,
+                i18n: snap,
+                ui_ext,
+                host,
+                display: ActiveSessionsDisplay::TopTab,
+                tabs,
+                sessions,
+                ssh_state: SshUiState::new(),
+                ssh_cache: SidebarFilterCache::new(),
+            }
+        });
+        cx.run_until_parked();
+
+        // Verify `should_show_top_tabs` rules + populate pin/group/drag indicator via provider
+        win.update(cx, |h, window, cx| {
         let motion = MotionPolicy::instant();
         let term_settings = pawsh_config::TerminalSettings::default();
         let make_view = |display: ActiveSessionsDisplay| WorkspaceRenderView {
@@ -2470,19 +2491,20 @@ fn active_sessions_display_controls_top_tabs_and_left_sidebar_with_grouping_and_
     })
     .unwrap();
 
-    // Render all 3 display modes end-to-end with real GPUI draw
-    for mode in [
-        ActiveSessionsDisplay::TopTab,
-        ActiveSessionsDisplay::LeftList,
-        ActiveSessionsDisplay::Both,
-    ] {
-        win.update(cx, |h, _, cx| {
-            h.display = mode;
-            cx.notify();
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        // Render all 3 display modes end-to-end with real GPUI draw
+        for mode in [
+            ActiveSessionsDisplay::TopTab,
+            ActiveSessionsDisplay::LeftList,
+            ActiveSessionsDisplay::Both,
+        ] {
+            win.update(cx, |h, _, cx| {
+                h.display = mode;
+                cx.notify();
+            })
             .unwrap();
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
     }
 }

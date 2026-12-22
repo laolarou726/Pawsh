@@ -407,7 +407,7 @@ async fn handle_client_stream<S>(
     expected_token: Arc<str>,
     handler: Arc<dyn IpcRequestHandler>,
 ) where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let env_res = tokio::time::timeout(
         CLIENT_IO_TIMEOUT,

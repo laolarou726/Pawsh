@@ -435,6 +435,22 @@ pub struct CellMetrics {
     pub font_size: f32,
 }
 
+#[inline]
+fn f32_to_u16_clamped(v: f32, min: u16, max: u16) -> u16 {
+    if !v.is_finite() {
+        return min;
+    }
+    let clamped = v.clamp(f32::from(min), f32::from(max));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "value is finite and clamped into non-negative u16 range [min, max]"
+    )]
+    {
+        clamped as u16
+    }
+}
+
 impl CellMetrics {
     /// Computes the number of `(cols, rows)` and integer cell pixel dimensions that fit
     /// inside a viewport of `(width_px, height_px)` after subtracting `padding` on all sides.
@@ -446,17 +462,13 @@ impl CellMetrics {
     ) -> TerminalSize {
         let usable_w = (width_px - padding * 2.0).max(self.cell_width);
         let usable_h = (height_px - padding * 2.0).max(self.line_height);
-        let cols = (usable_w / self.cell_width.max(1.0))
-            .floor()
-            .clamp(2.0, 1000.0) as u16;
-        let rows = (usable_h / self.line_height.max(1.0))
-            .floor()
-            .clamp(1.0, 500.0) as u16;
+        let cols = f32_to_u16_clamped((usable_w / self.cell_width.max(1.0)).floor(), 2, 1000);
+        let rows = f32_to_u16_clamped((usable_h / self.line_height.max(1.0)).floor(), 1, 500);
         TerminalSize::with_cell_px(
             cols,
             rows,
-            self.cell_width.round().max(1.0) as u16,
-            self.line_height.round().max(1.0) as u16,
+            f32_to_u16_clamped(self.cell_width.round(), 1, u16::MAX),
+            f32_to_u16_clamped(self.line_height.round(), 1, u16::MAX),
         )
     }
 }
@@ -478,8 +490,8 @@ pub fn pixel_to_cell(
     let row = ((y - padding) / metrics.line_height.max(1.0)).floor();
 
     (
-        col.clamp(0.0, max_col as f32) as u16,
-        row.clamp(0.0, max_row as f32) as u16,
+        f32_to_u16_clamped(col, 0, max_col),
+        f32_to_u16_clamped(row, 0, max_row),
     )
 }
 

@@ -102,7 +102,11 @@ pub fn build_vector_glyph_primitives(
     match cp {
         0x2500..=0x257F => build_box_drawing(cp, w, h, out),
         0x2580..=0x259F => build_block_element(cp, w, h, out),
-        0x2800..=0x28FF => build_braille((cp - 0x2800) as u8, w, h, out),
+        0x2800..=0x28FF => {
+            if let Ok(bits) = u8::try_from(cp - 0x2800) {
+                build_braille(bits, w, h, out);
+            }
+        }
         0xE0B0..=0xE0B7 => build_powerline(cp, w, h, out),
         _ => {}
     }
@@ -110,7 +114,10 @@ pub fn build_vector_glyph_primitives(
 
 /// Paints a single cell-aligned vector glyph directly into the GPUI `window`, reusing
 /// `scratch` across cells to avoid per-cell heap allocations.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "vector glyph painter threads cell rectangle, color, reusable scratch buffer, and window"
+)]
 pub fn paint_vector_glyph_with_scratch(
     ch: char,
     cell_x: f32,
@@ -287,7 +294,10 @@ pub fn horizontal_coalesce_strips(
 /// - Adjacent full-width horizontal box/block/shade glyphs (`─━═▀▁..█░▒▓▔`) sharing identical
 ///   `(ch, fg)` emit 1 stretched quad (2 for `═`) across the entire contiguous column span.
 /// - All other vector glyphs reuse `scratch` with zero per-cell heap allocations.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "vector glyph row painter threads grid metrics, decoration offsets, scratch buffer, and window"
+)]
 pub fn paint_vector_glyph_row(
     vector_glyphs: &[VectorGlyphDraw],
     grid_left: f32,
@@ -574,7 +584,10 @@ fn build_rounded_corner(
     });
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "complete lookup table mapping all 128 Unicode Box Drawing code points to arm styles"
+)]
 const fn box_arms(cp: u32) -> (Arm, Arm, Arm, Arm) {
     use Arm::{Double as D, Heavy as H, Light as L, None as N};
     match cp {
@@ -699,7 +712,10 @@ const fn box_arms(cp: u32) -> (Arm, Arm, Arm, Arm) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "box-drawing arm emitter receives cardinal arm styles and precomputed stroke geometry"
+)]
 fn emit_box_arms(
     up: Arm,
     right: Arm,
@@ -1212,11 +1228,12 @@ mod tests {
         }
 
         // 3. All 256 Braille patterns (U+2800 blank -> 0 dots; U+2801..=U+28FF -> popcount dots)
-        for cp in 0x2800..=0x28FFu32 {
+        for bits in 0..=u8::MAX {
+            let cp = 0x2800u32 + u32::from(bits);
             let ch = char::from_u32(cp).unwrap();
             assert!(is_vector_geometry_char(ch));
             build_vector_glyph_primitives(ch, w, h, &mut prims);
-            let expected_dots = ((cp - 0x2800) as u8).count_ones() as usize;
+            let expected_dots = bits.count_ones() as usize;
             assert_eq!(
                 prims.len(),
                 expected_dots,
@@ -1239,7 +1256,9 @@ mod tests {
 
         // Regular ASCII / CJK are never classified as vector geometry.
         assert!(!is_vector_geometry_char('A'));
-        assert!(!is_vector_geometry_char('─' as u32 as u8 as char));
+        assert!(!is_vector_geometry_char(char::from(
+            ('─' as u32).to_le_bytes()[0]
+        )));
         assert!(!is_vector_geometry_char('中'));
     }
 

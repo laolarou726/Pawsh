@@ -41,16 +41,19 @@ pub fn vi_cursor_viewport_pos(
     if !state.active {
         return None;
     }
-    let cols = snapshot.size.cols as usize;
-    let rows = snapshot.size.rows as usize;
+    let cols = usize::from(snapshot.size.cols);
+    let rows = usize::from(snapshot.size.rows);
     if cols == 0 || rows == 0 {
         return None;
     }
-    let viewport_row = state.cursor.line + snapshot.display_offset as i32;
-    if viewport_row < 0 || viewport_row >= rows as i32 {
+    let display_offset = i32::try_from(snapshot.display_offset).ok()?;
+    let rows_i32 = i32::from(snapshot.size.rows);
+    let viewport_row = state.cursor.line.checked_add(display_offset)?;
+    if viewport_row < 0 || viewport_row >= rows_i32 {
         return None;
     }
-    Some((state.cursor.col.min(cols - 1), viewport_row as usize))
+    let viewport_row = usize::try_from(viewport_row).ok()?;
+    Some((state.cursor.col.min(cols - 1), viewport_row))
 }
 
 /// Returns the canonical status-pill label for the current Vi selection mode.

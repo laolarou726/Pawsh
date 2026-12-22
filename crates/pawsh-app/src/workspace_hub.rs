@@ -472,7 +472,10 @@ impl WorkspaceHubState {
     }
 
     /// Helper for building a [`BroadcastTargetInfo`] record.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructor maps flat window, tab, pane, and session metadata into BroadcastTargetInfo"
+    )]
     pub fn make_target_info(
         window_id: WindowId,
         window_title: String,

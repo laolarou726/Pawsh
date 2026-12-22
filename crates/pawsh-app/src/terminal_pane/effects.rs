@@ -303,7 +303,10 @@ pub fn render_wallpaper_layer(spec: &WallpaperEffectsSpec) -> AnyElement {
 }
 
 /// Paints decaying cursor trail quads strictly behind the active cursor inside `TerminalCanvas`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI cursor trail painter threads geometry, cell metrics, and window directly"
+)]
 pub fn paint_cursor_trail_overlay(
     samples: &[CursorTrailSample],
     base_opacity: f32,
@@ -402,8 +405,11 @@ fn paint_subtle_crt_overlay(
     if scan_alpha > 0.002 {
         let step = (height / MAX_CRT_SCANLINE_QUADS as f32).max(3.0);
         let line_color = hsla(0.0, 0.0, 0.0, scan_alpha);
-        let mut y = 1.0_f32;
-        while y < height {
+        for idx in 0..MAX_CRT_SCANLINE_QUADS {
+            let y = 1.0 + idx as f32 * step;
+            if y >= height {
+                break;
+            }
             window.paint_quad(fill(
                 Bounds::new(
                     point(px(origin_x), px(origin_y + y)),
@@ -411,7 +417,6 @@ fn paint_subtle_crt_overlay(
                 ),
                 line_color,
             ));
-            y += step;
         }
     }
 
@@ -468,7 +473,10 @@ fn paint_subtle_crt_overlay(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI bloom overlay painter threads viewport geometry, palette, and shader parameters"
+)]
 fn paint_soft_bloom_overlay(
     bounds: Bounds<Pixels>,
     width: f32,

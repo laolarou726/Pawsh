@@ -325,7 +325,10 @@ pub fn compute_image_draw_geometry(
 /// Resolves and uploads all visible inline image placements for the current canvas frame.
 ///
 /// Fast path: returns immediately with zero allocations when `placements.is_empty()`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "inline image preparation threads placements, texture cache, viewport clip, and cell metrics"
+)]
 pub fn prepare_inline_images(
     placements: &[VisibleImagePlacement],
     cache: &mut InlineGraphicsTextureCache,

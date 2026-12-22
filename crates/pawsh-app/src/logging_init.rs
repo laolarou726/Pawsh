@@ -137,10 +137,16 @@ impl LogRuntime {
             Ok((sink, guard)) => (Some(sink), Some(guard)),
             Err(err) => {
                 if stderr_enabled {
-                    eprintln!(
-                        "pawsh: failed to initialize rotating file log sink in {}: {err}",
-                        log_dir.display()
-                    );
+                    #[expect(
+                        clippy::print_stderr,
+                        reason = "tracing subscriber is not yet initialized; stderr is the fallback diagnostic sink"
+                    )]
+                    {
+                        eprintln!(
+                            "pawsh: failed to initialize rotating file log sink in {}: {err}",
+                            log_dir.display()
+                        );
+                    }
                 }
                 (None, None)
             }

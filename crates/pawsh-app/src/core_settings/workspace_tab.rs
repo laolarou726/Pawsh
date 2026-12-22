@@ -29,7 +29,10 @@ const QUAKE_HEIGHT_PRESETS: [u8; 4] = [30, 40, 50, 65];
 
 /// Actions emitted by Core's `Workspace & Window` preferences tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "all workspace preference actions share the Set* imperative naming convention"
+)]
 pub enum CoreWorkspaceAction {
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
@@ -64,7 +67,10 @@ fn nearest_idx_u8(presets: &[u8], val: u8) -> usize {
 }
 
 /// Renders Core's built-in **Preferences -> Workspace & Window** tab.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI workspace settings tab threads independent config slices, theme, and callback"
+)]
 pub fn render_workspace_tab(
     workspace: &WorkspaceSettings,
     window_cfg: &WindowSettings,

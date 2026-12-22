@@ -49,8 +49,37 @@ pub enum CoreUpdateAction {
 
 pub type CoreUpdateCallback = Rc<dyn Fn(CoreUpdateAction, &mut Window, &mut App)>;
 
+#[inline]
+fn download_progress_fraction(downloaded: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "normalized 0.0..=1.0 progress ratio only needs f32 precision for UI progress bar"
+    )]
+    {
+        ratio as f32
+    }
+}
+
+#[inline]
+fn download_progress_percent(downloaded: u64, total: u64) -> u32 {
+    if total == 0 {
+        return 0;
+    }
+    let clamped = u128::from(downloaded.min(total));
+    let denom = u128::from(total);
+    let rounded = (clamped * 100 + denom / 2) / denom;
+    u32::try_from(rounded).unwrap_or(100)
+}
+
 /// Renders Core's built-in `About` preferences tab (localized in `en` & `zh-CN`).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI about tab threads update snapshot, settings, plugin counts, theme, and callback"
+)]
 pub fn render_about_tab(
     snapshot: &UpdateSnapshot,
     settings: &UpdateSettings,
@@ -254,9 +283,9 @@ fn render_hero_card(
             total_bytes,
             ..
         } => {
-            let pct = total_bytes.filter(|&t| t > 0).map_or(0, |t| {
-                ((*downloaded_bytes as f64 / t as f64) * 100.0).round() as u32
-            });
+            let pct = total_bytes
+                .filter(|&t| t > 0)
+                .map_or(0, |t| download_progress_percent(*downloaded_bytes, t));
             Some(
                 Badge::new(format!("{pct}%"), comp)
                     .tone(Tone::Accent)
@@ -654,7 +683,10 @@ fn render_available_body(
     col.child(buttons).into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI download status renderer threads version, byte counters, theme, motion, and callback"
+)]
 fn render_downloading_body(
     version: &str,
     downloaded: u64,
@@ -665,10 +697,8 @@ fn render_downloading_body(
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let frac = total.filter(|&t| t > 0).map_or(0.0, |t| {
-        (downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32
-    });
-    let pct = (frac * 100.0).round() as u32;
+    let frac = total.map_or(0.0, |t| download_progress_fraction(downloaded, t));
+    let pct = total.map_or(0, |t| download_progress_percent(downloaded, t));
     let progress_label = match total {
         Some(t) if t > 0 => format!(
             "{} / {} ({pct}%)",
@@ -1221,7 +1251,10 @@ fn render_skipped_version_banner(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI build info section threads snapshot, plugin counts, theme, motion, and callback"
+)]
 fn render_build_info_section(
     snapshot: &UpdateSnapshot,
     active_plugins: usize,
