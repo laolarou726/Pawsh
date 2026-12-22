@@ -8,6 +8,30 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### 亮点
+
+全面打磨统一连接侧边栏，新增紧凑的「按类型筛选」弹出菜单、同质化徽章自动降噪与容器/Mosh 副标题净化，并配套窄屏与双语布局审计；升级基础交互组件，引入无内部溢出的描边聚焦环、浮层光标遮挡与 Win32 原生光标刷新、弹窗 `:focus-visible` 焦点策略以及原生弹簧动画 `Checkbox`；修复 Windows 环境下容器二进制与批处理垫片解析，彻底解决 Docker Desktop 启动时的 `ERROR_BAD_EXE_FORMAT` 报错；新增状态栏 CPU 型号展示、本地化复用器快速连接项、覆盖全部 41 个 Crate 的严格 Rust/Clippy 安全与数值转换静态检查，以及精简重构的中英双语 README 与全套新版截图。
+
+### 新增
+
+- **紧凑连接类型筛选浮层与侧边栏视觉降噪（`pawsh.ssh`、`pawsh-app`）**：将侧边栏协议筛选升级为紧凑的 `OVERLAY_TYPE_FILTER_MENU`（「按类型筛选」）弹出菜单；当同一分组下全部条目标签完全相同时自动隐藏重复徽章（`is_section_badge_homogeneous` / `should_show_sidebar_badge`）；自动剥离副标题中冗余的容器短哈希与默认 Mosh UDP 端口区间（`format_sidebar_entry_subtitle`）；补充中英双语词条并新增 `connections_sidebar_renders_cleanly_across_locales_themes_and_narrow_widths` 窄屏与双语布局审计测试。
+- **描边聚焦环、浮层光标遮挡与原生动画 `Checkbox`（`pawsh-components`、`pawsh-app`）**：新增透明内腔的同心描边聚焦环 `focus_ring_overlay` / `apply_outline_focus_ring`（避免 `BoxShadow` 透染半透明/亚克力控件）；为 `Modal`、`Popover`、`Toast` 新增 `.interactive(bool)` 命中遮挡并在退场动画期间自动释放；在工作台接入浮层遮挡及 `refresh_native_cursor_if_hovered`（Win32 `WM_SETCURSOR` 刷新），防止弹窗/浮层下方透出终端 I 形光标；重构 `Checkbox` 原生弹簧动效与 `:focus-visible` 行为并补充 GPUI 交互测试。
+- **状态栏 CPU 型号与核心数展示（`pawsh.telemetry`）**：新增 `format_cpu_model_label` 与 `status_bar_has_visible_ready_metric`，支持在状态栏展示精简 CPU 型号（详细样式下附带本地化核心数），即使仅启用 CPU 型号监控也能正常显示。
+- **工作区级严格 Rust 与 Clippy 静态检查策略（`Cargo.toml`、`clippy.toml` 及全部 41 个 Crate）**：在全工作区启用 `clippy::suspicious = "deny"` 及涵盖 FFI/`unsafe` 安全、数值转换与位运算、Panic/错误处理、并发与资源释放、性能规范、`allow_attributes_without_reason` 与 `tests_outside_test_module` 的完整严格规则集。
+
+### 改进
+
+- **紧凑列表行与弹窗 `:focus-visible` 体验优化（`pawsh-components`、`pawsh-app`）**：微调紧凑型 `ListRow` 字号与内边距，并在关闭确认等对话框中对齐 CSS `:focus-visible` 规则，鼠标点击打开弹窗时不再无故绘制键盘聚焦环。
+- **复用器快速连接词条本地化（`pawsh.mux`）**：为默认的 `tmux -CC (main)` 与 `Pawsh Mux (main)` 快速连接项补充中英双语标题与副标题。
+- **中英双语 README 与产品截图全面更新（`README.md`、`README_CN.md`、`assets/screenshots/`）**：精简重组双语 README 结构并重拍全套功能截图，新增分屏与智能补全展示图 `split-intellisense.png`。
+
+### 修复
+
+- **Windows 容器可执行文件与批处理垫片解析（`pawsh.containers`）**：在 Windows 上按过滤后的 `PATHEXT` 顺序解析二进制（优先匹配带 PE `MZ` 头的 `.exe`/`.com` 原生程序，避开 Docker Desktop 附带的无扩展名 POSIX Shell 垫片），并将 `.cmd`/`.bat` 垫片经由 `COMSPEC`（`cmd.exe /D /C call`）启动，修复 Windows 下 `ERROR_BAD_EXE_FORMAT`（`os error 193`）报错并补充单元与 PTY 启动测试。
+- **全工作区数值转换、`unsafe` 安全注释与测试规范加固（`workspace`）**：以安全截断/范围校验替换不安全强转，为全部 `unsafe` 块补充 `// SAFETY:` 说明、为 `#[allow(...)]` 补充显式 `reason`，并将集成测试统一收拢至 `mod tests` 模块中。
+
 ## [1.5.0] - 2026-12-22
 
 ### 亮点

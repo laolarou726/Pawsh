@@ -8,6 +8,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### Highlights
+
+Refines the unified Connections sidebar with a compact multi-protocol **Filter by Type** popover, quieter homogeneous badge suppression, and cleaner container/Mosh subtitles; upgrades interactive UI components with border-only outline focus rings, overlay pointer/cursor occlusion with native Win32 cursor refresh, `:focus-visible` dialog rings, and a native spring-animated `Checkbox`; fixes Windows container binary resolution so Docker Desktop PE executables and `.cmd`/`.bat` shims launch cleanly without `ERROR_BAD_EXE_FORMAT`; adds status-bar CPU model display, localized Mux/tmux quick-connect entries, strict workspace-wide Rust & Clippy lint enforcement across all 41 crates, and streamlined bilingual READMEs with refreshed screenshots.
+
+### Added
+
+- **Compact Connections Type-Filter Popover & Smart Sidebar Cleanup (`pawsh.ssh`, `pawsh-app`)**: Replaced bulky sidebar filter controls with the `OVERLAY_TYPE_FILTER_MENU` ("Filter by Type") popover, suppressed repetitive homogeneous per-row badges (`is_section_badge_homogeneous` / `should_show_sidebar_badge`), cleaned trailing container ID hashes and default Mosh UDP port ranges from subtitles (`format_sidebar_entry_subtitle`), added bilingual i18n keys, and added the narrow-width/bilingual `connections_sidebar_renders_cleanly_across_locales_themes_and_narrow_widths` layout audit test.
+- **Outline Focus Rings, Overlay Cursor Occlusion & Native Animated `Checkbox` (`pawsh-components`, `pawsh-app`)**: Added border-only concentric `focus_ring_overlay` / `apply_outline_focus_ring` (eliminating `BoxShadow` bleed on translucent controls), added `.interactive(bool)` occlusion on `Modal`, `Popover`, and `Toast` that automatically releases on exit, wired workbench overlay occlusion plus `refresh_native_cursor_if_hovered` (Win32 `WM_SETCURSOR` refresh) so overlays never leak the terminal I-beam cursor, rebuilt `Checkbox` with native spring motion and `:focus-visible` behavior, and added GPUI interaction tests.
+- **Status-Bar CPU Model & Core Count Display (`pawsh.telemetry`)**: Added `format_cpu_model_label` and `status_bar_has_visible_ready_metric` so the status bar renders compacted CPU model names (with localized core counts in `Detailed` style) even when only CPU model telemetry is enabled.
+- **Strict Workspace Rust & Clippy Lint Suite (`Cargo.toml`, `clippy.toml`, all 41 crates)**: Enabled `clippy::suspicious = "deny"` and comprehensive safety/FFI/unsafe soundness, numeric cast, panic/error-handling, concurrency/drop, nursery performance, `allow_attributes_without_reason`, and `tests_outside_test_module` lints across the entire workspace.
+
+### Changed
+
+- **Compact List Rows & Dialog `:focus-visible` Polish (`pawsh-components`, `pawsh-app`)**: Refined compact `ListRow` typography/padding and matched CSS `:focus-visible` in confirmation dialogs so mouse-opened modals do not draw an unprompted keyboard focus ring.
+- **Localized Mux Quick-Connect Entries (`pawsh.mux`)**: Added localized `en` / `zh-CN` titles and subtitles for default `tmux -CC (main)` and `Pawsh Mux (main)` quick-connect entries.
+- **Bilingual READMEs & Refreshed Visual Tour (`README.md`, `README_CN.md`, `assets/screenshots/`)**: Streamlined both READMEs and refreshed all product screenshots, adding a new `split-intellisense.png` showcase.
+
+### Fixed
+
+- **Windows Container Binary & Batch-Shim Resolution (`pawsh.containers`)**: Resolved local binaries on Windows using filtered `PATHEXT` (preferring native `.exe`/`.com` PE `MZ` binaries over extensionless POSIX shell shims like Docker Desktop's WSL2/Git-Bash `docker` wrapper) and routed `.cmd`/`.bat` shims through `COMSPEC` (`cmd.exe /D /C call`), fixing `ERROR_BAD_EXE_FORMAT` (`os error 193`) on Windows with unit and PTY spawn tests.
+- **Workspace-Wide Numeric Cast, `unsafe` Safety Documentation & Test Hygiene (`workspace`)**: Replaced unchecked truncating/signedness casts with checked or clamped conversions, documented every `unsafe` block and `#[allow(...)]` attribute with explicit `// SAFETY:` comments and `reason = "..."`, and grouped integration tests into `mod tests` modules across all 41 crates.
+
 ## [1.5.0] - 2026-12-22
 
 ### Highlights
