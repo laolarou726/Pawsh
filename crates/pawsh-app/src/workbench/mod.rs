@@ -834,19 +834,7 @@ impl PawshWorkbench {
 
         // Install window-routing global handler for Wave 2 advanced terminal settings (`terminal_tab.rs`)
         // so toggles update in-memory workbench state and push appearance to all panes immediately.
-        if !cx.has_global::<TerminalAdvancedActionHandler>() {
-            cx.set_global(TerminalAdvancedActionHandler(Rc::new(
-                |action, window, cx| {
-                    if let Some(wb_handle) = window.window_handle().downcast::<PawshWorkbench>() {
-                        window.defer(cx, move |_window, cx| {
-                            let _ = wb_handle.update(cx, |wb, window, cx| {
-                                wb.handle_terminal_advanced_action(&action, window, cx);
-                            });
-                        });
-                    }
-                },
-            )));
-        }
+        Self::ensure_terminal_advanced_action_handler(cx);
 
         // Reuse shared process-wide Tokio runtime, WorkspaceHub, LogRuntime, and UpdateManager when present.
         let (
@@ -1978,6 +1966,31 @@ impl PawshWorkbench {
         self.discover_local_profiles_in_background(true, cx);
     }
 
+    pub(crate) fn ensure_terminal_advanced_action_handler(cx: &mut gpui::App) {
+        if !cx.has_global::<TerminalAdvancedActionHandler>() {
+            cx.set_global(TerminalAdvancedActionHandler(Rc::new(
+                |action, window, cx| {
+                    if let Some(wb_handle) = window.window_handle().downcast::<PawshWorkbench>() {
+                        // Use `cx.defer` instead of `window.defer`: `window.defer` already takes
+                        // the window slot out of `cx.windows`, so `wb_handle.update` inside it
+                        // always fails with "window not found".
+                        cx.defer(move |cx| {
+                            if let Err(err) = wb_handle.update(cx, |wb, window, cx| {
+                                wb.handle_terminal_advanced_action(&action, window, cx);
+                            }) {
+                                tracing::warn!(
+                                    error = %err,
+                                    ?action,
+                                    "failed to dispatch terminal advanced action"
+                                );
+                            }
+                        });
+                    }
+                },
+            )));
+        }
+    }
+
     pub fn make_action_sink(cx: &Context<Self>) -> HostActionSink {
         let weak = cx.weak_entity();
         host_action_sink(move |action, window, cx| {
@@ -2832,9 +2845,7 @@ impl PawshWorkbench {
                     .to_string();
             self.settings_page_transition.snap_to(effective);
         } else {
-            self.state.terminal_ui.font_input_focused = false;
-            self.state.terminal_ui.font_features_focused = false;
-            self.state.terminal_ui.audio_bell_path_focused = false;
+            self.state.terminal_ui.clear_input_focus();
             if was_open {
                 a11y::pop_modal_scope_with_nodes(
                     &mut self.a11y,
@@ -2852,9 +2863,7 @@ impl PawshWorkbench {
         let was_open = self.state.settings_open;
         let resolved_next = resolve_active_settings_tab(&slug, &self.ui_extensions).to_string();
         self.state.active_settings_tab = slug;
-        self.state.terminal_ui.font_input_focused = false;
-        self.state.terminal_ui.font_features_focused = false;
-        self.state.terminal_ui.audio_bell_path_focused = false;
+        self.state.terminal_ui.clear_input_focus();
         self.set_active_popover(None, cx);
         self.set_active_overlay(None, cx);
 
@@ -3029,7 +3038,7 @@ impl PawshWorkbench {
         self.state.tabs.push(tab);
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
-        self.state.terminal_ui.font_input_focused = false;
+        self.state.terminal_ui.clear_input_focus();
         self.sync_all_pane_focus_and_visibility(cx);
 
         let mut follow = VecDeque::new();
@@ -3761,7 +3770,7 @@ impl PawshWorkbench {
         self.state.tabs.push(tab);
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
-        self.state.terminal_ui.font_input_focused = false;
+        self.state.terminal_ui.clear_input_focus();
 
         self.create_and_start_pane(
             pane_id,
@@ -4020,7 +4029,7 @@ impl PawshWorkbench {
         }
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
-        self.state.terminal_ui.font_input_focused = false;
+        self.state.terminal_ui.clear_input_focus();
         self.sync_all_pane_focus_and_visibility(cx);
         self.sync_window_title(window);
 
@@ -4069,8 +4078,7 @@ impl PawshWorkbench {
         self.focus_handle.focus(window, cx);
 
         let mut changed = false;
-        if self.state.terminal_ui.font_input_focused {
-            self.state.terminal_ui.font_input_focused = false;
+        if self.state.terminal_ui.clear_input_focus() {
             changed = true;
         }
         for tab in &mut self.state.tabs {
@@ -5035,6 +5043,9 @@ impl PawshWorkbench {
                 self.state.config = next_cfg;
                 self.state.base_font_size = self.state.config.terminal.font_size;
                 self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_terminal(&self.state.config.terminal);
                 self.state.always_on_top = self.state.config.window.always_on_top;
 
                 self.last_sync_config_hash = None;
@@ -5524,6 +5535,9 @@ impl PawshWorkbench {
         self.state.config = next_cfg;
         self.state.base_font_size = self.state.config.terminal.font_size;
         self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
+        self.state
+            .terminal_ui
+            .sync_inputs_from_terminal(&self.state.config.terminal);
 
         self.last_sync_config_hash = None;
         self.last_sync_baseline_config = Some(self.state.config.clone());
@@ -7421,6 +7435,7 @@ mod motion_policy_tests {
             let motion = MotionPolicy::instant();
             cx.set_global(motion);
             cx.set_reduce_motion(true);
+            Self::ensure_terminal_advanced_action_handler(cx);
             let theme = ResolvedTheme::core_default();
             let focus_handle = cx.focus_handle();
             let (mut state, pane_1, session_1) =
@@ -7698,6 +7713,208 @@ mod motion_policy_tests {
 
         win.update(cx, |wb, _window, _cx| {
             assert_eq!(wb.state.sessions[&session_1].size, resized);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn terminal_advanced_actions_dispatch_from_active_window_and_sync_panes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::core_settings::terminal_tab::{
+            TerminalAdvancedAction, dispatch_advanced_action,
+        };
+        use crate::workbench::actions::{CopySelection, PasteClipboard};
+        use pawsh_config::{AudioBellMode, ClipboardReadPolicy};
+        use std::path::PathBuf;
+
+        let mut ids = None;
+        let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+            ids = Some((p1, s1, p2, s2));
+            wb
+        });
+        let (pane_1_id, _session_1, pane_2_id, _session_2) = ids.expect("split pane IDs");
+        cx.run_until_parked();
+
+        // Dispatch Wave 2 advanced actions while `window` is actively borrowed (mirrors real UI clicks).
+        let custom_bell_path = PathBuf::from("custom-bell.wav");
+        let custom_bell_for_dispatch = custom_bell_path.clone();
+        win.update(cx, |_wb, window, cx| {
+            dispatch_advanced_action(TerminalAdvancedAction::SetFontLigatures(true), window, cx);
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetFontFeatures(vec!["calt".into(), "ss01".into()]),
+                window,
+                cx,
+            );
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetClipboardReadPolicy(ClipboardReadPolicy::Prompt),
+                window,
+                cx,
+            );
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetPasteConfirmMultiline(false),
+                window,
+                cx,
+            );
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetPasteMultilineThreshold(7),
+                window,
+                cx,
+            );
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetPasteSkipWhenBracketedPaste(true),
+                window,
+                cx,
+            );
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetPasteAlwaysConfirmInProtectedEnv(false),
+                window,
+                cx,
+            );
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::System),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, _window, cx| {
+            let term = &wb.state.config.terminal;
+            assert!(term.font_ligatures);
+            assert_eq!(term.font_features, vec!["calt", "ss01"]);
+            assert_eq!(term.clipboard_read_policy, ClipboardReadPolicy::Prompt);
+            assert!(!term.paste_safety.confirm_multiline);
+            assert_eq!(term.paste_safety.multiline_threshold, 7);
+            assert!(term.paste_safety.skip_when_bracketed_paste);
+            assert!(!term.paste_safety.always_confirm_in_protected_env);
+            assert_eq!(term.audio_bell, AudioBellMode::System);
+
+            for pid in [pane_1_id, pane_2_id] {
+                let pane_term = wb.pane_views[&pid].read(cx).terminal_settings_for_test();
+                assert!(pane_term.font_ligatures);
+                assert_eq!(pane_term.font_features, vec!["calt", "ss01"]);
+                assert_eq!(pane_term.clipboard_read_policy, ClipboardReadPolicy::Prompt);
+                assert!(!pane_term.paste_safety.confirm_multiline);
+                assert_eq!(pane_term.paste_safety.multiline_threshold, 7);
+                assert!(pane_term.paste_safety.skip_when_bracketed_paste);
+                assert!(!pane_term.paste_safety.always_confirm_in_protected_env);
+            }
+        })
+        .unwrap();
+
+        // Verify custom audio bell dispatch and input focus / blur / seeding behavior.
+        win.update(cx, |_wb, window, cx| {
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(
+                    custom_bell_for_dispatch,
+                )),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, window, cx| {
+            assert_eq!(
+                wb.state.config.terminal.audio_bell,
+                AudioBellMode::Custom(custom_bell_path.clone())
+            );
+            assert_eq!(
+                wb.state.terminal_ui.audio_bell_path_input.text(),
+                "custom-bell.wav"
+            );
+
+            // Clearing backing input while unfocused and then focusing must re-seed from config.
+            wb.state.terminal_ui.font_features_input.clear();
+            wb.state.terminal_ui.audio_bell_path_input.clear();
+            wb.state.settings_open = true;
+            wb.state.active_settings_tab = crate::core_settings::TAB_TERMINAL.to_string();
+
+            wb.handle_terminal_advanced_action(
+                &TerminalAdvancedAction::SetFontFeaturesInputFocus(true),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.font_features_focused);
+            assert_eq!(wb.state.terminal_ui.font_features_input.text(), "calt, ss01");
+
+            // Copy & Paste inside font_features_input.
+            wb.state
+                .terminal_ui
+                .font_features_input
+                .set_selection(Some(0), 4);
+            wb.act_copy(&CopySelection, window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+                Some("calt")
+            );
+            cx.write_to_clipboard(ClipboardItem::new_string("liga".to_string()));
+            wb.act_paste(&PasteClipboard, window, cx);
+            assert_eq!(wb.state.terminal_ui.font_features_input.text(), "liga, ss01");
+
+            // Switching focus to font_input clears font_features_focused.
+            wb.handle_core_terminal_action(
+                crate::core_settings::CoreTerminalAction::SetFontInputFocus(true),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.font_input_focused);
+            assert!(!wb.state.terminal_ui.font_features_focused);
+
+            // Focus audio bell path re-seeds from config and supports Copy & Paste.
+            wb.handle_terminal_advanced_action(
+                &TerminalAdvancedAction::SetAudioBellPathInputFocus(true),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.audio_bell_path_focused);
+            assert!(!wb.state.terminal_ui.font_input_focused);
+            assert_eq!(
+                wb.state.terminal_ui.audio_bell_path_input.text(),
+                "custom-bell.wav"
+            );
+            wb.state
+                .terminal_ui
+                .audio_bell_path_input
+                .set_selection(Some(0), 6);
+            wb.act_copy(&CopySelection, window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+                Some("custom")
+            );
+            cx.write_to_clipboard(ClipboardItem::new_string("ding".to_string()));
+            wb.act_paste(&PasteClipboard, window, cx);
+            assert_eq!(
+                wb.state.terminal_ui.audio_bell_path_input.text(),
+                "ding-bell.wav"
+            );
+
+            // Switching audio bell to Off clears focus on the hidden custom path input.
+            wb.handle_terminal_advanced_action(
+                &TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Off),
+                window,
+                cx,
+            );
+            assert!(!wb.state.terminal_ui.audio_bell_path_focused);
+
+            // Toggling font ligatures off clears focus on the disabled font features input.
+            wb.handle_terminal_advanced_action(
+                &TerminalAdvancedAction::SetFontFeaturesInputFocus(true),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.font_features_focused);
+            wb.handle_terminal_advanced_action(
+                &TerminalAdvancedAction::SetFontLigatures(false),
+                window,
+                cx,
+            );
+            assert!(!wb.state.config.terminal.font_ligatures);
+            assert!(!wb.state.terminal_ui.font_features_focused);
         })
         .unwrap();
     }

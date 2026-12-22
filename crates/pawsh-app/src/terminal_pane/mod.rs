@@ -4455,6 +4455,11 @@ impl TerminalPaneView {
     }
 
     #[cfg(test)]
+    pub(crate) fn terminal_settings_for_test(&self) -> &TerminalSettings {
+        &self.terminal_settings
+    }
+
+    #[cfg(test)]
     pub(crate) fn simulate_left_click_for_test(
         &mut self,
         window: &mut Window,
