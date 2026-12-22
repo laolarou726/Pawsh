@@ -1191,13 +1191,12 @@ mod tests {
             tokio::select! {
                 () = &mut deadline => panic!("timed out waiting for PTY output; collected={:?}", String::from_utf8_lossy(&collected)),
                 maybe_bytes = streams.output_rx.recv(), if !output_done => {
-                    match maybe_bytes {
-                        Some(bytes) => collected.extend_from_slice(&bytes),
-                        None => {
-                            output_done = true;
-                            if saw_disconnected {
-                                break;
-                            }
+                    if let Some(bytes) = maybe_bytes {
+                        collected.extend_from_slice(&bytes);
+                    } else {
+                        output_done = true;
+                        if saw_disconnected {
+                            break;
                         }
                     }
                 }
@@ -1348,13 +1347,12 @@ mod tests {
             tokio::select! {
                 () = &mut deadline => panic!("timed out waiting for e2e PTY exit"),
                 ev = streams.output_rx.recv(), if !output_done => {
-                    match ev {
-                        Some(bytes) => engine.process_bytes(&bytes),
-                        None => {
-                            output_done = true;
-                            if saw_disconnected {
-                                break;
-                            }
+                    if let Some(bytes) = ev {
+                        engine.process_bytes(&bytes);
+                    } else {
+                        output_done = true;
+                        if saw_disconnected {
+                            break;
                         }
                     }
                 }
