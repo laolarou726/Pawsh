@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
+### 亮点
+
+重构覆盖全部 41 个 Workspace Crate 的国际化（i18n）架构，引入编译期词典校验、零分配 `LocalizedText`/`SharedString` 桥接、ICU/CLDR 复数规则、多窗口作用域隔离与 macOS 原生语言检测；同时对 VTE/PTY 引擎、SFTP 帧收发、GPU 终端渲染、亚克力模糊、配置监听及全部 31 个内置插件开展全链路深度性能优化。
+
+### 新增
+
+- **编译期校验的全新 i18n 架构（`pawsh-core`、`pawsh-ui`、`pawsh-app`、`pawsh-plugin-runtime` 及全部 31 个插件）**：引入 `define_catalog!`/`assert_catalog_valid!` 编译期完整性校验、零分配 `LocalizedText` 与 GPUI `SharedString` 桥接、O(1) 无锁 `set_locale`、启动期批量注册、ICU/CLDR 复数分类、多窗口 `I18nScopeId` 隔离、Lua/WASM 沙箱外部插件 i18n 支持、模块化 `pawsh-app` 词典（`commands`、`settings`、`workbench`、`plugins_meta`）、单一事实源插件元数据以及 macOS 原生系统语言检测（`Info.plist` `CFBundleLocalizations` + `CFLocaleCopyPreferredLanguages`）。
+- **共享通配符匹配器与核心性能基准（`pawsh-core`）**：新增 `pawsh_core::glob` 通配符匹配原语与 `core_perf_bench` 性能基准测试。
+
+### 改进
+
+- **终端与 SSH 热路径性能优化（`pawsh-term`、`pawsh-ssh`）**：将 `OscScanner` 升级为 AVX2/SSE2 单遍 SIMD 扫描器（ARM64 下采用标量 `memchr` 回退），新增隐藏标签页惰性快照、实时上滚行轮转、无锁元数据读取、缓存异步 Shell 配置档发现与单次快照 Windows 前台进程轮询；为 `pawsh-ssh` 优化零额外拷贝缓冲 SFTP 帧解析、流水线传输、节流进度上报、零分配排序与缓存 `spawn_blocking` `known_hosts` 加载。
+- **GPU 渲染、毛玻璃模糊与启动速度优化（`pawsh-app`、`pawsh-ui`、`pawsh-components`、`pawsh-config`、`pawsh-motion`）**：新增整帧终端画布命中缓存、`FxBuildHasher` LRU 缓存、矢量字形复用缓冲与合并绘制、BGRA 直传 `RenderImage` 上传、基于 sRGB 查找表的惰性 `AcrylicBlurScratch` 背景模糊、失焦光标闪烁节流、共享字体包缓存、更快的 CLI/单实例启动、进程级系统强调色/动效/电源单例、`Condvar` + `(mtime, len)` 文件监听器以及命令片段抽屉布局优化。
+- **插件宿主、外部运行时与内置插件效率提升（`pawsh-plugin-api`、`pawsh-plugin-runtime` 及全部 31 个插件）**：将输出观察器注册表升级为带动态 `ObserverInterest` 的无锁 `ArcSwap`，新增零外部插件快速路径，用事件驱动 `Notify` 刷新替代 UI 轮询定时器，引入惰性采集器/缓存与预编译 `pawsh.env_isolation` NFA，并过滤无效 `UiPlugin` 事件与输入分发。
+
+### 修复
+
+- 修复 `pawsh-term` PTY 读取中的多余零填充开销，并完善无头 UI 布局审计测试对 OOBE 与命令片段抽屉边界的覆盖。
+
 ## [1.1.0] - 2026-12-21
 
 ### 亮点

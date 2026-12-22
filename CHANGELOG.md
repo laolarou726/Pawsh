@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
+### Highlights
+
+Overhauls localization across all 41 workspace crates with compile-time validated catalogs, zero-allocation `LocalizedText`/`SharedString` bridging, ICU/CLDR plurals, multi-window scope isolation, and native macOS locale detection, alongside deep performance optimizations across the VTE/PTY engine, SFTP framing, GPU terminal renderer, backdrop blur, config watchers, and all 31 built-in plugins.
+
+### Added
+
+- **Compile-Time Validated i18n Architecture (`pawsh-core`, `pawsh-ui`, `pawsh-app`, `pawsh-plugin-runtime`, all 31 plugins)**: Redesigned i18n with `define_catalog!`/`assert_catalog_valid!`, zero-allocation `LocalizedText` and GPUI `SharedString` bridging, O(1) lock-free `set_locale`, batched startup registration, ICU/CLDR plural categories, multi-window `I18nScopeId` isolation, Lua/WASM external plugin i18n support, modular `pawsh-app` catalogs (`commands`, `settings`, `workbench`, `plugins_meta`), single-source plugin metadata, and native macOS locale detection (`Info.plist` `CFBundleLocalizations` + `CFLocaleCopyPreferredLanguages`).
+- **Shared Glob Matcher & Core Benchmarks (`pawsh-core`)**: Added reusable `pawsh_core::glob` matching primitives and `core_perf_bench` benchmarks.
+
+### Changed
+
+- **Terminal & SSH Hot-Path Performance (`pawsh-term`, `pawsh-ssh`)**: Upgraded `OscScanner` to an AVX2/SSE2 single-pass SIMD scanner (with scalar `memchr` fallback on ARM64), added hidden-tab lazy snapshots, live scroll-up row rotation, lock-free metadata reads, cached async shell profile discovery, and single-snapshot Windows foreground-command polling; upgraded `pawsh-ssh` with buffered zero-extra-copy SFTP framing, pipelined transfers, throttled progress updates, allocation-free sorting, and cached `spawn_blocking` `known_hosts` loading.
+- **GPU Rendering, Backdrop Blur & Startup Performance (`pawsh-app`, `pawsh-ui`, `pawsh-components`, `pawsh-config`, `pawsh-motion`)**: Added a whole-frame terminal canvas hit cache, `FxBuildHasher` LRU caches, vector glyph scratch/coalescing, direct BGRA `RenderImage` uploads, lazy `AcrylicBlurScratch` backdrop blur with sRGB LUTs, unfocused cursor blink gating, shared font bundle caching, faster CLI/single-instance startup, process-wide system accent/motion/power singletons, `Condvar` + `(mtime, len)` file watchers, and refined snippets drawer layout.
+- **Plugin Host, Runtime & Built-in Plugin Efficiency (`pawsh-plugin-api`, `pawsh-plugin-runtime`, all 31 plugins)**: Migrated the observer registry to lock-free `ArcSwap` with dynamic `ObserverInterest`, added a zero-external-plugin fast path, replaced UI polling timers with event-driven `Notify` refreshes, added lazy collectors/caches and pre-compiled `pawsh.env_isolation` NFAs, and filtered `UiPlugin` event/input dispatch.
+
+### Fixed
+
+- Eliminated redundant zero-fill overhead on PTY reads in `pawsh-term` and tightened OOBE/snippets layout bounds in headless UI layout audit tests.
+
 ## [1.1.0] - 2026-12-21
 
 ### Highlights
