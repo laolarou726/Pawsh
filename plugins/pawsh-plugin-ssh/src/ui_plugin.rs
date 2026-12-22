@@ -23,7 +23,10 @@ use crate::plugin::{
 };
 use crate::quick_connect::build_quick_connect_profile;
 use crate::settings_tab::render_ssh_settings_tab;
-use crate::sidebar::render_ssh_sidebar;
+use crate::sidebar::{
+    compute_sidebar_width, render_new_connection_menu_popover, render_ssh_sidebar,
+    resolve_direct_connect_entry,
+};
 use crate::state::{
     HardwareKeyTouchPrompt, HostCredentialEdit, HostDraftField, HostProxyChoice, InputOutcome,
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState,
@@ -32,7 +35,7 @@ use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
     CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH, OVERLAY_HARDWARE_TOUCH,
     OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS, OVERLAY_KEY_MANAGER,
-    PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
+    OVERLAY_NEW_CONNECTION_MENU, PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
@@ -677,6 +680,17 @@ impl SshUiPlugin {
     fn handle_ssh_message(&mut self, msg: SshUiMessage) -> Vec<HostAction> {
         match msg {
             SshUiMessage::ToggleSidebar => self.toggle_sidebar(),
+            SshUiMessage::ToggleNewConnectionMenu => {
+                vec![HostAction::TogglePopover(OverlayId::new(
+                    OVERLAY_NEW_CONNECTION_MENU,
+                ))]
+            }
+            SshUiMessage::InvokeConnectionAction(command_id) => {
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::InvokeCommand(command_id),
+                ]
+            }
             SshUiMessage::ConnectProfile(profile) => {
                 vec![HostAction::OpenTab(profile.to_session_target())]
             }
@@ -686,12 +700,31 @@ impl SshUiPlugin {
                     target: Some(profile.to_session_target()),
                 }]
             }
+            SshUiMessage::ConnectSessionTarget(target) => {
+                vec![HostAction::OpenTab(target)]
+            }
+            SshUiMessage::ConnectSessionTargetInSplit(target) => {
+                vec![HostAction::SplitActive {
+                    direction: SplitDirection::Vertical,
+                    target: Some(target),
+                }]
+            }
             SshUiMessage::ConnectQuickTarget(raw) => {
                 if let Some(profile) = build_quick_connect_profile(&raw) {
                     vec![HostAction::OpenTab(profile.to_session_target())]
                 } else {
                     Vec::new()
                 }
+            }
+            SshUiMessage::SetSidebarTypeFilter(filter) => {
+                self.ui_state.sidebar_type_filter = filter;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleSidebarSection(section_id) => {
+                if !self.ui_state.collapsed_sections.remove(&section_id) {
+                    self.ui_state.collapsed_sections.insert(section_id);
+                }
+                vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::OpenNewHostModal => {
                 let sync_default = self.shared.read().should_sync_new_hosts();
@@ -1775,6 +1808,21 @@ impl UiPlugin for SshUiPlugin {
         let sidebar_visible = self.sidebar_presence.is_visible()
             && !view.settings_open
             && view.active_popover.is_none();
+        if active_overlay.is_none()
+            && sidebar_visible
+            && self.ui_state.focused_input == Some(SshInputFocus::SidebarFilter)
+            && keystroke.key == "enter"
+            && let Some(entry) = resolve_direct_connect_entry(
+                &self.ui_state.sidebar_filter,
+                self.ui_state.sidebar_type_filter.as_deref(),
+                view,
+            )
+        {
+            return Some(vec![
+                HostAction::OpenTab(entry.target),
+                HostAction::NotifyPluginUi,
+            ]);
+        }
         let outcome = self.ui_state.handle_key_down_with_cx(
             keystroke,
             active_overlay,
@@ -1902,19 +1950,8 @@ impl UiPlugin for SshUiPlugin {
         }
 
         let shared = self.shared.read();
-        let vw = f32::from(view.viewport_size.width);
-        let max_sidebar_w = if vw.is_finite() && vw > 0.0 {
-            if vw > 420.0 {
-                (vw * 0.42).clamp(210.0, 380.0)
-            } else {
-                (vw - 48.0).clamp(180.0, 380.0)
-            }
-        } else {
-            380.0
-        };
-        let target_width = shared
-            .sidebar_width
-            .clamp(180.0_f32.min(max_sidebar_w), max_sidebar_w);
+        let target_width =
+            compute_sidebar_width(shared.sidebar_width, f32::from(view.viewport_size.width));
         self.filter_cache.ensure_fresh(
             &self.ui_state.sidebar_filter,
             shared.profiles_version,
@@ -2303,6 +2340,11 @@ impl UiPlugin for SshUiPlugin {
                 ))
             }
             OVERLAY_IMPORT_HOSTS => Some(render_host_importer_modal(&self.ui_state, view, sink)),
+            OVERLAY_NEW_CONNECTION_MENU => {
+                let stored_w = self.shared.read().sidebar_width;
+                let eff_w = compute_sidebar_width(stored_w, f32::from(view.viewport_size.width));
+                Some(render_new_connection_menu_popover(eff_w, view, sink))
+            }
             _ => None,
         }
     }
@@ -3090,5 +3132,319 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct MockConnectionProvider {
+        id: &'static str,
+        meta: pawsh_plugin_api::ConnectionProviderMeta,
+        actions: Vec<pawsh_plugin_api::ConnectionCreateAction>,
+        entries: Vec<pawsh_plugin_api::QuickConnectEntry>,
+        direct_prefix: &'static str,
+    }
+
+    impl pawsh_plugin_api::QuickConnectProvider for MockConnectionProvider {
+        fn provider_id(&self) -> &'static str {
+            self.id
+        }
+
+        fn parse_direct_target(&self, query: &str) -> Option<pawsh_plugin_api::QuickConnectEntry> {
+            let trimmed = query.trim();
+            if trimmed.to_ascii_lowercase().starts_with(self.direct_prefix) {
+                let mut target = pawsh_core::SessionTarget::local_default();
+                target.transport_id = self.id.to_string();
+                target.label = trimmed.to_string();
+                Some(pawsh_plugin_api::QuickConnectEntry {
+                    id: format!("{}:direct:{trimmed}", self.id),
+                    provider_id: self.id.to_string(),
+                    title: format!("Connect {trimmed}"),
+                    subtitle: trimmed.to_string(),
+                    badge: Some(self.meta.short_name.clone()),
+                    icon_path: self.meta.icon_path.clone(),
+                    color_tag: None,
+                    favorite: false,
+                    is_direct: true,
+                    target,
+                })
+            } else {
+                None
+            }
+        }
+
+        fn search_entries(&self, query: &str) -> Vec<pawsh_plugin_api::QuickConnectEntry> {
+            let q = query.trim().to_ascii_lowercase();
+            self.entries
+                .iter()
+                .filter(|e| {
+                    q.is_empty()
+                        || e.title.to_ascii_lowercase().contains(&q)
+                        || e.subtitle.to_ascii_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect()
+        }
+
+        fn provider_meta(&self) -> pawsh_plugin_api::ConnectionProviderMeta {
+            self.meta.clone()
+        }
+
+        fn create_actions(&self) -> Vec<pawsh_plugin_api::ConnectionCreateAction> {
+            self.actions.clone()
+        }
+    }
+
+    fn make_mock_telnet_provider(
+        with_entry: bool,
+    ) -> Arc<dyn pawsh_plugin_api::QuickConnectProvider> {
+        let mut target = pawsh_core::SessionTarget::local_default();
+        target.transport_id = "telnet".to_string();
+        target.label = "Core Switch".to_string();
+        let entries = if with_entry {
+            vec![pawsh_plugin_api::QuickConnectEntry {
+                id: "telnet:host:sw1".to_string(),
+                provider_id: "telnet".to_string(),
+                title: "Core Switch".to_string(),
+                subtitle: "10.0.0.1:23".to_string(),
+                badge: Some("Telnet".to_string()),
+                icon_path: Some("icons/terminal.svg".to_string()),
+                color_tag: Some("#3B82F6".to_string()),
+                favorite: true,
+                is_direct: false,
+                target,
+            }]
+        } else {
+            Vec::new()
+        };
+        Arc::new(MockConnectionProvider {
+            id: "telnet",
+            meta: pawsh_plugin_api::ConnectionProviderMeta {
+                provider_id: "telnet".to_string(),
+                display_name: "Telnet / Raw TCP".to_string(),
+                short_name: "Telnet/TCP".to_string(),
+                icon_path: Some("icons/terminal.svg".to_string()),
+                transport_schemes: vec!["telnet".to_string(), "tcp".to_string()],
+                primary_create_command: Some(CommandId::new("pawsh.telnet.connect")),
+                refresh_command: None,
+                priority: 20,
+                show_when_empty_in_filter: true,
+            },
+            actions: vec![
+                pawsh_plugin_api::ConnectionCreateAction {
+                    id: "pawsh.telnet.connect".to_string(),
+                    label: "Telnet Connection".to_string(),
+                    description: Some("RFC 854 interactive session".to_string()),
+                    icon_path: Some("icons/terminal.svg".to_string()),
+                    command_id: CommandId::new("pawsh.telnet.connect"),
+                    shortcut_hint: None,
+                    priority: 20,
+                },
+                pawsh_plugin_api::ConnectionCreateAction {
+                    id: "pawsh.telnet.connect_raw_tcp".to_string(),
+                    label: "Raw TCP Socket".to_string(),
+                    description: Some("Direct TCP stream".to_string()),
+                    icon_path: Some("icons/terminal.svg".to_string()),
+                    command_id: CommandId::new("pawsh.telnet.connect_raw_tcp"),
+                    shortcut_hint: None,
+                    priority: 21,
+                },
+            ],
+            entries,
+            direct_prefix: "telnet://",
+        })
+    }
+
+    fn make_mock_serial_provider() -> Arc<dyn pawsh_plugin_api::QuickConnectProvider> {
+        let mut target = pawsh_core::SessionTarget::local_default();
+        target.transport_id = "serial".to_string();
+        target.label = "COM3".to_string();
+        Arc::new(MockConnectionProvider {
+            id: "serial",
+            meta: pawsh_plugin_api::ConnectionProviderMeta {
+                provider_id: "serial".to_string(),
+                display_name: "Serial Ports".to_string(),
+                short_name: "Serial".to_string(),
+                icon_path: Some("icons/sliders.svg".to_string()),
+                transport_schemes: vec!["serial".to_string()],
+                primary_create_command: Some(CommandId::new("pawsh.serial.open_panel")),
+                refresh_command: Some(CommandId::new("pawsh.serial.refresh_ports")),
+                priority: 30,
+                show_when_empty_in_filter: true,
+            },
+            actions: vec![pawsh_plugin_api::ConnectionCreateAction {
+                id: "pawsh.serial.open_panel".to_string(),
+                label: "Serial Port".to_string(),
+                description: Some("COM / tty UART".to_string()),
+                icon_path: Some("icons/sliders.svg".to_string()),
+                command_id: CommandId::new("pawsh.serial.open_panel"),
+                shortcut_hint: None,
+                priority: 30,
+            }],
+            entries: vec![pawsh_plugin_api::QuickConnectEntry {
+                id: "serial:port:COM3".to_string(),
+                provider_id: "serial".to_string(),
+                title: "COM3".to_string(),
+                subtitle: "115200 8N1".to_string(),
+                badge: Some("Serial Port".to_string()),
+                icon_path: Some("icons/sliders.svg".to_string()),
+                color_tag: None,
+                favorite: false,
+                is_direct: false,
+                target,
+            }],
+            direct_prefix: "serial://",
+        })
+    }
+
+    #[test]
+    fn new_connection_submenu_and_multi_protocol_sidebar_messages_work_cleanly() {
+        let (_, mut ui) = crate::create_plugin_pair();
+
+        // 1. Toggle submenu popover
+        let toggle = ui.handle_ssh_message(SshUiMessage::ToggleNewConnectionMenu);
+        assert!(matches!(
+            toggle.as_slice(),
+            [HostAction::TogglePopover(id)] if id.as_str() == OVERLAY_NEW_CONNECTION_MENU
+        ));
+
+        // 2. Invoke connection action closes popover then invokes target plugin command
+        let invoke = ui.handle_ssh_message(SshUiMessage::InvokeConnectionAction(CommandId::new(
+            "pawsh.serial.open_panel",
+        )));
+        assert!(matches!(
+            invoke.as_slice(),
+            [HostAction::ClosePopover, HostAction::InvokeCommand(cmd)]
+                if cmd.as_str() == "pawsh.serial.open_panel"
+        ));
+
+        // 3. Connect generic non-SSH SessionTarget in tab & vertical split
+        let mut target = pawsh_core::SessionTarget::local_default();
+        target.transport_id = "telnet".to_string();
+        target.label = "Core Switch".to_string();
+        let open_tab = ui.handle_ssh_message(SshUiMessage::ConnectSessionTarget(target.clone()));
+        assert!(matches!(
+            open_tab.as_slice(),
+            [HostAction::OpenTab(t)] if t.transport_id == "telnet"
+        ));
+        let split = ui.handle_ssh_message(SshUiMessage::ConnectSessionTargetInSplit(target));
+        assert!(matches!(
+            split.as_slice(),
+            [HostAction::SplitActive {
+                direction: SplitDirection::Vertical,
+                target: Some(t),
+            }] if t.transport_id == "telnet"
+        ));
+
+        // 4. Connection type filter & section collapse toggles + reset_all cleanup
+        let filter_set =
+            ui.handle_ssh_message(SshUiMessage::SetSidebarTypeFilter(Some("telnet".into())));
+        assert_eq!(ui.ui_state.sidebar_type_filter.as_deref(), Some("telnet"));
+        assert!(matches!(
+            filter_set.as_slice(),
+            [HostAction::NotifyPluginUi]
+        ));
+
+        let collapse_on =
+            ui.handle_ssh_message(SshUiMessage::ToggleSidebarSection("provider:telnet".into()));
+        assert!(ui.ui_state.collapsed_sections.contains("provider:telnet"));
+        assert!(matches!(
+            collapse_on.as_slice(),
+            [HostAction::NotifyPluginUi]
+        ));
+
+        let _ = ui.handle_ssh_message(SshUiMessage::ToggleSidebarSection("provider:telnet".into()));
+        assert!(!ui.ui_state.collapsed_sections.contains("provider:telnet"));
+
+        ui.ui_state
+            .collapsed_sections
+            .insert("provider:serial".into());
+        ui.ui_state.reset_all();
+        assert_eq!(ui.ui_state.sidebar_type_filter, None);
+        assert_eq!(
+            ui.ui_state.collapsed_sections,
+            std::collections::HashSet::new()
+        );
+    }
+
+    #[test]
+    fn submenu_actions_and_direct_targets_follow_enabled_providers_and_type_filter() {
+        let (domain, _) = crate::create_plugin_pair();
+        domain.shared_state().write().active = true;
+        let ssh_provider: Arc<dyn pawsh_plugin_api::QuickConnectProvider> = Arc::new(
+            crate::SshQuickConnectProvider::new(Arc::clone(domain.shared_state())),
+        );
+        let telnet_provider = make_mock_telnet_provider(true);
+        let serial_provider = make_mock_serial_provider();
+
+        // All three enabled: SSH + Telnet/Raw TCP + Serial appear in priority order
+        let all_providers = vec![
+            Arc::clone(&serial_provider),
+            Arc::clone(&telnet_provider),
+            Arc::clone(&ssh_provider),
+        ];
+
+        let actions = crate::sidebar::collect_connection_create_actions_from(&all_providers);
+        let action_ids: Vec<&str> = actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            action_ids,
+            vec![
+                CMD_NEW_HOST,
+                "pawsh.telnet.connect",
+                "pawsh.telnet.connect_raw_tcp",
+                "pawsh.serial.open_panel",
+            ]
+        );
+
+        // Direct target resolution gives explicit protocols priority over SSH fallback
+        let telnet_direct = crate::sidebar::collect_direct_connect_entries_from(
+            "telnet://10.0.0.5",
+            None,
+            &all_providers,
+            |t| format!("Connect to {t}"),
+        );
+        assert_eq!(telnet_direct.len(), 1);
+        assert_eq!(telnet_direct[0].target.transport_id, "telnet");
+
+        let serial_direct = crate::sidebar::collect_direct_connect_entries_from(
+            "serial://COM4",
+            None,
+            &all_providers,
+            |t| format!("Connect to {t}"),
+        );
+        assert_eq!(serial_direct.len(), 1);
+        assert_eq!(serial_direct[0].target.transport_id, "serial");
+
+        let ssh_direct = crate::sidebar::collect_direct_connect_entries_from(
+            "ubuntu@10.0.1.42",
+            None,
+            &all_providers,
+            |t| format!("Connect to {t}"),
+        );
+        assert_eq!(ssh_direct.len(), 1);
+        assert_eq!(ssh_direct[0].target.transport_id, "ssh");
+
+        // Active type filter restricts direct resolution strictly to that type
+        assert_eq!(
+            crate::sidebar::collect_direct_connect_entries_from(
+                "telnet://10.0.0.5",
+                Some("serial"),
+                &all_providers,
+                |t| format!("Connect to {t}"),
+            ),
+            Vec::new()
+        );
+
+        // Disabling Telnet removes Telnet & Raw TCP from submenu dynamically
+        let ssh_and_serial = vec![Arc::clone(&ssh_provider), Arc::clone(&serial_provider)];
+        let filtered_ids: Vec<String> =
+            crate::sidebar::collect_connection_create_actions_from(&ssh_and_serial)
+                .into_iter()
+                .map(|a| a.id)
+                .collect();
+        assert_eq!(
+            filtered_ids,
+            vec![
+                CMD_NEW_HOST.to_string(),
+                "pawsh.serial.open_panel".to_string()
+            ]
+        );
     }
 }

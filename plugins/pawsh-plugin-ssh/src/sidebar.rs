@@ -6,30 +6,34 @@
 //!   and recomputed ONLY when filter text or profile list version changes (never per frame).
 //! - Interactive controls use zero-allocation tuple `ElementId`s (`(&'static str, usize)`).
 
-use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
-use crate::quick_connect::parse_quick_connect_target;
+use crate::quick_connect::{build_quick_connect_profile, parse_quick_connect_target};
 use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
 };
+use crate::{CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU, PLUGIN_ID};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::TabId;
-use pawsh_plugin_api::{HostAction, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider};
+use pawsh_core::{LOCAL_TRANSPORT_ID, TabId};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, HostAction, QuickConnectEntry,
+    QuickConnectProvider, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider,
+};
 use pawsh_ssh::{EnvironmentPreset, SSH_TRANSPORT_ID, SshEnvironmentTag, SshProfile};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, ControlSize, EmptyState, IconButton, ListRow,
-    SearchInput, SectionHeader, Tone, TooltipView,
+    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, Divider, EmptyState, Icon, IconButton,
+    IconSource, ListRow, Popover, SearchInput, Tone, TooltipView, render_svg_icon,
 };
 use pawsh_ui::motion::{
-    MotionExt, MotionPolicy, SmoothScrollExt, TransitionPreset, lerp_hsla, with_hover_motion,
+    MotionExt, MotionPolicy, MotionTokens, PopoverEdge, SmoothScrollExt, SpringPreset,
+    TransitionPreset, lerp_hsla, with_hover_motion, with_motion_value,
 };
 use pawsh_ui::{
-    ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
-    ResolvedTheme, WorkspaceRenderView, hsla_relative_luminance, render_icon, resolve_color_tag,
-    rgb_to_hsla, status_dot_color,
+    ActiveSessionSummary, GlassTokens, HostActionSink, I18nUiExt, ICON_SM, ICON_TOOLBAR, IconName,
+    ResolvedTheme, TITLEBAR_HEIGHT, WorkspaceRenderView, hsla_relative_luminance,
+    looks_like_i18n_key, render_icon, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -40,8 +44,379 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// whenever `pawsh.tabs` publishes [`TabOrganizationProvider`] in `ServiceRegistry`.
 static ACTIVE_SESSIONS_TREE_MODE: AtomicBool = AtomicBool::new(true);
 
-/// Renders the collapsible translucent SSH & Sessions sidebar body inside `DrawerContainer`
-/// using pre-computed [`SidebarFilterCache`] indices and `Arc<SshProfile>` handles.
+const SECTION_ACTIVE_SESSIONS: &str = "active_sessions";
+const SECTION_SSH_SAVED: &str = "ssh_saved";
+const SECTION_SSH_CONFIG: &str = "ssh_config";
+
+/// Computes the responsive effective sidebar width matching `render_sidebar` clamping rules.
+pub(crate) fn compute_sidebar_width(stored_width: f32, viewport_w: f32) -> f32 {
+    let max_sidebar_w = if viewport_w.is_finite() && viewport_w > 0.0 {
+        if viewport_w > 420.0 {
+            (viewport_w * 0.42).clamp(210.0, 380.0)
+        } else {
+            (viewport_w - 48.0).clamp(180.0, 380.0)
+        }
+    } else {
+        380.0
+    };
+    stored_width.clamp(180.0_f32.min(max_sidebar_w), max_sidebar_w)
+}
+
+/// Resolves an i18n key or literal label contributed by a connection provider.
+fn resolve_provider_label(view: &WorkspaceRenderView<'_>, raw: &str) -> SharedString {
+    if looks_like_i18n_key(raw) {
+        I18nUiExt::tr_dyn(view, raw)
+    } else {
+        SharedString::new(raw)
+    }
+}
+
+/// Collects all enabled connection-creation submenu actions from active [`QuickConnectProvider`]s,
+/// sorted deterministically by `(priority, id)` and deduplicated by `id`.
+pub fn collect_connection_create_actions(
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<ConnectionCreateAction> {
+    collect_connection_create_actions_from(view.quick_connect)
+}
+
+/// Slice-based helper collecting sorted, deduplicated [`ConnectionCreateAction`]s from `providers`.
+pub fn collect_connection_create_actions_from(
+    providers: &[Arc<dyn QuickConnectProvider>],
+) -> Vec<ConnectionCreateAction> {
+    let mut actions: Vec<ConnectionCreateAction> = providers
+        .iter()
+        .flat_map(|provider| provider.create_actions())
+        .collect();
+
+    if actions.is_empty() {
+        actions.push(ConnectionCreateAction {
+            id: CMD_NEW_HOST.to_string(),
+            label: SshKey::MenuNewSsh.key().to_string(),
+            description: Some(SshKey::MenuNewSshDesc.key().to_string()),
+            icon_path: Some(IconName::Server.asset_path().to_string()),
+            command_id: CommandId::new(CMD_NEW_HOST),
+            shortcut_hint: Some(
+                if cfg!(target_os = "macos") {
+                    "⌘⇧H"
+                } else {
+                    "Ctrl+Shift+H"
+                }
+                .to_string(),
+            ),
+            priority: 10,
+        });
+    }
+
+    actions.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+    let mut seen = HashSet::new();
+    actions.retain(|action| seen.insert(action.id.clone()));
+    actions
+}
+
+/// Collects all active [`QuickConnectProvider`]s together with their [`ConnectionProviderMeta`],
+/// sorted deterministically by `(priority, provider_id)`.
+pub fn collect_sidebar_providers<'a>(
+    view: &WorkspaceRenderView<'a>,
+) -> Vec<(&'a Arc<dyn QuickConnectProvider>, ConnectionProviderMeta)> {
+    collect_sidebar_providers_from(view.quick_connect)
+}
+
+/// Slice-based helper collecting sorted `(provider, meta)` pairs from `providers`.
+pub fn collect_sidebar_providers_from(
+    providers: &[Arc<dyn QuickConnectProvider>],
+) -> Vec<(&Arc<dyn QuickConnectProvider>, ConnectionProviderMeta)> {
+    let mut sorted: Vec<_> = providers
+        .iter()
+        .map(|provider| (provider, provider.provider_meta()))
+        .collect();
+    sorted.sort_by(|(_, a), (_, b)| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.provider_id.cmp(&b.provider_id))
+    });
+    sorted
+}
+
+/// Resolves all ad-hoc direct connection targets for `query` across enabled providers matching
+/// `type_filter`, giving explicit non-SSH protocols (`telnet://`, `tcp://`, `COM3`, `mosh://`,
+/// `docker://`, `k8s://`, `tmux-cc://`, `mux://`) priority over generic SSH fallback parsing.
+pub fn collect_direct_connect_entries(
+    query: &str,
+    type_filter: Option<&str>,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<QuickConnectEntry> {
+    collect_direct_connect_entries_from(query, type_filter, view.quick_connect, |target| {
+        I18nUiExt::fmt(view, SshKey::connect_to(target)).to_string()
+    })
+}
+
+/// Slice-based helper resolving ad-hoc direct connection targets across `providers`.
+pub fn collect_direct_connect_entries_from(
+    query: &str,
+    type_filter: Option<&str>,
+    providers: &[Arc<dyn QuickConnectProvider>],
+    format_ssh_fallback_title: impl FnOnce(&str) -> String,
+) -> Vec<QuickConnectEntry> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.starts_with('>') {
+        return Vec::new();
+    }
+
+    let sorted_providers = collect_sidebar_providers_from(providers);
+    let mut non_ssh_entries = Vec::new();
+    let mut ssh_provider_entry = None;
+
+    for (provider, meta) in &sorted_providers {
+        if let Some(filter_id) = type_filter
+            && meta.provider_id != filter_id
+        {
+            continue;
+        }
+        if meta.provider_id == SSH_TRANSPORT_ID {
+            ssh_provider_entry = provider.parse_direct_target(trimmed);
+        } else if let Some(entry) = provider.parse_direct_target(trimmed) {
+            non_ssh_entries.push(entry);
+        }
+    }
+
+    if !non_ssh_entries.is_empty() {
+        return non_ssh_entries;
+    }
+
+    if type_filter.is_none() || type_filter == Some(SSH_TRANSPORT_ID) {
+        if let Some(entry) = ssh_provider_entry {
+            return vec![entry];
+        }
+        if let Some(parsed) = parse_quick_connect_target(trimmed)
+            && let Some(profile) = build_quick_connect_profile(&parsed)
+        {
+            let addr = profile.display_address();
+            return vec![QuickConnectEntry {
+                id: format!("ssh:direct:{addr}"),
+                provider_id: SSH_TRANSPORT_ID.to_string(),
+                title: format_ssh_fallback_title(parsed.as_str()),
+                subtitle: addr,
+                badge: Some("SSH".to_string()),
+                icon_path: Some(IconName::Zap.asset_path().to_string()),
+                color_tag: None,
+                favorite: false,
+                is_direct: true,
+                target: profile.to_session_target(),
+            }];
+        }
+    }
+
+    Vec::new()
+}
+
+/// Resolves the highest-priority direct connection entry for pressing `Enter` in the sidebar filter.
+pub fn resolve_direct_connect_entry(
+    query: &str,
+    type_filter: Option<&str>,
+    view: &WorkspaceRenderView<'_>,
+) -> Option<QuickConnectEntry> {
+    collect_direct_connect_entries(query, type_filter, view)
+        .into_iter()
+        .next()
+}
+
+fn default_ssh_provider_meta() -> ConnectionProviderMeta {
+    ConnectionProviderMeta {
+        provider_id: SSH_TRANSPORT_ID.to_string(),
+        display_name: SshKey::SidebarSshSectionTitle.key().to_string(),
+        short_name: SshKey::SidebarTypeSsh.key().to_string(),
+        icon_path: Some(IconName::Server.asset_path().to_string()),
+        transport_schemes: vec![SSH_TRANSPORT_ID.to_string()],
+        primary_create_command: Some(CommandId::new(CMD_NEW_HOST)),
+        refresh_command: None,
+        priority: 10,
+        show_when_empty_in_filter: true,
+    }
+}
+
+fn transport_fallback_icon(transport_id: &str) -> IconName {
+    match transport_id {
+        "ssh" => IconName::Server,
+        "mosh" => IconName::Wifi,
+        "serial" => IconName::Sliders,
+        "docker" | "podman" | "k8s" | "tmux-cc" | "mux" => IconName::Layers,
+        _ => IconName::Terminal,
+    }
+}
+
+fn transport_badge_label(transport_id: &str) -> Option<SharedString> {
+    match transport_id {
+        LOCAL_TRANSPORT_ID | "" => None,
+        "ssh" => Some(SharedString::new_static("SSH")),
+        "telnet" => Some(SharedString::new_static("Telnet")),
+        "tcp" => Some(SharedString::new_static("TCP")),
+        "serial" => Some(SharedString::new_static("Serial")),
+        "mosh" => Some(SharedString::new_static("Mosh")),
+        "docker" => Some(SharedString::new_static("Docker")),
+        "podman" => Some(SharedString::new_static("Podman")),
+        "k8s" => Some(SharedString::new_static("K8s")),
+        "tmux-cc" => Some(SharedString::new_static("tmux")),
+        "mux" => Some(SharedString::new_static("Mux")),
+        other => Some(SharedString::from(other.to_ascii_uppercase())),
+    }
+}
+
+fn hash_str_key(s: &str) -> usize {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in s.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    usize::try_from(hash).unwrap_or((hash ^ (hash >> 32)) as usize)
+}
+
+/// Renders the dynamic multi-protocol "New Connection" submenu popover anchored below the
+/// sidebar's `+ ▾` button (`OVERLAY_NEW_CONNECTION_MENU`).
+pub fn render_new_connection_menu_popover(
+    sidebar_width: f32,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme;
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+
+    let menu_w = if vw.is_finite() && vw > 0.0 {
+        252.0_f32.min((vw - 16.0).max(180.0))
+    } else {
+        252.0
+    };
+    let left_px = if vw.is_finite() && vw > 0.0 {
+        (sidebar_width - menu_w - 8.0).clamp(8.0, (vw - menu_w - 8.0).max(8.0))
+    } else {
+        8.0
+    };
+    let max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - TITLEBAR_HEIGHT - 64.0).clamp(140.0, 420.0)
+    } else {
+        380.0
+    };
+    let list_max_h = (max_h - 44.0).max(96.0);
+
+    let close_sink = Rc::clone(sink);
+    let header = div()
+        .w_full()
+        .px(px(4.0))
+        .py(px(2.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(render_icon(IconName::Plus, 13.0, theme.accent))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(view.msg(SshKey::MenuNewConnectionTitle)),
+                ),
+        )
+        .child(
+            IconButton::new("ssh-new-conn-menu-close", IconName::Close, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(11.0)
+                .tooltip(view.msg(SshKey::TooltipClose))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    close_sink(HostAction::ClosePopover, window, cx);
+                }),
+        );
+
+    let actions = collect_connection_create_actions(view);
+    let mut list = div()
+        .id("ssh-new-conn-menu-list")
+        .w_full()
+        .max_h(px(list_max_h))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+
+    for (idx, action) in actions.into_iter().enumerate() {
+        let item_sink = Rc::clone(sink);
+        let cmd_id = action.command_id.clone();
+        let label = resolve_provider_label(view, &action.label);
+        let icon = IconSource::new(
+            action
+                .icon_path
+                .unwrap_or_else(|| IconName::Plus.asset_path().to_string()),
+        );
+        let mut row = ListRow::new(("ssh-new-conn-item", idx), label, ct)
+            .icon(icon)
+            .compact(true)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                item_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::InvokeConnectionAction(cmd_id.clone()),
+                    ),
+                    window,
+                    cx,
+                );
+            });
+        if let Some(ref desc) = action.description {
+            row = row.subtitle(resolve_provider_label(view, desc));
+        }
+        if let Some(ref shortcut) = action.shortcut_hint {
+            row = row.trailing(Badge::new(shortcut.clone(), ct).monospace(true));
+        }
+        list = list.child(row);
+    }
+
+    let popover = Popover::new("ssh-new-connection-popover", ct)
+        .edge(PopoverEdge::Top)
+        .width(menu_w)
+        .padding(6.0)
+        .motion(motion)
+        .child(header)
+        .child(Divider::horizontal(ct))
+        .child(list.smooth_scroll());
+
+    let exiting = view
+        .active_popover
+        .is_none_or(|id| id.as_str() != OVERLAY_NEW_CONNECTION_MENU);
+
+    let mut container = div()
+        .absolute()
+        .left(px(left_px))
+        .top(px(TITLEBAR_HEIGHT + 44.0));
+    if !exiting {
+        container = container
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+    container.child(popover).into_any_element()
+}
+
+struct NonSshProviderSection {
+    meta: ConnectionProviderMeta,
+    entries: Vec<QuickConnectEntry>,
+    visible_in_filter: bool,
+}
+
+/// Renders the collapsible translucent multi-protocol Connections & Sessions sidebar body inside
+/// `DrawerContainer` using pre-computed [`SidebarFilterCache`] indices, `Arc<SshProfile>` handles,
+/// and dynamically discovered [`QuickConnectProvider`] connection types.
 #[allow(clippy::too_many_arguments)]
 pub fn render_ssh_sidebar(
     _width: f32,
@@ -65,27 +440,95 @@ pub fn render_ssh_sidebar(
         query.to_ascii_lowercase()
     };
     let search_focused = ui_state.focused_input == Some(SshInputFocus::SidebarFilter);
+    let menu_open = view
+        .active_popover
+        .is_some_and(|id| id.as_str() == OVERLAY_NEW_CONNECTION_MENU);
 
-    // Filter active sessions (lightweight slice of open panes, typically 1-16 items)
+    // Collect enabled connection providers dynamically (SSH, Telnet/TCP, Serial, Mosh, Containers, Mux, External)
+    let sorted_providers = collect_sidebar_providers(view);
+    let mut ssh_meta = default_ssh_provider_meta();
+    let mut non_ssh_sections: Vec<NonSshProviderSection> = Vec::new();
+    for (provider, meta) in sorted_providers {
+        if meta.provider_id == SSH_TRANSPORT_ID {
+            ssh_meta = meta;
+            continue;
+        }
+        let entries = provider.search_entries(query);
+        let visible_in_filter = meta.show_when_empty_in_filter
+            || !entries.is_empty()
+            || (!query.is_empty() && !provider.search_entries("").is_empty());
+        non_ssh_sections.push(NonSshProviderSection {
+            meta,
+            entries,
+            visible_in_filter,
+        });
+    }
+
+    // Build ordered filter chip list (SSH + visible non-SSH providers sorted by priority)
+    let mut filter_providers: Vec<&ConnectionProviderMeta> =
+        Vec::with_capacity(1 + non_ssh_sections.len());
+    filter_providers.push(&ssh_meta);
+    for section in &non_ssh_sections {
+        if section.visible_in_filter {
+            filter_providers.push(&section.meta);
+        }
+    }
+    filter_providers.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.provider_id.cmp(&b.provider_id))
+    });
+    let has_multiple_types = filter_providers.len() > 1;
+
+    // Resiliently clear stale filter if the filtered plugin was disabled live
+    let effective_filter = ui_state
+        .sidebar_type_filter
+        .as_deref()
+        .filter(|fid| filter_providers.iter().any(|meta| meta.provider_id == *fid));
+    let active_filter_meta = effective_filter.and_then(|fid| {
+        filter_providers
+            .iter()
+            .copied()
+            .find(|meta| meta.provider_id == fid)
+    });
+
+    // Filter active sessions by search text AND active connection-type filter
     let filtered_sessions: Vec<&ActiveSessionSummary> = view
         .all_sessions
         .iter()
         .filter(|s| {
-            query_lower.is_empty()
+            let matches_query = query_lower.is_empty()
                 || s.title.to_ascii_lowercase().contains(&query_lower)
                 || s.subtitle.to_ascii_lowercase().contains(&query_lower)
+                || s.transport_id.to_ascii_lowercase().contains(&query_lower);
+            let matches_type = active_filter_meta.is_none_or(|meta| {
+                meta.transport_schemes
+                    .iter()
+                    .any(|scheme| scheme.eq_ignore_ascii_case(&s.transport_id))
+            });
+            matches_query && matches_type
         })
         .collect();
 
-    let saved_indices = cache.saved_indices();
-    let imported_indices = cache.imported_indices();
+    let show_ssh = effective_filter.is_none() || effective_filter == Some(SSH_TRANSPORT_ID);
+    let saved_indices = if show_ssh { cache.saved_indices() } else { &[] };
+    let imported_indices = if show_ssh {
+        cache.imported_indices()
+    } else {
+        &[]
+    };
 
-    // Top bar: SearchInput + `+` add-host IconButton
+    // Top bar: SearchInput + KeyMgr + Import + `+ ▾` New Connection submenu button
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
     let clear_sink = Rc::clone(sink);
     let add_sink = Rc::clone(sink);
     let (filter_anchor, filter_cursor) = ui_state.input_selection(SshInputFocus::SidebarFilter);
+    let search_placeholder = if has_multiple_types {
+        view.msg(SshKey::SidebarFilterConnectionsPlaceholder)
+    } else {
+        view.msg(SshKey::SidebarFilterPlaceholder)
+    };
 
     let search_input = SearchInput::new(
         "ssh-sidebar-search-input",
@@ -94,7 +537,7 @@ pub fn render_ssh_sidebar(
         ct,
     )
     .selection(filter_anchor, filter_cursor)
-    .placeholder(view.msg(SshKey::SidebarFilterPlaceholder))
+    .placeholder(search_placeholder)
     .clear_icon(IconName::Close)
     .clear_tooltip(view.msg(SshKey::TooltipClear))
     .focused(search_focused)
@@ -164,26 +607,13 @@ pub fn render_ssh_sidebar(
             );
         });
 
-    let add_btn = IconButton::new("ssh-sidebar-add-host", IconName::Plus, ct)
-        .variant(ButtonVariant::Subtle)
-        .size(ControlSize::Sm)
-        .icon_size(ICON_TOOLBAR)
-        .tooltip_with_shortcut(
-            view.msg(SshKey::TooltipAddHost),
-            if cfg!(target_os = "macos") {
-                "⌘⇧H"
-            } else {
-                "Ctrl+Shift+H"
-            },
-        )
-        .motion(motion)
-        .on_click(move |window, cx| {
-            add_sink(
-                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
-                window,
-                cx,
-            );
-        });
+    let add_btn = render_new_connection_submenu_button(
+        menu_open,
+        view.msg(SshKey::TooltipNewConnection),
+        ct,
+        motion,
+        add_sink,
+    );
 
     let top_bar = div()
         .h(px(42.0))
@@ -202,6 +632,75 @@ pub fn render_ssh_sidebar(
         .child(import_btn)
         .child(add_btn);
 
+    // Optional multi-protocol connection type filter chips bar
+    let type_filter_bar = has_multiple_types.then(|| {
+        let all_sink = Rc::clone(sink);
+        let mut bar = div()
+            .id("ssh-sidebar-type-filter-bar")
+            .w_full()
+            .flex_shrink_0()
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(glass.divider)
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                Chip::new(
+                    "ssh-sidebar-type-all",
+                    view.msg(SshKey::SidebarFilterAll),
+                    ct,
+                )
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .active(effective_filter.is_none())
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    all_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetSidebarTypeFilter(None),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+
+        for (idx, meta) in filter_providers.iter().enumerate() {
+            let is_active = effective_filter == Some(meta.provider_id.as_str());
+            let next_filter = (!is_active).then(|| meta.provider_id.clone());
+            let chip_sink = Rc::clone(sink);
+            let mut chip = Chip::new(
+                ("ssh-sidebar-type-chip", idx),
+                resolve_provider_label(view, &meta.short_name),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .bordered(true)
+            .active(is_active)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                chip_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::SetSidebarTypeFilter(next_filter.clone()),
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            if let Some(ref icon_path) = meta.icon_path {
+                chip = chip.icon(IconSource::new(icon_path.clone()));
+            }
+            bar = bar.child(chip);
+        }
+        bar
+    });
+
     // Scrollable body
     let mut scroll = div()
         .id("ssh-sidebar-scroll")
@@ -212,10 +711,10 @@ pub fn render_ssh_sidebar(
         .py(px(8.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(10.0));
 
     // Optional dismissible SSH config sync error banner
-    if let Some(err) = sync_error {
+    if show_ssh && let Some(err) = sync_error {
         let dismiss_sink = Rc::clone(sink);
         let msg = view.fmt(SshKey::sync_error_prefix(err));
         scroll = scroll.child(
@@ -245,10 +744,12 @@ pub fn render_ssh_sidebar(
             .map(|outer| Arc::clone(&*outer));
         let tree_mode =
             tab_org_provider.is_some() && ACTIVE_SESSIONS_TREE_MODE.load(Ordering::Relaxed);
+        let collapsed = query.is_empty()
+            && ui_state
+                .collapsed_sections
+                .contains(SECTION_ACTIVE_SESSIONS);
 
-        let mut header = SectionHeader::new(view.msg(SshKey::SidebarActiveSessions), ct)
-            .trailing(format!("{}", filtered_sessions.len()));
-
+        let mut trailing_controls = Vec::new();
         if tab_org_provider.is_some() {
             let toggle_sink = Rc::clone(sink);
             let tooltip = if tree_mode {
@@ -268,64 +769,106 @@ pub fn render_ssh_sidebar(
                         ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
                         toggle_sink(HostAction::NotifyPluginUi, window, cx);
                     });
-            header = header.trailing_element(tree_btn);
+            trailing_controls.push(tree_btn.into_any_element());
         }
 
-        let mut sec = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(div().px(px(12.0)).py(px(2.0)).child(header));
+        let header = render_collapsible_section_header(
+            "ssh-sec-active",
+            SECTION_ACTIVE_SESSIONS,
+            view.msg(SshKey::SidebarActiveSessions),
+            None,
+            filtered_sessions.len(),
+            collapsed,
+            None,
+            trailing_controls,
+            theme,
+            motion,
+            sink,
+        );
 
-        if let Some(provider) = tab_org_provider.filter(|_| tree_mode) {
-            let org = provider.snapshot();
-            sec = sec.child(render_active_sessions_tree(
-                &filtered_sessions,
-                &org,
-                &provider,
-                view,
-                theme,
-                motion,
-                sink,
-            ));
-        } else {
-            for session in &filtered_sessions {
-                sec = sec.child(render_active_session_row(
-                    session, view, theme, motion, sink,
+        let mut sec = div().flex().flex_col().gap(px(2.0)).child(header);
+        if !collapsed {
+            if let Some(provider) = tab_org_provider.filter(|_| tree_mode) {
+                let org = provider.snapshot();
+                sec = sec.child(render_active_sessions_tree(
+                    &filtered_sessions,
+                    &org,
+                    &provider,
+                    view,
+                    theme,
+                    motion,
+                    sink,
                 ));
+            } else {
+                for session in &filtered_sessions {
+                    sec = sec.child(render_active_session_row(
+                        session, view, theme, motion, sink,
+                    ));
+                }
             }
         }
         scroll = scroll.child(sec);
     }
 
-    // 2. Saved Hosts section (O(1) cached indices + Arc<SshProfile>, zero SshProfile clones!)
-    if !saved_indices.is_empty() {
-        let mut sec = div().flex().flex_col().gap(px(2.0)).child(
-            div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.msg(SshKey::SidebarSavedHosts), ct)
-                    .trailing(format!("{}", saved_indices.len())),
-            ),
+    // 2. Saved SSH Hosts section (O(1) cached indices + Arc<SshProfile>, zero SshProfile clones!)
+    if show_ssh && !saved_indices.is_empty() {
+        let collapsed = query.is_empty() && ui_state.collapsed_sections.contains(SECTION_SSH_SAVED);
+        let new_ssh_sink = Rc::clone(sink);
+        let add_ssh_btn = IconButton::new("ssh-sidebar-sec-add-ssh", IconName::Plus, ct)
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM)
+            .tooltip(view.msg(SshKey::TooltipAddHost))
+            .motion(motion)
+            .on_click(move |window, cx| {
+                new_ssh_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
+                    window,
+                    cx,
+                );
+            });
+
+        let header = render_collapsible_section_header(
+            "ssh-sec-saved",
+            SECTION_SSH_SAVED,
+            view.msg(SshKey::SidebarSavedHosts),
+            Some(IconName::Server.into()),
+            saved_indices.len(),
+            collapsed,
+            None,
+            vec![add_ssh_btn.into_any_element()],
+            theme,
+            motion,
+            sink,
         );
-        for (pos, &idx) in saved_indices.iter().enumerate() {
-            if let Some(profile) = saved_profiles.get(idx) {
-                sec = sec.child(render_profile_row(
-                    profile,
-                    false,
-                    sync_enabled,
-                    cache.saved_group(pos),
-                    view,
-                    theme,
-                    &glass,
-                    motion,
-                    sink,
-                ));
+
+        let mut sec = div().flex().flex_col().gap(px(2.0)).child(header);
+        if !collapsed {
+            for (pos, &idx) in saved_indices.iter().enumerate() {
+                if let Some(profile) = saved_profiles.get(idx) {
+                    sec = sec.child(render_profile_row(
+                        profile,
+                        false,
+                        sync_enabled,
+                        cache.saved_group(pos),
+                        view,
+                        theme,
+                        &glass,
+                        motion,
+                        sink,
+                    ));
+                }
             }
         }
         scroll = scroll.child(sec);
     }
 
     // 3. Imported (`~/.ssh/config`) section
-    if !imported_indices.is_empty() || (query.is_empty() && !imported_profiles.is_empty()) {
+    if show_ssh
+        && (!imported_indices.is_empty() || (query.is_empty() && !imported_profiles.is_empty()))
+    {
+        let collapsed =
+            query.is_empty() && ui_state.collapsed_sections.contains(SECTION_SSH_CONFIG);
         let reload_sink = Rc::clone(sink);
         let reload_tip = if sync_enabled {
             view.msg(SshKey::TooltipSyncConfig)
@@ -354,59 +897,186 @@ pub fn render_ssh_sidebar(
                 reload_sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
             });
 
-        let mut ssh_header = SectionHeader::new("~/.ssh/config", ct)
-            .trailing(format!("{}", imported_indices.len()))
-            .trailing_element(reload_btn);
-        if sync_enabled {
-            ssh_header = ssh_header
-                .badge(Badge::new(view.msg(SshKey::SidebarSyncBadge), ct).tone(Tone::Accent));
-        }
+        let sync_badge = sync_enabled.then(|| {
+            Badge::new(view.msg(SshKey::SidebarSyncBadge), ct)
+                .tone(Tone::Accent)
+                .into_any_element()
+        });
 
-        let mut sec = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(div().px(px(12.0)).py(px(2.0)).child(ssh_header));
+        let header = render_collapsible_section_header(
+            "ssh-sec-config",
+            SECTION_SSH_CONFIG,
+            SharedString::new_static("~/.ssh/config"),
+            Some(IconName::Server.into()),
+            imported_indices.len(),
+            collapsed,
+            sync_badge,
+            vec![reload_btn.into_any_element()],
+            theme,
+            motion,
+            sink,
+        );
 
-        for (pos, &idx) in imported_indices.iter().enumerate() {
-            if let Some(profile) = imported_profiles.get(idx) {
-                sec = sec.child(render_profile_row(
-                    profile,
-                    true,
-                    sync_enabled,
-                    cache.imported_group(pos),
-                    view,
-                    theme,
-                    &glass,
-                    motion,
-                    sink,
-                ));
+        let mut sec = div().flex().flex_col().gap(px(2.0)).child(header);
+        if !collapsed {
+            for (pos, &idx) in imported_indices.iter().enumerate() {
+                if let Some(profile) = imported_profiles.get(idx) {
+                    sec = sec.child(render_profile_row(
+                        profile,
+                        true,
+                        sync_enabled,
+                        cache.imported_group(pos),
+                        view,
+                        theme,
+                        &glass,
+                        motion,
+                        sink,
+                    ));
+                }
             }
         }
         scroll = scroll.child(sec);
     }
 
-    // 4. Empty or Zero-Match State
-    let no_profiles_at_all = saved_profiles.is_empty() && imported_profiles.is_empty();
+    // 4. Other Enabled Connection Types (Telnet/Raw TCP, Serial Ports, Mosh, Containers, Mux, External)
+    let mut visible_non_ssh_entry_count: usize = 0;
+    let mut rendered_filtered_empty = false;
+    for section in &non_ssh_sections {
+        if let Some(fid) = effective_filter
+            && section.meta.provider_id != fid
+        {
+            continue;
+        }
+        let explicitly_selected = effective_filter == Some(section.meta.provider_id.as_str());
+        if section.entries.is_empty() && !(explicitly_selected && query.is_empty()) {
+            continue;
+        }
+        visible_non_ssh_entry_count =
+            visible_non_ssh_entry_count.saturating_add(section.entries.len());
+
+        let section_id = format!("provider:{}", section.meta.provider_id);
+        let collapsed = !explicitly_selected
+            && query.is_empty()
+            && ui_state.collapsed_sections.contains(&section_id);
+        let title = resolve_provider_label(view, &section.meta.display_name);
+        let section_key_hash = hash_str_key(&section.meta.provider_id);
+
+        let mut trailing_controls = Vec::new();
+        if let Some(ref refresh_cmd) = section.meta.refresh_command {
+            let refresh_sink = Rc::clone(sink);
+            let cmd = refresh_cmd.clone();
+            trailing_controls.push(
+                IconButton::new(
+                    ("conn-sec-refresh", section_key_hash),
+                    IconName::RefreshCw,
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.msg(SshKey::TooltipRefreshConnections))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    refresh_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+                })
+                .into_any_element(),
+            );
+        }
+        if let Some(ref create_cmd) = section.meta.primary_create_command {
+            let create_sink = Rc::clone(sink);
+            let cmd = create_cmd.clone();
+            let tip = view.fmt(SshKey::tooltip_new_of_type(title.as_ref()));
+            trailing_controls.push(
+                IconButton::new(("conn-sec-add", section_key_hash), IconName::Plus, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(22.0)
+                    .icon_size(ICON_SM)
+                    .tooltip(tip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        create_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        let header = render_collapsible_section_header(
+            "conn-sec",
+            &section_id,
+            title.clone(),
+            section.meta.icon_path.clone().map(IconSource::new),
+            section.entries.len(),
+            collapsed,
+            None,
+            trailing_controls,
+            theme,
+            motion,
+            sink,
+        );
+
+        let mut sec = div().flex().flex_col().gap(px(2.0)).child(header);
+        if !collapsed {
+            if section.entries.is_empty() {
+                rendered_filtered_empty = true;
+                sec = sec.child(render_empty_provider_state(
+                    &section.meta,
+                    &title,
+                    view,
+                    motion,
+                    sink,
+                ));
+            } else {
+                for entry in &section.entries {
+                    sec = sec.child(render_quick_connect_row(
+                        entry,
+                        &section.meta,
+                        view,
+                        theme,
+                        motion,
+                        sink,
+                    ));
+                }
+            }
+        }
+        scroll = scroll.child(sec);
+    }
+
+    // 5. Empty or Zero-Match State
+    let no_ssh_profiles = saved_profiles.is_empty() && imported_profiles.is_empty();
     let no_matches = !query.is_empty()
         && filtered_sessions.is_empty()
         && saved_indices.is_empty()
-        && imported_indices.is_empty();
+        && imported_indices.is_empty()
+        && visible_non_ssh_entry_count == 0;
 
     if no_matches {
         scroll = scroll.child(
-            render_zero_match_state(query, view, motion, sink).motion_enter(
+            render_zero_match_state(query, effective_filter, view, motion, sink).motion_enter(
                 "ssh-sidebar-zero-match",
                 &motion,
                 TransitionPreset::Fade,
             ),
         );
-    } else if no_profiles_at_all && query.is_empty() {
-        scroll = scroll.child(render_empty_hosts_state(view, motion, sink).motion_enter(
-            "ssh-sidebar-empty-hosts",
-            &motion,
-            TransitionPreset::Fade,
-        ));
+    } else if query.is_empty() && !rendered_filtered_empty {
+        if effective_filter == Some(SSH_TRANSPORT_ID) && no_ssh_profiles {
+            scroll = scroll.child(render_empty_hosts_state(view, motion, sink).motion_enter(
+                "ssh-sidebar-empty-hosts",
+                &motion,
+                TransitionPreset::Fade,
+            ));
+        } else if effective_filter.is_none() && no_ssh_profiles && visible_non_ssh_entry_count == 0
+        {
+            let empty_el = if has_multiple_types {
+                render_empty_connections_state(view, motion, sink)
+            } else {
+                render_empty_hosts_state(view, motion, sink)
+            };
+            scroll = scroll.child(empty_el.motion_enter(
+                "ssh-sidebar-empty-hosts",
+                &motion,
+                TransitionPreset::Fade,
+            ));
+        }
     }
 
     // Compact footer toolbar providing 1-click access to SFTP & SSH Tunnels
@@ -486,7 +1156,7 @@ pub fn render_ssh_sidebar(
             ),
         );
 
-    div()
+    let mut root = div()
         .id("pawsh-ssh-sidebar")
         .w_full()
         .h_full()
@@ -494,9 +1164,336 @@ pub fn render_ssh_sidebar(
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(top_bar)
-        .child(scroll.smooth_scroll())
-        .child(footer_bar)
+        .child(top_bar);
+    if let Some(filter_bar) = type_filter_bar {
+        root = root.child(filter_bar);
+    }
+    root.child(scroll.smooth_scroll()).child(footer_bar)
+}
+
+fn render_new_connection_submenu_button(
+    menu_open: bool,
+    tooltip: SharedString,
+    ct: &pawsh_ui::ComponentTheme,
+    motion: MotionPolicy,
+    sink: HostActionSink,
+) -> AnyElement {
+    let comp = *ct;
+    let target = if menu_open { 1.0 } else { 0.0 };
+    let rest_bg = comp.control_bg;
+    let open_bg = comp.accent_subtle;
+    let hover_closed = comp.control_hover;
+    let hover_open = comp.accent_subtle_hover();
+    let rest_fg = comp.text_muted;
+    let open_fg = comp.accent;
+    let hover_fg_closed = comp.text;
+    let rest_border = comp.border_subtle;
+    let open_border = comp.accent.alpha(if comp.is_light { 0.45 } else { 0.55 });
+    let active_bg = if menu_open {
+        comp.accent_subtle_pressed()
+    } else {
+        comp.control_active
+    };
+
+    with_motion_value(
+        "ssh-sidebar-add-host-open",
+        div(),
+        target,
+        &motion,
+        SpringPreset::Snappy,
+        MotionTokens::DEFAULT.micro,
+        move |root, open_t| {
+            let t = open_t.clamp(0.0, 1.0);
+            let base_bg = lerp_hsla(rest_bg, open_bg, t);
+            let hover_bg = lerp_hsla(hover_closed, hover_open, t);
+            let base_fg = lerp_hsla(rest_fg, open_fg, t);
+            let hover_fg = lerp_hsla(hover_fg_closed, open_fg, t);
+            let border = lerp_hsla(rest_border, open_border, t);
+            let angle = t * 180.0;
+
+            root.child(with_hover_motion(
+                "ssh-sidebar-add-host-hover",
+                true,
+                &motion,
+                move |hover_t| {
+                    let bg = lerp_hsla(base_bg, hover_bg, hover_t);
+                    let fg = lerp_hsla(base_fg, hover_fg, hover_t);
+                    let click_sink = Rc::clone(&sink);
+                    div()
+                        .id("ssh-sidebar-add-host")
+                        .h(px(26.0))
+                        .px(px(6.0))
+                        .rounded(px(comp.radius_sm))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(2.0))
+                        .cursor_pointer()
+                        .active(move |s| s.bg(active_bg))
+                        .tooltip(TooltipView::for_text(tooltip.clone(), &comp, motion))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            click_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::ToggleNewConnectionMenu,
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(render_icon(IconName::Plus, ICON_TOOLBAR, fg))
+                        .child(Icon::new(IconName::ChevronDown, 10.0, fg).rotate_deg(angle))
+                },
+            ))
+        },
+    )
+    .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_collapsible_section_header(
+    id_prefix: &'static str,
+    section_key: &str,
+    title: SharedString,
+    icon: Option<IconSource>,
+    count: usize,
+    collapsed: bool,
+    badge: Option<AnyElement>,
+    trailing_controls: Vec<AnyElement>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let key_hash = hash_str_key(section_key);
+    let sec_owned = section_key.to_string();
+    let toggle_sink = Rc::clone(sink);
+    let hover_bg = ct.control_hover;
+    let text_muted = ct.text_muted;
+    let radius_sm = ct.radius_sm;
+    let chevron_deg = if collapsed { 0.0 } else { 90.0 };
+
+    let left_toggle = with_hover_motion((id_prefix, key_hash), true, &motion, move |hover_t| {
+        let mut row = div()
+            .id(("conn-sec-hdr-toggle", key_hash))
+            .flex_1()
+            .min_w(px(0.0))
+            .px(px(4.0))
+            .py(px(3.0))
+            .rounded(px(radius_sm))
+            .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                toggle_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::ToggleSidebarSection(sec_owned.clone()),
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .child(Icon::new(IconName::ChevronRight, 11.0, text_muted).rotate_deg(chevron_deg));
+
+        if let Some(ic) = icon {
+            row = row.child(render_svg_icon(ic, 12.0, text_muted));
+        }
+        row = row.child(
+            div()
+                .min_w(px(0.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(title),
+        );
+        if let Some(badge_el) = badge {
+            row = row.child(div().flex_shrink_0().child(badge_el));
+        }
+        row
+    });
+
+    let mut right = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(px(2.0))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text_muted)
+                .child(count.to_string()),
+        );
+    for ctrl in trailing_controls {
+        right = right.child(ctrl);
+    }
+
+    div()
+        .w_full()
+        .px(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .child(div().flex_1().min_w(px(0.0)).child(left_toggle))
+        .child(right)
+        .into_any_element()
+}
+
+fn render_quick_connect_row(
+    entry: &QuickConnectEntry,
+    meta: &ConnectionProviderMeta,
+    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let key = hash_str_key(&entry.id);
+    let grp = SharedString::from(format!("conn-qc-g-{key:x}"));
+    let tag_color = resolve_color_tag(entry.color_tag.as_deref(), theme);
+    let icon: IconSource = entry
+        .icon_path
+        .as_ref()
+        .or(meta.icon_path.as_ref())
+        .map_or_else(
+            || transport_fallback_icon(&entry.target.transport_id).into(),
+            |path| IconSource::new(path.clone()),
+        );
+
+    let click_target = entry.target.clone();
+    let split_target = entry.target.clone();
+    let click_sink = Rc::clone(sink);
+    let split_sink = Rc::clone(sink);
+
+    let mut trailing = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink_0();
+    let mut has_trailing = false;
+    if entry.favorite {
+        has_trailing = true;
+        trailing = trailing.child(render_icon(IconName::Star, ICON_SM, theme.warning));
+    }
+    if let Some(ref badge) = entry.badge
+        && !badge.trim().is_empty()
+    {
+        has_trailing = true;
+        trailing = trailing.child(Badge::new(badge.clone(), ct).max_width(82.0));
+    }
+
+    let mut action_pill = div()
+        .px(px(2.0))
+        .py(px(2.0))
+        .rounded(px(ct.radius_sm))
+        .bg(ct.popover_bg)
+        .border_1()
+        .border_color(ct.border_overlay)
+        .shadow(ct.control_shadow())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            IconButton::new(("conn-qc-split", key), IconName::SplitHorizontal, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.msg(SshKey::TooltipConnectSplit))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    split_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::ConnectSessionTargetInSplit(split_target.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+
+    if let Some(ref manage_cmd) = meta.primary_create_command {
+        let manage_sink = Rc::clone(sink);
+        let cmd = manage_cmd.clone();
+        action_pill = action_pill.child(
+            IconButton::new(("conn-qc-manage", key), IconName::Edit, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.msg(SshKey::TooltipManageConnections))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    manage_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+                }),
+        );
+    }
+
+    let actions = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(6.0))
+        .flex()
+        .items_center()
+        .invisible()
+        .group_hover(grp.clone(), Styled::visible)
+        .child(action_pill);
+
+    let mut row = ListRow::new(("conn-qc-row", key), entry.title.clone(), ct)
+        .icon(icon)
+        .compact(true)
+        .motion(motion)
+        .on_click(move |window, cx| {
+            click_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SshUiMessage::ConnectSessionTarget(click_target.clone()),
+                ),
+                window,
+                cx,
+            );
+        });
+    if !entry.subtitle.trim().is_empty() {
+        row = row.subtitle(entry.subtitle.clone());
+    }
+    if let Some(color) = tag_color {
+        row = row.status_color(color);
+    }
+    if has_trailing {
+        row = row.trailing(trailing);
+    }
+
+    div()
+        .group(grp)
+        .relative()
+        .mx(px(6.0))
+        .child(row)
+        .child(actions)
+        .into_any_element()
 }
 
 fn render_active_sessions_tree(
@@ -986,13 +1983,13 @@ fn render_active_session_row(
         .group_hover(grp.clone(), Styled::visible)
         .child(action_pill);
 
-    let row = ListRow::new(("ssh-sess-row", pane_key), item.title.clone(), ct)
+    let row_icon: IconSource = item.icon_path.clone().map_or_else(
+        || transport_fallback_icon(&item.transport_id).into(),
+        IconSource::new,
+    );
+    let mut row = ListRow::new(("ssh-sess-row", pane_key), item.title.clone(), ct)
         .subtitle(item.subtitle.clone())
-        .icon(if is_ssh {
-            IconName::Server
-        } else {
-            IconName::Terminal
-        })
+        .icon(row_icon)
         .status_color(dot)
         .selected(item.is_active)
         .compact(true)
@@ -1000,6 +1997,9 @@ fn render_active_session_row(
         .on_click(move |window, cx| {
             focus_sink(HostAction::FocusSession { tab_id, pane_id }, window, cx);
         });
+    if let Some(proto_badge) = transport_badge_label(&item.transport_id) {
+        row = row.trailing(Badge::new(proto_badge, ct).max_width(58.0));
+    }
 
     div()
         .group(grp)
@@ -1382,8 +2382,92 @@ fn render_empty_hosts_state(
         )
 }
 
+fn render_empty_connections_state(
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> gpui_kit::Div {
+    let ct = &view.theme.components;
+    let menu_sink = Rc::clone(sink);
+    let import_sink = Rc::clone(sink);
+    div()
+        .mx(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            EmptyState::new(view.msg(SshKey::SidebarConnectionsEmptyTitle), ct)
+                .icon(IconName::Server)
+                .description(view.msg(SshKey::SidebarConnectionsEmptySubtitle))
+                .action(
+                    view.msg(SshKey::SidebarNewConnectionBtn),
+                    move |window, cx| {
+                        menu_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SshUiMessage::ToggleNewConnectionMenu,
+                            ),
+                            window,
+                            cx,
+                        );
+                    },
+                )
+                .motion(motion),
+        )
+        .child(
+            Button::new(
+                "ssh-sidebar-empty-import",
+                view.msg(SshKey::SidebarImportHosts),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Download)
+            .full_width()
+            .motion(motion)
+            .on_click(move |window, cx| {
+                import_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
+                    window,
+                    cx,
+                );
+            }),
+        )
+}
+
+fn render_empty_provider_state(
+    meta: &ConnectionProviderMeta,
+    title: &SharedString,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> gpui_kit::Div {
+    let ct = &view.theme.components;
+    let icon: IconSource = meta
+        .icon_path
+        .as_ref()
+        .map_or_else(|| IconName::Terminal.into(), |p| IconSource::new(p.clone()));
+    let mut empty = EmptyState::new(view.fmt(SshKey::provider_empty_title(title.as_ref())), ct)
+        .icon(icon)
+        .motion(motion);
+
+    if let Some(ref create_cmd) = meta.primary_create_command {
+        let create_sink = Rc::clone(sink);
+        let cmd = create_cmd.clone();
+        empty = empty.action(
+            view.fmt(SshKey::provider_empty_action(title.as_ref())),
+            move |window, cx| {
+                create_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+            },
+        );
+    }
+
+    div().mx(px(8.0)).child(empty)
+}
+
 fn render_zero_match_state(
     query: &str,
+    type_filter: Option<&str>,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -1401,30 +2485,30 @@ fn render_zero_match_state(
                 .motion(motion),
         );
 
-    if let Some(target) = parse_quick_connect_target(query) {
+    let direct_entries = collect_direct_connect_entries(query, type_filter, view);
+    for (idx, entry) in direct_entries.into_iter().enumerate() {
         let qc_sink = Rc::clone(sink);
-        let target_click = target.clone();
+        let target_click = entry.target.clone();
+        let icon: IconSource = entry
+            .icon_path
+            .map_or_else(|| IconName::Zap.into(), IconSource::new);
         box_el = box_el.child(
-            Button::new(
-                "ssh-sidebar-quick-connect-match",
-                view.fmt(SshKey::connect_to(target.as_str())),
-                ct,
-            )
-            .variant(ButtonVariant::Subtle)
-            .size(ControlSize::Sm)
-            .icon(IconName::Zap)
-            .full_width()
-            .motion(motion)
-            .on_click(move |window, cx| {
-                qc_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::ConnectQuickTarget(target_click.clone()),
-                    ),
-                    window,
-                    cx,
-                );
-            }),
+            Button::new(("ssh-sidebar-quick-connect-match", idx), entry.title, ct)
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(icon)
+                .full_width()
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    qc_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::ConnectSessionTarget(target_click.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
         );
     }
 

@@ -285,6 +285,70 @@ define_catalog! {
             en: "Tunnels",
             zh_cn: "隧道",
         },
+        SidebarFilterConnectionsPlaceholder => "sidebar.filter_connections_placeholder" {
+            en: "Filter connections…",
+            zh_cn: "筛选连接…",
+        },
+        TooltipNewConnection => "tooltip.new_connection" {
+            en: "New Connection…",
+            zh_cn: "新建连接…",
+        },
+        MenuNewConnectionTitle => "menu.new_connection_title" {
+            en: "New Connection",
+            zh_cn: "新建连接",
+        },
+        MenuNewSsh => "menu.new_ssh" {
+            en: "SSH Host",
+            zh_cn: "SSH 主机",
+        },
+        MenuNewSshDesc => "menu.new_ssh_desc" {
+            en: "Add or edit a saved SSH host profile",
+            zh_cn: "创建或配置已保存的 SSH 主机",
+        },
+        SidebarFilterAll => "sidebar.filter_all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        SidebarTypeSsh => "sidebar.type_ssh" {
+            en: "SSH",
+            zh_cn: "SSH",
+        },
+        SidebarSshSectionTitle => "sidebar.ssh_section_title" {
+            en: "SSH",
+            zh_cn: "SSH",
+        },
+        TooltipRefreshConnections => "tooltip.refresh_connections" {
+            en: "Refresh",
+            zh_cn: "刷新",
+        },
+        TooltipNewOfType => "tooltip.new_of_type" (fn tooltip_new_of_type(name)) {
+            en: "New {name}",
+            zh_cn: "新建 {name}",
+        },
+        TooltipManageConnections => "tooltip.manage_connections" {
+            en: "Configure / Manage",
+            zh_cn: "配置 / 管理",
+        },
+        SidebarProviderEmptyTitle => "sidebar.provider_empty_title" (fn provider_empty_title(name)) {
+            en: "No {name} connections yet",
+            zh_cn: "暂无 {name} 连接",
+        },
+        SidebarProviderEmptyAction => "sidebar.provider_empty_action" (fn provider_empty_action(name)) {
+            en: "New {name}",
+            zh_cn: "新建 {name}",
+        },
+        SidebarConnectionsEmptyTitle => "sidebar.connections_empty_title" {
+            en: "No connections yet",
+            zh_cn: "暂无连接",
+        },
+        SidebarConnectionsEmptySubtitle => "sidebar.connections_empty_subtitle" {
+            en: "Add an SSH, Telnet, Serial, or other connection from + above.",
+            zh_cn: "点击上方 + 菜单新建 SSH、Telnet、串口或其他类型连接。",
+        },
+        SidebarNewConnectionBtn => "sidebar.new_connection_btn" {
+            en: "New Connection…",
+            zh_cn: "新建连接…",
+        },
 
         // Host Editor modal
         EditorTitleNew => "editor.title_new" {

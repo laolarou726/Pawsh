@@ -8,7 +8,8 @@ use crate::i18n::{SshKey, localize};
 use crate::key_manager::{CopyIdTarget, KeyManagerField, KeyManagerTab, KeyManagerUiState};
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
 use gpui_kit::{App, Keystroke, SharedString};
-use pawsh_core::SessionId;
+use pawsh_core::{SessionId, SessionTarget};
+use pawsh_plugin_api::CommandId;
 use pawsh_ssh::{
     AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, KeyAlgorithmSpec,
     ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy, SecretString,
@@ -17,7 +18,7 @@ use pawsh_ssh::{
 };
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zeroize::Zeroize;
@@ -132,9 +133,15 @@ pub struct HardwareKeyTouchPrompt {
 #[derive(Clone, Debug)]
 pub enum SshUiMessage {
     ToggleSidebar,
+    ToggleNewConnectionMenu,
+    InvokeConnectionAction(CommandId),
     ConnectProfile(Arc<SshProfile>),
     ConnectProfileInSplit(Arc<SshProfile>),
+    ConnectSessionTarget(SessionTarget),
+    ConnectSessionTargetInSplit(SessionTarget),
     ConnectQuickTarget(String),
+    SetSidebarTypeFilter(Option<String>),
+    ToggleSidebarSection(String),
     OpenNewHostModal,
     OpenEditHostModal(Arc<SshProfile>),
     DeleteProfile(ProfileId),
@@ -1455,6 +1462,10 @@ pub struct SshUiState {
     pub focused_input: Option<SshInputFocus>,
     input_selections: HashMap<SshInputFocus, StoredSelection>,
     pub sidebar_filter: String,
+    /// Optional active connection-type filter in the left sidebar (`None` = All, `Some(provider_id)`).
+    pub sidebar_type_filter: Option<String>,
+    /// Section identifiers currently collapsed in the left connections sidebar.
+    pub collapsed_sections: HashSet<String>,
     pub host_draft: HostEditorDraft,
     pub auth_input: String,
     pub auth_secret_visible: bool,
@@ -1712,6 +1723,8 @@ impl SshUiState {
         self.input_selections.clear();
         self.sidebar_filter.clear();
         self.sidebar_filter.shrink_to_fit();
+        self.sidebar_type_filter = None;
+        self.collapsed_sections.clear();
         self.host_draft.zeroize_secret();
         self.host_draft = HostEditorDraft::new_blank();
         self.auth_input.zeroize();

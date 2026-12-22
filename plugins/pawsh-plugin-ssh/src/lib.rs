@@ -70,6 +70,9 @@ pub const OVERLAY_KEY_MANAGER: &str = "pawsh.ssh.key_manager";
 /// Overlay ID for the Competitor SSH Host Importer Z5 modal.
 pub const OVERLAY_IMPORT_HOSTS: &str = "pawsh.ssh.import_hosts";
 
+/// Popover ID for the dynamic multi-protocol "New Connection" submenu anchored to the sidebar `+` button.
+pub const OVERLAY_NEW_CONNECTION_MENU: &str = "pawsh.ssh.new_connection_menu";
+
 /// Peer plugin ID for SSH SFTP File Manager (`pawsh-plugin-sftp`).
 pub const PEER_SFTP_PLUGIN_ID: &str = "pawsh.sftp";
 

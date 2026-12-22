@@ -1,9 +1,14 @@
 //! Zero-coupling [`QuickConnectProvider`] implementation and direct SSH target parser
 //! consumed dynamically by `pawsh.command_palette` (and the SSH sidebar quick-connect trigger).
 
+use crate::CMD_NEW_HOST;
+use crate::i18n::SshKey;
 use crate::plugin::SshSharedState;
 use parking_lot::RwLock;
-use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
+use pawsh_plugin_api::{
+    CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
+    QuickConnectProvider,
+};
 use pawsh_ssh::{SSH_TRANSPORT_ID, SshAuthMethod, SshProfile, SshProfileSource};
 use std::sync::Arc;
 
@@ -42,6 +47,22 @@ pub fn parse_quick_connect_target(raw: &str) -> Option<String> {
 
     // Reject whitespace inside raw target
     if trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    // Do not hijack non-SSH URI schemes (e.g. `telnet://`, `tcp://`, `serial://`, `mosh://`,
+    // `docker://`, `k8s://`, `tmux-cc://`, `mux://`) so their respective transport providers
+    // handle them cleanly.
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("ssh") {
+            let cleaned = rest.trim_matches('/');
+            if !cleaned.is_empty()
+                && !cleaned.ends_with('@')
+                && !cleaned.chars().any(char::is_whitespace)
+            {
+                return Some(cleaned.to_string());
+            }
+        }
         return None;
     }
 
@@ -241,6 +262,39 @@ impl QuickConnectProvider for SshQuickConnectProvider {
         SSH_TRANSPORT_ID
     }
 
+    fn provider_meta(&self) -> ConnectionProviderMeta {
+        ConnectionProviderMeta {
+            provider_id: SSH_TRANSPORT_ID.to_string(),
+            display_name: SshKey::SidebarSshSectionTitle.key().to_string(),
+            short_name: SshKey::SidebarTypeSsh.key().to_string(),
+            icon_path: Some("icons/server.svg".to_string()),
+            transport_schemes: vec![SSH_TRANSPORT_ID.to_string()],
+            primary_create_command: Some(CommandId::new(CMD_NEW_HOST)),
+            refresh_command: None,
+            priority: 10,
+            show_when_empty_in_filter: true,
+        }
+    }
+
+    fn create_actions(&self) -> Vec<ConnectionCreateAction> {
+        vec![ConnectionCreateAction {
+            id: CMD_NEW_HOST.to_string(),
+            label: SshKey::MenuNewSsh.key().to_string(),
+            description: Some(SshKey::MenuNewSshDesc.key().to_string()),
+            icon_path: Some("icons/server.svg".to_string()),
+            command_id: CommandId::new(CMD_NEW_HOST),
+            shortcut_hint: Some(
+                if cfg!(target_os = "macos") {
+                    "⌘⇧H"
+                } else {
+                    "Ctrl+Shift+H"
+                }
+                .to_string(),
+            ),
+            priority: 10,
+        }]
+    }
+
     fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
         let parsed_str = parse_quick_connect_target(query)?;
         let profile = build_quick_connect_profile(&parsed_str)?;
@@ -336,6 +390,16 @@ mod tests {
             parse_quick_connect_target("ssh root@192.168.1.5 -p 2200"),
             Some("root@192.168.1.5:2200".to_string())
         );
+        assert_eq!(
+            parse_quick_connect_target("ssh://ops@10.0.1.42:2222"),
+            Some("ops@10.0.1.42:2222".to_string())
+        );
+        assert_eq!(parse_quick_connect_target("telnet://10.0.0.1"), None);
+        assert_eq!(parse_quick_connect_target("tcp://127.0.0.1:6379"), None);
+        assert_eq!(parse_quick_connect_target("serial://COM3"), None);
+        assert_eq!(parse_quick_connect_target("mosh://alice@10.0.0.4"), None);
+        assert_eq!(parse_quick_connect_target("docker://nginx"), None);
+        assert_eq!(parse_quick_connect_target("mux://main"), None);
         assert_eq!(parse_quick_connect_target(">split"), None);
         assert_eq!(parse_quick_connect_target("user@"), None);
         assert_eq!(parse_quick_connect_target("prod"), None);
@@ -396,5 +460,19 @@ mod tests {
 
         // Command queries (`>...`) return no SSH entries
         assert_eq!(provider.search_entries(">split"), []);
+
+        // Connection provider metadata & create action
+        let meta = provider.provider_meta();
+        assert_eq!(meta.provider_id, "ssh");
+        assert_eq!(meta.transport_schemes, vec!["ssh"]);
+        assert_eq!(
+            meta.primary_create_command.as_ref().map(CommandId::as_str),
+            Some(CMD_NEW_HOST)
+        );
+        assert!(meta.show_when_empty_in_filter);
+
+        let actions = provider.create_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].command_id.as_str(), CMD_NEW_HOST);
     }
 }
