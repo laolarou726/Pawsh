@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-23
+
+### Highlights
+
+Expands Pawsh into a graphical remote desktop workstation with two new pure-Rust plugins—**VNC (`pawsh.vnc`, RFB 3.8)** and **RDP (`pawsh.rdp`, IronRDP 0.19)**—rendered inside a GPU tile-atlas **Desktop Pane** with live scaling, clipboard sync, special key combos, and telemetry; adds the cross-platform **Quick Launch (`pawsh.quick_launch`)** plugin integrating OS taskbar Jump Lists (Windows), Dock menus & Recent Documents (macOS), and XDG `.desktop` quicklists (Linux) backed by a persistent Recent Workspaces store; and adds read-only multiplexed **SSH remote shell CWD probing** with live bound **SFTP directory & CWD synchronization**.
+
+### Added
+
+- **Pure-Rust VNC Remote Desktop Plugin (`pawsh.vnc`, `pawsh-core`, `pawsh-app`)**: Added an RFB 3.8 client with ZRLE, Tight/JPEG (`zune-jpeg`), TLS/VeNCrypt (`rustls` + `ring`), DES auth, damage-rect tracking, cursor shapes, X11 keysym mapping, Quick Connect integration (`vnc://` / `vncs://`), live config controls, and Criterion decode benchmarks.
+- **Pure-Rust RDP Remote Desktop Plugin (`pawsh.rdp`, `pawsh-core`, `pawsh-app`)**: Added a modular IronRDP 0.19 client (`rustls` + `ring`, zero OpenSSL/CMake) supporting EGFX graphics pipeline, CLIPRDR clipboard sharing, Display Control dynamic resize, NLA/TLS known-host verification, connect/prompt modals, live runtime quality/DPI/FPS controls, Settings tab, Quick Connect (`rdp://`), and decode benchmarks.
+- **GPU Tile-Atlas Graphical Desktop Pane (`pawsh-core`, `pawsh-plugin-api`, `pawsh-ui`, `pawsh-app`)**: Added `pawsh_core::desktop` framebuffer/input/capability contracts and `pawsh-app`'s `desktop_pane` renderer (`tiles.rs`, `input.rs`, `toolbar.rs`) with `UpdateDesktopLiveSettings` host actions, full bilingual `en`/`zh-CN` UI, and workbench tab/pane integration.
+- **Cross-Platform OS Quick Launch & Recent Workspaces (`pawsh.quick_launch`, `pawsh-config`, `pawsh-app`, `packaging/`)**: Added `RecentWorkspacesStore` (`recent_workspaces.json`) and `pawsh-plugin-quick-launch` syncing recent & pinned directories/sessions to Windows `ICustomDestinationList` Jump Lists (`AppUserModelID`), macOS Dock right-click menu & `CFBundleDocumentTypes` folder viewer, and Linux XDG `.desktop` quicklist actions (`--new-instance` / `--open-history` CLI & `DispatchCliFlags` IPC forwarding).
+- **SSH Multiplexed Remote Shell CWD Probing & Live Bound SFTP Sync (`pawsh-ssh`, `pawsh.sftp`)**: Added read-only `LiveSshSession::probe_shell_cwd` (`REMOTE_SHELL_CWD_PROBE_CMD` supporting Linux `/proc` and macOS/BSD `ps`+`lsof` with zero PTY pollution) and upgraded bound SFTP panes with live background CWD/directory watching, prompt CWD hint observation, reconnect re-sync, and deterministic sync tests.
+
+### Fixed
+
+- **Cross-Platform IntelliSense & Linux Popover Cursor (`pawsh.intellisense`, `pawsh-app`)**: Resolved Unix backslash path completion edge cases and the Linux popover cursor occlusion test.
+
 ## [1.6.1] - 2026-12-23
 
 ### Highlights

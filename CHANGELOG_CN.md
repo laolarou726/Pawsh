@@ -8,6 +8,24 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-23
+
+### 亮点
+
+将 Pawsh 扩展为集终端与图形化远程桌面于一体的纯 Rust 工作台：新增纯 Rust 实现的 **VNC（`pawsh.vnc`，RFB 3.8）** 与 **RDP（`pawsh.rdp`，IronRDP 0.19）** 远程桌面插件，配合 GPU 瓦片图集**远程桌面窗格**提供实时缩放、剪贴板互通、组合键发送与性能遥测；新增跨平台**快速启动（`pawsh.quick_launch`）**插件，原生打通 Windows 任务栏 Jump List、macOS 程序坞右键菜单与 Linux XDG `.desktop` 快捷列表，并配套持久化「最近工作区」存储；同时新增只读多路复用 **SSH 远程 Shell 工作目录探测**与绑定 **SFTP 目录/路径实时同步**。
+
+### 新增
+
+- **纯 Rust VNC 远程桌面插件（`pawsh.vnc`、`pawsh-core`、`pawsh-app`）**：实现完整的 RFB 3.8 客户端，支持 ZRLE、Tight/JPEG（`zune-jpeg`）、TLS/VeNCrypt（`rustls` + `ring`）、DES 认证、脏矩形追踪、光标渲染、X11 Keysym 键位映射、`vnc://`/`vncs://` 快速连接、实时参数调节及解码性能基准测试。
+- **纯 Rust RDP 远程桌面插件（`pawsh.rdp`、`pawsh-core`、`pawsh-app`）**：基于模块化 IronRDP 0.19（纯 `rustls` + `ring`，零 OpenSSL/CMake 依赖）实现 EGFX 图形管线、CLIPRDR 剪贴板同步、Display Control 动态分辨率适配、NLA/TLS 已知主机校验、连接与凭据弹窗、画质/DPI/帧率实时控制、设置页、`rdp://` 快速连接与解码基准测试。
+- **GPU 瓦片图集图形桌面窗格（`pawsh-core`、`pawsh-plugin-api`、`pawsh-ui`、`pawsh-app`）**：新增 `pawsh_core::desktop` 帧缓冲/输入/能力契约与 `pawsh-app` 的 `desktop_pane` 渲染器（`tiles.rs`、`input.rs`、`toolbar.rs`），支持 `UpdateDesktopLiveSettings` 宿主动作、中英双语界面以及工作台标签/窗格无缝集成。
+- **跨平台系统快速启动与最近工作区（`pawsh.quick_launch`、`pawsh-config`、`pawsh-app`、`packaging/`）**：新增 `RecentWorkspacesStore`（`recent_workspaces.json`）与 `pawsh-plugin-quick-launch`，将最近/置顶目录与会话同步至 Windows `ICustomDestinationList` 任务栏跳转列表（含 `AppUserModelID`）、macOS 程序坞右键菜单与文件夹打开声明（`CFBundleDocumentTypes`）以及 Linux XDG `.desktop` 快捷操作（支持 `--new-instance` / `--open-history` CLI 与 `DispatchCliFlags` IPC 转发）。
+- **SSH 多路复用远程 Shell 工作目录探测与绑定 SFTP 实时同步（`pawsh-ssh`、`pawsh.sftp`）**：新增零 PTY 污染的只读 `LiveSshSession::probe_shell_cwd`（兼容 Linux `/proc` 与 macOS/BSD `ps`+`lsof`），升级绑定模式 SFTP 窗格以支持后台目录与终端工作目录实时联动、提示符路径提示感知、断线重连自动恢复及确定性同步测试。
+
+### 修复
+
+- **跨平台智能补全与 Linux 浮层光标测试（`pawsh.intellisense`、`pawsh-app`）**：修复 Unix 环境下的反斜杠路径补全问题以及 Linux 浮层光标遮挡测试。
+
 ## [1.6.1] - 2026-12-23
 
 ### 亮点
