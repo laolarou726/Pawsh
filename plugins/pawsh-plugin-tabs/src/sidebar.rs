@@ -589,16 +589,21 @@ fn render_sidebar_tab_node(
         ),
     };
 
-    let mut actions = div()
-        .flex_shrink_0()
-        .hidden()
+    let mut action_pill = div()
+        .px(px(2.0))
+        .py(px(1.5))
+        .rounded(px(ct.radius_sm))
+        .bg(ct.popover_bg)
+        .border_1()
+        .border_color(ct.border_overlay)
+        .shadow(ct.control_shadow())
+        .flex()
         .flex_row()
         .items_center()
         .gap(px(2.0))
-        .group_hover(grp_name.clone(), Styled::flex)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-    actions = actions.child(
+    action_pill = action_pill.child(
         IconButton::new(
             ("tabs-sb-pin", tab_num),
             if is_pinned {
@@ -629,7 +634,7 @@ fn render_sidebar_tab_node(
     );
 
     if !is_pinned {
-        actions = actions.child(
+        action_pill = action_pill.child(
             IconButton::new(("tabs-sb-close", tab_num), IconName::Close, ct)
                 .variant(ButtonVariant::Ghost)
                 .danger_hover(true)
@@ -643,6 +648,22 @@ fn render_sidebar_tab_node(
                 }),
         );
     }
+
+    // Use `Visibility::Hidden` (`invisible()`) rather than `Display::None` (`hidden()`):
+    // in GPUI 0.3 `Div::prepaint` skips prepainting children when `display == Display::None`,
+    // whereas `Div::paint` evaluates `group_hover` after `GroupHitboxes::push` — toggling
+    // `display` from `None` to `Flex` on hover causes `Drawable::paint` to panic with
+    // "must call prepaint before paint".
+    let actions = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(4.0))
+        .flex()
+        .items_center()
+        .invisible()
+        .group_hover(grp_name.clone(), Styled::visible)
+        .child(action_pill);
 
     let border_col = if tab.is_active {
         ct.border_subtle
@@ -678,6 +699,7 @@ fn render_sidebar_tab_node(
             let mut row = div()
                 .id(ElementId::from(("tabs-sb-tab", tab_num)))
                 .group(grp_name)
+                .relative()
                 .mx(px(8.0))
                 .px(px(8.0))
                 .py(px(5.0))
@@ -988,4 +1010,177 @@ fn wrap_with_vertical_drop_bars(
         );
     }
     wrap.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Context, Render, TestAppContext, Window, point, size};
+    use pawsh_core::{
+        ConnectionState, I18nRegistry, LOCAL_TRANSPORT_ID, Locale, SessionId, WindowId,
+    };
+    use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+    use pawsh_ui::{ActiveSessionsDisplay, host_action_sink};
+    use std::time::Duration;
+
+    struct SidebarTestView {
+        state: TabsState,
+        tabs: Vec<TabSummary>,
+        active_tab: TabId,
+        theme: Arc<ResolvedTheme>,
+        motion: MotionPolicy,
+        i18n: Arc<pawsh_core::I18nSnapshot>,
+        commands: CommandRegistry,
+        services: ServiceRegistry,
+        renders: usize,
+    }
+
+    impl Render for SidebarTestView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            #[allow(
+                clippy::default_trait_access,
+                reason = "test constructs default TerminalSettings without importing pawsh_config"
+            )]
+            let term_settings = Default::default();
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &self.theme,
+                motion: &self.motion,
+                i18n: &self.i18n,
+                system_tone: pawsh_core::ThemeTone::Light,
+                system_accent: None,
+                terminal_settings: &term_settings,
+                active_sessions_display: ActiveSessionsDisplay::TopTab,
+                tabs: &self.tabs,
+                active_tab: self.active_tab,
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: window.viewport_size(),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &self.services,
+            };
+            let sink = host_action_sink(|_, _, _| {});
+            render_tabs_sidebar(&self.state, &view, &sink)
+        }
+    }
+
+    fn make_tab(id: TabId, title: &str, is_active: bool) -> TabSummary {
+        TabSummary {
+            id,
+            title: title.to_string(),
+            transport_id: LOCAL_TRANSPORT_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active,
+            focused_session_id: Some(SessionId::new()),
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        }
+    }
+
+    /// Regression test for GitHub issue #4:
+    /// Hovering any tab row in the Tab Tree Sidebar used to panic inside GPUI 0.3 with
+    /// `"must call prepaint before paint"` because `actions` combined `.hidden()` (`Display::None`)
+    /// with `.group_hover(grp_name, Styled::flex)`.
+    #[gpui_kit::test]
+    fn hovering_sidebar_tab_rows_does_not_panic_during_paint(cx: &mut TestAppContext) {
+        let t_active = TabId::new();
+        let t_pinned = TabId::new();
+        let t_grouped = TabId::new();
+        let order = vec![t_pinned, t_grouped, t_active];
+
+        let mut state = TabsState {
+            known_tab_order: order.clone(),
+            active_tab: Some(t_active),
+            ..TabsState::default()
+        };
+        let order = state.pin_tab(t_pinned, &order);
+        let (_gid, order) = state.create_group_with_tab(t_grouped, None, None, &order);
+        state.known_tab_order = order;
+
+        let tabs = vec![
+            make_tab(t_pinned, "Pinned Shell", false),
+            make_tab(t_grouped, "Grouped Shell", false),
+            make_tab(
+                t_active,
+                r"管理员: C:\Windows\System32\WindowsPowerShell",
+                true,
+            ),
+        ];
+
+        let i18n = I18nRegistry::with_core_bundles(Locale::ZhCn).snapshot();
+
+        let win = cx.open_window(size(px(260.0), px(420.0)), |_, _| SidebarTestView {
+            state,
+            tabs,
+            active_tab: t_active,
+            theme: ResolvedTheme::core_default(),
+            motion: MotionPolicy::default(),
+            i18n,
+            commands: CommandRegistry::new(),
+            services: ServiceRegistry::new(),
+            renders: 0,
+        });
+        cx.run_until_parked();
+
+        // Sweep the pointer vertically across every header, group, pinned, and ungrouped tab row,
+        // forcing a full request_layout -> prepaint -> hit_test -> paint cycle at each point.
+        for step in 0..=26_u16 {
+            let y = 16.0 + f32::from(step) * 12.0;
+            win.update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(120.0), px(y)), cx);
+                window.refresh();
+            })
+            .expect("sidebar window stays alive during hover sweep");
+            cx.run_until_parked();
+        }
+
+        // Group the active tab (mirroring clicking the FolderPlus button) and sweep again.
+        win.update(cx, |view, _window, cx| {
+            let cur_order = view.state.known_tab_order.clone();
+            let (_, next_order) =
+                view.state
+                    .create_group_with_tab(view.active_tab, None, None, &cur_order);
+            view.state.known_tab_order = next_order;
+            cx.notify();
+        })
+        .expect("grouping active tab succeeds");
+        cx.run_until_parked();
+
+        for step in 0..=26_u16 {
+            let y = 16.0 + f32::from(step) * 12.0;
+            win.update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(120.0), px(y)), cx);
+                window.refresh();
+            })
+            .expect("sidebar window stays alive after grouping active tab");
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+
+        let total_renders = win
+            .read_with(cx, |view, _| view.renders)
+            .expect("read render count");
+        assert!(
+            total_renders > 20,
+            "expected sidebar view to actually render & paint across hover sweeps, got {total_renders}"
+        );
+    }
 }
