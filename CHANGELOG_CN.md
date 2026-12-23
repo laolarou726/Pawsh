@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-23
+
+### 亮点
+
+修复鼠标悬停在左侧「标签树」侧边栏标签行时触发的 GPUI `prepaint`/`paint` 崩溃（Windows 上表现为 `0xC0000409` 快速失败，#4），并修复 `pawsh-plugin-quick-launch` 在 macOS 下的严格 Clippy 告警及 Unix 测试路径大小写问题。
+
+### 修复
+
+- **标签树侧边栏行悬停崩溃（`pawsh.tabs`，#4）**：将侧边栏标签行操作按钮的 `.hidden().group_hover(..., Styled::flex)` 替换为与其他侧边栏一致的浮动 `.invisible().group_hover(..., Styled::visible)` 胶囊样式，彻底消除 GPUI 0.3 悬停时子 `IconButton` 触发 `"must call prepaint before paint"` Panic 的问题，并新增覆盖置顶、分组及未分组标签行悬停扫描的无头 GPUI 回归测试。
+- **快速启动插件跨平台静态检查与测试清理（`pawsh.quick_launch`、`.gitignore`）**：在 macOS 上通过 `cfg` 门控仅用于 Windows/Linux 的后台同步静态变量（`OS_MENU_SYNC_LOCK`、`OS_MENU_SYNC_GEN`）以通过严格 Clippy 检查，统一 Unix 路径测试大小写，清理已追踪的 `.pyc` 文件并在 `.gitignore` 中忽略 Python 字节码。
+
 ## [1.7.1] - 2026-12-23
 
 ### 亮点

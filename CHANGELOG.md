@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-23
+
+### Highlights
+
+Fixes a GPUI `prepaint`/`paint` crash (`0xC0000409` fast-fail on Windows) triggered when hovering tab rows in the left Tab Tree sidebar (#4), alongside macOS strict clippy compatibility and Unix test path fixes in `pawsh-plugin-quick-launch`.
+
+### Fixed
+
+- **Tab Tree Sidebar Row Hover Crash (`pawsh.tabs`, #4)**: Replaced `.hidden().group_hover(..., Styled::flex)` on sidebar tab row action buttons with floating `.invisible().group_hover(..., Styled::visible)` action pills—eliminating the GPUI 0.3 `"must call prepaint before paint"` panic on child `IconButton`s when hovering a tab row—and added a headless GPUI regression test covering hover sweeps over pinned, grouped, and ungrouped sidebar tab rows.
+- **Quick Launch Cross-Platform Build & Test Hygiene (`pawsh.quick_launch`, `.gitignore`)**: Properly `cfg`-gated Windows/Linux background sync statics (`OS_MENU_SYNC_LOCK`, `OS_MENU_SYNC_GEN`) on macOS for strict clippy, aligned Unix test path casing, removed tracked `.pyc` artifacts, and ignored Python bytecode in `.gitignore`.
+
 ## [1.7.1] - 2026-12-23
 
 ### Highlights
