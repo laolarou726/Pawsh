@@ -16,7 +16,7 @@ use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{DesktopLiveSettings, DesktopTelemetry, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    Badge, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
     SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, WorkspaceRenderView};
@@ -190,10 +190,7 @@ pub fn render_rdp_live_controls(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(
-            SectionHeader::new(view.msg(RdpKey::LiveSecRdp), ct)
-                .trailing_element(Badge::new(view.msg(RdpKey::LiveBadge), ct).tone(Tone::Success)),
-        )
+        .child(SectionHeader::new(view.msg(RdpKey::LiveSecRdp), ct))
         .child(
             SettingsGroup::new(ct)
                 .motion(motion)
@@ -289,14 +286,5 @@ pub fn render_rdp_live_controls(
         )
         .child(SectionHeader::new(view.msg(RdpKey::LiveSessionDiag), ct))
         .child(diag_badges)
-        .child(
-            Banner::new(
-                "rdp-live-reconnect-notice",
-                view.msg(RdpKey::LiveReconnectNotice),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .motion(motion),
-        )
         .into_any_element()
 }

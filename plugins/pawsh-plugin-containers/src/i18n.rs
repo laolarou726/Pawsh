@@ -63,7 +63,7 @@ pawsh_core::define_catalog! {
             zh_cn: "命名空间",
         },
         SidebarAllNamespaces => "sidebar.all_namespaces" {
-            en: "All NS",
+            en: "All Namespaces",
             zh_cn: "全部命名空间",
         },
         SidebarDefaultNamespace => "sidebar.default_namespace" {
@@ -83,8 +83,8 @@ pawsh_core::define_catalog! {
             zh_cn: "{count} 个容器",
         },
         SidebarNotInstalled => "sidebar.not_installed" (fn sidebar_not_installed(cli)) {
-            en: "{cli} CLI not found on PATH",
-            zh_cn: "未在 PATH 中检测到 {cli}",
+            en: "{cli} not found",
+            zh_cn: "未检测到 {cli}",
         },
         SidebarDaemonOffline => "sidebar.daemon_offline" (fn sidebar_daemon_offline(cli, error)) {
             en: "{cli}: {error}",
@@ -127,16 +127,16 @@ pawsh_core::define_catalog! {
             zh_cn: "远程：{host}",
         },
         SidebarRemoteNotInstalled => "sidebar.remote_not_installed" (fn sidebar_remote_not_installed(cli)) {
-            en: "{cli} CLI not found on remote host",
-            zh_cn: "未在远程主机上检测到 {cli}",
+            en: "{cli} not found on remote host",
+            zh_cn: "远程主机未检测到 {cli}",
         },
         SidebarRemoteEmptyTitle => "sidebar.remote_empty_title" {
             en: "No container runtimes on remote host",
             zh_cn: "远程主机上未检测到容器运行时",
         },
         SidebarRemoteEmptyDesc => "sidebar.remote_empty_desc" (fn sidebar_remote_empty_desc(host)) {
-            en: "Docker, Podman, and kubectl were not found on {host}. Install one on the remote host or switch back to Local.",
-            zh_cn: "未在 {host} 上检测到 Docker、Podman 或 kubectl。请在远程主机安装或切换回本地。",
+            en: "No Docker, Podman, or kubectl found on {host}.",
+            zh_cn: "{host} 未检测到 Docker、Podman 或 kubectl。",
         },
 
         // States
@@ -199,12 +199,12 @@ pawsh_core::define_catalog! {
             zh_cn: "清除",
         },
         TooltipExecShell => "tooltip.exec_shell" {
-            en: "Open interactive shell (exec -it)",
-            zh_cn: "打开交互式容器终端 (exec -it)",
+            en: "Open Shell",
+            zh_cn: "打开容器终端",
         },
         TooltipStreamLogs => "tooltip.stream_logs" {
-            en: "Stream live logs (logs -f)",
-            zh_cn: "实时查看容器日志 (logs -f)",
+            en: "View Logs",
+            zh_cn: "查看容器日志",
         },
         TooltipExecSplit => "tooltip.exec_split" {
             en: "Open shell in split pane",
@@ -249,7 +249,7 @@ pawsh_core::define_catalog! {
             zh_cn: "默认 Shell",
         },
         SettingsLogTailTitle => "settings.log_tail_title" {
-            en: "Initial Log Tail Lines",
+            en: "Log Tail Lines",
             zh_cn: "初始日志行数",
         },
         SettingsLogTimestampsTitle => "settings.log_timestamps_title" {
@@ -269,8 +269,8 @@ pawsh_core::define_catalog! {
             zh_cn: "显示已停止容器",
         },
         SettingsAllNamespacesTitle => "settings.all_namespaces_title" {
-            en: "Query All Kubernetes Namespaces",
-            zh_cn: "查询所有 Kubernetes 命名空间",
+            en: "Show All Kubernetes Namespaces",
+            zh_cn: "显示所有 Kubernetes 命名空间",
         },
         SettingsRemoteDiscoveryTitle => "settings.remote_discovery_title" {
             en: "Remote SSH Container Discovery",
@@ -285,7 +285,7 @@ pawsh_core::define_catalog! {
             zh_cn: "容器 / Kubernetes",
         },
         MenuOpenContainersDesc => "menu.open_containers_desc" {
-            en: "Exec shell or logs in Docker, Podman & K8s",
+            en: "Shell or logs for Docker, Podman & K8s",
             zh_cn: "打开 Docker、Podman 与 K8s 容器终端或日志",
         },
     }

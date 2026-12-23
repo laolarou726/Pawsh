@@ -556,7 +556,7 @@ impl PawshPlugin for ContainersPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Containers & Kubernetes",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Local and remote SSH Docker, Podman, and Kubernetes container browser, interactive exec shell, and streaming logs transport",
+            description: "Docker, Podman, and Kubernetes container browser, shell, and logs",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: containers_capabilities(),

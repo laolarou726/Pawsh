@@ -43,20 +43,20 @@ pawsh_core::define_catalog! {
             zh_cn: "终端复用器",
         },
         PanelTabTmux => "panel.tab_tmux" {
-            en: "tmux -CC Control Mode",
-            zh_cn: "tmux -CC 控制模式",
+            en: "tmux -CC",
+            zh_cn: "tmux -CC",
         },
         PanelTabDaemon => "panel.tab_daemon" {
-            en: "Pawsh Mux Daemon",
-            zh_cn: "Pawsh Mux 守护服务",
+            en: "Pawsh Mux",
+            zh_cn: "Pawsh Mux",
         },
         PanelSecTmuxAttach => "panel.sec_tmux_attach" {
-            en: "Attach / Start tmux -CC Session",
-            zh_cn: "接入 / 启动 tmux -CC 会话",
+            en: "tmux -CC Session",
+            zh_cn: "tmux -CC 会话",
         },
         PanelSecDaemonAttach => "panel.sec_daemon_attach" {
-            en: "Connect / Create Persistent Mux Session",
-            zh_cn: "连接 / 创建持久化 Mux 会话",
+            en: "Pawsh Mux Session",
+            zh_cn: "Pawsh Mux 会话",
         },
         PanelSecActiveSessions => "panel.sec_active_sessions" {
             en: "Active Mux Sessions",
@@ -75,16 +75,16 @@ pawsh_core::define_catalog! {
             zh_cn: "main",
         },
         PanelFieldSshHost => "panel.field_ssh_host" {
-            en: "SSH Host (optional, for remote tmux -CC)",
-            zh_cn: "SSH 主机（可选，用于远程 tmux -CC）",
+            en: "SSH Host",
+            zh_cn: "SSH 主机",
         },
         PanelPlaceholderSshHost => "panel.placeholder_ssh_host" {
-            en: "ubuntu@prod-01 (leave blank for local)",
-            zh_cn: "ubuntu@prod-01（留空表示本机）",
+            en: "ubuntu@prod-01",
+            zh_cn: "ubuntu@prod-01",
         },
         PanelFieldEndpoint => "panel.field_endpoint" {
-            en: "Daemon Endpoint (optional)",
-            zh_cn: "守护服务端点（可选）",
+            en: "Endpoint",
+            zh_cn: "端点",
         },
         PanelPlaceholderEndpoint => "panel.placeholder_endpoint" {
             en: "127.0.0.1:0 or local socket path",
@@ -141,28 +141,28 @@ pawsh_core::define_catalog! {
             zh_cn: "TMUX -CC 控制模式",
         },
         SettingsSecDaemon => "settings.sec_daemon" {
-            en: "HEADLESS PAWSH-MUX-SERVER",
-            zh_cn: "无头 PAWSH-MUX-SERVER 守护服务",
+            en: "PAWSH MUX SERVER",
+            zh_cn: "PAWSH MUX 服务",
         },
         SettingsTmuxBinaryTitle => "settings.tmux_binary_title" {
             en: "tmux Executable",
             zh_cn: "tmux 可执行文件",
         },
         SettingsSyncLayoutTitle => "settings.sync_layout_title" {
-            en: "Native Split-Pane Layout Sync",
-            zh_cn: "原生分屏布局同步",
+            en: "Sync Split-Pane Layout",
+            zh_cn: "同步分屏布局",
         },
         SettingsScrollbackTitle => "settings.scrollback_title" {
-            en: "Daemon Scrollback Replay Buffer",
-            zh_cn: "守护服务回放环形缓冲区",
+            en: "Scrollback Replay Buffer",
+            zh_cn: "历史回放缓冲",
         },
         SettingsScrollbackKb => "settings.scrollback_kb" (fn settings_scrollback_kb(kb)) {
             en: "{kb} KiB",
             zh_cn: "{kb} KiB",
         },
         SettingsOpenPanel => "settings.open_panel" {
-            en: "Open Multiplexer Panel",
-            zh_cn: "打开复用器控制面板",
+            en: "Open Multiplexer",
+            zh_cn: "打开复用器",
         },
         SettingsSavedProfiles => "settings.saved_profiles" (fn settings_saved_profiles(count)) {
             en: "{count, plural, one {# saved mux profile} other {# saved mux profiles}}",
@@ -211,24 +211,24 @@ pawsh_core::define_catalog! {
             zh_cn: "打开终端复用器控制面板",
         },
         OpenPanelDesc => "pawsh.mux.open_panel.desc" {
-            en: "Manage tmux -CC control mode and persistent Pawsh Mux daemon sessions",
-            zh_cn: "管理 tmux -CC 控制模式与持久化 Pawsh Mux 守护会话",
+            en: "Manage tmux -CC and Pawsh Mux sessions",
+            zh_cn: "管理 tmux -CC 与 Pawsh Mux 会话",
         },
         AttachTmuxCcTitle => "pawsh.mux.attach_tmux_cc.title" {
             en: "Attach tmux -CC Control Mode",
             zh_cn: "接入 tmux -CC 控制模式",
         },
         AttachTmuxCcDesc => "pawsh.mux.attach_tmux_cc.desc" {
-            en: "Attach to or create a native tmux -CC control-mode session",
-            zh_cn: "接入或创建原生分屏同步的 tmux -CC 控制模式会话",
+            en: "Attach to or create a tmux -CC session",
+            zh_cn: "接入或创建 tmux -CC 会话",
         },
         DetachTitle => "pawsh.mux.detach.title" {
             en: "Detach Active Multiplexer Session",
             zh_cn: "分离当前复用器会话",
         },
         DetachDesc => "pawsh.mux.detach.desc" {
-            en: "Detach cleanly from the active tmux -CC or Pawsh Mux session without killing processes",
-            zh_cn: "安全分离当前活动的 tmux -CC 或 Pawsh Mux 会话，后台进程保持运行",
+            en: "Detach from the active multiplexer session",
+            zh_cn: "分离当前活动的复用器会话",
         },
     }
 }

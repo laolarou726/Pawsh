@@ -8,8 +8,7 @@ use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
 use crate::state::{
     HostAgentChoice, HostAuthChoice, HostDraftField, HostEnvironmentChoice, HostProxyChoice,
-    SshInputFocus, SshUiMessage, SshUiState, parse_certificate_files, parse_send_env,
-    parse_set_env,
+    SshInputFocus, SshUiMessage, SshUiState,
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -17,7 +16,7 @@ use gpui_kit::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal,
+    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal,
     SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
@@ -103,7 +102,6 @@ pub fn render_host_editor_modal(
                 has_saved_credential,
                 draft.clear_saved_secret,
                 vault_label,
-                view.fmt(SshKey::hint_passphrase(vault_label)),
                 view.msg(SshKey::EditorClearPassphraseBanner),
                 SshUiMessage::ToggleHostDraftSecretVisibility,
                 SshUiMessage::ToggleHostDraftClearSavedSecret,
@@ -128,7 +126,6 @@ pub fn render_host_editor_modal(
             has_saved_credential,
             draft.clear_saved_secret,
             vault_label,
-            view.fmt(SshKey::hint_password(vault_label)),
             view.msg(SshKey::EditorClearPasswordBanner),
             SshUiMessage::ToggleHostDraftSecretVisibility,
             SshUiMessage::ToggleHostDraftClearSavedSecret,
@@ -306,7 +303,6 @@ pub fn render_host_editor_modal(
                 has_saved_proxy_password,
                 draft.clear_saved_proxy_password,
                 vault_label,
-                view.fmt(SshKey::hint_password(vault_label)),
                 view.msg(SshKey::EditorClearProxyPwBanner),
                 SshUiMessage::ToggleHostDraftProxyPasswordVisibility,
                 SshUiMessage::ToggleHostDraftClearSavedProxyPassword,
@@ -316,33 +312,6 @@ pub fn render_host_editor_modal(
                 motion,
                 sink,
             ));
-    }
-
-    // OpenSSH Parity & Environment section (CertificateFile, X11, SetEnv, SendEnv, GSSAPI, ForwardAgent)
-    let mut active_openssh_badges: Vec<&'static str> = Vec::new();
-    if !draft.proxy_command.trim().is_empty() {
-        active_openssh_badges.push("ProxyCommand");
-    }
-    if !parse_certificate_files(&draft.certificate_files).is_empty() {
-        active_openssh_badges.push("CertificateFile");
-    }
-    if draft.forward_agent {
-        active_openssh_badges.push("ForwardAgent");
-    }
-    if draft.forward_x11 {
-        active_openssh_badges.push("ForwardX11");
-    }
-    if draft.forward_x11_trusted {
-        active_openssh_badges.push("ForwardX11Trusted");
-    }
-    if parse_set_env(&draft.set_env).is_ok_and(|v| !v.is_empty()) {
-        active_openssh_badges.push("SetEnv");
-    }
-    if !parse_send_env(&draft.send_env).is_empty() {
-        active_openssh_badges.push("SendEnv");
-    }
-    if draft.gssapi_authentication {
-        active_openssh_badges.push("GSSAPI");
     }
 
     let fwd_agent_sink = Rc::clone(sink);
@@ -358,19 +327,6 @@ pub fn render_host_editor_modal(
             view.msg(SshKey::EditorSectionOpenssh),
             ct,
         ));
-
-    if !active_openssh_badges.is_empty() {
-        let mut badge_row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.0));
-        for lbl in &active_openssh_badges {
-            badge_row = badge_row.child(Badge::new(*lbl, ct).tone(Tone::Accent));
-        }
-        openssh_section = openssh_section.child(badge_row);
-    }
 
     openssh_section = openssh_section
         .child(render_text_field(
@@ -769,45 +725,36 @@ pub fn render_host_editor_modal(
     ));
 
     // Footer
-    let left_footer: AnyElement = if let Some(edit_id) = draft.editing_profile_id.clone() {
-        let del_sink = Rc::clone(sink);
-        Button::new("ssh-host-editor-delete", view.msg(SshKey::EditorDelete), ct)
-            .variant(ButtonVariant::DangerOutline)
-            .size(ControlSize::Md)
-            .icon(IconName::Trash)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                del_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::DeleteProfile(edit_id.clone()),
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .into_any_element()
-    } else {
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
-            .truncate()
-            .child(view.msg(SshKey::EditorFooterHint))
-            .into_any_element()
-    };
-
-    let footer = div()
+    let mut footer = div()
         .w_full()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(left_footer)
-        .child(
+        .gap(px(8.0));
+    if let Some(edit_id) = draft.editing_profile_id.clone() {
+        let del_sink = Rc::clone(sink);
+        footer = footer.justify_between().child(
+            Button::new("ssh-host-editor-delete", view.msg(SshKey::EditorDelete), ct)
+                .variant(ButtonVariant::DangerOutline)
+                .size(ControlSize::Md)
+                .icon(IconName::Trash)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    del_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::DeleteProfile(edit_id.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    } else {
+        footer = footer.justify_end();
+    }
+    footer = footer.child(
             div()
                 .flex_shrink_0()
                 .flex()
@@ -1003,7 +950,6 @@ fn render_secret_field(
     has_saved_credential: bool,
     clear_saved: bool,
     vault_label: &str,
-    hint_text: impl Into<SharedString>,
     clear_banner_text: impl Into<SharedString>,
     toggle_vis_msg: SshUiMessage,
     toggle_clear_msg: SshUiMessage,
@@ -1133,13 +1079,6 @@ fn render_secret_field(
                 }),
             );
         }
-    } else {
-        container = container.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(hint_text.into()),
-        );
     }
 
     container.into_any_element()

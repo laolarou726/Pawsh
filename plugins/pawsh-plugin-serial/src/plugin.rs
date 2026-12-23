@@ -95,7 +95,7 @@ impl PawshPlugin for SerialPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Serial Port",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Cross-platform pure-Rust Serial Port transport (COM/tty discovery, baud/framing config, live DTR/RTS controls, Hex View & Hex Send)",
+            description: "Serial port terminal with hex view and DTR/RTS controls",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: serial_capabilities(),

@@ -286,7 +286,6 @@ pub fn render_mosh_settings_tab(
                         config.use_wsl_fallback,
                         ct,
                     )
-                    .subtitle(view.msg(MoshKey::SettingsWslFallbackDesc))
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         wsl_sink(

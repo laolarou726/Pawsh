@@ -893,14 +893,8 @@ impl VncUiPlugin {
                     .w_full()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_end()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(ct.text_muted)
-                            .child(view.msg(VncKey::DialogFooterHint)),
-                    )
                     .child(
                         div()
                             .flex()
@@ -1806,13 +1800,13 @@ impl UiPlugin for VncUiPlugin {
                 }));
             }
             if st.continuous_updates_active {
-                badges = badges.child(Badge::new("ContUpd", ct).tone(Tone::Accent));
+                badges = badges.child(Badge::new("Continuous", ct).tone(Tone::Accent));
             }
             if st.extended_desktop_size_supported {
-                badges = badges.child(Badge::new("ExtResize", ct).tone(Tone::Accent));
+                badges = badges.child(Badge::new("Resize", ct).tone(Tone::Accent));
             }
             if st.qemu_extended_keys_supported {
-                badges = badges.child(Badge::new("QEMU Keys", ct).tone(Tone::Neutral));
+                badges = badges.child(Badge::new("Ext Keys", ct).tone(Tone::Neutral));
             }
         }
 
@@ -2440,9 +2434,9 @@ impl UiPlugin for VncUiPlugin {
                                 SegmentedControl::new(
                                     "vnc-set-scale",
                                     vec![
-                                        SegmentedItem::new("Fit"),
+                                        SegmentedItem::new(view.msg(VncKey::ScaleFit)),
                                         SegmentedItem::new("1:1"),
-                                        SegmentedItem::new("Fill"),
+                                        SegmentedItem::new(view.msg(VncKey::ScaleFill)),
                                     ],
                                     scaling_idx,
                                     ct,
@@ -2502,10 +2496,10 @@ impl UiPlugin for VncUiPlugin {
                             SegmentedControl::new(
                                 "vnc-set-clip",
                                 vec![
-                                    SegmentedItem::new("Both"),
-                                    SegmentedItem::new("Recv"),
-                                    SegmentedItem::new("Send"),
-                                    SegmentedItem::new("Off"),
+                                    SegmentedItem::new(view.msg(VncKey::ClipBoth)),
+                                    SegmentedItem::new(view.msg(VncKey::ClipRecv)),
+                                    SegmentedItem::new(view.msg(VncKey::ClipSend)),
+                                    SegmentedItem::new(view.msg(VncKey::ClipOff)),
                                 ],
                                 clip_idx,
                                 ct,

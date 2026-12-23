@@ -93,9 +93,9 @@ impl PawshPlugin for MuxPlugin {
     fn manifest(&self) -> PluginManifest {
         PluginManifest {
             id: PluginId::from(PLUGIN_ID),
-            name: "Terminal Multiplexer (tmux -CC & Pawsh Mux)",
+            name: "Terminal Multiplexer",
             version: env!("CARGO_PKG_VERSION"),
-            description: "iTerm2-style tmux -CC control mode integration and headless persistent pawsh-mux-server client/server engine",
+            description: "tmux -CC control mode and persistent Pawsh Mux sessions",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: mux_capabilities(),

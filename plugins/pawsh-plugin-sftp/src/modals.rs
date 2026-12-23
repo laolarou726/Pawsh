@@ -1208,15 +1208,7 @@ pub fn render_preview_modal(
             cursor,
             ..
         } => {
-            let mut box_el = div().w_full().flex().flex_col().gap(px(6.0));
-            if *editing {
-                box_el = box_el.child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(theme.accent)
-                        .child(view.msg(SftpKey::PreviewEditHint)),
-                );
-            }
+            let box_el = div().w_full().flex().flex_col().gap(px(6.0));
 
             let display_text = if *editing {
                 let pos = (*cursor).min(draft.len());

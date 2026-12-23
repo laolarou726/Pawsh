@@ -34,8 +34,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已连接 · {host}",
         },
         StatusReconnecting => "status.reconnecting" {
-            en: "Reopening SFTP channel…",
-            zh_cn: "正在重连 SFTP 通道…",
+            en: "Reconnecting…",
+            zh_cn: "正在重连…",
         },
         StatusError => "status.error" (fn status_error(error)) {
             en: "Error: {error}",
@@ -62,12 +62,12 @@ pawsh_core::define_catalog! {
             zh_cn: "主目录",
         },
         ActionHiddenShow => "action.hidden_show" {
-            en: "Hidden: On",
+            en: "Show Hidden",
             zh_cn: "隐藏文件：显示",
         },
         ActionHiddenHide => "action.hidden_hide" {
-            en: "Hidden: Off",
-            zh_cn: "隐藏文件：隐藏",
+            en: "Hide Hidden",
+            zh_cn: "隐藏文件：不显示",
         },
         ActionFollowOn => "action.follow_on" {
             en: "Following Active SSH",
@@ -78,11 +78,11 @@ pawsh_core::define_catalog! {
             zh_cn: "已锁定当前会话",
         },
         ActionFollowCwdOn => "action.follow_cwd_on" {
-            en: "Follow Terminal CWD: On",
+            en: "Follow Directory: On",
             zh_cn: "跟随终端目录：开",
         },
         ActionFollowCwdOff => "action.follow_cwd_off" {
-            en: "Follow Terminal CWD: Off",
+            en: "Follow Directory: Off",
             zh_cn: "跟随终端目录：关",
         },
         ActionPopoutWindow => "action.popout_window" {
@@ -107,7 +107,7 @@ pawsh_core::define_catalog! {
         },
         ActionUploadPath => "action.upload_path" {
             en: "Upload File…",
-            zh_cn: "上传路径…",
+            zh_cn: "上传文件…",
         },
         ActionNewFolder => "action.new_folder" {
             en: "New Folder",
@@ -147,7 +147,7 @@ pawsh_core::define_catalog! {
         },
         ActionPreview => "action.preview" {
             en: "Preview",
-            zh_cn: "预览/编辑",
+            zh_cn: "预览",
         },
         ActionEditExternal => "action.edit_external" {
             en: "External Editor",
@@ -230,16 +230,16 @@ pawsh_core::define_catalog! {
             zh_cn: "远程目录路径…",
         },
         PlaceholderExternalEditor => "placeholder.external_editor" {
-            en: "Editor command (e.g. code --wait, empty = OS default)…",
-            zh_cn: "外部编辑器命令（如 code --wait，留空使用系统默认）…",
+            en: "Editor command (e.g. code --wait)…",
+            zh_cn: "编辑器命令（如 code --wait）…",
         },
         PlaceholderRemoteSearchName => "placeholder.remote_search_name" {
-            en: "Filename pattern (e.g. *.conf, nginx)…",
-            zh_cn: "文件名模式（如 *.conf、nginx）…",
+            en: "Filename pattern…",
+            zh_cn: "文件名模式…",
         },
         PlaceholderRemoteSearchContent => "placeholder.remote_search_content" {
-            en: "Content grep pattern (optional)…",
-            zh_cn: "文件内容关键词/正则（可选）…",
+            en: "File content…",
+            zh_cn: "文件内容…",
         },
         PlaceholderBookmarkLabel => "placeholder.bookmark_label" {
             en: "Bookmark label…",
@@ -250,20 +250,20 @@ pawsh_core::define_catalog! {
             zh_cn: "本地目标文件夹路径…",
         },
         SavedHosts => "saved_hosts" {
-            en: "Saved / SSH Config Hosts",
-            zh_cn: "已保存 / SSH 配置主机",
+            en: "Saved Hosts",
+            zh_cn: "已保存主机",
         },
         LiveSessions => "live_sessions" {
             en: "Active SSH Sessions",
             zh_cn: "活动 SSH 会话",
         },
         EmptyNoSsh => "empty.no_ssh" {
-            en: "Focus an active SSH session or connect standalone below.",
-            zh_cn: "请聚焦活动 SSH 会话，或在下方建立独立连接。",
+            en: "Select an SSH session or connect below.",
+            zh_cn: "选择活动 SSH 会话，或在下方建立连接。",
         },
         EmptyStandalone => "empty.standalone" {
-            en: "Enter user@host[:port] or pick a saved SSH host to browse files.",
-            zh_cn: "输入 user@host[:port] 或选择已保存主机以浏览远程文件。",
+            en: "Connect to a host or pick one below.",
+            zh_cn: "连接主机或在下方选择已保存主机。",
         },
         EmptyDir => "empty.dir" {
             en: "Folder is empty",
@@ -326,8 +326,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已绑定 SSH 会话",
         },
         NoticeReopened => "notice.reopened" {
-            en: "SFTP channel reopened after reconnect",
-            zh_cn: "SSH 重连后已自动恢复 SFTP 通道",
+            en: "SFTP reconnected",
+            zh_cn: "SFTP 已重连",
         },
         NoticeUploaded => "notice.uploaded" (fn notice_uploaded(name)) {
             en: "Uploaded {name}",
@@ -362,8 +362,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已跟随终端目录 {path}",
         },
         NoticeEditOpened => "notice.edit_opened" (fn notice_edit_opened(name)) {
-            en: "Opened {name} in external editor (auto-upload active)",
-            zh_cn: "已在外部编辑器打开 {name}（自动上传已启用）",
+            en: "Opened {name} in external editor",
+            zh_cn: "已在外部编辑器打开 {name}",
         },
         NoticeEditUploaded => "notice.edit_uploaded" (fn notice_edit_uploaded(name)) {
             en: "Auto-uploaded changes to {name}",
@@ -374,12 +374,12 @@ pawsh_core::define_catalog! {
             zh_cn: "{name} 已在服务端修改，请强制上传或关闭。",
         },
         NoticeEditClosed => "notice.edit_closed" (fn notice_edit_closed(name)) {
-            en: "Closed external edit session for {name}",
-            zh_cn: "已关闭 {name} 的外部编辑会话",
+            en: "Stopped watching {name}",
+            zh_cn: "已停止监听 {name}",
         },
         NoticePreviewSaved => "notice.preview_saved" (fn notice_preview_saved(name)) {
-            en: "Saved changes to {name}",
-            zh_cn: "已保存 {name} 到远程服务器",
+            en: "Saved {name}",
+            zh_cn: "已保存 {name}",
         },
         NoticeEditorUpdated => "notice.editor_updated" {
             en: "Updated external editor command",
@@ -414,16 +414,16 @@ pawsh_core::define_catalog! {
             zh_cn: "筛选文件",
         },
         TooltipRemoteSearch => "tooltip.remote_search" {
-            en: "Recursive Remote Search",
-            zh_cn: "递归远程搜索",
+            en: "Remote Search",
+            zh_cn: "远程搜索",
         },
         TooltipCancelTransfer => "tooltip.cancel_transfer" {
             en: "Cancel Transfer",
             zh_cn: "取消传输",
         },
         TooltipResumeTransfer => "tooltip.resume_transfer" {
-            en: "Resume Transfer",
-            zh_cn: "继续断点续传",
+            en: "Resume",
+            zh_cn: "继续传输",
         },
         TooltipRefreshLocal => "tooltip.refresh_local" {
             en: "Refresh Local Files",
@@ -462,8 +462,8 @@ pawsh_core::define_catalog! {
             zh_cn: "删除书签",
         },
         TooltipConflictPolicy => "tooltip.conflict_policy" {
-            en: "Default Transfer Conflict Policy",
-            zh_cn: "默认传输冲突处理策略",
+            en: "Conflict Policy",
+            zh_cn: "冲突处理",
         },
         // Transfer Conflict Modal
         ConflictTitle => "conflict.title" {
@@ -471,12 +471,12 @@ pawsh_core::define_catalog! {
             zh_cn: "文件传输冲突",
         },
         ConflictSubtitleUpload => "conflict.subtitle_upload" {
-            en: "Remote file already exists at destination",
-            zh_cn: "远程目标位置已存在同名文件",
+            en: "Remote file already exists",
+            zh_cn: "远程已存在同名文件",
         },
         ConflictSubtitleDownload => "conflict.subtitle_download" {
-            en: "Local file already exists at destination",
-            zh_cn: "本地目标位置已存在同名文件",
+            en: "Local file already exists",
+            zh_cn: "本地已存在同名文件",
         },
         ConflictSource => "conflict.source" {
             en: "Source",
@@ -593,8 +593,8 @@ pawsh_core::define_catalog! {
             zh_cn: "关闭",
         },
         PreviewBinaryNotice => "preview.binary_notice" {
-            en: "Binary file cannot be edited inline. Download or open in an external editor.",
-            zh_cn: "二进制文件无法在线编辑，请下载到本地或使用外部编辑器打开。",
+            en: "Binary file — download or open externally.",
+            zh_cn: "二进制文件，请下载或用外部编辑器打开。",
         },
         PreviewEditHint => "preview.edit_hint" {
             en: "Type directly to edit · Ctrl/Cmd+S to save · Esc to close",
@@ -638,12 +638,12 @@ pawsh_core::define_catalog! {
             zh_cn: "文件名",
         },
         RsearchContentBtn => "rsearch.content_btn" {
-            en: "Grep",
-            zh_cn: "内容搜索",
+            en: "Content",
+            zh_cn: "内容",
         },
         RsearchScanning => "rsearch.scanning" {
-            en: "Searching remote directories…",
-            zh_cn: "正在搜索远程目录…",
+            en: "Searching…",
+            zh_cn: "正在搜索…",
         },
         RsearchStats => "rsearch.stats" (fn rsearch_stats(matches, dirs, files)) {
             en: "{matches, plural, one {# match} other {# matches}} · {dirs, plural, one {# dir} other {# dirs}} · {files, plural, one {# file} other {# files}}",
@@ -671,8 +671,8 @@ pawsh_core::define_catalog! {
             zh_cn: "书签",
         },
         DragHint => "drag.hint" (fn drag_hint(dir)) {
-            en: "Drop here to download to {dir}",
-            zh_cn: "拖拽到此处下载到 {dir}",
+            en: "Drop to download to {dir}",
+            zh_cn: "松开即可下载至 {dir}",
         },
         DragBadge => "drag.badge" (fn drag_badge(name)) {
             en: "Drag to local folder · {name}",
@@ -689,20 +689,20 @@ pawsh_core::define_catalog! {
     /// Compile-time typed command-palette translation keys for `pawsh.sftp` (`cmd.*` namespace).
     pub catalog SftpCmdKey (namespace = "cmd") {
         ToggleDrawerTitle => "sftp.toggle_drawer.title" {
-            en: "Toggle SFTP Drawer (Bound)",
-            zh_cn: "切换 SFTP 侧边面板（绑定会话）",
+            en: "Toggle SFTP Drawer",
+            zh_cn: "切换 SFTP 侧边栏",
         },
         ToggleDrawerDesc => "sftp.toggle_drawer.desc" {
-            en: "Show or hide the right-docked SFTP browser bound to the active SSH session",
-            zh_cn: "显示或隐藏停靠在右侧并绑定当前 SSH 会话的 SFTP 文件浏览器",
+            en: "Show or hide the SFTP drawer for the active SSH session",
+            zh_cn: "显示或隐藏绑定当前 SSH 会话的 SFTP 侧边栏",
         },
         OpenTabTitle => "sftp.open_tab.title" {
             en: "Open SFTP Tab",
             zh_cn: "打开 SFTP 标签页",
         },
         OpenTabDesc => "sftp.open_tab.desc" {
-            en: "Open a dual-pane SFTP file manager tab (bound or standalone)",
-            zh_cn: "以双栏标签页打开 SFTP 文件管理器（支持绑定或独立连接）",
+            en: "Open a dual-pane SFTP file manager tab",
+            zh_cn: "打开双栏 SFTP 文件管理器标签页",
         },
         OpenWindowTitle => "sftp.open_window.title" {
             en: "Open Standalone SFTP Window",

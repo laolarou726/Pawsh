@@ -3876,7 +3876,6 @@ fn render_empty_connections_state(
         .child(
             EmptyState::new(view.msg(SshKey::SidebarConnectionsEmptyTitle), ct)
                 .icon(IconName::Server)
-                .description(view.msg(SshKey::SidebarConnectionsEmptySubtitle))
                 .action(
                     view.msg(SshKey::SidebarNewConnectionBtn),
                     move |window, cx| {

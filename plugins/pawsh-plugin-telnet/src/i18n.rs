@@ -10,8 +10,8 @@ pawsh_core::define_catalog! {
             zh_cn: "Telnet 与 Raw TCP 连接",
         },
         DialogModeTelnet => "dialog.mode_telnet" {
-            en: "Telnet (RFC 854)",
-            zh_cn: "Telnet (RFC 854)",
+            en: "Telnet",
+            zh_cn: "Telnet",
         },
         DialogModeRawTcp => "dialog.mode_raw_tcp" {
             en: "Raw TCP",
@@ -22,12 +22,12 @@ pawsh_core::define_catalog! {
             zh_cn: "目标地址与协议",
         },
         DialogFieldName => "dialog.field_name" {
-            en: "Profile Name (optional)",
-            zh_cn: "配置名称（可选）",
+            en: "Profile Name",
+            zh_cn: "配置名称",
         },
         DialogPlaceholderName => "dialog.placeholder_name" {
-            en: "e.g. Core Switch or Local Redis",
-            zh_cn: "例如 核心交换机 或 本地 Redis",
+            en: "Core Switch",
+            zh_cn: "例如：核心交换机",
         },
         DialogFieldHost => "dialog.field_host" {
             en: "Hostname / IP *",
@@ -42,8 +42,8 @@ pawsh_core::define_catalog! {
             zh_cn: "端口 *",
         },
         DialogFieldTermType => "dialog.field_term_type" {
-            en: "Terminal Type (TTYPE)",
-            zh_cn: "终端类型 (TTYPE)",
+            en: "Terminal Type",
+            zh_cn: "终端类型",
         },
         DialogFieldTimeout => "dialog.field_timeout" {
             en: "Timeout (s)",
@@ -154,8 +154,8 @@ pawsh_core::define_catalog! {
             zh_cn: "探测",
         },
         BarHexPlaceholder => "bar.hex_placeholder" {
-            en: "Hex bytes (e.g. 50 49 4E 47 0D 0A)",
-            zh_cn: "输入十六进制字节（如 50 49 4E 47 0D 0A）",
+            en: "Hex bytes (50 49 4E 47…)",
+            zh_cn: "十六进制字节（50 49 4E 47…）",
         },
         BarSendHex => "bar.send_hex" {
             en: "Send Hex",
@@ -218,24 +218,24 @@ pawsh_core::define_catalog! {
             zh_cn: "Telnet / TCP",
         },
         SettingsSecDefaults => "settings.sec_defaults" {
-            en: "DEFAULT TELNET & RAW TCP SETTINGS",
-            zh_cn: "默认 Telnet 与 Raw TCP 设置",
+            en: "DEFAULTS",
+            zh_cn: "默认设置",
         },
         SettingsSecActions => "settings.sec_actions" {
             en: "QUICK ACTIONS",
             zh_cn: "快捷操作",
         },
         SettingsTermType => "settings.term_type" {
-            en: "Default Terminal Type",
-            zh_cn: "默认终端类型",
+            en: "Terminal Type",
+            zh_cn: "终端类型",
         },
         SettingsLocalEcho => "settings.local_echo" {
-            en: "Default Local Echo",
-            zh_cn: "默认本地回显",
+            en: "Local Echo",
+            zh_cn: "本地回显",
         },
         SettingsLineEnding => "settings.line_ending" {
-            en: "Default Line Ending",
-            zh_cn: "默认换行符",
+            en: "Line Ending",
+            zh_cn: "换行符",
         },
         SettingsTimeout => "settings.timeout" {
             en: "Connection Timeout",
@@ -274,16 +274,16 @@ pawsh_core::define_catalog! {
             zh_cn: "Telnet 连接",
         },
         MenuNewTelnetDesc => "menu.new_telnet_desc" {
-            en: "RFC 854 interactive Telnet session",
-            zh_cn: "RFC 854 交互式 Telnet 会话",
+            en: "Interactive Telnet session",
+            zh_cn: "交互式 Telnet 会话",
         },
         MenuNewRawTcp => "menu.new_raw_tcp" {
             en: "Raw TCP Socket",
             zh_cn: "Raw TCP 套接字",
         },
         MenuNewRawTcpDesc => "menu.new_raw_tcp_desc" {
-            en: "Direct bidirectional TCP stream",
-            zh_cn: "原始双向 TCP 调试连接",
+            en: "Raw TCP socket",
+            zh_cn: "原始 TCP 连接",
         },
     }
 }
@@ -300,32 +300,32 @@ pawsh_core::define_catalog! {
             zh_cn: "Telnet：新建连接",
         },
         ConnectDesc => "pawsh.telnet.connect.desc" {
-            en: "Open the RFC 854 Telnet & saved hosts connection dialog",
-            zh_cn: "打开 RFC 854 Telnet 连接与已保存主机管理弹窗",
+            en: "Connect to a Telnet host or saved profile",
+            zh_cn: "连接 Telnet 主机或管理已保存配置",
         },
         ConnectRawTcpTitle => "pawsh.telnet.connect_raw_tcp.title" {
             en: "Raw TCP: New Connection",
             zh_cn: "Raw TCP：新建连接",
         },
         ConnectRawTcpDesc => "pawsh.telnet.connect_raw_tcp.desc" {
-            en: "Open a raw bidirectional TCP socket debugger session (Redis, SMTP, HTTP, custom)",
-            zh_cn: "打开原始双向 TCP 套接字调试会话（Redis、SMTP、HTTP 或自定义协议）",
+            en: "Open a raw TCP socket session",
+            zh_cn: "打开原始 TCP 连接会话",
         },
         ToggleLocalEchoTitle => "pawsh.telnet.toggle_local_echo.title" {
             en: "Telnet / TCP: Cycle Local Echo",
             zh_cn: "Telnet / TCP：切换本地回显",
         },
         ToggleLocalEchoDesc => "pawsh.telnet.toggle_local_echo.desc" {
-            en: "Cycle Local Echo mode (Auto / On / Off) on the active Telnet or Raw TCP session",
-            zh_cn: "在当前 Telnet 或 Raw TCP 会话中循环切换本地回显模式（自动 / 开启 / 关闭）",
+            en: "Cycle local echo mode on the active session",
+            zh_cn: "循环切换当前会话的本地回显模式",
         },
         ToggleHexModeTitle => "pawsh.telnet.toggle_hex_mode.title" {
             en: "Telnet / TCP: Toggle Hex Display Mode",
             zh_cn: "Telnet / TCP：切换十六进制显示",
         },
         ToggleHexModeDesc => "pawsh.telnet.toggle_hex_mode.desc" {
-            en: "Toggle canonical Hex+ASCII display on the active Telnet or Raw TCP session",
-            zh_cn: "在当前 Telnet 或 Raw TCP 会话中开启或关闭 Hex+ASCII 十六进制视图",
+            en: "Toggle Hex+ASCII display on the active session",
+            zh_cn: "切换当前会话的 Hex+ASCII 视图",
         },
     }
 }

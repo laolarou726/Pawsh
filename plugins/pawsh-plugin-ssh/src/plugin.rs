@@ -1069,7 +1069,7 @@ impl PawshPlugin for SshPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "SSH Client",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Pure-Rust SSH transport, ~/.ssh/config importer, saved hosts sidebar, host editor, and host-key/auth prompts",
+            description: "SSH transport, ~/.ssh/config sync, saved hosts sidebar, host editor, and host-key prompts",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: ssh_capabilities(),

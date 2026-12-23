@@ -47,8 +47,8 @@ pawsh_core::define_catalog! {
 
         // Errors & installation guidance
         ErrorNotInstalled => "error.not_installed" {
-            en: "Mosh CLI was not found. Install locally (`brew install mosh` on macOS, `sudo apt install mosh` on Linux, or enable Windows WSL fallback and install `mosh` inside WSL).",
-            zh_cn: "未检测到本地 Mosh 客户端。请安装 Mosh（macOS：`brew install mosh`；Linux：`sudo apt install mosh`；Windows：启用 WSL 回退并在 WSL 中安装 `mosh`）。",
+            en: "Mosh CLI not found. Install mosh locally or enable WSL fallback on Windows.",
+            zh_cn: "未检测到 Mosh 客户端，请在本地安装或在 Windows 上启用 WSL 回退。",
         },
         ErrorHostRequired => "error.host_required" {
             en: "Hostname or IP address is required.",
@@ -69,20 +69,20 @@ pawsh_core::define_catalog! {
 
         // Modal
         ModalTitle => "modal.title" {
-            en: "Mosh Roaming Connect",
-            zh_cn: "Mosh UDP 漫游连接",
+            en: "Mosh Connection",
+            zh_cn: "Mosh 连接",
         },
         ModalEnvNative => "modal.env_native" (fn modal_env_native(path)) {
-            en: "Native mosh detected: {path}",
-            zh_cn: "已检测到原生 mosh：{path}",
+            en: "Found: {path}",
+            zh_cn: "已检测到：{path}",
         },
         ModalEnvWsl => "modal.env_wsl" (fn modal_env_wsl(path)) {
-            en: "Windows WSL mosh fallback ready: {path}",
-            zh_cn: "已就绪 Windows WSL mosh 回退：{path}",
+            en: "WSL ready: {path}",
+            zh_cn: "WSL 已就绪：{path}",
         },
         ModalEnvMissing => "modal.env_missing" {
-            en: "mosh not found. Install mosh via Homebrew, apt/dnf/pacman, or WSL on Windows.",
-            zh_cn: "未检测到本地 mosh，请通过 Homebrew、apt/dnf/pacman 或 Windows WSL 安装。",
+            en: "mosh not found on this system.",
+            zh_cn: "未在当前系统检测到 mosh。",
         },
         ModalSectionSaved => "modal.section_saved" {
             en: "Saved Mosh Profiles",
@@ -101,12 +101,12 @@ pawsh_core::define_catalog! {
             zh_cn: "编辑 Mosh 配置",
         },
         ModalFieldName => "modal.field_name" {
-            en: "Profile Name (optional)",
-            zh_cn: "配置名称（可选）",
+            en: "Profile Name",
+            zh_cn: "配置名称",
         },
         ModalPlaceholderName => "modal.placeholder_name" {
-            en: "e.g. prod-roam-01",
-            zh_cn: "例如 prod-roam-01",
+            en: "prod-roam-01",
+            zh_cn: "prod-roam-01",
         },
         ModalFieldHost => "modal.field_host" {
             en: "Hostname / IP *",
@@ -133,8 +133,8 @@ pawsh_core::define_catalog! {
             zh_cn: "UDP 端口范围",
         },
         ModalFieldServerPath => "modal.field_server_path" {
-            en: "Remote mosh-server Path (optional)",
-            zh_cn: "远端 mosh-server 路径（可选）",
+            en: "Remote mosh-server Path",
+            zh_cn: "远端 mosh-server 路径",
         },
         ModalPlaceholderServerPath => "modal.placeholder_server_path" {
             en: "/usr/local/bin/mosh-server",
@@ -145,28 +145,28 @@ pawsh_core::define_catalog! {
             zh_cn: "本地预测回显模式",
         },
         ModalFieldIdentity => "modal.field_identity" {
-            en: "SSH Identity File (optional)",
-            zh_cn: "SSH 私钥文件（可选）",
+            en: "SSH Identity File",
+            zh_cn: "SSH 私钥文件",
         },
         ModalPlaceholderIdentity => "modal.placeholder_identity" {
             en: "~/.ssh/id_ed25519",
             zh_cn: "~/.ssh/id_ed25519",
         },
         ModalFieldProxyJump => "modal.field_proxy_jump" {
-            en: "SSH ProxyJump (optional)",
-            zh_cn: "SSH 跳板机 ProxyJump（可选）",
+            en: "ProxyJump",
+            zh_cn: "跳板机",
         },
         ModalPlaceholderProxyJump => "modal.placeholder_proxy_jump" {
             en: "bastion.corp",
             zh_cn: "bastion.corp",
         },
         ModalFieldUseWsl => "modal.field_use_wsl" {
-            en: "Launch via Windows WSL (`wsl mosh`)",
-            zh_cn: "通过 Windows WSL 启动 (`wsl mosh`)",
+            en: "Launch via Windows WSL",
+            zh_cn: "通过 Windows WSL 启动",
         },
         ModalFieldWslDistro => "modal.field_wsl_distro" {
-            en: "WSL Distribution (optional)",
-            zh_cn: "WSL 发行版（可选）",
+            en: "WSL Distribution",
+            zh_cn: "WSL 发行版",
         },
         ModalPlaceholderWslDistro => "modal.placeholder_wsl_distro" {
             en: "Ubuntu",
@@ -233,12 +233,12 @@ pawsh_core::define_catalog! {
             zh_cn: "Mosh",
         },
         SettingsSecEnvironment => "settings.sec_environment" {
-            en: "LOCAL MOSH ENVIRONMENT",
-            zh_cn: "本地 MOSH 运行环境",
+            en: "ENVIRONMENT",
+            zh_cn: "运行环境",
         },
         SettingsSecDefaults => "settings.sec_defaults" {
-            en: "DEFAULT CONNECTION & PREDICTION",
-            zh_cn: "默认连接与预测回显",
+            en: "DEFAULTS",
+            zh_cn: "默认设置",
         },
         SettingsBadgeNative => "settings.badge_native" {
             en: "Native Ready",
@@ -257,12 +257,12 @@ pawsh_core::define_catalog! {
             zh_cn: "重新检测",
         },
         SettingsOpenConnect => "settings.open_connect" {
-            en: "Open Mosh Connect",
-            zh_cn: "打开 Mosh 连接弹窗",
+            en: "New Mosh Connection",
+            zh_cn: "新建 Mosh 连接",
         },
         SettingsDefaultPredictTitle => "settings.default_predict_title" {
-            en: "Default Predictive Echo Mode",
-            zh_cn: "默认预测回显模式",
+            en: "Predictive Echo",
+            zh_cn: "预测回显",
         },
         SettingsWslFallbackTitle => "settings.wsl_fallback_title" {
             en: "Enable Windows WSL Fallback",
@@ -277,16 +277,16 @@ pawsh_core::define_catalog! {
             zh_cn: "自适应预测激活阈值",
         },
         SettingsAdaptiveMsDesc => "settings.adaptive_ms_desc" {
-            en: "Minimum RTT (ms) to enable adaptive local echo.",
-            zh_cn: "启用自适应本地回显的最小 RTT (ms)。",
+            en: "Minimum RTT to enable adaptive echo",
+            zh_cn: "启用自适应本地回显的最小延迟",
         },
         SettingsUnderlineMsTitle => "settings.underline_ms_title" {
             en: "Underline Latency Threshold",
             zh_cn: "下划线提示延迟阈值",
         },
         SettingsUnderlineMsDesc => "settings.underline_ms_desc" {
-            en: "RTT (ms) above which unconfirmed characters are underlined.",
-            zh_cn: "超过此 RTT (ms) 时为未确认字符加下划线。",
+            en: "RTT threshold to underline unconfirmed input",
+            zh_cn: "超过此延迟时为未确认字符加下划线",
         },
         SettingsSavedCount => "settings.saved_count" (fn settings_saved_count(count)) {
             en: "{count, plural, one {# saved Mosh profile} other {# saved Mosh profiles}}",
@@ -323,16 +323,16 @@ pawsh_core::define_catalog! {
             zh_cn: "Mosh 快速连接 / 主机管理",
         },
         ConnectDesc => "pawsh.mosh.connect.desc" {
-            en: "Open the Mosh UDP roaming quick-connect and profile editor modal",
-            zh_cn: "打开 Mosh UDP 漫游快速连接与主机配置编辑器弹窗",
+            en: "Open Mosh connection and saved profiles",
+            zh_cn: "打开 Mosh 连接与已保存主机",
         },
         SettingsTitle => "pawsh.mosh.settings.title" {
             en: "Mosh Transport Settings",
             zh_cn: "Mosh 传输设置",
         },
         SettingsDesc => "pawsh.mosh.settings.desc" {
-            en: "Open Mosh binary detection, WSL fallback, and predictive echo preferences",
-            zh_cn: "打开 Mosh 客户端检测、WSL 回退与本地预测回显设置",
+            en: "Configure Mosh environment and predictive echo",
+            zh_cn: "配置 Mosh 环境检测与预测回显",
         },
     }
 }

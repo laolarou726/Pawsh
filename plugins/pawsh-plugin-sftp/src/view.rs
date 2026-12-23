@@ -282,8 +282,10 @@ pub fn render_drawer(
         }
         body = body
             .child(render_drawer_actions_bar(snap, view, sink))
-            .child(render_remote_file_list(snap, true, view, sink))
-            .child(render_drawer_drag_drop_zone(snap, view, sink));
+            .child(render_remote_file_list(snap, true, view, sink));
+        if snap.drag_out.active_drag.is_some() {
+            body = body.child(render_drawer_drag_drop_zone(snap, view, sink));
+        }
     } else {
         body = body.child(render_disconnected_panel(
             snap,

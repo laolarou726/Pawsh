@@ -87,7 +87,7 @@ impl PawshPlugin for TelnetPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Telnet & Raw TCP",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Pure-Rust RFC 854 Telnet (IAC/NAWS/TTYPE/SGA/ECHO/BINARY) and Raw TCP byte-stream transport with Hex debugging",
+            description: "Telnet and raw TCP socket sessions with hex debugging",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: telnet_capabilities(),

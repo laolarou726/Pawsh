@@ -785,14 +785,8 @@ impl SerialUiPlugin {
                     .w_full()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_end()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(ct.text_muted)
-                            .child(view.msg(SerialKey::PanelFooterHint)),
-                    )
                     .child(
                         div()
                             .flex()

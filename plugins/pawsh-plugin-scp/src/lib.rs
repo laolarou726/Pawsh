@@ -96,7 +96,7 @@ impl PawshPlugin for ScpPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Drag-and-Drop SFTP Transfer",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Drop local files and folders directly onto SSH terminal panes to upload via pipelined SFTP.",
+            description: "Drop local files and folders onto SSH terminal panes to upload them.",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: CAPABILITIES,

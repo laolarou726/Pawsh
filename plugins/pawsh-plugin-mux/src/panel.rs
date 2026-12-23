@@ -214,17 +214,8 @@ pub fn render_mux_panel_modal(
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_between()
+        .justify_end()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(view.msg(MuxKey::PanelFooterHint)),
-        )
         .child(
             div()
                 .flex_shrink_0()

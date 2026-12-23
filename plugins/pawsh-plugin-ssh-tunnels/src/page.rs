@@ -1639,7 +1639,6 @@ pub fn render_settings_tab(
                         cfg.proactive_conflict_probe,
                         ct,
                     )
-                    .subtitle(view.msg(SshTunnelsKey::SettingsConflictDesc))
                     .motion(motion)
                     .on_toggle(dispatch_msg(
                         sink,

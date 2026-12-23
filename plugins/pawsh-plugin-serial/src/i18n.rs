@@ -26,12 +26,12 @@ pawsh_core::define_catalog! {
             zh_cn: "端口与通信参数",
         },
         PanelFieldName => "panel.field_name" {
-            en: "Profile Name (optional)",
-            zh_cn: "配置名称（可选）",
+            en: "Profile Name",
+            zh_cn: "配置名称",
         },
         PanelPlaceholderName => "panel.placeholder_name" {
-            en: "e.g. ESP32 Console or Router UART",
-            zh_cn: "例如 ESP32 调试串口或路由器 Console",
+            en: "ESP32 Console",
+            zh_cn: "例如：ESP32 调试串口",
         },
         PanelFieldPort => "panel.field_port" {
             en: "Port Path *",
@@ -174,8 +174,8 @@ pawsh_core::define_catalog! {
             zh_cn: "中断",
         },
         BarHexPlaceholder => "bar.hex_placeholder" {
-            en: "Hex bytes (e.g. AA 55 01 0D 0A)",
-            zh_cn: "输入十六进制字节（如 AA 55 01 0D 0A）",
+            en: "Hex bytes (AA 55 01…)",
+            zh_cn: "十六进制字节（AA 55 01…）",
         },
         BarSendHex => "bar.send_hex" {
             en: "Send Hex",
@@ -186,8 +186,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已发送 {count} 字节",
         },
         HexErrEmpty => "hex_err_empty" {
-            en: "Enter at least one hex byte (e.g. AA 55 01).",
-            zh_cn: "请至少输入一个十六进制字节（如 AA 55 01）。",
+            en: "Enter at least one hex byte.",
+            zh_cn: "请至少输入一个十六进制字节。",
         },
         HexErrOdd => "hex_err_odd" {
             en: "Hex token must have an even number of digits.",
@@ -242,40 +242,40 @@ pawsh_core::define_catalog! {
             zh_cn: "串口",
         },
         SettingsSecDefaults => "settings.sec_defaults" {
-            en: "DEFAULT SERIAL PARAMETERS",
-            zh_cn: "默认串口参数",
+            en: "DEFAULTS",
+            zh_cn: "默认参数",
         },
         SettingsSecActions => "settings.sec_actions" {
             en: "QUICK ACTIONS",
             zh_cn: "快捷操作",
         },
         SettingsDefaultBaud => "settings.default_baud" {
-            en: "Default Baud Rate",
-            zh_cn: "默认波特率",
+            en: "Baud Rate",
+            zh_cn: "波特率",
         },
         SettingsDefaultFlow => "settings.default_flow" {
-            en: "Default Flow Control",
-            zh_cn: "默认流控",
+            en: "Flow Control",
+            zh_cn: "流控",
         },
         SettingsDefaultDtrTitle => "settings.default_dtr_title" {
-            en: "Assert DTR by Default",
-            zh_cn: "默认拉高 DTR 信号",
+            en: "Assert DTR",
+            zh_cn: "拉高 DTR 信号",
         },
         SettingsDefaultRtsTitle => "settings.default_rts_title" {
-            en: "Assert RTS by Default",
-            zh_cn: "默认拉高 RTS 信号",
+            en: "Assert RTS",
+            zh_cn: "拉高 RTS 信号",
         },
         SettingsDefaultRtsDesc => "settings.default_rts_desc" {
             en: "Only when hardware flow control is disabled.",
             zh_cn: "仅在未启用硬件流控时生效。",
         },
         SettingsDefaultHexTitle => "settings.default_hex_title" {
-            en: "Enable Hex View by Default",
-            zh_cn: "默认开启十六进制显示",
+            en: "Hex View",
+            zh_cn: "十六进制显示",
         },
         SettingsOpenPanel => "settings.open_panel" {
-            en: "Open Serial Connection Panel",
-            zh_cn: "打开串口连接面板",
+            en: "New Serial Connection",
+            zh_cn: "新建串口连接",
         },
         TooltipClose => "tooltip.close" {
             en: "Close",
@@ -312,32 +312,32 @@ pawsh_core::define_catalog! {
             zh_cn: "打开串口连接面板",
         },
         OpenPanelDesc => "pawsh.serial.open_panel.desc" {
-            en: "Open the Serial Port connection & saved profiles panel",
-            zh_cn: "打开串口设备连接与配置管理面板",
+            en: "Connect to a serial port or saved profile",
+            zh_cn: "连接串口设备或管理已保存配置",
         },
         ToggleHexModeTitle => "pawsh.serial.toggle_hex_mode.title" {
             en: "Serial: Toggle Hex Display Mode",
             zh_cn: "串口：切换十六进制显示",
         },
         ToggleHexModeDesc => "pawsh.serial.toggle_hex_mode.desc" {
-            en: "Toggle canonical Hex+ASCII display on the active serial session",
-            zh_cn: "在当前串口会话中开启或关闭 Hex+ASCII 十六进制视图",
+            en: "Toggle Hex+ASCII display on the active session",
+            zh_cn: "切换当前串口会话的 Hex+ASCII 视图",
         },
         ToggleDtrTitle => "pawsh.serial.toggle_dtr.title" {
             en: "Serial: Toggle DTR Signal",
             zh_cn: "串口：切换 DTR 信号",
         },
         ToggleDtrDesc => "pawsh.serial.toggle_dtr.desc" {
-            en: "Toggle the live Data Terminal Ready (DTR) line on the active serial session",
-            zh_cn: "实时切换当前串口会话的 DTR（数据终端就绪）控制线电平",
+            en: "Toggle the DTR line on the active session",
+            zh_cn: "切换当前串口会话的 DTR 控制线",
         },
         ToggleRtsTitle => "pawsh.serial.toggle_rts.title" {
             en: "Serial: Toggle RTS Signal",
             zh_cn: "串口：切换 RTS 信号",
         },
         ToggleRtsDesc => "pawsh.serial.toggle_rts.desc" {
-            en: "Toggle the live Request To Send (RTS) line on the active serial session",
-            zh_cn: "实时切换当前串口会话的 RTS（请求发送）控制线电平",
+            en: "Toggle the RTS line on the active session",
+            zh_cn: "切换当前串口会话的 RTS 控制线",
         },
         RefreshPortsTitle => "pawsh.serial.refresh_ports.title" {
             en: "Serial: Refresh Local Ports",

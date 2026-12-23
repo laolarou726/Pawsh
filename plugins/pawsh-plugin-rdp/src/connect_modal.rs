@@ -287,10 +287,10 @@ pub fn render_rdp_connect_modal(
     let clip_seg = SegmentedControl::new(
         "rdp-draft-clip",
         vec![
-            SegmentedItem::new("Bi-dir"),
-            SegmentedItem::new("Send"),
-            SegmentedItem::new("Recv"),
-            SegmentedItem::new("Off"),
+            SegmentedItem::new(view.msg(RdpKey::ClipBoth)),
+            SegmentedItem::new(view.msg(RdpKey::ClipSend)),
+            SegmentedItem::new(view.msg(RdpKey::ClipRecv)),
+            SegmentedItem::new(view.msg(RdpKey::ClipOff)),
         ],
         clip_idx,
         ct,
@@ -467,14 +467,8 @@ pub fn render_rdp_connect_modal(
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
+                .justify_end()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .child(view.msg(RdpKey::DialogFooterHint)),
-                )
                 .child(
                     div()
                         .flex()

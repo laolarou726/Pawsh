@@ -126,7 +126,7 @@ impl PawshPlugin for MoshPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Mosh Roaming Transport",
             version: env!("CARGO_PKG_VERSION"),
-            description: "UDP roaming Mosh transport wrapper with Windows WSL fallback, saved profiles, and local predictive echo telemetry",
+            description: "Roaming UDP sessions with predictive echo and Windows WSL fallback",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: mosh_capabilities(),

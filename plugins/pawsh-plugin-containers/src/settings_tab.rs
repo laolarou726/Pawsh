@@ -47,7 +47,7 @@ pub fn render_containers_settings_tab(
             snapshot.podman_error.as_deref(),
         ),
         (
-            "Kubernetes (kubectl)",
+            "Kubernetes",
             config.kubectl_binary.as_str(),
             snapshot.kubectl_available,
             snapshot.kubectl_error.as_deref(),

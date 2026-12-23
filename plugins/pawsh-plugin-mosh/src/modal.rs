@@ -47,32 +47,13 @@ pub fn render_mosh_connect_modal(
         680.0
     };
 
-    // Environment status banner
-    let env_banner = if let Some(ref p) = env.mosh_path {
-        let p_str = p.to_string_lossy();
-        Banner::new(
-            "mosh-env-banner",
-            view.fmt(MoshKey::modal_env_native(&p_str)),
-            ct,
-        )
-        .tone(Tone::Success)
-        .motion(motion)
-    } else if config.use_wsl_fallback
-        && let Some(ref p) = env.wsl_path
-    {
-        let p_str = p.to_string_lossy();
-        Banner::new(
-            "mosh-env-banner",
-            view.fmt(MoshKey::modal_env_wsl(&p_str)),
-            ct,
-        )
-        .tone(Tone::Accent)
-        .motion(motion)
-    } else {
+    // Only warn when mosh is missing from the system (ready status lives in Preferences -> Mosh).
+    let env_ready = env.mosh_path.is_some() || (config.use_wsl_fallback && env.wsl_path.is_some());
+    let env_banner = (!env_ready).then(|| {
         Banner::new("mosh-env-banner", view.msg(MoshKey::ModalEnvMissing), ct)
             .tone(Tone::Warning)
             .motion(motion)
-    };
+    });
 
     // Saved profiles section
     let mut saved_section = div().flex().flex_col().gap(px(6.0)).child(
@@ -306,17 +287,8 @@ pub fn render_mosh_connect_modal(
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_between()
+        .justify_end()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(view.msg(MoshKey::ModalFooterHint)),
-        )
         .child(
             div()
                 .flex_shrink_0()
@@ -390,7 +362,7 @@ pub fn render_mosh_connect_modal(
                 ),
         );
 
-    Modal::new("mosh-connect-modal", ct)
+    let mut modal = Modal::new("mosh-connect-modal", ct)
         .width(card_w)
         .max_height(max_h)
         .scrollable(true)
@@ -406,8 +378,11 @@ pub fn render_mosh_connect_modal(
                 window,
                 cx,
             );
-        })
-        .child(env_banner)
+        });
+    if let Some(banner) = env_banner {
+        modal = modal.child(banner);
+    }
+    modal
         .child(saved_section)
         .child(Divider::horizontal(ct))
         .child(Card::new(ct).padding(12.0).motion(motion).child(form_col))

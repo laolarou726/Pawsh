@@ -7,8 +7,8 @@ pawsh_core::define_catalog! {
     pub catalog VncKey (namespace = "vnc") {
         // Connect modal
         DialogTitle => "dialog.title" {
-            en: "VNC Remote Desktop Connection",
-            zh_cn: "VNC 远程桌面连接",
+            en: "VNC Connection",
+            zh_cn: "VNC 连接",
         },
         DialogSecEndpoint => "dialog.sec_endpoint" {
             en: "SERVER & SECURITY",
@@ -27,12 +27,12 @@ pawsh_core::define_catalog! {
             zh_cn: "暂无已保存的 VNC 主机。",
         },
         DialogFieldName => "dialog.field_name" {
-            en: "Profile Name (optional)",
-            zh_cn: "配置名称（可选）",
+            en: "Profile Name",
+            zh_cn: "配置名称",
         },
         DialogPlaceholderName => "dialog.placeholder_name" {
-            en: "e.g. Ubuntu Workstation or Proxmox VM",
-            zh_cn: "例如 Ubuntu 工作站 或 Proxmox 虚拟机",
+            en: "Ubuntu Workstation",
+            zh_cn: "例如：Ubuntu 工作站",
         },
         DialogFieldHost => "dialog.field_host" {
             en: "Hostname / IP *",
@@ -47,16 +47,16 @@ pawsh_core::define_catalog! {
             zh_cn: "端口 / :显示号 *",
         },
         DialogFieldUsername => "dialog.field_username" {
-            en: "Username (X509Plain, optional)",
-            zh_cn: "用户名（X509Plain，可选）",
+            en: "Username",
+            zh_cn: "用户名",
         },
         DialogFieldPassword => "dialog.field_password" {
-            en: "Session Password (never saved to disk)",
-            zh_cn: "本次连接密码（不会写入磁盘）",
+            en: "Password",
+            zh_cn: "密码",
         },
         DialogPlaceholderPassword => "dialog.placeholder_password" {
-            en: "Leave blank to prompt on connect",
-            zh_cn: "留空则在连接时弹窗输入",
+            en: "Prompt on connect",
+            zh_cn: "连接时输入",
         },
         DialogFieldSecurity => "dialog.field_security" {
             en: "Security Mode",
@@ -117,12 +117,12 @@ pawsh_core::define_catalog! {
 
         // Interactive Auth & TLS TOFU modals
         AuthTitle => "auth.title" {
-            en: "VNC Authentication Required",
-            zh_cn: "需要 VNC 身份验证",
+            en: "VNC Authentication",
+            zh_cn: "VNC 身份验证",
         },
         AuthSubtitle => "auth.subtitle" (fn auth_subtitle(endpoint, scheme)) {
-            en: "Server {endpoint} requested {scheme} credentials.",
-            zh_cn: "服务器 {endpoint} 要求提供 {scheme} 凭据。",
+            en: "{endpoint} ({scheme})",
+            zh_cn: "{endpoint}（{scheme}）",
         },
         AuthBtnSubmit => "auth.btn_submit" {
             en: "Authenticate",
@@ -133,16 +133,16 @@ pawsh_core::define_catalog! {
             zh_cn: "验证 VNC TLS 证书",
         },
         CertMismatchTitle => "cert.mismatch_title" {
-            en: "WARNING: VNC TLS Certificate Changed!",
-            zh_cn: "警告：VNC TLS 证书指纹已变化！",
+            en: "Certificate Changed",
+            zh_cn: "证书已变更",
         },
         CertNewDesc => "cert.new_desc" (fn cert_new_desc(endpoint)) {
-            en: "First TLS connection to {endpoint}. Verify the SHA-256 fingerprint before trusting:",
-            zh_cn: "首次通过 TLS 连接到 {endpoint}，信任前请核对 SHA-256 指纹：",
+            en: "First TLS connection to {endpoint}. Verify the SHA-256 fingerprint:",
+            zh_cn: "首次 TLS 连接 {endpoint}，请核对 SHA-256 指纹：",
         },
         CertMismatchDesc => "cert.mismatch_desc" (fn cert_mismatch_desc(endpoint)) {
-            en: "The certificate presented by {endpoint} differs from the previously trusted fingerprint!",
-            zh_cn: "服务器 {endpoint} 提供的证书与之前信任的指纹不一致！",
+            en: "Certificate from {endpoint} does not match the previously trusted fingerprint.",
+            zh_cn: "{endpoint} 的证书与此前信任的指纹不匹配。",
         },
         CertExpectedLabel => "cert.expected_label" {
             en: "Previously Trusted",
@@ -167,8 +167,8 @@ pawsh_core::define_catalog! {
 
         // Live Session Controls (rendered inside DesktopPaneView live drawer)
         LiveSecProtocol => "live.sec_protocol" {
-            en: "VNC PROTOCOL & CODEC (LIVE)",
-            zh_cn: "VNC 协议与编码（实时生效）",
+            en: "VNC PROTOCOL",
+            zh_cn: "VNC 协议",
         },
         LiveEncoding => "live.encoding" {
             en: "Encoding Order",
@@ -183,16 +183,16 @@ pawsh_core::define_catalog! {
             zh_cn: "Tight JPEG 压缩",
         },
         LiveContinuous => "live.continuous" {
-            en: "Continuous Updates (-313)",
-            zh_cn: "连续帧推送 (-313)",
+            en: "Continuous Updates",
+            zh_cn: "连续帧推送",
         },
         LiveKeyboardMode => "live.keyboard_mode" {
             en: "Keyboard Input",
             zh_cn: "键盘模式",
         },
         LiveKbAuto => "live.kb_auto" {
-            en: "Auto (QEMU)",
-            zh_cn: "自动 (QEMU)",
+            en: "Auto",
+            zh_cn: "自动",
         },
         LiveKbKeysym => "live.kb_keysym" {
             en: "Keysym",
@@ -208,13 +208,37 @@ pawsh_core::define_catalog! {
             en: "VNC",
             zh_cn: "VNC",
         },
+        ScaleFit => "scale.fit" {
+            en: "Fit",
+            zh_cn: "适应",
+        },
+        ScaleFill => "scale.fill" {
+            en: "Fill",
+            zh_cn: "填充",
+        },
+        ClipBoth => "clip.both" {
+            en: "Both",
+            zh_cn: "双向",
+        },
+        ClipSend => "clip.send" {
+            en: "Send",
+            zh_cn: "仅发送",
+        },
+        ClipRecv => "clip.recv" {
+            en: "Receive",
+            zh_cn: "仅接收",
+        },
+        ClipOff => "clip.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
         MenuNewVnc => "menu.new_vnc" {
-            en: "VNC Remote Desktop",
+            en: "VNC",
             zh_cn: "VNC 远程桌面",
         },
         MenuNewVncDesc => "menu.new_vnc_desc" {
-            en: "High-performance RFB 3.8 / VeNCrypt graphical session",
-            zh_cn: "高性能 RFB 3.8 / VeNCrypt 图形远程桌面会话",
+            en: "VNC remote desktop session",
+            zh_cn: "VNC 远程桌面会话",
         },
         QcBadgeVnc => "qc.badge_vnc" {
             en: "VNC",
@@ -235,28 +259,28 @@ pawsh_core::define_catalog! {
             zh_cn: "VNC",
         },
         SettingsSecSecurity => "settings.sec_security" {
-            en: "DEFAULT SECURITY & CONNECTION",
-            zh_cn: "默认安全与连接",
+            en: "SECURITY & CONNECTION",
+            zh_cn: "安全与连接",
         },
         SettingsSecCodec => "settings.sec_codec" {
-            en: "DEFAULT ENCODING & PERFORMANCE",
-            zh_cn: "默认编码与性能",
+            en: "ENCODING & PERFORMANCE",
+            zh_cn: "编码与性能",
         },
         SettingsSecDisplay => "settings.sec_display" {
-            en: "DEFAULT DISPLAY & INPUT",
-            zh_cn: "默认显示与输入",
+            en: "DISPLAY & INPUT",
+            zh_cn: "显示与输入",
         },
         SettingsSecCerts => "settings.sec_certs" {
-            en: "TRUSTED TLS CERTIFICATES (TOFU)",
-            zh_cn: "已信任的 TLS 证书 (TOFU)",
+            en: "TRUSTED CERTIFICATES",
+            zh_cn: "受信任证书",
         },
         SettingsSecActions => "settings.sec_actions" {
             en: "QUICK ACTIONS",
             zh_cn: "快捷操作",
         },
         SettingsNoCerts => "settings.no_certs" {
-            en: "No trusted VNC TLS certificate fingerprints saved.",
-            zh_cn: "暂无已保存的 VNC TLS 证书指纹。",
+            en: "No trusted certificates.",
+            zh_cn: "暂无受信任证书。",
         },
         SettingsCompression => "settings.compression" {
             en: "Tight Compression Level",
@@ -267,8 +291,8 @@ pawsh_core::define_catalog! {
             zh_cn: "Tight JPEG 质量",
         },
         SettingsTargetFps => "settings.target_fps" {
-            en: "Target Frame Rate Cap",
-            zh_cn: "目标帧率上限",
+            en: "Target FPS",
+            zh_cn: "目标帧率",
         },
         SettingsFpsUnlimited => "settings.fps_unlimited" {
             en: "Unlimited",
@@ -287,8 +311,8 @@ pawsh_core::define_catalog! {
             zh_cn: "断开后自动重连",
         },
         SettingsTelemetryHud => "settings.telemetry_hud" {
-            en: "Show Telemetry HUD by Default",
-            zh_cn: "默认显示性能监控条",
+            en: "Show Performance Overlay",
+            zh_cn: "显示性能监控条",
         },
         SettingsOpenConnect => "settings.open_connect" {
             en: "New VNC Connection",
@@ -299,8 +323,8 @@ pawsh_core::define_catalog! {
             zh_cn: "清除所有信任证书",
         },
         SettingsInsecureWarning => "settings.insecure_warning" {
-            en: "Warning: Accept Invalid skips certificate identity verification (lab use only).",
-            zh_cn: "警告：「接受无效证书」将跳过服务器身份验证（仅限测试环境）。",
+            en: "Certificate validation is disabled. Connections are vulnerable to interception.",
+            zh_cn: "已禁用证书校验，连接可能遭受中间人攻击。",
         },
     }
 }
@@ -317,16 +341,16 @@ pawsh_core::define_catalog! {
             zh_cn: "VNC：新建远程桌面连接",
         },
         ConnectDesc => "pawsh.vnc.open_connect.desc" {
-            en: "Open the VNC connection manager and saved hosts dialog",
-            zh_cn: "打开 VNC 远程桌面连接与已保存主机管理弹窗",
+            en: "Open VNC connection and saved hosts",
+            zh_cn: "打开 VNC 连接与已保存主机",
         },
         SettingsTitle => "pawsh.vnc.settings.title" {
             en: "VNC: Open Default Settings",
             zh_cn: "VNC：打开默认设置",
         },
         SettingsDesc => "pawsh.vnc.settings.desc" {
-            en: "Configure default VNC encoding, quality, TLS policy, and display preferences",
-            zh_cn: "配置默认 VNC 编码、画质、TLS 证书策略与显示选项",
+            en: "Configure VNC defaults and trusted certificates",
+            zh_cn: "配置 VNC 默认选项与受信任证书",
         },
     }
 }

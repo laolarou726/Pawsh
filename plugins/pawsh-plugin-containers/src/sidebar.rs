@@ -212,28 +212,6 @@ pub fn render_containers_sidebar(
         .flex_col()
         .gap(px(12.0));
 
-    if let Some(remote) = remote_ref {
-        scroll = scroll.child(
-            div()
-                .px(px(10.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .child(render_icon(IconName::Server, 12.0, theme.accent).flex_shrink_0())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent)
-                        .truncate()
-                        .child(view.fmt(ContainersKey::sidebar_remote_banner(&remote.label))),
-                ),
-        );
-    }
-
     if let Some(err) = snapshot.remote_error.as_deref() {
         scroll = scroll.child(
             div().px(px(8.0)).child(

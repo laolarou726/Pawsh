@@ -26,12 +26,12 @@ pawsh_core::define_catalog! {
             zh_cn: "已配置",
         },
         KpiUpload => "kpi.upload" {
-            en: "Upload (TX)",
-            zh_cn: "上传速率 (TX)",
+            en: "Upload",
+            zh_cn: "上传",
         },
         KpiDownload => "kpi.download" {
-            en: "Download (RX)",
-            zh_cn: "下载速率 (RX)",
+            en: "Download",
+            zh_cn: "下载",
         },
         KpiConnections => "kpi.connections" {
             en: "Connections",
@@ -143,7 +143,7 @@ pawsh_core::define_catalog! {
         // Badges & metadata
         BadgeLiveSession => "badge.live_session" {
             en: "Live Session",
-            zh_cn: "复用活跃会话",
+            zh_cn: "活动会话",
         },
         BadgeStandalone => "badge.standalone" {
             en: "Standalone",
@@ -204,8 +204,8 @@ pawsh_core::define_catalog! {
             zh_cn: "SSH 主机配置",
         },
         FormNoHosts => "form.no_hosts" {
-            en: "No SSH profiles discovered yet. Add one in the SSH sidebar or ~/.ssh/config.",
-            zh_cn: "尚未发现 SSH 主机，请在 SSH 侧边栏或 ~/.ssh/config 中添加。",
+            en: "No SSH hosts found. Add one in the SSH sidebar.",
+            zh_cn: "未找到 SSH 主机，请在 SSH 侧边栏中添加。",
         },
         FormBindHost => "form.bind_host" {
             en: "Local Bind Host",
@@ -240,8 +240,8 @@ pawsh_core::define_catalog! {
             zh_cn: "本地目标端口",
         },
         FormNotes => "form.notes" {
-            en: "Notes (optional)",
-            zh_cn: "备注（可选）",
+            en: "Notes",
+            zh_cn: "备注",
         },
         FormAutoStart => "form.auto_start" {
             en: "Auto-start when SSH session connects",
@@ -254,8 +254,8 @@ pawsh_core::define_catalog! {
             zh_cn: "隧道名称不能为空。",
         },
         ErrHostRequired => "err.host_required" {
-            en: "Please select an SSH host profile.",
-            zh_cn: "请选择一个 SSH 主机配置。",
+            en: "Select an SSH host.",
+            zh_cn: "请选择 SSH 主机。",
         },
         ErrInvalidLocalPort => "err.invalid_local_port" {
             en: "Local port must be between 0 and 65535.",
@@ -274,30 +274,30 @@ pawsh_core::define_catalog! {
             zh_cn: "未找到匹配的 SSH 主机配置。",
         },
         NoticeImported => "notice.imported" (fn notice_imported(count)) {
-            en: "Imported {count, plural, one {# tunnel} other {# tunnels}} from SSH config & profiles.",
-            zh_cn: "已从 SSH 配置导入 {count} 条隧道。",
+            en: "Imported {count, plural, one {# tunnel} other {# tunnels}}.",
+            zh_cn: "已导入 {count} 条隧道。",
         },
         NoticeImportNone => "notice.import_none" {
-            en: "No new port forwards found in ~/.ssh/config or saved SSH profiles.",
-            zh_cn: "在 ~/.ssh/config 和已保存主机中未发现新的端口转发规则。",
+            en: "No new port forwards found.",
+            zh_cn: "未发现新的端口转发规则。",
         },
         NoticePortSwitched => "notice.port_switched" (fn notice_port_switched(port)) {
             en: "Switched tunnel port to :{port}.",
             zh_cn: "已将隧道端口切换至 :{port}。",
         },
         NoticeStoppedAll => "notice.stopped_all" {
-            en: "Stopped all active SSH tunnels.",
-            zh_cn: "已停止全部活跃的 SSH 隧道。",
+            en: "Stopped all tunnels.",
+            zh_cn: "已停止全部隧道。",
         },
 
         // Empty states
         EmptyTitle => "empty.title" {
-            en: "No SSH Tunnels Configured",
-            zh_cn: "尚未配置 SSH 隧道",
+            en: "No SSH Tunnels",
+            zh_cn: "暂无 SSH 隧道",
         },
         EmptyFiltered => "empty.filtered" {
-            en: "No tunnels match the selected filter.",
-            zh_cn: "当前筛选条件下没有匹配的隧道。",
+            en: "No matching tunnels",
+            zh_cn: "无匹配的隧道",
         },
 
         // Status bar & settings
@@ -330,8 +330,8 @@ pawsh_core::define_catalog! {
             zh_cn: "显示状态栏隧道指示器",
         },
         SettingsRefreshTitle => "settings.refresh_title" {
-            en: "Traffic Sampler Interval",
-            zh_cn: "流量统计采样间隔",
+            en: "Stats Refresh Interval",
+            zh_cn: "统计刷新间隔",
         },
         TooltipClose => "tooltip.close" {
             en: "Close",
@@ -348,24 +348,24 @@ pawsh_core::define_catalog! {
             zh_cn: "打开 SSH 隧道",
         },
         OpenDesc => "pawsh.ssh_tunnels.open.desc" {
-            en: "Manage Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) port forwards",
-            zh_cn: "管理本地 (-L)、远程 (-R) 与动态 SOCKS5 (-D) 端口转发",
+            en: "Manage local, remote, and SOCKS5 port forwards",
+            zh_cn: "管理本地、远程与 SOCKS5 端口转发",
         },
         StopAllTitle => "pawsh.ssh_tunnels.stop_all.title" {
             en: "Stop All SSH Tunnels",
             zh_cn: "停止所有 SSH 隧道",
         },
         StopAllDesc => "pawsh.ssh_tunnels.stop_all.desc" {
-            en: "Stop every active SSH port-forwarding tunnel",
-            zh_cn: "停止当前全部活跃的 SSH 端口转发隧道",
+            en: "Stop all active SSH tunnels",
+            zh_cn: "停止所有活动的 SSH 隧道",
         },
         ImportConfigTitle => "pawsh.ssh_tunnels.import_config.title" {
             en: "Import Tunnels from ~/.ssh/config",
             zh_cn: "从 ~/.ssh/config 导入隧道",
         },
         ImportConfigDesc => "pawsh.ssh_tunnels.import_config.desc" {
-            en: "Import LocalForward, RemoteForward, and DynamicForward rules",
-            zh_cn: "导入 LocalForward、RemoteForward 与 DynamicForward 规则",
+            en: "Import port-forwarding rules from SSH config",
+            zh_cn: "从 SSH 配置导入端口转发规则",
         },
         CategoryNetwork => "category.network" {
             en: "Network",
@@ -404,11 +404,11 @@ mod tests {
         );
         assert_eq!(
             SshTunnelsKey::notice_imported(1usize).format_static(Locale::En),
-            "Imported 1 tunnel from SSH config & profiles."
+            "Imported 1 tunnel."
         );
         assert_eq!(
             SshTunnelsKey::notice_imported(2usize).format_static(Locale::En),
-            "Imported 2 tunnels from SSH config & profiles."
+            "Imported 2 tunnels."
         );
     }
 }

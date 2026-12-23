@@ -408,7 +408,7 @@ impl PawshPlugin for VncPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "VNC Remote Desktop",
             version: env!("CARGO_PKG_VERSION"),
-            description: "High-performance pure-Rust RFB 3.8 / VeNCrypt TLS remote desktop plugin with Tight/ZRLE/Zlib/Hextile encodings and live session tuning",
+            description: "VNC remote desktop sessions",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: vnc_capabilities(),
@@ -538,10 +538,7 @@ mod tests {
                 .get(&CommandId::from(CMD_SETTINGS))
                 .is_some()
         );
-        assert_eq!(
-            host.i18n().t("vnc.dialog.title"),
-            "VNC Remote Desktop Connection"
-        );
+        assert_eq!(host.i18n().t("vnc.dialog.title"), "VNC Connection");
 
         host.deactivate_plugin(&id).unwrap();
         assert!(!host.is_active(&id));

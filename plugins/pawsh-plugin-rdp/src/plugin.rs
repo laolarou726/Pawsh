@@ -270,7 +270,7 @@ impl PawshPlugin for RdpPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "RDP Remote Desktop",
             version: env!("CARGO_PKG_VERSION"),
-            description: "High-performance pure-Rust RDP (NLA/CredSSP, TLS, EGFX ClearCodec & RemoteFX Progressive, DISP dynamic resize, CLIPRDR clipboard)",
+            description: "RDP remote desktop sessions",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: rdp_capabilities(),

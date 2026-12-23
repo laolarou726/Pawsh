@@ -12,8 +12,8 @@ use crate::ui_plugin::RdpUiMsg;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, ListRow, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
+    Button, ButtonVariant, Card, ControlSize, ListRow, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -573,17 +573,6 @@ pub fn render_rdp_settings_tab(
                 ),
         )
         .child(certs_header)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    Badge::new(format!("{} pinned", config.known_hosts.len()), ct)
-                        .tone(Tone::Neutral),
-                )
-                .child(certs_col),
-        )
+        .child(certs_col)
         .into_any_element()
 }
