@@ -705,9 +705,7 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        if self.pane_context_menu.rendered().is_none() {
-            return None;
-        }
+        self.pane_context_menu.rendered()?;
         let progress = self
             .pane_context_menu
             .tick_with_cx(window, cx, &self.motion)
