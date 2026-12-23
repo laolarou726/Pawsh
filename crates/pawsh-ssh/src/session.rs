@@ -153,6 +153,46 @@ impl SshHandleGeneration {
     }
 }
 
+/// Marker prefix emitted by [`REMOTE_SHELL_CWD_PROBE_CMD`] so stray remote shell startup
+/// banners on stdout can never be misread as a directory path.
+pub const REMOTE_SHELL_CWD_MARKER: &str = "__PAWSH_CWD__=";
+
+/// Read-only POSIX `sh` one-shot probe that resolves the live current working directory of the
+/// interactive PTY shell sharing this [`LiveSshSession`]'s multiplexed `sshd` connection.
+///
+/// Works with zero PTY pollution even when the remote shell does not emit OSC 7 and even when the
+/// prompt omits full directory paths (e.g. `[root@host log]#` or `$ `):
+/// - Linux / Alpine / BusyBox: inspects `/proc/[0-9]*/stat` for the sibling PTY shell (`tty_nr != 0`)
+///   under the same `sshd` session ancestor, preferring its foreground process group (`tpgid`) CWD.
+/// - macOS / BSD: falls back to `ps` + `lsof -d cwd -Fn` on the sibling PTY process.
+/// - Contains no single quotes or `!` characters inside the command body so it runs safely under
+///   `bash`, `zsh`, `dash`, `ash`, `fish`, `csh`, and `tcsh` login shells.
+pub const REMOTE_SHELL_CWD_PROBE_CMD: &str = r#"sh -c 'PATH="$PATH:/usr/sbin:/sbin"; if [ -r /proc/self/stat ]; then read -r s < /proc/self/stat || exit 1; s=${s##*) }; set -- $s; p1=$2; p2=""; if [ -r "/proc/$p1/stat" ]; then read -r s < "/proc/$p1/stat" && { s=${s##*) }; set -- $s; case "$5" in 0) p2=$2 ;; esac; }; fi; for anc in "$p1" "$p2"; do case "$anc" in ""|0|1) continue ;; esac; for f in /proc/[0-9]*/stat; do [ -r "$f" ] || continue; read -r s < "$f" || continue; pid=${s%% *}; [ "$pid" = "$$" ] && continue; [ "$pid" = "$p1" ] && continue; s=${s##*) }; set -- $s; [ "$2" = "$anc" ] || continue; case "$5" in ""|0) continue ;; esac; d=""; if [ "$6" -gt 0 ] 2>/dev/null; then d=$(readlink "/proc/$6/cwd" 2>/dev/null || (cd "/proc/$6/cwd" 2>/dev/null && pwd -P)); fi; if [ -z "$d" ]; then d=$(readlink "/proc/$pid/cwd" 2>/dev/null || (cd "/proc/$pid/cwd" 2>/dev/null && pwd -P)); fi; if [ -n "$d" ]; then printf "__PAWSH_CWD__=%s\n" "$d"; exit 0; fi; done; done; elif command -v ps >/dev/null 2>&1 && command -v lsof >/dev/null 2>&1; then p1=$(ps -o ppid= -p $$ 2>/dev/null | tr -d " \t\r\n"); p2=""; if [ -n "$p1" ]; then t1=$(ps -o tty= -p "$p1" 2>/dev/null | tr -d " \t\r\n"); case "$t1" in ""|"?"|"??") p2=$(ps -o ppid= -p "$p1" 2>/dev/null | tr -d " \t\r\n") ;; esac; fi; for anc in "$p1" "$p2"; do case "$anc" in ""|0|1) continue ;; esac; hit=$(ps -o pid=,ppid=,tty= -ax 2>/dev/null | while read -r pid ppid tty; do [ "$ppid" = "$anc" ] || continue; [ "$pid" = "$$" ] && continue; [ "$pid" = "$p1" ] && continue; case "$tty" in ""|"?"|"??") continue ;; esac; printf "%s %s\n" "$pid" "$tty"; break; done); if [ -n "$hit" ]; then set -- $hit; spid=$1; stty=$2; fg=$(ps -o pid=,stat= -t "$stty" 2>/dev/null | while read -r pid st; do case "$st" in *+*) printf "%s\n" "$pid"; break ;; esac; done); d=""; if [ -n "$fg" ]; then d=$(lsof -a -p "$fg" -d cwd -Fn 2>/dev/null | sed -n "s/^n//p" | head -n 1); fi; if [ -z "$d" ]; then d=$(lsof -a -p "$spid" -d cwd -Fn 2>/dev/null | sed -n "s/^n//p" | head -n 1); fi; if [ -n "$d" ]; then printf "__PAWSH_CWD__=%s\n" "$d"; exit 0; fi; fi; done; fi'"#;
+
+/// Parses stdout returned by [`REMOTE_SHELL_CWD_PROBE_CMD`] into a validated absolute POSIX path.
+pub fn parse_remote_shell_cwd_output(output: &ExecOutput) -> Option<String> {
+    if output.exit_status.is_some_and(|code| code != 0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut resolved = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let Some(path) = line.strip_prefix(REMOTE_SHELL_CWD_MARKER) else {
+            continue;
+        };
+        if path.is_empty()
+            || !path.starts_with('/')
+            || path.ends_with(" (deleted)")
+            || path.chars().any(char::is_control)
+        {
+            continue;
+        }
+        resolved = Some(path.to_string());
+    }
+    resolved
+}
+
 /// Result returned by [`LiveSshSession::exec_oneshot`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecOutput {
@@ -466,6 +506,22 @@ impl LiveSshSession {
         })?
     }
 
+    /// Probes the live working directory of the interactive PTY shell sharing this SSH connection
+    /// via a read-only multiplexed `exec` channel (zero PTY pollution).
+    ///
+    /// Returns `Ok(Some(abs_posix_path))` when resolved, `Ok(None)` when the remote host has no
+    /// sibling PTY shell or does not support `/proc` / `lsof` inspection, or `Err` on transport
+    /// failure / exec rejection / timeout.
+    pub async fn probe_shell_cwd(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<String>, TransportError> {
+        let out = self
+            .exec_oneshot(REMOTE_SHELL_CWD_PROBE_CMD, timeout)
+            .await?;
+        Ok(parse_remote_shell_cwd_output(&out))
+    }
+
     /// Disconnects this standalone session cleanly (for callers created via [`SshClient::connect`]).
     pub async fn disconnect(&self) {
         if let Some(generation) = self.mark_closed() {
@@ -723,5 +779,56 @@ mod tests {
         .await
         .expect("headless auth prompt must fail immediately without hanging");
         assert!(matches!(auth, Err(TransportError::Closed)));
+    }
+
+    #[test]
+    fn parse_remote_shell_cwd_output_handles_markers_spaces_banners_and_rejects_invalid() {
+        let ok = ExecOutput {
+            stdout: b"Welcome banner\n__PAWSH_CWD__=/var/www/my app\r\n".to_vec(),
+            stderr: Vec::new(),
+            exit_status: Some(0),
+        };
+        assert_eq!(
+            parse_remote_shell_cwd_output(&ok).as_deref(),
+            Some("/var/www/my app")
+        );
+
+        let deleted = ExecOutput {
+            stdout: b"__PAWSH_CWD__=/tmp/gone (deleted)\n".to_vec(),
+            stderr: Vec::new(),
+            exit_status: Some(0),
+        };
+        assert_eq!(parse_remote_shell_cwd_output(&deleted), None);
+
+        let relative = ExecOutput {
+            stdout: b"__PAWSH_CWD__=relative/dir\n".to_vec(),
+            stderr: Vec::new(),
+            exit_status: Some(0),
+        };
+        assert_eq!(parse_remote_shell_cwd_output(&relative), None);
+
+        let nonzero = ExecOutput {
+            stdout: b"__PAWSH_CWD__=/var/log\n".to_vec(),
+            stderr: Vec::new(),
+            exit_status: Some(1),
+        };
+        assert_eq!(parse_remote_shell_cwd_output(&nonzero), None);
+
+        let control = ExecOutput {
+            stdout: b"__PAWSH_CWD__=/tmp/\x1b[31mbad\n".to_vec(),
+            stderr: Vec::new(),
+            exit_status: Some(0),
+        };
+        assert_eq!(parse_remote_shell_cwd_output(&control), None);
+
+        // Verify probe script avoids `!` and nested single quotes for csh/tcsh/fish safety.
+        assert!(!REMOTE_SHELL_CWD_PROBE_CMD.contains('!'));
+        assert_eq!(
+            REMOTE_SHELL_CWD_PROBE_CMD
+                .chars()
+                .filter(|&c| c == '\'')
+                .count(),
+            2
+        );
     }
 }

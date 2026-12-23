@@ -58,8 +58,9 @@ pub use scp::{
     ScpClient, ScpError, ScpTransferSummary, shell_quote_posix, validate_scp_entry_name,
 };
 pub use session::{
-    ExecOutput, LiveSshSession, RemoteForwardRegistry, RemoteForwardTarget, SshClient,
-    SshConnectOptions, SshHandleGeneration, SshRegistryEvent, SshSessionRegistry,
+    ExecOutput, LiveSshSession, REMOTE_SHELL_CWD_MARKER, REMOTE_SHELL_CWD_PROBE_CMD,
+    RemoteForwardRegistry, RemoteForwardTarget, SshClient, SshConnectOptions, SshHandleGeneration,
+    SshRegistryEvent, SshSessionRegistry, parse_remote_shell_cwd_output,
 };
 pub use sftp::{
     ConflictDecision, ConflictTargetInfo, DEFAULT_REMOTE_EDIT_MAX_BYTES, DEFAULT_SEARCH_MAX_DEPTH,

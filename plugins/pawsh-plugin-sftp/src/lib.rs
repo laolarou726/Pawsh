@@ -48,7 +48,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use pawsh_core::{PluginId, SessionId};
+use pawsh_core::{ConnectionState, Osc133Marker, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
@@ -144,8 +144,12 @@ impl PawshPlugin for SftpPlugin {
         ctx.subscribe_hooks(
             HookFlags::ON_SESSION_OPENED
                 | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_STATE_CHANGED
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
                 | HookFlags::ON_ACTIVE_PANE_CHANGED
                 | HookFlags::ON_CWD_CHANGED
+                | HookFlags::ON_COMMAND_FINISHED
+                | HookFlags::ON_COMMAND_BLOCK
                 | HookFlags::ON_LOCALE_CHANGED,
         )?;
         ctx.register_command(
@@ -188,26 +192,64 @@ impl PawshPlugin for SftpPlugin {
                 self.shared.handle_session_closed(*session_id);
                 vec![HostAction::NotifyPluginUi]
             }
+            HostEvent::SessionStateChanged { session_id, state } => {
+                if matches!(state, ConnectionState::Connected) {
+                    self.shared.handle_session_connected(*session_id);
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
             HostEvent::SessionCwdUpdated(update) => {
-                if self
+                let changed = self
                     .shared
-                    .handle_session_cwd_updated(update.session_id, &update.cwd)
-                {
+                    .handle_session_cwd_updated(update.session_id, &update.cwd);
+                self.shared.wake_bound_sync_for_session(update.session_id);
+                if changed {
                     vec![HostAction::NotifyPluginUi]
                 } else {
                     Vec::new()
                 }
             }
             HostEvent::CwdChanged { session_id, cwd } => {
-                if self.shared.handle_session_cwd_updated(*session_id, cwd) {
+                let changed = self.shared.handle_session_cwd_updated(*session_id, cwd);
+                self.shared.wake_bound_sync_for_session(*session_id);
+                if changed {
                     vec![HostAction::NotifyPluginUi]
                 } else {
                     Vec::new()
                 }
             }
+            HostEvent::CommandFinished {
+                session_id, cwd, ..
+            } => {
+                let mut changed = false;
+                if let Some(c) = cwd.as_deref() {
+                    changed = self.shared.handle_session_cwd_updated(*session_id, c);
+                }
+                self.shared.wake_bound_sync_for_session(*session_id);
+                if changed {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::CommandBlockUpdated {
+                session_id, marker, ..
+            } => {
+                if matches!(
+                    marker,
+                    Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart
+                ) {
+                    self.shared.wake_bound_sync_for_session(*session_id);
+                }
+                Vec::new()
+            }
             HostEvent::SessionOpened { .. }
+            | HostEvent::ActiveTabChanged(_)
             | HostEvent::ActivePaneChanged(_)
             | HostEvent::LocaleChanged(_) => {
+                self.shared.wake_all_bound_syncs();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
@@ -902,9 +944,12 @@ impl UiPlugin for SftpUiPlugin {
     fn subscribed_events(&self) -> HookFlags {
         HookFlags::ON_SESSION_OPENED
             | HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_STATE_CHANGED
             | HookFlags::ON_ACTIVE_TAB_CHANGED
             | HookFlags::ON_ACTIVE_PANE_CHANGED
             | HookFlags::ON_CWD_CHANGED
+            | HookFlags::ON_COMMAND_FINISHED
+            | HookFlags::ON_COMMAND_BLOCK
             | HookFlags::ON_LOCALE_CHANGED
     }
 
@@ -932,10 +977,19 @@ impl UiPlugin for SftpUiPlugin {
                 self.shared.handle_session_closed(*session_id);
                 vec![HostAction::NotifyPluginUi]
             }
+            HostEvent::SessionStateChanged { session_id, state } => {
+                if matches!(state, ConnectionState::Connected) {
+                    self.shared.handle_session_connected(*session_id);
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
             HostEvent::ActiveTabChanged(_) => {
                 if let Some((key @ SftpInstanceKey::BoundTab(_), _)) = self.shared.focused_input() {
                     self.shared.cancel_input(key);
                 }
+                self.shared.wake_all_bound_syncs();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
@@ -945,25 +999,54 @@ impl UiPlugin for SftpUiPlugin {
                 {
                     self.shared.cancel_input(key);
                 }
+                self.shared.wake_all_bound_syncs();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
             HostEvent::SessionCwdUpdated(update) => {
-                if self
+                let changed = self
                     .shared
-                    .handle_session_cwd_updated(update.session_id, &update.cwd)
-                {
+                    .handle_session_cwd_updated(update.session_id, &update.cwd);
+                self.shared.wake_bound_sync_for_session(update.session_id);
+                if changed {
                     vec![HostAction::NotifyPluginUi]
                 } else {
                     Vec::new()
                 }
             }
             HostEvent::CwdChanged { session_id, cwd } => {
-                if self.shared.handle_session_cwd_updated(*session_id, cwd) {
+                let changed = self.shared.handle_session_cwd_updated(*session_id, cwd);
+                self.shared.wake_bound_sync_for_session(*session_id);
+                if changed {
                     vec![HostAction::NotifyPluginUi]
                 } else {
                     Vec::new()
                 }
+            }
+            HostEvent::CommandFinished {
+                session_id, cwd, ..
+            } => {
+                let mut changed = false;
+                if let Some(c) = cwd.as_deref() {
+                    changed = self.shared.handle_session_cwd_updated(*session_id, c);
+                }
+                self.shared.wake_bound_sync_for_session(*session_id);
+                if changed {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::CommandBlockUpdated {
+                session_id, marker, ..
+            } => {
+                if matches!(
+                    marker,
+                    Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart
+                ) {
+                    self.shared.wake_bound_sync_for_session(*session_id);
+                }
+                Vec::new()
             }
             HostEvent::SessionOpened { .. } | HostEvent::LocaleChanged(_) => {
                 self.shared.bump_revision();
@@ -1229,6 +1312,12 @@ impl UiPlugin for SftpUiPlugin {
         let active_sid = view.active_session.map(|s| s.id);
         self.shared
             .sync_bound_session_from_view(SftpInstanceKey::BoundDrawer, active_sid);
+        if let Some(cursor) = view.active_cursor
+            && !cursor.is_local
+            && let Some(ref cwd) = cursor.cwd
+        {
+            self.shared.observe_prompt_cwd_hint(cursor.session_id, cwd);
+        }
 
         let snap = self.shared.snapshot_instance(SftpInstanceKey::BoundDrawer);
         let transfers = self.shared.transfers.snapshot();
@@ -1349,9 +1438,12 @@ mod tests {
             ui.subscribed_events(),
             HookFlags::ON_SESSION_OPENED
                 | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_STATE_CHANGED
                 | HookFlags::ON_ACTIVE_TAB_CHANGED
                 | HookFlags::ON_ACTIVE_PANE_CHANGED
                 | HookFlags::ON_CWD_CHANGED
+                | HookFlags::ON_COMMAND_FINISHED
+                | HookFlags::ON_COMMAND_BLOCK
                 | HookFlags::ON_LOCALE_CHANGED
         );
 
@@ -2338,5 +2430,395 @@ mod tests {
         assert!(shared.ensure_instance(key).drag_out.active_drag.is_some());
         let _ = ui.process_message(SftpUiMsg::CancelDragOut(key));
         assert!(shared.ensure_instance(key).drag_out.active_drag.is_none());
+    }
+
+    #[test]
+    fn resolve_remote_cwd_expands_tilde_decodes_osc7_uri_and_handles_manual_nav_reentry() {
+        use crate::state::resolve_remote_cwd_path;
+
+        assert_eq!(
+            resolve_remote_cwd_path("file://prod/var/www/my%20app", None).as_deref(),
+            Some("/var/www/my app")
+        );
+        assert_eq!(
+            resolve_remote_cwd_path("~", Some("/home/ops")).as_deref(),
+            Some("/home/ops")
+        );
+        assert_eq!(
+            resolve_remote_cwd_path("~/projects/pawsh", Some("/home/ops")).as_deref(),
+            Some("/home/ops/projects/pawsh")
+        );
+        assert_eq!(resolve_remote_cwd_path("~", None).as_deref(), Some("~"));
+        assert_eq!(
+            resolve_remote_cwd_path("~/app", None).as_deref(),
+            Some("~/app")
+        );
+        assert_eq!(
+            resolve_remote_cwd_path("C:/Users/dev", Some("/home/ops")),
+            None
+        );
+        assert_eq!(
+            resolve_remote_cwd_path("file:///C:/Users/dev", Some("/home/ops")),
+            None
+        );
+        assert_eq!(
+            resolve_remote_cwd_path(r"\\wsl$\Ubuntu\home", Some("/home/ops")),
+            None
+        );
+        assert_eq!(
+            resolve_remote_cwd_path("relative/path", Some("/home/ops")),
+            None
+        );
+
+        // Regression test: if the user manually navigates SFTP to `/srv/app`, then runs
+        // `cd /srv/app` in the terminal (matching `remote_dir`), and later runs `cd ~`,
+        // SFTP must follow back to `/home/ops` cleanly instead of sticking on `/srv/app`.
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(SftpSharedState::with_session_registry(reg));
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_for_test(key, sid, "ops@prod", "/home/ops");
+
+        assert!(!shared.handle_session_cwd_updated(sid, "/home/ops"));
+        shared.spawn_navigate_remote(key, "/srv/app");
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/srv/app");
+
+        // Terminal catches up to `/srv/app` (already displayed) -> records `last_followed_cwd`.
+        assert!(!shared.handle_session_cwd_updated(sid, "file://prod/srv/app"));
+        // Terminal returns to `~` -> expands against `remote_home` (`/home/ops`) and follows!
+        assert!(shared.handle_session_cwd_updated(sid, "~"));
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/home/ops");
+
+        // Terminal moves into `~/logs` -> expands to `/home/ops/logs`.
+        assert!(shared.handle_session_cwd_updated(sid, "~/logs"));
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/home/ops/logs");
+    }
+
+    #[test]
+    fn follow_active_ssh_session_connected_prompt_hints_and_config_sync() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let sid_a = SessionId::new();
+        let live_a = pawsh_ssh::LiveSshSession::new_detached(
+            sid_a,
+            Arc::new(pawsh_ssh::SshProfile::new("host-a", "10.0.0.1", "ops")),
+        );
+        reg.register(live_a);
+
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::clone(&reg)));
+        let mut domain = SftpPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_for_test(key, sid_a, "ops@10.0.0.1", "/home/ops");
+
+        // Prompt CWD hint follows when OSC 7 has not been emitted yet.
+        shared.observe_prompt_cwd_hint(sid_a, "~/deploy");
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/home/ops/deploy");
+
+        // Once authoritative OSC 7 arrives, stale prompt hints are ignored.
+        assert!(shared.handle_session_cwd_updated(sid_a, "/var/log"));
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/var/log");
+        shared.observe_prompt_cwd_hint(sid_a, "/tmp");
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/var/log");
+
+        // Transient attach error is cleared when `SessionStateChanged(Connected)` arrives.
+        shared.set_bound_error_for_test(key, sid_a, "channel failed");
+        assert!(!shared.needs_bound_attach(key, sid_a));
+        let actions = domain.on_host_event(&HostEvent::SessionStateChanged {
+            session_id: sid_a,
+            state: ConnectionState::Connected,
+        });
+        assert!(!actions.is_empty());
+        // Still Error until next attach, but suppression flag was cleared; disconnecting +
+        // re-enabling Follow Active SSH also clears suppression cleanly.
+        shared.disconnect_instance(key);
+        assert!(!shared.needs_bound_attach(key, sid_a));
+        let _ = shared.toggle_follow_active_ssh(key); // off
+        let _ = shared.toggle_follow_active_ssh(key); // on -> clears suppression
+        assert!(shared.needs_bound_attach(key, sid_a));
+
+        // `set_config` propagates `follow_active_ssh` and `show_hidden` to existing panes.
+        let mut cfg = shared.config();
+        cfg.follow_active_ssh = false;
+        cfg.show_hidden = true;
+        shared.set_config(cfg);
+        let snap = shared.ensure_instance(key);
+        assert!(!snap.follow_active_ssh);
+        assert!(snap.show_hidden);
+
+        // `SessionClosed` clears drawer `bound_session_id` and tracked CWD state cleanly.
+        shared.set_bound_connected_for_test(key, sid_a, "ops@10.0.0.1", "/home/ops");
+        shared.handle_session_closed(sid_a);
+        let after_close = shared.ensure_instance(key);
+        assert_eq!(after_close.bound_session_id, None);
+        assert_eq!(after_close.connection, SftpConnectionState::Disconnected);
+        assert_eq!(shared.tracked_session_cwd(sid_a), None);
+        assert!(!shared.is_osc7_authoritative(sid_a));
+    }
+
+    async fn serve_mock_sftp_dir(mut stream: tokio::io::DuplexStream, root: PathBuf) {
+        use pawsh_ssh::sftp::protocol::{
+            FileAttributes, PacketReader, PacketWriter, SSH_FX_EOF, SSH_FX_NO_SUCH_FILE, SSH_FX_OK,
+            SSH_FXP_CLOSE, SSH_FXP_HANDLE, SSH_FXP_INIT, SSH_FXP_NAME, SSH_FXP_OPENDIR,
+            SSH_FXP_READDIR, SSH_FXP_REALPATH, SSH_FXP_STATUS, SSH_FXP_VERSION, read_packet,
+            write_packet,
+        };
+        use std::collections::HashMap;
+        use std::time::UNIX_EPOCH;
+
+        fn resolve_in_root(root: &Path, remote: &str) -> PathBuf {
+            let trimmed = remote.trim_start_matches('/');
+            if trimmed.is_empty() || trimmed == "." {
+                root.to_path_buf()
+            } else {
+                root.join(trimmed)
+            }
+        }
+
+        async fn send_status(
+            stream: &mut tokio::io::DuplexStream,
+            id: u32,
+            code: u32,
+            msg: &str,
+        ) -> bool {
+            let mut w = PacketWriter::new(SSH_FXP_STATUS);
+            w.write_u32(id);
+            w.write_u32(code);
+            w.write_str(msg);
+            w.write_str("en");
+            write_packet(stream, &w.finish()).await.is_ok()
+        }
+
+        let mut dir_handles: HashMap<Vec<u8>, Option<Vec<(String, PathBuf)>>> = HashMap::new();
+        let mut next_h = 1u32;
+
+        while let Ok(pkt) = read_packet(&mut stream).await {
+            let mut r = PacketReader::new(&pkt.payload);
+            match pkt.packet_type {
+                SSH_FXP_INIT => {
+                    let mut w = PacketWriter::new(SSH_FXP_VERSION);
+                    w.write_u32(3);
+                    if write_packet(&mut stream, &w.finish()).await.is_err() {
+                        break;
+                    }
+                }
+                SSH_FXP_REALPATH => {
+                    let Ok(id) = r.read_u32() else { break };
+                    let Ok(path) = r.read_str() else { break };
+                    let resolved = if path == "." || path.is_empty() {
+                        "/".to_string()
+                    } else {
+                        normalize_remote_path(&path)
+                    };
+                    let mut w = PacketWriter::new(SSH_FXP_NAME);
+                    w.write_u32(id);
+                    w.write_u32(1);
+                    w.write_str(&resolved);
+                    w.write_str(&resolved);
+                    w.write_attrs(&FileAttributes::default());
+                    if write_packet(&mut stream, &w.finish()).await.is_err() {
+                        break;
+                    }
+                }
+                SSH_FXP_OPENDIR => {
+                    let Ok(id) = r.read_u32() else { break };
+                    let Ok(path) = r.read_str() else { break };
+                    let local = resolve_in_root(&root, &path);
+                    match std::fs::read_dir(&local) {
+                        Ok(rd) => {
+                            let mut items = Vec::new();
+                            for entry in rd.flatten() {
+                                let name = entry.file_name().to_string_lossy().into_owned();
+                                items.push((name, entry.path()));
+                            }
+                            let handle = format!("d{next_h}").into_bytes();
+                            next_h += 1;
+                            dir_handles.insert(handle.clone(), Some(items));
+                            let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                            w.write_u32(id);
+                            w.write_bytes(&handle);
+                            if write_packet(&mut stream, &w.finish()).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            if !send_status(&mut stream, id, SSH_FX_NO_SUCH_FILE, &err.to_string())
+                                .await
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                SSH_FXP_READDIR => {
+                    let Ok(id) = r.read_u32() else { break };
+                    let Ok(handle) = r.read_bytes() else { break };
+                    let batch = dir_handles.get_mut(&handle).and_then(Option::take);
+                    match batch {
+                        Some(items) if !items.is_empty() => {
+                            let mut w = PacketWriter::new(SSH_FXP_NAME);
+                            w.write_u32(id);
+                            w.write_u32(u32::try_from(items.len()).unwrap_or(u32::MAX));
+                            for (name, local_path) in items {
+                                let meta = std::fs::metadata(&local_path).ok();
+                                let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+                                let size = meta
+                                    .as_ref()
+                                    .map_or(0, |m| if is_dir { 0 } else { m.len() });
+                                let mtime = meta
+                                    .as_ref()
+                                    .and_then(|m| m.modified().ok())
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
+                                let mode = if is_dir { 0o040755 } else { 0o100644 };
+                                let attrs = FileAttributes {
+                                    size: Some(size),
+                                    uid: Some(1000),
+                                    gid: Some(1000),
+                                    permissions: Some(mode),
+                                    atime: mtime,
+                                    mtime,
+                                };
+                                let longname = if is_dir {
+                                    format!("drwxr-xr-x 1 ops ops 0 Jan 1 00:00 {name}")
+                                } else {
+                                    format!("-rw-r--r-- 1 ops ops {size} Jan 1 00:00 {name}")
+                                };
+                                w.write_str(&name);
+                                w.write_str(&longname);
+                                w.write_attrs(&attrs);
+                            }
+                            if write_packet(&mut stream, &w.finish()).await.is_err() {
+                                break;
+                            }
+                        }
+                        _ => {
+                            if !send_status(&mut stream, id, SSH_FX_EOF, "eof").await {
+                                break;
+                            }
+                        }
+                    }
+                }
+                SSH_FXP_CLOSE => {
+                    let Ok(id) = r.read_u32() else { break };
+                    let Ok(handle) = r.read_bytes() else { break };
+                    dir_handles.remove(&handle);
+                    if !send_status(&mut stream, id, SSH_FX_OK, "ok").await {
+                        break;
+                    }
+                }
+                _ => {
+                    let Ok(id) = r.read_u32() else { break };
+                    if !send_status(&mut stream, id, SSH_FX_NO_SUCH_FILE, "unsupported").await {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_sftp_syncs_file_list_on_content_create_modify_delete_and_cwd_change() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pawsh-sftp-live-sync-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        std::fs::write(root.join("sub").join("nested.log"), b"log-data").unwrap();
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(serve_mock_sftp_dir(server_io, root.clone()));
+        let client = pawsh_ssh::SftpClient::from_stream(client_io)
+            .await
+            .expect("connect mock sftp stream");
+
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(SftpSharedState::with_session_registry(reg));
+        shared.activate(None, None);
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_with_client_for_test(key, sid, "ops@prod", "/", client);
+
+        // 1. Initial sync populates `[sub, notes.txt]`.
+        assert!(shared.sync_remote_dir_once(key).await);
+        let snap1 = shared.ensure_instance(key);
+        let names1: Vec<&str> = snap1
+            .visible_remote_entries()
+            .into_iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names1, vec!["sub", "notes.txt"]);
+        let notes1 = snap1
+            .remote_entries
+            .iter()
+            .find(|e| e.name == "notes.txt")
+            .unwrap();
+        assert_eq!(notes1.metadata.size, 5);
+
+        // Select `notes.txt` and confirm an unchanged sync does not bump revision or drop selection.
+        shared.select_remote(key, "/notes.txt".to_string());
+        let rev_idle = shared.revision();
+        assert!(!shared.sync_remote_dir_once(key).await);
+        assert_eq!(shared.revision(), rev_idle);
+        assert_eq!(
+            shared.ensure_instance(key).selected_remote.as_deref(),
+            Some("/notes.txt")
+        );
+
+        // 2. Creating a file in the bound directory syncs into the file list and keeps selection.
+        std::fs::write(root.join("created.txt"), b"new file").unwrap();
+        assert!(shared.sync_remote_dir_once(key).await);
+        assert!(shared.revision() > rev_idle);
+        let snap2 = shared.ensure_instance(key);
+        let names2: Vec<&str> = snap2
+            .visible_remote_entries()
+            .into_iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names2, vec!["sub", "created.txt", "notes.txt"]);
+        assert_eq!(snap2.selected_remote.as_deref(), Some("/notes.txt"));
+
+        // 3. Modifying `notes.txt` content in-place updates its size in the file list and preserves selection.
+        std::fs::write(root.join("notes.txt"), b"updated file content!").unwrap();
+        assert!(shared.sync_remote_dir_once(key).await);
+        let snap3 = shared.ensure_instance(key);
+        let notes3 = snap3
+            .remote_entries
+            .iter()
+            .find(|e| e.name == "notes.txt")
+            .unwrap();
+        assert_eq!(notes3.metadata.size, 21);
+        assert_eq!(snap3.selected_remote.as_deref(), Some("/notes.txt"));
+
+        // 4. Deleting the selected file removes it from the file list and clears stale selection.
+        std::fs::remove_file(root.join("notes.txt")).unwrap();
+        assert!(shared.sync_remote_dir_once(key).await);
+        let snap4 = shared.ensure_instance(key);
+        assert!(snap4.remote_entries.iter().all(|e| e.name != "notes.txt"));
+        assert_eq!(snap4.selected_remote, None);
+
+        // 5. Following terminal CWD into `/sub` switches directory & loads `[nested.log]` atomically.
+        assert!(shared.handle_session_cwd_updated(sid, "file://prod/sub"));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let snap = shared.ensure_instance(key);
+            if snap.remote_dir == "/sub"
+                && snap.remote_entries.iter().any(|e| e.name == "nested.log")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let snap5 = shared.ensure_instance(key);
+        assert_eq!(snap5.remote_dir, "/sub");
+        assert_eq!(snap5.remote_entries.len(), 1);
+        assert_eq!(snap5.remote_entries[0].name, "nested.log");
+
+        shared.disconnect_instance(key);
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

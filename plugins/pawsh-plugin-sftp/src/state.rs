@@ -22,7 +22,7 @@ use crate::transfers::{
 use gpui_kit::{App, Keystroke};
 use parking_lot::RwLock;
 use pawsh_core::SessionId;
-use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
+use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry, SessionCwdUpdate};
 use pawsh_ssh::{
     ConflictDecision, ConflictTargetInfo, DEFAULT_REMOTE_EDIT_MAX_BYTES, LiveSshSession,
     RemoteEditUploadOutcome, RemoteFileEditSession, RemoteSearchMatch, RemoteSearchOptions,
@@ -39,6 +39,25 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinHandle;
+
+/// Polling cadence for automatic bound SFTP directory & CWD synchronization when open.
+const DEFAULT_BOUND_SYNC_INTERVAL: Duration = Duration::from_millis(1500);
+
+/// Relaxed polling cadence for large directories (`> 500` entries) to avoid saturating SFTP.
+const LARGE_DIR_BOUND_SYNC_INTERVAL: Duration = Duration::from_millis(3500);
+
+/// Relaxed polling cadence for very large directories (`> 2000` entries).
+const HUGE_DIR_BOUND_SYNC_INTERVAL: Duration = Duration::from_millis(6000);
+
+/// Upper bound on a single background directory listing sync RPC.
+const BOUND_SYNC_LS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Upper bound on a single read-only remote shell CWD exec probe.
+const BOUND_CWD_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Stop retrying remote exec CWD probes for the current SSH connection epoch after this many
+/// consecutive unsupported/failed probes (reset automatically on reconnect).
+const MAX_CONSECUTIVE_CWD_PROBE_FAILURES: u32 = 3;
 
 /// Sort column for Local & Remote SFTP file tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +507,11 @@ struct SftpSessionPane {
     snap: SftpInstanceSnapshot,
     client: Option<Arc<tokio::sync::Mutex<SftpClient>>>,
     epoch_watcher: Option<JoinHandle<()>>,
+    bound_sync_watcher: Option<JoinHandle<()>>,
+    sync_wake: Arc<tokio::sync::Notify>,
+    exec_cwd_reset: Arc<AtomicU64>,
+    connect_seq: u64,
+    nav_seq: u64,
     search_cancel: Option<TransferCancelToken>,
     remote_edits: Vec<ActiveRemoteEditRuntime>,
     local_loaded_once: bool,
@@ -538,6 +562,11 @@ impl SftpSessionPane {
             },
             client: None,
             epoch_watcher: None,
+            bound_sync_watcher: None,
+            sync_wake: Arc::new(tokio::sync::Notify::new()),
+            exec_cwd_reset: Arc::new(AtomicU64::new(0)),
+            connect_seq: 0,
+            nav_seq: 0,
             search_cancel: None,
             remote_edits: Vec::new(),
             local_loaded_once: false,
@@ -548,6 +577,9 @@ impl SftpSessionPane {
 
     fn abort_watcher(&mut self) {
         if let Some(h) = self.epoch_watcher.take() {
+            h.abort();
+        }
+        if let Some(h) = self.bound_sync_watcher.take() {
             h.abort();
         }
     }
@@ -781,6 +813,12 @@ pub struct SftpSharedState {
     focused_instance: RwLock<Option<SftpInstanceKey>>,
     last_active_ssh_session: RwLock<Option<SessionId>>,
     session_cwds: RwLock<HashMap<SessionId, String>>,
+    /// Sessions that have reported authoritative OSC 7 / 9;9 / 1337 CWD updates.
+    osc7_authoritative_sessions: RwLock<HashSet<SessionId>>,
+    /// Sessions where live SSH exec CWD probing has succeeded for the active connection.
+    exec_cwd_active_sessions: RwLock<HashSet<SessionId>>,
+    /// Last prompt-derived CWD hint seen per session to avoid redundant work across renders.
+    last_prompt_hints: RwLock<HashMap<SessionId, String>>,
     ssh_profiles_service: RwLock<Option<Arc<RwLock<Vec<SshProfile>>>>>,
     saved_profiles: RwLock<Vec<SshProfile>>,
     profiles_loaded: AtomicBool,
@@ -818,6 +856,9 @@ impl SftpSharedState {
             focused_instance: RwLock::new(None),
             last_active_ssh_session: RwLock::new(None),
             session_cwds: RwLock::new(HashMap::new()),
+            osc7_authoritative_sessions: RwLock::new(HashSet::new()),
+            exec_cwd_active_sessions: RwLock::new(HashSet::new()),
+            last_prompt_hints: RwLock::new(HashMap::new()),
             ssh_profiles_service: RwLock::new(None),
             saved_profiles: RwLock::new(Vec::new()),
             profiles_loaded: AtomicBool::new(false),
@@ -864,10 +905,13 @@ impl SftpSharedState {
     }
 
     pub fn set_drawer_open(&self, open: bool) {
-        self.drawer_open.store(open, Ordering::Release);
+        let prev = self.drawer_open.swap(open, Ordering::AcqRel);
         if !open && *self.focused_instance.read() == Some(SftpInstanceKey::BoundDrawer) {
             self.cancel_input(SftpInstanceKey::BoundDrawer);
             return;
+        }
+        if open && !prev {
+            self.wake_bound_sync(SftpInstanceKey::BoundDrawer);
         }
         self.bump_revision();
     }
@@ -890,10 +934,16 @@ impl SftpSharedState {
         let cfg = cfg.clamped();
         {
             let mut instances = self.instances.write();
-            for pane in instances.values_mut() {
+            for (&key, pane) in &mut *instances {
                 pane.snap.conflict_policy = cfg.conflict_policy;
                 pane.snap.external_editor.clone_from(&cfg.external_editor);
                 pane.snap.follow_terminal_cwd = cfg.follow_terminal_cwd;
+                pane.snap.show_hidden = cfg.show_hidden;
+                pane.snap.sort_column = cfg.sort_column;
+                pane.snap.sort_ascending = cfg.sort_ascending;
+                if key.is_drawer() {
+                    pane.snap.follow_active_ssh = cfg.follow_active_ssh;
+                }
                 pane.sync_bookmarks(&cfg);
             }
         }
@@ -919,6 +969,8 @@ impl SftpSharedState {
         {
             let mut guard = self.instances.write();
             for pane in guard.values_mut() {
+                pane.connect_seq = pane.connect_seq.wrapping_add(1);
+                pane.nav_seq = pane.nav_seq.wrapping_add(1);
                 pane.abort_watcher();
                 pane.cancel_search();
                 sessions_to_cleanup.extend(pane.cleanup_all_remote_edits());
@@ -932,6 +984,9 @@ impl SftpSharedState {
             }
         }
         self.session_cwds.write().clear();
+        self.osc7_authoritative_sessions.write().clear();
+        self.exec_cwd_active_sessions.write().clear();
+        self.last_prompt_hints.write().clear();
         *self.focused_instance.write() = None;
         *self.ssh_profiles_service.write() = None;
         self.has_focused_input.store(false, Ordering::Release);
@@ -1050,29 +1105,73 @@ impl SftpSharedState {
         )
     }
 
-    /// Records the latest OSC 7 terminal CWD for `session_id` and automatically navigates any
-    /// connected bound SFTP pane with `follow_terminal_cwd == true`, guarding cleanly against
-    /// redundant fetches for identical paths.
+    /// Records the latest OSC 7 / 9;9 / 1337 terminal CWD for `session_id` and automatically
+    /// navigates any connected bound SFTP pane with `follow_terminal_cwd == true`, expanding `~`
+    /// against each pane's `remote_home` and guarding cleanly against redundant fetches.
     pub fn handle_session_cwd_updated(
         self: &Arc<Self>,
         session_id: SessionId,
         raw_cwd: &str,
     ) -> bool {
-        let trimmed = raw_cwd.trim();
-        if trimmed.is_empty() {
+        let Some(parsed) = resolve_remote_cwd_path(raw_cwd, None) else {
             return false;
+        };
+
+        self.osc7_authoritative_sessions.write().insert(session_id);
+        self.session_cwds.write().insert(session_id, parsed.clone());
+        self.apply_followed_cwd_for_session(session_id, &parsed)
+    }
+
+    /// Observes a prompt-derived CWD hint (e.g. from `WorkspaceRenderView::active_cursor`) for
+    /// non-local SSH sessions when authoritative OSC 7 CWD has not been emitted.
+    ///
+    /// Edge-triggered on prompt hint changes to stay lock-free/allocation-free across steady
+    /// frames. When live SSH exec CWD probing is active for `session_id`, wakes the canonical
+    /// probe instead of overwriting with a potentially symlinked prompt path.
+    pub fn observe_prompt_cwd_hint(self: &Arc<Self>, session_id: SessionId, raw_hint: &str) {
+        if self
+            .osc7_authoritative_sessions
+            .read()
+            .contains(&session_id)
+        {
+            return;
         }
-        // Reject local Windows drive paths (`C:\...` / `C:/...`) for POSIX remote navigation.
-        if looks_like_windows_drive_path(trimmed) {
-            return false;
+        if self.session_registry.get(session_id).is_none() {
+            return;
+        }
+        let Some(parsed) = resolve_remote_cwd_path(raw_hint, None) else {
+            return;
+        };
+        if self
+            .last_prompt_hints
+            .read()
+            .get(&session_id)
+            .map(String::as_str)
+            == Some(parsed.as_str())
+        {
+            return;
+        }
+        self.last_prompt_hints
+            .write()
+            .insert(session_id, parsed.clone());
+
+        if self.exec_cwd_active_sessions.read().contains(&session_id) {
+            self.wake_bound_sync_for_session(session_id);
+            return;
         }
 
-        let norm = normalize_remote_path(trimmed);
-        self.session_cwds.write().insert(session_id, norm.clone());
+        self.session_cwds.write().insert(session_id, parsed.clone());
+        let _ = self.apply_followed_cwd_for_session(session_id, &parsed);
+    }
 
-        let targets: Vec<SftpInstanceKey> = {
+    fn apply_followed_cwd_for_session(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        cwd_or_tilde: &str,
+    ) -> bool {
+        let targets: Vec<(SftpInstanceKey, String)> = {
             let mut guard = self.instances.write();
-            let mut keys = Vec::new();
+            let mut navs = Vec::new();
             for (&key, pane) in guard.iter_mut() {
                 if !pane.snap.follow_terminal_cwd
                     || pane.snap.bound_session_id != Some(session_id)
@@ -1080,24 +1179,91 @@ impl SftpSharedState {
                 {
                     continue;
                 }
-                if pane.snap.remote_dir == norm
-                    || pane.last_followed_cwd.as_ref() == Some(&(session_id, norm.clone()))
-                {
+                let Some(resolved) =
+                    resolve_remote_cwd_path(cwd_or_tilde, Some(&pane.snap.remote_home))
+                else {
+                    continue;
+                };
+                if pane.snap.remote_dir == resolved {
+                    // Terminal CWD now matches the displayed directory: record it as the latest
+                    // followed CWD so leaving it later (e.g. `cd ..`) triggers navigation cleanly.
+                    pane.last_followed_cwd = Some((session_id, resolved));
                     continue;
                 }
-                pane.last_followed_cwd = Some((session_id, norm.clone()));
-                keys.push(key);
+                if pane.last_followed_cwd.as_ref() == Some(&(session_id, resolved.clone())) {
+                    continue;
+                }
+                pane.last_followed_cwd = Some((session_id, resolved.clone()));
+                navs.push((key, resolved));
             }
-            keys
+            navs
         };
 
         if targets.is_empty() {
             return false;
         }
-        for key in targets {
-            self.spawn_navigate_remote(key, &norm);
+        for (key, target_dir) in targets {
+            self.spawn_follow_cwd_remote(key, session_id, &target_dir);
         }
         true
+    }
+
+    /// Wakes the background bound sync watcher for `key` to check CWD & remote file changes now.
+    pub fn wake_bound_sync(&self, key: SftpInstanceKey) {
+        if let Some(pane) = self.instances.read().get(&key) {
+            pane.sync_wake.notify_one();
+        }
+    }
+
+    /// Wakes all connected bound SFTP instances currently attached to `session_id`.
+    pub fn wake_bound_sync_for_session(&self, session_id: SessionId) {
+        let guard = self.instances.read();
+        for pane in guard.values() {
+            if pane.snap.bound_session_id == Some(session_id) && pane.snap.connection.is_connected()
+            {
+                pane.sync_wake.notify_one();
+            }
+        }
+    }
+
+    /// Wakes all connected bound SFTP instances (e.g. after switching back to an SFTP tab).
+    pub fn wake_all_bound_syncs(&self) {
+        let guard = self.instances.read();
+        for (&key, pane) in &*guard {
+            if !key.is_standalone() && pane.snap.connection.is_connected() {
+                pane.sync_wake.notify_one();
+            }
+        }
+    }
+
+    /// Handles a session transitioning to `ConnectionState::Connected`, clearing transient attach
+    /// failures, resetting exec CWD probe backoff, and waking bound sync watchers.
+    pub fn handle_session_connected(&self, session_id: SessionId) {
+        self.exec_cwd_active_sessions.write().remove(&session_id);
+        {
+            let mut guard = self.instances.write();
+            for pane in guard.values_mut() {
+                if pane.snap.bound_session_id == Some(session_id) {
+                    if matches!(pane.snap.connection, SftpConnectionState::Error(_))
+                        && pane.auto_attach_suppressed_for == Some(session_id)
+                    {
+                        pane.auto_attach_suppressed_for = None;
+                    }
+                    pane.exec_cwd_reset.fetch_add(1, Ordering::AcqRel);
+                    if pane.snap.connection.is_connected() {
+                        pane.sync_wake.notify_one();
+                    }
+                }
+            }
+        }
+        self.bump_revision();
+    }
+
+    /// Returns whether authoritative OSC 7 / 9;9 / 1337 CWD updates have been observed for `session_id`.
+    pub fn is_osc7_authoritative(&self, session_id: SessionId) -> bool {
+        self.osc7_authoritative_sessions
+            .read()
+            .contains(&session_id)
     }
 
     /// Returns the last observed terminal CWD for `session_id`, if any.
@@ -1120,6 +1286,38 @@ impl SftpSharedState {
         let pane = guard
             .entry(key)
             .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+        pane.connect_seq = pane.connect_seq.wrapping_add(1);
+        pane.nav_seq = pane.nav_seq.wrapping_add(1);
+        pane.snap.bound_session_id = Some(sid);
+        pane.snap.connection = SftpConnectionState::Connected {
+            label: host_label.to_string(),
+            binding: SftpBinding::BoundToSession(sid),
+            epoch: 1,
+        };
+        pane.snap.remote_home = normalize_remote_path(remote_dir);
+        pane.snap.remote_dir = normalize_remote_path(remote_dir);
+        pane.sync_bookmarks(&cfg);
+    }
+
+    /// Test helper: injects a connected bound state backed by a live/mock [`SftpClient`] (e.g.
+    /// `SftpClient::from_stream`) so tests can deterministically verify live directory sync.
+    #[cfg(test)]
+    pub(crate) fn set_bound_connected_with_client_for_test(
+        &self,
+        key: SftpInstanceKey,
+        sid: SessionId,
+        host_label: &str,
+        remote_dir: &str,
+        client: SftpClient,
+    ) {
+        let mut guard = self.instances.write();
+        let cfg = self.config.read().clone();
+        let pane = guard
+            .entry(key)
+            .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+        pane.connect_seq = pane.connect_seq.wrapping_add(1);
+        pane.nav_seq = pane.nav_seq.wrapping_add(1);
+        pane.client = Some(Arc::new(tokio::sync::Mutex::new(client)));
         pane.snap.bound_session_id = Some(sid);
         pane.snap.connection = SftpConnectionState::Connected {
             label: host_label.to_string(),
@@ -1232,6 +1430,9 @@ impl SftpSharedState {
             *self.last_active_ssh_session.write() = None;
         }
         self.session_cwds.write().remove(&closed_id);
+        self.osc7_authoritative_sessions.write().remove(&closed_id);
+        self.exec_cwd_active_sessions.write().remove(&closed_id);
+        self.last_prompt_hints.write().remove(&closed_id);
 
         let mut changed = false;
         let mut keys_to_cancel_conflicts = Vec::new();
@@ -1257,13 +1458,19 @@ impl SftpSharedState {
                             ..
                         } | SftpConnectionState::Connecting { .. }
                             | SftpConnectionState::Reconnecting { .. }
+                            | SftpConnectionState::Error(_)
                     )
                 {
+                    pane.connect_seq = pane.connect_seq.wrapping_add(1);
+                    pane.nav_seq = pane.nav_seq.wrapping_add(1);
                     pane.abort_watcher();
                     pane.cancel_search();
                     edit_sessions_to_drop.extend(pane.cleanup_all_remote_edits());
                     pane.cleanup_preview();
                     pane.client = None;
+                    if key.is_drawer() {
+                        pane.snap.bound_session_id = None;
+                    }
                     pane.snap.connection = SftpConnectionState::Disconnected;
                     pane.snap.remote_entries.clear();
                     pane.snap.bookmarks.clear();
@@ -1563,6 +1770,11 @@ impl SftpSharedState {
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
             pane.snap.follow_active_ssh = !pane.snap.follow_active_ssh;
+            if pane.snap.follow_active_ssh {
+                // Re-enabling Follow Active SSH clears any prior manual disconnect suppression
+                // so the next render immediately attaches to the focused SSH session.
+                pane.auto_attach_suppressed_for = None;
+            }
             pane.snap.follow_active_ssh
         };
         let mut cfg = self.config.write();
@@ -1573,8 +1785,8 @@ impl SftpSharedState {
         out
     }
 
-    /// Toggles "Follow Terminal CWD" (OSC 7) for `key`, persists it in `SftpConfig`, and when
-    /// enabled immediately navigates to the bound session's tracked CWD if different.
+    /// Toggles "Follow Terminal CWD" for `key`, persists it in `SftpConfig`, and when enabled
+    /// immediately navigates to the bound session's tracked CWD (or wakes live shell CWD probing).
     pub fn toggle_follow_terminal_cwd(self: &Arc<Self>, key: SftpInstanceKey) -> SftpConfig {
         let (next_follow, immediate_nav) = {
             let mut guard = self.instances.write();
@@ -1585,13 +1797,17 @@ impl SftpSharedState {
             pane.snap.follow_terminal_cwd = !pane.snap.follow_terminal_cwd;
             let enabled = pane.snap.follow_terminal_cwd;
             let nav = if enabled && pane.snap.connection.is_connected() {
+                pane.exec_cwd_reset.fetch_add(1, Ordering::AcqRel);
+                pane.sync_wake.notify_one();
                 pane.snap.bound_session_id.and_then(|sid| {
                     let tracked = self.session_cwds.read().get(&sid).cloned()?;
-                    if tracked == pane.snap.remote_dir {
+                    let resolved = resolve_remote_cwd_path(&tracked, Some(&pane.snap.remote_home))?;
+                    if resolved == pane.snap.remote_dir {
+                        pane.last_followed_cwd = Some((sid, resolved));
                         None
                     } else {
-                        pane.last_followed_cwd = Some((sid, tracked.clone()));
-                        Some(tracked)
+                        pane.last_followed_cwd = Some((sid, resolved.clone()));
+                        Some((sid, resolved))
                     }
                 })
             } else {
@@ -1604,8 +1820,8 @@ impl SftpSharedState {
             cfg.follow_terminal_cwd = next_follow;
             cfg.clone()
         };
-        if let Some(target_dir) = immediate_nav {
-            self.spawn_navigate_remote(key, &target_dir);
+        if let Some((sid, target_dir)) = immediate_nav {
+            self.spawn_follow_cwd_remote(key, sid, &target_dir);
         }
         self.bump_revision();
         out
@@ -2418,8 +2634,10 @@ impl SftpSharedState {
         });
     }
 
-    /// Attaches an SFTP instance directly to a live SSH session (zero re-authentication!)
-    /// and watches `live.subscribe_epoch()` to reopen the SFTP channel across reconnects.
+    /// Attaches an SFTP instance directly to a live SSH session (zero re-authentication!),
+    /// watches `live.subscribe_epoch()` to reopen the SFTP channel across reconnects, and runs
+    /// a background bound sync watcher keeping both remote directory contents and terminal CWD
+    /// in sync with the live session.
     pub fn spawn_attach_bound(self: &Arc<Self>, key: SftpInstanceKey, session_id: SessionId) {
         let Some(live) = self.session_registry.get(session_id) else {
             self.set_banner(
@@ -2430,15 +2648,18 @@ impl SftpSharedState {
             return;
         };
         let label = live.profile().display_address();
-        let follow_cwd = {
+        let (follow_cwd, my_connect_seq, sync_wake, exec_cwd_reset, prev_client) = {
             let mut guard = self.instances.write();
             let cfg = self.config.read().clone();
             let pane = guard
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+            pane.connect_seq = pane.connect_seq.wrapping_add(1);
+            pane.nav_seq = pane.nav_seq.wrapping_add(1);
+            let seq = pane.connect_seq;
             pane.abort_watcher();
             pane.cancel_search();
-            pane.client = None;
+            let prev = pane.client.take();
             pane.auto_attach_suppressed_for = None;
             pane.last_followed_cwd = None;
             pane.snap.bound_session_id = Some(session_id);
@@ -2448,15 +2669,28 @@ impl SftpSharedState {
             pane.snap.remote_loading = true;
             pane.snap.remote_error = None;
             pane.snap.status_banner = None;
-            pane.snap.follow_terminal_cwd
+            (
+                pane.snap.follow_terminal_cwd,
+                seq,
+                Arc::clone(&pane.sync_wake),
+                Arc::clone(&pane.exec_cwd_reset),
+                prev,
+            )
         };
         self.bump_revision();
+
+        if let Some(old_client) = prev_client {
+            self.tokio_handle().spawn(async move {
+                let _ = old_client.lock().await.close().await;
+            });
+        }
 
         let tracked_cwd = if follow_cwd {
             self.session_cwds.read().get(&session_id).cloned()
         } else {
             None
         };
+        let osc7_authoritative = self.is_osc7_authoritative(session_id);
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
@@ -2470,34 +2704,89 @@ impl SftpSharedState {
                         .unwrap_or_else(|_| "/".to_string());
                     let home_norm = normalize_remote_path(&home);
 
-                    // Prefer live tracked OSC 7 CWD if Follow Terminal CWD is enabled and readable.
-                    let (start_dir, initial_ls) = if let Some(ref cwd) = tracked_cwd {
-                        match client.ls(cwd).await {
-                            Ok(entries) => (cwd.clone(), Ok(entries)),
-                            Err(_) => (home_norm.clone(), client.ls(&home_norm).await),
+                    // Resolve the initial directory when Follow Terminal CWD is enabled:
+                    // 1. Authoritative OSC 7 CWD if already reported.
+                    // 2. Otherwise probe the interactive remote shell's live CWD over `exec`
+                    //    so attaching to an already-active SSH session lands directly in its CWD.
+                    // 3. Fallback to any prompt-derived CWD hint or the SFTP home directory.
+                    let resolved_tracked = tracked_cwd
+                        .as_deref()
+                        .and_then(|c| resolve_remote_cwd_path(c, Some(&home_norm)));
+                    let initial_target_cwd = if follow_cwd {
+                        if osc7_authoritative {
+                            resolved_tracked
+                        } else {
+                            match live.probe_shell_cwd(BOUND_CWD_PROBE_TIMEOUT).await {
+                                Ok(Some(probed)) => {
+                                    let norm = normalize_remote_path(&probed);
+                                    shared.exec_cwd_active_sessions.write().insert(session_id);
+                                    shared.session_cwds.write().insert(session_id, norm.clone());
+                                    Some(norm)
+                                }
+                                _ => resolved_tracked,
+                            }
                         }
                     } else {
-                        (home_norm.clone(), client.ls(&home_norm).await)
+                        None
                     };
 
+                    let (start_dir, initial_ls, followed_dir) =
+                        if let Some(ref cwd) = initial_target_cwd {
+                            match client.ls(cwd).await {
+                                Ok(entries) => (cwd.clone(), Ok(entries), Some(cwd.clone())),
+                                Err(_) => (home_norm.clone(), client.ls(&home_norm).await, None),
+                            }
+                        } else {
+                            (home_norm.clone(), client.ls(&home_norm).await, None)
+                        };
+
                     let client_arc = Arc::new(tokio::sync::Mutex::new(client));
+
+                    // Verify this attach attempt has not been superseded before installing watchers.
+                    let still_current = shared
+                        .instances
+                        .read()
+                        .get(&key)
+                        .is_some_and(|pane| pane.connect_seq == my_connect_seq);
+                    if !still_current {
+                        let _ = client_arc.lock().await.close().await;
+                        return;
+                    }
 
                     // Watch seamless reconnect epochs and automatically reopen SFTP channel!
                     let watcher = spawn_epoch_reopen_watcher(
                         Arc::clone(&shared),
                         key,
+                        my_connect_seq,
                         &live,
                         Arc::clone(&client_arc),
                         label.clone(),
+                        Arc::clone(&sync_wake),
+                        Arc::clone(&exec_cwd_reset),
                     );
 
-                    {
+                    // Watch live remote directory contents & terminal CWD changes on the bound session.
+                    let sync_watcher = spawn_bound_sync_watcher(
+                        Arc::clone(&shared),
+                        key,
+                        session_id,
+                        my_connect_seq,
+                        live.clone(),
+                        Arc::clone(&client_arc),
+                        sync_wake,
+                        exec_cwd_reset,
+                    );
+
+                    let committed = {
                         let cfg = shared.config.read().clone();
                         let mut guard = shared.instances.write();
-                        if let Some(pane) = guard.get_mut(&key) {
+                        if let Some(pane) = guard.get_mut(&key)
+                            && pane.connect_seq == my_connect_seq
+                        {
                             pane.abort_watcher();
-                            pane.client = Some(client_arc);
+                            pane.client = Some(Arc::clone(&client_arc));
                             pane.epoch_watcher = Some(watcher);
+                            pane.bound_sync_watcher = Some(sync_watcher);
                             pane.snap.bound_session_id = Some(session_id);
                             pane.snap.connection = SftpConnectionState::Connected {
                                 label,
@@ -2506,7 +2795,7 @@ impl SftpSharedState {
                             };
                             pane.snap.remote_home = home_norm;
                             pane.snap.remote_dir = start_dir;
-                            pane.last_followed_cwd = tracked_cwd.map(|c| (session_id, c));
+                            pane.last_followed_cwd = followed_dir.map(|c| (session_id, c));
                             pane.snap.remote_loading = false;
                             pane.snap.selected_remote = None;
                             pane.sync_bookmarks(&cfg);
@@ -2525,18 +2814,33 @@ impl SftpSharedState {
                                     pane.snap.remote_error = Some(err.to_string());
                                 }
                             }
+                            true
+                        } else {
+                            watcher.abort();
+                            sync_watcher.abort();
+                            false
                         }
+                    };
+                    if committed {
+                        shared.bump_revision();
+                    } else {
+                        let _ = client_arc.lock().await.close().await;
                     }
-                    shared.bump_revision();
                 }
                 Err(err) => {
-                    if let Some(pane) = shared.instances.write().get_mut(&key) {
+                    let mut updated = false;
+                    if let Some(pane) = shared.instances.write().get_mut(&key)
+                        && pane.connect_seq == my_connect_seq
+                    {
                         pane.auto_attach_suppressed_for = Some(session_id);
                         pane.snap.remote_loading = false;
                         pane.snap.connection = SftpConnectionState::Error(err.to_string());
                         pane.snap.remote_error = Some(err.to_string());
+                        updated = true;
                     }
-                    shared.bump_revision();
+                    if updated {
+                        shared.bump_revision();
+                    }
                 }
             }
         });
@@ -2552,15 +2856,18 @@ impl SftpSharedState {
     /// Establishes an independent standalone SFTP connection (`SftpClient::connect_standalone`).
     pub fn spawn_connect_standalone(self: &Arc<Self>, key: SftpInstanceKey, profile: SshProfile) {
         let label = profile.display_address();
-        {
+        let (my_connect_seq, prev_client) = {
             let mut guard = self.instances.write();
             let cfg = self.config.read().clone();
             let pane = guard
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+            pane.connect_seq = pane.connect_seq.wrapping_add(1);
+            pane.nav_seq = pane.nav_seq.wrapping_add(1);
+            let seq = pane.connect_seq;
             pane.abort_watcher();
             pane.cancel_search();
-            pane.client = None;
+            let prev = pane.client.take();
             pane.snap.bound_session_id = None;
             pane.snap.connection = SftpConnectionState::Connecting {
                 label: label.clone(),
@@ -2568,8 +2875,15 @@ impl SftpSharedState {
             pane.snap.remote_loading = true;
             pane.snap.remote_error = None;
             pane.snap.status_banner = None;
-        }
+            (seq, prev)
+        };
         self.bump_revision();
+
+        if let Some(old_client) = prev_client {
+            self.tokio_handle().spawn(async move {
+                let _ = old_client.lock().await.close().await;
+            });
+        }
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
@@ -2586,12 +2900,14 @@ impl SftpSharedState {
                     let initial_ls = client.ls(&home_norm).await;
                     let client_arc = Arc::new(tokio::sync::Mutex::new(client));
 
-                    {
+                    let committed = {
                         let cfg = shared.config.read().clone();
                         let mut guard = shared.instances.write();
-                        if let Some(pane) = guard.get_mut(&key) {
+                        if let Some(pane) = guard.get_mut(&key)
+                            && pane.connect_seq == my_connect_seq
+                        {
                             pane.abort_watcher();
-                            pane.client = Some(client_arc);
+                            pane.client = Some(Arc::clone(&client_arc));
                             pane.snap.connection = SftpConnectionState::Connected {
                                 label,
                                 binding,
@@ -2611,17 +2927,30 @@ impl SftpSharedState {
                                     pane.snap.remote_error = Some(err.to_string());
                                 }
                             }
+                            true
+                        } else {
+                            false
                         }
+                    };
+                    if committed {
+                        shared.bump_revision();
+                    } else {
+                        let _ = client_arc.lock().await.close().await;
                     }
-                    shared.bump_revision();
                 }
                 Err(err) => {
-                    if let Some(pane) = shared.instances.write().get_mut(&key) {
+                    let mut updated = false;
+                    if let Some(pane) = shared.instances.write().get_mut(&key)
+                        && pane.connect_seq == my_connect_seq
+                    {
                         pane.snap.remote_loading = false;
                         pane.snap.connection = SftpConnectionState::Error(err.to_string());
                         pane.snap.remote_error = Some(err.to_string());
+                        updated = true;
                     }
-                    shared.bump_revision();
+                    if updated {
+                        shared.bump_revision();
+                    }
                 }
             }
         });
@@ -2632,6 +2961,8 @@ impl SftpSharedState {
         let (client_to_close, edit_sessions) = {
             let mut guard = self.instances.write();
             if let Some(pane) = guard.get_mut(&key) {
+                pane.connect_seq = pane.connect_seq.wrapping_add(1);
+                pane.nav_seq = pane.nav_seq.wrapping_add(1);
                 pane.abort_watcher();
                 pane.cancel_search();
                 let edits = pane.cleanup_all_remote_edits();
@@ -2671,17 +3002,18 @@ impl SftpSharedState {
 
     pub fn spawn_navigate_remote(self: &Arc<Self>, key: SftpInstanceKey, path: &str) {
         let norm = normalize_remote_path(path);
-        let client = {
+        let (client, expected_connect_seq, expected_nav_seq) = {
             let mut guard = self.instances.write();
             let Some(pane) = guard.get_mut(&key) else {
                 return;
             };
+            pane.nav_seq = pane.nav_seq.wrapping_add(1);
             pane.snap.remote_dir.clone_from(&norm);
             pane.snap.selected_remote = None;
             pane.snap.pending_delete = None;
             pane.snap.remote_loading = true;
             pane.snap.remote_error = None;
-            pane.client.clone()
+            (pane.client.clone(), pane.connect_seq, pane.nav_seq)
         };
         self.bump_revision();
 
@@ -2694,8 +3026,11 @@ impl SftpSharedState {
                 let guard = client.lock().await;
                 guard.ls(&norm).await
             };
+            let mut updated = false;
             let mut map = shared.instances.write();
             if let Some(pane) = map.get_mut(&key)
+                && pane.connect_seq == expected_connect_seq
+                && pane.nav_seq == expected_nav_seq
                 && pane.snap.remote_dir == norm
             {
                 pane.snap.remote_loading = false;
@@ -2708,10 +3043,195 @@ impl SftpSharedState {
                         pane.snap.remote_error = Some(err.to_string());
                     }
                 }
+                updated = true;
             }
             drop(map);
-            shared.bump_revision();
+            if updated {
+                shared.bump_revision();
+            }
         });
+    }
+
+    /// Follows a terminal CWD change cleanly without flashing a loading/error state when a live
+    /// SFTP client is attached (atomically committing `remote_dir` + `remote_entries` on `ls`
+    /// success), while still updating `remote_dir` synchronously in client-less unit tests.
+    fn spawn_follow_cwd_remote(
+        self: &Arc<Self>,
+        key: SftpInstanceKey,
+        session_id: SessionId,
+        path: &str,
+    ) {
+        let norm = normalize_remote_path(path);
+        let (client, expected_connect_seq, expected_nav_seq) = {
+            let mut guard = self.instances.write();
+            let Some(pane) = guard.get_mut(&key) else {
+                return;
+            };
+            pane.nav_seq = pane.nav_seq.wrapping_add(1);
+            let client = pane.client.clone();
+            if client.is_none() {
+                // Headless/unit-test bound state without an active SFTP transport: update
+                // `remote_dir` synchronously so state-machine assertions observe it immediately.
+                pane.snap.remote_dir.clone_from(&norm);
+                pane.snap.selected_remote = None;
+                pane.snap.pending_delete = None;
+            }
+            (client, pane.connect_seq, pane.nav_seq)
+        };
+        let Some(client) = client else {
+            self.bump_revision();
+            return;
+        };
+
+        let shared = Arc::clone(self);
+        self.tokio_handle().spawn(async move {
+            let res = {
+                let guard = client.lock().await;
+                tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, guard.ls(&norm)).await
+            };
+            let mut updated = false;
+            let mut map = shared.instances.write();
+            if let Some(pane) = map.get_mut(&key)
+                && pane.connect_seq == expected_connect_seq
+                && pane.nav_seq == expected_nav_seq
+                && pane.snap.connection.is_connected()
+            {
+                match res {
+                    Ok(Ok(entries)) => {
+                        pane.snap.remote_dir.clone_from(&norm);
+                        pane.snap.remote_entries = entries;
+                        pane.snap.remote_loading = false;
+                        pane.snap.remote_error = None;
+                        pane.snap.selected_remote = None;
+                        pane.snap.pending_delete = None;
+                        pane.last_followed_cwd = Some((session_id, norm));
+                        updated = true;
+                    }
+                    Ok(Err(err)) => {
+                        tracing::debug!(
+                            path = %norm,
+                            %err,
+                            "SFTP follow-CWD directory listing failed; retaining current directory"
+                        );
+                        if pane.last_followed_cwd.as_ref() == Some(&(session_id, norm)) {
+                            pane.last_followed_cwd = None;
+                        }
+                    }
+                    Err(_) => {
+                        if pane.last_followed_cwd.as_ref() == Some(&(session_id, norm)) {
+                            pane.last_followed_cwd = None;
+                        }
+                    }
+                }
+            }
+            drop(map);
+            if updated {
+                shared.bump_revision();
+            }
+        });
+    }
+
+    /// Performs a single non-flickering remote directory sync against `key`'s connected SFTP
+    /// client, returning `true` when the file list changed (added, removed, renamed, resized,
+    /// modified, or permission-changed entries).
+    ///
+    /// Uses `try_lock()` so background syncing never contends with active transfers, searches,
+    /// or explicit user navigation, and preserves the current selection if the entry still exists.
+    pub async fn sync_remote_dir_once(self: &Arc<Self>, key: SftpInstanceKey) -> bool {
+        let (client, current_dir, expected_connect_seq, expected_nav_seq) = {
+            let guard = self.instances.read();
+            let Some(pane) = guard.get(&key) else {
+                return false;
+            };
+            if !pane.snap.connection.is_connected() || pane.snap.remote_loading {
+                return false;
+            }
+            let Some(client) = pane.client.clone() else {
+                return false;
+            };
+            (
+                client,
+                pane.snap.remote_dir.clone(),
+                pane.connect_seq,
+                pane.nav_seq,
+            )
+        };
+
+        let res = {
+            let Ok(guard) = client.try_lock() else {
+                return false;
+            };
+            tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, guard.ls(&current_dir)).await
+        };
+
+        let changed = {
+            let mut map = self.instances.write();
+            let Some(pane) = map.get_mut(&key) else {
+                return false;
+            };
+            if pane.connect_seq != expected_connect_seq
+                || pane.nav_seq != expected_nav_seq
+                || pane.snap.remote_dir != current_dir
+                || !pane.snap.connection.is_connected()
+                || pane.snap.remote_loading
+            {
+                return false;
+            }
+            match res {
+                Ok(Ok(fresh_entries)) => {
+                    let entries_changed =
+                        remote_entries_changed(&pane.snap.remote_entries, &fresh_entries);
+                    let had_error = pane.snap.remote_error.is_some();
+                    if !entries_changed && !had_error {
+                        false
+                    } else {
+                        pane.snap.remote_entries = fresh_entries;
+                        pane.snap.remote_error = None;
+                        if let Some(ref sel) = pane.snap.selected_remote
+                            && !pane.snap.remote_entries.iter().any(|e| &e.path == sel)
+                        {
+                            pane.snap.selected_remote = None;
+                        }
+                        if let Some(ref del) = pane.snap.pending_delete
+                            && !pane.snap.remote_entries.iter().any(|e| e.path == del.path)
+                        {
+                            pane.snap.pending_delete = None;
+                        }
+                        true
+                    }
+                }
+                Ok(Err(err)) if err.is_not_found() => {
+                    let err_msg = err.to_string();
+                    let changed = !pane.snap.remote_entries.is_empty()
+                        || pane.snap.remote_error.as_deref() != Some(err_msg.as_str());
+                    pane.snap.remote_entries.clear();
+                    pane.snap.selected_remote = None;
+                    pane.snap.pending_delete = None;
+                    pane.snap.remote_error = Some(err_msg);
+                    changed
+                }
+                Ok(Err(err)) => {
+                    tracing::debug!(
+                        dir = %current_dir,
+                        %err,
+                        "background SFTP directory sync failed; retaining current snapshot"
+                    );
+                    false
+                }
+                Err(_) => {
+                    tracing::debug!(
+                        dir = %current_dir,
+                        "background SFTP directory sync timed out"
+                    );
+                    false
+                }
+            }
+        };
+
+        if changed {
+            self.bump_revision();
+        }
+        changed
     }
 
     pub fn spawn_refresh_remote(self: &Arc<Self>, key: SftpInstanceKey) {
@@ -3165,6 +3685,77 @@ fn looks_like_windows_drive_path(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Parses an incoming CWD payload (`file://host/path`, POSIX absolute path, or `~`/`~/...`) into
+/// a clean POSIX remote path, rejecting Windows drive/UNC paths and relative tokens.
+///
+/// When `remote_home` is `Some`, expands `~` and `~/...` against it; when `None`, preserves
+/// normalized `~` / `~/...` so it can be expanded once the bound SFTP session resolves its home.
+pub(crate) fn resolve_remote_cwd_path(raw: &str, remote_home: Option<&str>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+
+    let decoded = if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"file://"))
+    {
+        SessionCwdUpdate::parse_osc7(SessionId::new(), None, trimmed)?.cwd
+    } else {
+        trimmed.to_string()
+    };
+
+    let path = decoded.trim();
+    if path.is_empty() || looks_like_windows_drive_path(path) || path.starts_with("\\\\") {
+        return None;
+    }
+
+    if path == "~" {
+        return Some(remote_home.map_or_else(|| "~".to_string(), normalize_remote_path));
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = remote_home {
+            let joined = join_remote_path(&normalize_remote_path(home), rest);
+            return Some(normalize_remote_path(&joined));
+        }
+        let cleaned_rest = rest.trim_start_matches('/');
+        return Some(if cleaned_rest.is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{cleaned_rest}")
+        });
+    }
+    if !path.starts_with('/') {
+        return None;
+    }
+    Some(normalize_remote_path(path))
+}
+
+fn remote_entries_changed(current: &[SftpDirEntry], fresh: &[SftpDirEntry]) -> bool {
+    if current.len() != fresh.len() {
+        return true;
+    }
+    current.iter().zip(fresh.iter()).any(|(a, b)| {
+        a.name != b.name
+            || a.path != b.path
+            || a.metadata.kind != b.metadata.kind
+            || a.metadata.size != b.metadata.size
+            || a.metadata.permissions != b.metadata.permissions
+            || a.metadata.mtime != b.metadata.mtime
+    })
+}
+
+fn bound_sync_interval_for_entry_count(count: usize) -> Duration {
+    if count > 2_000 {
+        HUGE_DIR_BOUND_SYNC_INTERVAL
+    } else if count > 500 {
+        LARGE_DIR_BOUND_SYNC_INTERVAL
+    } else {
+        DEFAULT_BOUND_SYNC_INTERVAL
+    }
+}
+
 fn write_preview_image_temp(name: &str, bytes: &[u8]) -> std::io::Result<(PathBuf, PathBuf)> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3309,12 +3900,19 @@ async fn sync_remote_edit_once(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "epoch watcher coordinates shared state, instance/generation ids, live session, client, label, and sync wake handles"
+)]
 fn spawn_epoch_reopen_watcher(
     shared: Arc<SftpSharedState>,
     key: SftpInstanceKey,
+    expected_connect_seq: u64,
     live: &LiveSshSession,
     client: Arc<tokio::sync::Mutex<SftpClient>>,
     label: String,
+    sync_wake: Arc<tokio::sync::Notify>,
+    exec_cwd_reset: Arc<AtomicU64>,
 ) -> JoinHandle<()> {
     let mut epoch_rx = live.subscribe_epoch();
     let mut last_epoch = *epoch_rx.borrow();
@@ -3326,10 +3924,21 @@ fn spawn_epoch_reopen_watcher(
                 continue;
             }
             last_epoch = new_epoch;
-            if let Some(pane) = shared.instances.write().get_mut(&key) {
-                pane.snap.connection = SftpConnectionState::Reconnecting {
-                    label: label.clone(),
-                };
+            let still_current = {
+                let mut guard = shared.instances.write();
+                if let Some(pane) = guard.get_mut(&key)
+                    && pane.connect_seq == expected_connect_seq
+                {
+                    pane.snap.connection = SftpConnectionState::Reconnecting {
+                        label: label.clone(),
+                    };
+                    true
+                } else {
+                    false
+                }
+            };
+            if !still_current {
+                break;
             }
             shared.bump_revision();
 
@@ -3337,29 +3946,213 @@ fn spawn_epoch_reopen_watcher(
             match reopen_res {
                 Ok(()) => {
                     let binding = client.lock().await.binding();
-                    if let Some(pane) = shared.instances.write().get_mut(&key) {
-                        pane.snap.connection = SftpConnectionState::Connected {
-                            label: label.clone(),
-                            binding,
-                            epoch: new_epoch,
-                        };
-                        pane.snap.status_banner = Some((
-                            false,
-                            pawsh_core::global_i18n()
-                                .msg(SftpKey::NoticeReopened)
-                                .into_owned(),
-                        ));
+                    let committed = {
+                        let mut guard = shared.instances.write();
+                        if let Some(pane) = guard.get_mut(&key)
+                            && pane.connect_seq == expected_connect_seq
+                        {
+                            pane.snap.connection = SftpConnectionState::Connected {
+                                label: label.clone(),
+                                binding,
+                                epoch: new_epoch,
+                            };
+                            pane.snap.status_banner = Some((
+                                false,
+                                pawsh_core::global_i18n()
+                                    .msg(SftpKey::NoticeReopened)
+                                    .into_owned(),
+                            ));
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !committed {
+                        break;
                     }
+                    exec_cwd_reset.fetch_add(1, Ordering::AcqRel);
                     shared.bump_revision();
                     shared.spawn_refresh_remote(key);
+                    sync_wake.notify_one();
                 }
                 Err(err) => {
-                    if let Some(pane) = shared.instances.write().get_mut(&key) {
+                    let mut updated = false;
+                    if let Some(pane) = shared.instances.write().get_mut(&key)
+                        && pane.connect_seq == expected_connect_seq
+                    {
                         pane.snap.connection = SftpConnectionState::Error(err.to_string());
+                        updated = true;
+                    }
+                    if !updated {
+                        break;
                     }
                     shared.bump_revision();
                 }
             }
+        }
+    })
+}
+
+/// Background synchronization loop for a connected bound SFTP pane (`BoundDrawer` or `BoundTab`):
+/// 1. When `follow_terminal_cwd` is enabled and OSC 7 has not been emitted by the remote shell,
+///    probes the interactive PTY shell's live working directory via [`LiveSshSession::probe_shell_cwd`]
+///    so SFTP follows `cd` commands on standard Linux/macOS/BSD servers automatically.
+/// 2. Silently refreshes the displayed remote directory listing over the multiplexed SFTP channel
+///    using `try_lock()` (zero contention with transfers/user actions, zero UI flicker/repaint
+///    when unchanged) so file creations, deletions, renames, content edits, and permission changes
+///    from the terminal appear automatically.
+/// 3. Pauses completely when `BoundDrawer` is closed (`0` network traffic while hidden) and wakes
+///    immediately on command completion, drawer open, tab focus, or toggle changes.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "bound sync watcher coordinates shared state, instance/session/generation ids, live session, client, and wake/reset handles"
+)]
+fn spawn_bound_sync_watcher(
+    shared: Arc<SftpSharedState>,
+    key: SftpInstanceKey,
+    session_id: SessionId,
+    expected_connect_seq: u64,
+    live: LiveSshSession,
+    client: Arc<tokio::sync::Mutex<SftpClient>>,
+    sync_wake: Arc<tokio::sync::Notify>,
+    exec_cwd_reset: Arc<AtomicU64>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_reset_seen = exec_cwd_reset.load(Ordering::Acquire);
+        let mut consecutive_cwd_probe_failures = 0u32;
+        let mut exec_cwd_disabled = false;
+
+        loop {
+            let entry_count = shared
+                .instances
+                .read()
+                .get(&key)
+                .map_or(0, |p| p.snap.remote_entries.len());
+            let interval = bound_sync_interval_for_entry_count(entry_count);
+
+            let woke_early = tokio::select! {
+                () = tokio::time::sleep(interval) => false,
+                () = sync_wake.notified() => true,
+            };
+            if woke_early {
+                // Brief settle window so an in-flight shell `cd` or file write finishes before probing.
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+
+            if !shared.is_active() {
+                break;
+            }
+
+            let cur_reset = exec_cwd_reset.load(Ordering::Acquire);
+            if cur_reset != last_reset_seen {
+                last_reset_seen = cur_reset;
+                consecutive_cwd_probe_failures = 0;
+                exec_cwd_disabled = false;
+            }
+
+            let Some((follow_cwd, current_dir, last_followed, nav_seq)) = ({
+                let guard = shared.instances.read();
+                guard.get(&key).and_then(|pane| {
+                    if pane.connect_seq != expected_connect_seq
+                        || pane.snap.bound_session_id != Some(session_id)
+                    {
+                        return None;
+                    }
+                    Some((
+                        pane.snap.follow_terminal_cwd,
+                        pane.snap.remote_dir.clone(),
+                        pane.last_followed_cwd.clone(),
+                        pane.nav_seq,
+                    ))
+                })
+            }) else {
+                break;
+            };
+
+            if !live.is_connected() {
+                continue;
+            }
+            if key.is_drawer() && !shared.is_drawer_open() {
+                continue;
+            }
+
+            let is_connected_and_idle = {
+                let guard = shared.instances.read();
+                guard.get(&key).is_some_and(|pane| {
+                    pane.connect_seq == expected_connect_seq
+                        && pane.snap.connection.is_connected()
+                        && !pane.snap.remote_loading
+                })
+            };
+            if !is_connected_and_idle {
+                continue;
+            }
+
+            // 1. Live remote shell CWD sync when Follow Terminal CWD is enabled and OSC 7 is absent.
+            let mut navigated_this_tick = false;
+            if follow_cwd && !exec_cwd_disabled && !shared.is_osc7_authoritative(session_id) {
+                if let Ok(Some(probed)) = live.probe_shell_cwd(BOUND_CWD_PROBE_TIMEOUT).await {
+                    consecutive_cwd_probe_failures = 0;
+                    let norm = normalize_remote_path(&probed);
+                    shared.exec_cwd_active_sessions.write().insert(session_id);
+                    shared.session_cwds.write().insert(session_id, norm.clone());
+
+                    if norm == current_dir {
+                        if last_followed.as_ref() != Some(&(session_id, norm.clone()))
+                            && let Some(pane) = shared.instances.write().get_mut(&key)
+                            && pane.connect_seq == expected_connect_seq
+                            && pane.snap.remote_dir == norm
+                        {
+                            pane.last_followed_cwd = Some((session_id, norm));
+                        }
+                    } else if last_followed.as_ref() != Some(&(session_id, norm.clone()))
+                        && let Ok(guard) = client.try_lock()
+                    {
+                        let ls_res =
+                            tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, guard.ls(&norm)).await;
+                        drop(guard);
+                        if let Ok(Ok(entries)) = ls_res {
+                            let committed = {
+                                let mut map = shared.instances.write();
+                                if let Some(pane) = map.get_mut(&key)
+                                    && pane.connect_seq == expected_connect_seq
+                                    && pane.nav_seq == nav_seq
+                                    && pane.snap.follow_terminal_cwd
+                                    && pane.snap.connection.is_connected()
+                                {
+                                    pane.snap.remote_dir.clone_from(&norm);
+                                    pane.snap.remote_entries = entries;
+                                    pane.snap.remote_error = None;
+                                    pane.snap.selected_remote = None;
+                                    pane.snap.pending_delete = None;
+                                    pane.last_followed_cwd = Some((session_id, norm));
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if committed {
+                                shared.bump_revision();
+                                navigated_this_tick = true;
+                            }
+                        }
+                    }
+                } else {
+                    consecutive_cwd_probe_failures =
+                        consecutive_cwd_probe_failures.saturating_add(1);
+                    if consecutive_cwd_probe_failures >= MAX_CONSECUTIVE_CWD_PROBE_FAILURES {
+                        exec_cwd_disabled = true;
+                        shared.exec_cwd_active_sessions.write().remove(&session_id);
+                    }
+                }
+            }
+
+            if navigated_this_tick {
+                continue;
+            }
+
+            // 2. Non-flickering live remote directory file-list sync.
+            let _ = shared.sync_remote_dir_once(key).await;
         }
     })
 }

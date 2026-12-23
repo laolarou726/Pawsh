@@ -74,6 +74,7 @@ struct FullMockServer {
     sftp_root: Option<PathBuf>,
     allow_telemetry: bool,
     scp_missing: bool,
+    mock_shell_cwd: Arc<Mutex<Option<String>>>,
     drop_first_shell_after_ms: Option<u64>,
     shell_count: Arc<AtomicU32>,
     connection_count: Arc<AtomicU32>,
@@ -90,6 +91,7 @@ impl FullMockServer {
             sftp_root: None,
             allow_telemetry: true,
             scp_missing: false,
+            mock_shell_cwd: Arc::new(Mutex::new(None)),
             drop_first_shell_after_ms: None,
             shell_count: Arc::new(AtomicU32::new(0)),
             connection_count: Arc::new(AtomicU32::new(0)),
@@ -398,6 +400,22 @@ impl server::Handler for FullMockConn {
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
         let cmd = String::from_utf8_lossy(data).into_owned();
+        if cmd.contains(pawsh_ssh::REMOTE_SHELL_CWD_MARKER) {
+            session.channel_success(channel)?;
+            let mock_cwd = self.cfg.mock_shell_cwd.lock().clone();
+            if let Some(cwd) = mock_cwd {
+                let payload = format!(
+                    "login banner\n{}{cwd}\n",
+                    pawsh_ssh::REMOTE_SHELL_CWD_MARKER
+                );
+                session.data(channel, payload.into_bytes())?;
+            }
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        }
+
         if cmd == "pwd" {
             session.channel_success(channel)?;
             session.data(channel, b"/srv/app\n".as_slice())?;
@@ -2260,6 +2278,65 @@ mod tests {
         );
 
         ssh_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn live_ssh_session_probe_shell_cwd_tracks_remote_directory_changes() {
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let server_pub = server_key.public_key().clone();
+        let mock = FullMockServer::password("cwd-secret");
+        let mock_cwd = Arc::clone(&mock.mock_shell_cwd);
+        *mock_cwd.lock() = Some("/srv/app".to_string());
+
+        let (port, srv_handle) = spawn_server(server_key, mock).await;
+        let dir = temp_dir("probe-cwd");
+        let kh = build_trusted_store(&dir, &[(port, &server_pub)]);
+        let cred_store = store_with_passwords(&[(port, "tester", "cwd-secret")]);
+
+        let mut profile = SshProfile::new("cwd-box", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+
+        let live = SshClient::connect(
+            profile,
+            SshConnectOptions {
+                known_hosts: kh,
+                credential_store: Arc::clone(&cred_store) as Arc<dyn pawsh_ssh::CredentialStore>,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("connect mock ssh");
+
+        assert_eq!(
+            live.probe_shell_cwd(Duration::from_secs(3))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("/srv/app")
+        );
+
+        // Simulate `cd "/var/log/my service"` on the remote interactive shell.
+        *mock_cwd.lock() = Some("/var/log/my service".to_string());
+        assert_eq!(
+            live.probe_shell_cwd(Duration::from_secs(3))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("/var/log/my service")
+        );
+
+        // When no sibling PTY shell is present, probe returns Ok(None) cleanly.
+        *mock_cwd.lock() = None;
+        assert_eq!(
+            live.probe_shell_cwd(Duration::from_secs(3)).await.unwrap(),
+            None
+        );
+
+        live.disconnect().await;
+        srv_handle.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }
