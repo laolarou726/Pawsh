@@ -747,32 +747,32 @@ pub fn render_settings_tab(
                     snap.discovered_contributors.len(),
                 ))),
         );
-            for (c_idx, desc) in snap.discovered_contributors.iter().enumerate() {
-                let enabled = cfg.is_contributor_scope_enabled(&desc.scope_id);
-                let scope_id = desc.scope_id.clone();
-                let s_contrib = Rc::clone(sink);
-                contrib_row = contrib_row.child(
-                    Button::new(("cloud-sync-contrib", c_idx), desc.scope_id.clone(), comp)
-                        .variant(if enabled {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .size(ControlSize::Xs)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            s_contrib(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    CloudSyncMessage::ToggleContributorScope(scope_id.clone()),
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
-                );
-            }
-            vault_section = vault_section.child(contrib_row);
+        for (c_idx, desc) in snap.discovered_contributors.iter().enumerate() {
+            let enabled = cfg.is_contributor_scope_enabled(&desc.scope_id);
+            let scope_id = desc.scope_id.clone();
+            let s_contrib = Rc::clone(sink);
+            contrib_row = contrib_row.child(
+                Button::new(("cloud-sync-contrib", c_idx), desc.scope_id.clone(), comp)
+                    .variant(if enabled {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        s_contrib(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleContributorScope(scope_id.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+        vault_section = vault_section.child(contrib_row);
     }
 
     // 6. Snapshot Revision History & Safe Rollback Section

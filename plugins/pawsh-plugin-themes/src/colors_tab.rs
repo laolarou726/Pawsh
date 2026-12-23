@@ -17,9 +17,9 @@ use gpui_kit::{
 use pawsh_core::{I18nSnapshot, RgbColor};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, ButtonVariant, Card, CardRow, Divider, GradientSlider, IconButton,
-    NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SelectableCard, SwatchPill,
-    TextInput, TooltipView,
+    Badge, ButtonVariant, Card, CardRow, Divider, GradientSlider, IconButton, NumericStepper,
+    SectionHeader, SegmentedControl, SegmentedItem, SelectableCard, SwatchPill, TextInput,
+    TooltipView,
 };
 use pawsh_ui::motion::{lerp_f32, with_hover_motion};
 use pawsh_ui::{

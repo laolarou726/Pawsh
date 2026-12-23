@@ -230,9 +230,7 @@ pub fn render_settings_tab(
         PlatformMenuBackend::WindowsJumpList => {
             (QuickLaunchKey::SettingsPlatformWindows, Tone::Accent)
         }
-        PlatformMenuBackend::MacOsDockMenu => {
-            (QuickLaunchKey::SettingsPlatformMacos, Tone::Accent)
-        }
+        PlatformMenuBackend::MacOsDockMenu => (QuickLaunchKey::SettingsPlatformMacos, Tone::Accent),
         PlatformMenuBackend::LinuxDesktopQuicklist => {
             (QuickLaunchKey::SettingsPlatformLinux, Tone::Accent)
         }

@@ -449,9 +449,11 @@ fn render_hero_card(
                                     .size(ControlSize::Sm)
                                     .icon(IconName::RefreshCw)
                                     .motion(*motion)
-                                    .on_click(move |window, cx| {
-                                        cb_retry(CoreUpdateAction::CheckNow, window, cx);
-                                    }),
+                                    .on_click(
+                                        move |window, cx| {
+                                            cb_retry(CoreUpdateAction::CheckNow, window, cx);
+                                        },
+                                    ),
                                 )
                                 .child(
                                     Button::new(
@@ -463,13 +465,15 @@ fn render_hero_card(
                                     .size(ControlSize::Sm)
                                     .icon(IconName::Download)
                                     .motion(*motion)
-                                    .on_click(move |window, cx| {
-                                        cb_open(
-                                            CoreUpdateAction::OpenReleaseUrl(open_url.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
+                                    .on_click(
+                                        move |window, cx| {
+                                            cb_open(
+                                                CoreUpdateAction::OpenReleaseUrl(open_url.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ),
                                 ),
                         )
                         .into_any_element(),

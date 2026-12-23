@@ -16,8 +16,8 @@ use gpui_kit::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal,
-    SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
+    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal, SecretInput,
+    SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
@@ -755,50 +755,47 @@ pub fn render_host_editor_modal(
         footer = footer.justify_end();
     }
     footer = footer.child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    Button::new("ssh-host-editor-cancel", view.msg(SshKey::EditorCancel), ct)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Md)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            cancel_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::CancelHostEditor,
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                )
-                .child(
-                    Button::new(
-                        "ssh-host-editor-save",
-                        if is_editing {
-                            view.msg(SshKey::EditorSaveChanges)
-                        } else {
-                            view.msg(SshKey::EditorSaveHost)
-                        },
-                        ct,
-                    )
-                    .variant(ButtonVariant::Primary)
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                Button::new("ssh-host-editor-cancel", view.msg(SshKey::EditorCancel), ct)
+                    .variant(ButtonVariant::Secondary)
                     .size(ControlSize::Md)
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        save_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SubmitHostEditor),
+                        cancel_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
                             window,
                             cx,
                         );
                     }),
-                ),
-        );
+            )
+            .child(
+                Button::new(
+                    "ssh-host-editor-save",
+                    if is_editing {
+                        view.msg(SshKey::EditorSaveChanges)
+                    } else {
+                        view.msg(SshKey::EditorSaveHost)
+                    },
+                    ct,
+                )
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Md)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    save_sink(
+                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SubmitHostEditor),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
+    );
 
     let title = if is_editing {
         view.msg(SshKey::EditorTitleEdit)

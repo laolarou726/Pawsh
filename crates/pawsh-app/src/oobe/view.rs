@@ -1485,18 +1485,13 @@ impl OobeWindowView {
             .gap(px(10.0))
             .child(render_icon(IconName::Pawsh, 28.0, theme.accent))
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(22.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(i18n.msg_shared(OobeKey::Step1Title)),
-                    ),
+                div().w_full().flex().flex_col().items_center().child(
+                    div()
+                        .text_size(px(22.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(i18n.msg_shared(OobeKey::Step1Title)),
+                ),
             );
 
         div()

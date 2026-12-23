@@ -12,9 +12,7 @@ use pawsh_components::{
 };
 use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::MotionPolicy;
-use pawsh_plugin_api::{
-    HostAction, PluginDescriptor, PluginState,
-};
+use pawsh_plugin_api::{HostAction, PluginDescriptor, PluginState};
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
 use pawsh_ui::{HostActionSink, I18nUiExt};

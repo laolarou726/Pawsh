@@ -87,69 +87,61 @@ pub fn render_ssh_settings_tab(
         (view.msg(SshKey::SettingsBadgeDpapiOnly), Tone::Warning)
     };
 
-    let mut status_card_body = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w(px(0.0))
-                        .flex_1()
-                        .child(
-                            render_icon(IconName::Lock, ICON_SECTION, theme.accent)
-                                .flex_shrink_0(),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(vault_status.display_name.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(Badge::new(badge_text, ct).tone(badge_tone))
-                        .child(
-                            IconButton::new("ssh-vault-refresh", IconName::RefreshCw, ct)
-                                .variant(ButtonVariant::Ghost)
-                                .box_size(24.0)
-                                .icon_size(ICON_SM)
-                                .tooltip(view.msg(SshKey::TooltipRefreshVault))
-                                .motion(motion)
-                                .on_click(move |window, cx| {
-                                    refresh_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            SshUiMessage::RefreshVaultStatus,
-                                        ),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                ),
-        );
+    let mut status_card_body = div().w_full().flex().flex_col().gap(px(8.0)).child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .child(render_icon(IconName::Lock, ICON_SECTION, theme.accent).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(vault_status.display_name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(Badge::new(badge_text, ct).tone(badge_tone))
+                    .child(
+                        IconButton::new("ssh-vault-refresh", IconName::RefreshCw, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(24.0)
+                            .icon_size(ICON_SM)
+                            .tooltip(view.msg(SshKey::TooltipRefreshVault))
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                refresh_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SshUiMessage::RefreshVaultStatus,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            ),
+    );
     if !vault_status.available {
         status_card_body = status_card_body.child(
             div()

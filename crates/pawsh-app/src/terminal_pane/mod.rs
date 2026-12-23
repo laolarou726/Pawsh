@@ -3895,12 +3895,7 @@ impl TerminalPaneView {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(title_row),
-                    )
+                    .child(div().flex_1().min_w(px(0.0)).child(title_row))
                     .child(
                         div()
                             .flex_shrink_0()

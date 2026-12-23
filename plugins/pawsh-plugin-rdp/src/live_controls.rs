@@ -16,8 +16,8 @@ use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{DesktopLiveSettings, DesktopTelemetry, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
-    SettingsGroup, ToggleRow, Tone,
+    Badge, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
+    ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, WorkspaceRenderView};
 use std::rc::Rc;

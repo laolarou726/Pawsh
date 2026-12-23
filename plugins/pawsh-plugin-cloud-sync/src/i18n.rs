@@ -814,14 +814,8 @@ mod tests {
         reg.set_locale(Locale::ZhCn);
         let zh_snap = reg.snapshot();
         assert_eq!(zh_snap.t("cloud_sync.tab.label"), "云端同步");
-        assert_eq!(
-            zh_snap.t("cloud_sync.conflict.modal.title"),
-            "解决同步冲突"
-        );
-        assert_eq!(
-            zh_snap.t("cloud_sync.team.role.read_only"),
-            "只读"
-        );
+        assert_eq!(zh_snap.t("cloud_sync.conflict.modal.title"), "解决同步冲突");
+        assert_eq!(zh_snap.t("cloud_sync.team.role.read_only"), "只读");
         assert_eq!(
             zh_snap.t("cmd.cloud_sync.push.title"),
             "云端同步：立即推送配置"
