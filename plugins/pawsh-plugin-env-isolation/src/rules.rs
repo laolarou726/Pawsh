@@ -1,10 +1,11 @@
 //! Environment matching rules, curated presets, glob/host matcher, and configuration schema
 //! for `pawsh.env_isolation`.
 
-use pawsh_core::{EnvironmentVisualStyle, RgbColor, SessionTarget};
+use pawsh_core::{EnvironmentVisualStyle, RgbColor, SessionId, SessionTarget};
 use pawsh_plugin_api::{CommandExecutionContext, CommandInterceptDecision, GuardSeverity};
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const fn default_true() -> bool {
@@ -89,7 +90,7 @@ impl Default for DangerousCommandRule {
             id: "custom-guard-1".to_string(),
             pattern: String::new(),
             is_regex: false,
-            description: "Custom dangerous command rule".to_string(),
+            description: "Custom rule".to_string(),
             severity: GuardSeverity::High,
             enabled: true,
             builtin: false,
@@ -105,79 +106,79 @@ impl DangerousCommandRule {
             (
                 "rm_rf",
                 "rm -rf",
-                "Recursive forced deletion (rm -rf)",
+                "Recursive forced deletion",
                 GuardSeverity::Critical,
             ),
             (
                 "mkfs",
                 "mkfs",
-                "Format filesystem / overwrite disk partition (mkfs)",
+                "Format filesystem / overwrite disk",
                 GuardSeverity::Critical,
             ),
             (
                 "dd_if",
                 "dd if=",
-                "Raw block device write / disk overwrite (dd if=)",
+                "Raw block device write",
                 GuardSeverity::Critical,
             ),
             (
                 "drop_table",
                 "DROP TABLE",
-                "Irreversible SQL table deletion (DROP TABLE)",
+                "Irreversible SQL table deletion",
                 GuardSeverity::Critical,
             ),
             (
                 "drop_database",
                 "DROP DATABASE",
-                "Irreversible SQL database deletion (DROP DATABASE)",
+                "Irreversible SQL database deletion",
                 GuardSeverity::Critical,
             ),
             (
                 "truncate_table",
                 "TRUNCATE TABLE",
-                "Bulk SQL table truncation (TRUNCATE TABLE)",
+                "Bulk SQL table truncation",
                 GuardSeverity::High,
             ),
             (
                 "reboot",
                 "reboot",
-                "Host reboot command (reboot)",
+                "Host reboot command",
                 GuardSeverity::Critical,
             ),
             (
                 "shutdown",
                 "shutdown",
-                "Host shutdown command (shutdown)",
+                "Host shutdown command",
                 GuardSeverity::Critical,
             ),
             (
                 "poweroff",
                 "poweroff",
-                "Host poweroff command (poweroff)",
+                "Host poweroff command",
                 GuardSeverity::Critical,
             ),
             (
                 "kubectl_delete",
                 "kubectl delete",
-                "Kubernetes resource deletion (kubectl delete)",
+                "Kubernetes resource deletion",
                 GuardSeverity::High,
             ),
             (
                 "terraform_destroy",
                 "terraform destroy",
-                "Infrastructure teardown (terraform destroy)",
+                "Infrastructure teardown",
                 GuardSeverity::Critical,
             ),
             (
                 "chmod_777",
                 "chmod -R 777",
-                "Recursive world-writable permissions (chmod -R 777)",
+                "Recursive world-writable permissions",
                 GuardSeverity::High,
             ),
             (
                 "fork_bomb",
                 ":(){:|:&};:",
-                "Shell fork bomb pattern (:(){:|:&};:)",
+                "Shell fork bomb",
                 GuardSeverity::Critical,
             ),
         ];
@@ -1071,7 +1072,13 @@ impl EnvironmentRule {
                     "prod-*".to_string(),
                     "*-prod".to_string(),
                     "*-prod-*".to_string(),
-                    "*production*".to_string(),
+                    "*.production.*".to_string(),
+                    "*.production".to_string(),
+                    "production-*".to_string(),
+                    "*-production".to_string(),
+                    "*-production-*".to_string(),
+                    "production".to_string(),
+                    "prod".to_string(),
                 ],
                 style: EnvironmentVisualStyle::prod(),
             },
@@ -1092,6 +1099,11 @@ impl EnvironmentRule {
                     "stg-*".to_string(),
                     "*-staging".to_string(),
                     "*-stg".to_string(),
+                    "pre-prod*".to_string(),
+                    "*-pre-prod*".to_string(),
+                    "*.preprod.*".to_string(),
+                    "preprod-*".to_string(),
+                    "*-preprod".to_string(),
                 ],
                 style: EnvironmentVisualStyle::staging(),
             },
@@ -1163,12 +1175,16 @@ impl EnvironmentRule {
     }
 
     pub fn matches_candidates(&self, candidates: &[String]) -> bool {
+        let guard_negated_prod = self.builtin && self.id == "prod";
         for pattern in &self.host_patterns {
             let pat = pattern.trim();
             if pat.is_empty() {
                 continue;
             }
             for cand in candidates {
+                if guard_negated_prod && is_negated_prod_candidate(cand) {
+                    continue;
+                }
                 if match_pattern(pat, cand) {
                     return true;
                 }
@@ -1176,6 +1192,67 @@ impl EnvironmentRule {
         }
         false
     }
+}
+
+/// Returns `true` when `candidate` mentions `prod`/`production` only in a negated or non-prod
+/// compound form (e.g. `non-prod-01`, `pre-prod-api`, `reproduction-lab`, `dev-prod-mirror`).
+pub fn is_negated_prod_candidate(candidate: &str) -> bool {
+    const PROD_TOKENS: &[&str] = &["prod", "production", "prd"];
+    const COMPOUND_NEGATED: &[&str] = &[
+        "nonprod",
+        "preprod",
+        "reproduction",
+        "nonproduction",
+        "preproduction",
+        "unproductive",
+        "antiprod",
+    ];
+    const NEGATION_PREFIXES: &[&str] = &[
+        "non", "not", "no", "pre", "anti", "pseudo", "mock", "fake", "local", "dev", "test",
+        "testing", "qa", "stage", "staging", "stg", "sandbox", "sbx",
+    ];
+
+    let tokens: Vec<String> = candidate
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if tokens.is_empty() {
+        return false;
+    }
+
+    let mut saw_prod = false;
+    let mut saw_unnegated_prod = false;
+    for (idx, tok) in tokens.iter().enumerate() {
+        if PROD_TOKENS.contains(&tok.as_str()) {
+            saw_prod = true;
+            let negated = idx > 0
+                && tokens
+                    .get(idx - 1)
+                    .is_some_and(|prev| NEGATION_PREFIXES.contains(&prev.as_str()));
+            if !negated {
+                saw_unnegated_prod = true;
+            }
+        }
+    }
+
+    if saw_prod {
+        return !saw_unnegated_prod;
+    }
+    tokens
+        .iter()
+        .any(|tok| COMPOUND_NEGATED.contains(&tok.as_str()))
+}
+
+/// Returns `true` when `target.payload["environment"]["enabled"]` explicitly opts out (`false`).
+pub fn target_explicitly_disabled(target: &SessionTarget) -> bool {
+    target
+        .payload
+        .get("environment")
+        .and_then(|v| v.as_object())
+        .and_then(|env_obj| env_obj.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
 }
 
 /// Persisted configuration stored under `[plugins.settings."pawsh.env_isolation"]`.
@@ -1196,6 +1273,8 @@ pub struct EnvIsolationConfig {
     pub enable_tab_accent: bool,
     #[serde(default = "default_true")]
     pub enable_pane_badge: bool,
+    #[serde(default = "default_true")]
+    pub detect_nested_remote_sessions: bool,
     #[serde(default = "EnvironmentRule::builtin_defaults")]
     pub rules: Vec<EnvironmentRule>,
     #[serde(default)]
@@ -1212,6 +1291,7 @@ impl Default for EnvIsolationConfig {
             watermark_opacity_scale: 1.0,
             enable_tab_accent: true,
             enable_pane_badge: true,
+            detect_nested_remote_sessions: true,
             rules: EnvironmentRule::builtin_defaults(),
             command_guard: DangerousCommandGuardConfig::default(),
         }
@@ -1253,15 +1333,38 @@ impl EnvIsolationConfig {
     /// 1. Explicit per-host JSON metadata in `target.payload["environment"]` (including custom
     ///    SSH environments and per-host top-bar / border / watermark overrides).
     /// 2. Explicit `target.env_tag` matched against configured rules (respecting disabled rules!).
-    /// 3. Ordered `host_patterns` matched against `target.label`, `target.transport_id`, and host
-    ///    fields extracted from `target.payload`.
+    /// 3. Ordered `host_patterns` matched ONLY for non-local targets against primary host/label
+    ///    fields first, then secondary (`jump_host`) fields.
     /// 4. Master layer toggles (`enable_titlebar_tint`, `enable_border_highlight`,
     ///    `enable_watermark`, `watermark_opacity_scale`, `enable_tab_accent`).
     pub fn resolve_target(&self, target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
         if !self.enabled {
             return None;
         }
+        if let Some(style) = self.resolve_explicit_target(target) {
+            return Some(style);
+        }
+        if target_explicitly_disabled(target) || target.payload.get("environment").is_some() {
+            return None;
+        }
+        if let Some(tag) = target
+            .env_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && self.rules.iter().any(|r| r.matches_explicit_tag(tag))
+        {
+            // Explicit matching rule was disabled by the user; do not fall through to host patterns.
+            return None;
+        }
+        if target.is_local() {
+            return None;
+        }
+        let (primary, secondary) = extract_target_candidates_tiered(target);
+        self.resolve_candidates(&primary, &secondary)
+    }
 
+    fn resolve_explicit_target(&self, target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
         // Pass 1: per-host `target.payload["environment"]` metadata (e.g. `SshProfile.environment`).
         if let Some(env_obj) = target
             .payload
@@ -1276,7 +1379,6 @@ impl EnvIsolationConfig {
             {
                 return Some(self.apply_layer_toggles(&style));
             }
-            // If an explicit matching rule was disabled by the user, do not fall back to preset.
             return None;
         }
 
@@ -1294,16 +1396,70 @@ impl EnvIsolationConfig {
                 return Some(self.apply_layer_toggles(&preset));
             }
         }
+        None
+    }
 
-        // Pass 3: ordered host / label / payload pattern rules
-        let candidates = extract_target_candidates(target);
-        for rule in &self.rules {
-            if rule.enabled && rule.matches_candidates(&candidates) {
-                return Some(self.apply_layer_toggles(&rule.style));
+    /// Resolves the first matching enabled rule against `primary` candidates, falling back to
+    /// `secondary` candidates (e.g. SSH jump host) only when no primary candidate matches.
+    pub fn resolve_candidates(
+        &self,
+        primary: &[String],
+        secondary: &[String],
+    ) -> Option<EnvironmentVisualStyle> {
+        if !self.enabled {
+            return None;
+        }
+        if !primary.is_empty() {
+            for rule in &self.rules {
+                if rule.enabled && rule.matches_candidates(primary) {
+                    return Some(self.apply_layer_toggles(&rule.style));
+                }
             }
         }
-
+        if !secondary.is_empty() {
+            for rule in &self.rules {
+                if rule.enabled && rule.matches_candidates(secondary) {
+                    return Some(self.apply_layer_toggles(&rule.style));
+                }
+            }
+        }
         None
+    }
+
+    /// Resolves a trigger-requested `preset_id` through this configuration's master toggle,
+    /// per-host opt-out, rule enable switches, and visual layer toggles.
+    pub fn resolve_override_preset(
+        &self,
+        preset_id: &str,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        if !self.enabled || target_explicitly_disabled(target) {
+            return None;
+        }
+        let clean = preset_id.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some(rule) = self.rules.iter().find(|r| r.matches_explicit_tag(clean)) {
+            return rule.enabled.then(|| self.apply_layer_toggles(&rule.style));
+        }
+        if let Some(preset) = EnvironmentVisualStyle::preset(clean) {
+            return Some(self.apply_layer_toggles(&preset));
+        }
+        let label = clean.to_ascii_uppercase();
+        let custom = EnvironmentVisualStyle {
+            id: clean.to_ascii_lowercase(),
+            label: label.clone(),
+            titlebar_tint: Some(RgbColor::from_u32(0x2563EB)),
+            titlebar_tint_alpha: 0.18,
+            border_color: Some(RgbColor::from_u32(0x3B82F6)),
+            border_width_px: 1.5,
+            watermark_text: Some(label),
+            watermark_opacity: 0.045,
+            tab_accent: Some(RgbColor::from_u32(0x60A5FA)),
+            require_broadcast_confirm: false,
+        };
+        Some(self.apply_layer_toggles(&custom))
     }
 
     fn resolve_payload_environment(
@@ -1454,12 +1610,16 @@ fn parse_payload_preset_slug(val: Option<&serde_json::Value>) -> Option<String> 
     None
 }
 
-/// Extracts searchable strings (`label`, `subtitle`, `transport_id`, and host/URI fields in
-/// `payload`) from a [`SessionTarget`].
-pub fn extract_target_candidates(target: &SessionTarget) -> Vec<String> {
-    let mut out = Vec::with_capacity(8);
+/// Extracts searchable strings partitioned into `(primary, secondary)` tiers.
+///
+/// `primary` holds the target's `label`, `subtitle` (plus host part of `user@host[:port]`), and
+/// direct host/URI/name fields from `payload`. `secondary` holds fallback bastion/jump hosts
+/// (`jump_host`) so a `dev-*` host reached through a `prod-bastion` resolves to `DEV`, not `PROD`.
+pub fn extract_target_candidates_tiered(target: &SessionTarget) -> (Vec<String>, Vec<String>) {
+    let mut primary = Vec::with_capacity(8);
+    let mut secondary = Vec::with_capacity(2);
     if !target.label.trim().is_empty() {
-        out.push(target.label.trim().to_string());
+        primary.push(target.label.trim().to_string());
     }
     if let Some(sub) = target
         .subtitle
@@ -1467,44 +1627,51 @@ pub fn extract_target_candidates(target: &SessionTarget) -> Vec<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        out.push(sub.to_string());
+        primary.push(sub.to_string());
         // Also expose the hostname portion of `user@host[:port]` subtitles cleanly
         if let Some((_, host_part)) = sub.split_once('@') {
             let host = host_part.split(':').next().unwrap_or(host_part).trim();
             if !host.is_empty() {
-                out.push(host.to_string());
+                primary.push(host.to_string());
             }
         }
     }
-    if !target.transport_id.trim().is_empty() {
-        out.push(target.transport_id.trim().to_string());
-    }
-    collect_payload_strings(&target.payload, &mut out);
-    out
+    collect_payload_strings_tiered(&target.payload, &mut primary, &mut secondary);
+    (primary, secondary)
 }
 
-fn collect_payload_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+/// Extracts searchable strings (`label`, `subtitle`, and host/URI fields in `payload`) from a
+/// [`SessionTarget`].
+pub fn extract_target_candidates(target: &SessionTarget) -> Vec<String> {
+    let (mut primary, secondary) = extract_target_candidates_tiered(target);
+    primary.extend(secondary);
+    primary
+}
+
+fn collect_payload_strings_tiered(
+    value: &serde_json::Value,
+    primary: &mut Vec<String>,
+    secondary: &mut Vec<String>,
+) {
     let Some(obj) = value.as_object() else {
         return;
     };
-    for key in [
-        "host",
-        "hostname",
-        "address",
-        "uri",
-        "name",
-        "jump_host",
-        "env_tag",
-    ] {
+    for key in ["host", "hostname", "address", "uri", "name", "env_tag"] {
         if let Some(val) = obj.get(key).and_then(|v| v.as_str()) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                out.push(trimmed.to_string());
+                primary.push(trimmed.to_string());
             }
         }
     }
+    if let Some(val) = obj.get("jump_host").and_then(|v| v.as_str()) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            secondary.push(trimmed.to_string());
+        }
+    }
     if let Some(nested) = obj.get("profile").or_else(|| obj.get("target")) {
-        collect_payload_strings(nested, out);
+        collect_payload_strings_tiered(nested, primary, secondary);
     }
 }
 
@@ -1620,6 +1787,7 @@ pub enum EnvIsolationMessage {
     SetWatermarkScale(f32),
     SetTabAccent(bool),
     SetPaneBadge(bool),
+    SetDetectNestedRemote(bool),
     ToggleRuleEnabled(String),
     ToggleRuleBroadcastGuard(String),
     ApplyRuleSwatch {
@@ -1652,6 +1820,18 @@ pub enum EnvIsolationMessage {
     ResetGuardRules,
 }
 
+/// Per-session dynamic environment state tracked from active remote commands and OSC 7 hostnames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionEnvTracker {
+    pub is_local: bool,
+    pub local_machine_hostname: Option<String>,
+    pub in_remote_command: bool,
+    pub remote_primary: Vec<String>,
+    pub remote_secondary: Vec<String>,
+    pub remote_osc7_hostname: Option<String>,
+    pub last_dynamic_env_id: Option<String>,
+}
+
 /// Shared state between `EnvIsolationPlugin` and `EnvIsolationUiPlugin`.
 #[derive(Clone, Debug, Default)]
 pub struct EnvIsolationState {
@@ -1661,6 +1841,7 @@ pub struct EnvIsolationState {
     pub guard_pattern_input: TextEditState,
     pub guard_pattern_focused: bool,
     pub guard_new_is_regex: bool,
+    pub sessions: HashMap<SessionId, SessionEnvTracker>,
 }
 
 impl EnvIsolationState {
@@ -1673,6 +1854,182 @@ impl EnvIsolationState {
         self.active = false;
         self.editor = None;
         self.guard_pattern_focused = false;
+        self.sessions.clear();
+    }
+
+    pub fn on_session_opened(&mut self, session_id: SessionId, target: &SessionTarget) {
+        self.sessions.insert(
+            session_id,
+            SessionEnvTracker {
+                is_local: target.is_local(),
+                ..SessionEnvTracker::default()
+            },
+        );
+    }
+
+    pub fn on_session_closed(&mut self, session_id: SessionId) {
+        self.sessions.remove(&session_id);
+    }
+
+    fn compute_dynamic_env_id(&self, tracker: &SessionEnvTracker) -> Option<String> {
+        if !self.config.enabled || !self.config.detect_nested_remote_sessions {
+            return None;
+        }
+        if tracker.in_remote_command {
+            if let Some(style) = self.config.resolve_candidates(&tracker.remote_primary, &[]) {
+                return Some(style.id);
+            }
+            if let Some(host) = tracker.remote_osc7_hostname.as_deref()
+                && let Some(style) = self.config.resolve_candidates(&[host.to_string()], &[])
+            {
+                return Some(style.id);
+            }
+            return self
+                .config
+                .resolve_candidates(&[], &tracker.remote_secondary)
+                .map(|s| s.id);
+        }
+        if !tracker.is_local
+            && let Some(host) = tracker.remote_osc7_hostname.as_deref()
+        {
+            return self
+                .config
+                .resolve_candidates(&[host.to_string()], &[])
+                .map(|s| s.id);
+        }
+        None
+    }
+
+    /// Updates nested remote command tracking for `session_id` and returns `true` only when the
+    /// resolved dynamic environment ID actually changed.
+    pub fn on_running_command_changed(
+        &mut self,
+        session_id: SessionId,
+        command: Option<&str>,
+    ) -> bool {
+        let Some(mut tracker) = self.sessions.get(&session_id).cloned() else {
+            return false;
+        };
+        if let Some(cmd) = command
+            && let Some(ctx) = pawsh_core::parse_interactive_remote_command(cmd)
+        {
+            tracker.in_remote_command = true;
+            tracker.remote_primary = ctx.target_candidates;
+            tracker.remote_secondary = ctx.secondary_candidates;
+        } else {
+            tracker.in_remote_command = false;
+            tracker.remote_primary.clear();
+            tracker.remote_secondary.clear();
+            if tracker.is_local {
+                tracker.remote_osc7_hostname = None;
+            }
+        }
+        let next_id = self.compute_dynamic_env_id(&tracker);
+        let changed = next_id != tracker.last_dynamic_env_id;
+        tracker.last_dynamic_env_id = next_id;
+        self.sessions.insert(session_id, tracker);
+        changed
+    }
+
+    /// Updates OSC 7 hostname tracking for `session_id` and returns `true` only when the
+    /// resolved dynamic environment ID actually changed.
+    ///
+    /// Idle local shells record their machine hostname without EVER triggering isolation on it.
+    pub fn on_cwd_updated(&mut self, session_id: SessionId, hostname: Option<&str>) -> bool {
+        let clean = hostname.map(str::trim).filter(|s| !s.is_empty());
+        let Some(mut tracker) = self.sessions.get(&session_id).cloned() else {
+            return false;
+        };
+        if tracker.is_local && !tracker.in_remote_command {
+            if let Some(host) = clean {
+                tracker.local_machine_hostname = Some(host.to_string());
+            }
+            self.sessions.insert(session_id, tracker);
+            return false;
+        }
+        let is_local_host = clean.is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost")
+                || tracker
+                    .local_machine_hostname
+                    .as_deref()
+                    .is_some_and(|local| local.eq_ignore_ascii_case(h))
+        });
+        tracker.remote_osc7_hostname = if is_local_host {
+            None
+        } else {
+            clean.map(ToString::to_string)
+        };
+        let next_id = self.compute_dynamic_env_id(&tracker);
+        let changed = next_id != tracker.last_dynamic_env_id;
+        tracker.last_dynamic_env_id = next_id;
+        self.sessions.insert(session_id, tracker);
+        changed
+    }
+
+    /// Resolves the effective [`EnvironmentVisualStyle`] for `(session_id, target)`.
+    pub fn resolve_session(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        if !self.active || !self.config.enabled || target_explicitly_disabled(target) {
+            return None;
+        }
+
+        let tracker = self.sessions.get(&session_id);
+        if self.config.detect_nested_remote_sessions
+            && let Some(tr) = tracker
+            && tr.in_remote_command
+        {
+            if let Some(style) = self.config.resolve_candidates(&tr.remote_primary, &[]) {
+                return Some(style);
+            }
+            if let Some(host) = tr.remote_osc7_hostname.as_deref()
+                && let Some(style) = self.config.resolve_candidates(&[host.to_string()], &[])
+            {
+                return Some(style);
+            }
+            if let Some(style) = self.config.resolve_candidates(&[], &tr.remote_secondary) {
+                return Some(style);
+            }
+        }
+
+        // Explicit static Pass 1 (`payload["environment"]`) and Pass 2 (`target.env_tag`).
+        if let Some(style) = self.config.resolve_explicit_target(target) {
+            return Some(style);
+        }
+        if target.payload.get("environment").is_some() {
+            return None;
+        }
+        if let Some(tag) = target
+            .env_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && self
+                .config
+                .rules
+                .iter()
+                .any(|r| r.matches_explicit_tag(tag))
+        {
+            return None;
+        }
+
+        // Static remote Pass 3 (`!target.is_local()`): primary -> remote OSC 7 -> secondary (`jump_host`).
+        if target.is_local() {
+            return None;
+        }
+        let (primary, secondary) = extract_target_candidates_tiered(target);
+        if let Some(style) = self.config.resolve_candidates(&primary, &[]) {
+            return Some(style);
+        }
+        if self.config.detect_nested_remote_sessions
+            && let Some(host) = tracker.and_then(|tr| tr.remote_osc7_hostname.as_deref())
+            && let Some(style) = self.config.resolve_candidates(&[host.to_string()], &[])
+        {
+            return Some(style);
+        }
+        self.config.resolve_candidates(&[], &secondary)
     }
 
     pub fn next_custom_seq(&self) -> usize {

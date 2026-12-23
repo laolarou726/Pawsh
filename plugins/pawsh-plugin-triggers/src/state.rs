@@ -4,8 +4,9 @@
 
 use crate::PLUGIN_ID;
 use crate::engine::{
-    SessionLogActionMode, SessionMatchMetadata, TriggerAction, TriggerActionKind, TriggerMatch,
-    TriggerMatchMode, TriggerMatcherEngine, TriggerRule, TriggerScope, render_send_text_bytes,
+    LEGACY_BUILTIN_PROD_BANNER_PATTERN, SMART_BUILTIN_PROD_BANNER_PATTERN, SessionLogActionMode,
+    SessionMatchMetadata, TriggerAction, TriggerActionKind, TriggerMatch, TriggerMatchMode,
+    TriggerMatcherEngine, TriggerRule, TriggerScope, TriggerScopeKind, render_send_text_bytes,
 };
 use crate::guardrails::{
     GuardrailDecision, GuardrailStatusSnapshot, GuardrailTracker, SuppressionReason,
@@ -15,8 +16,9 @@ use pawsh_core::{
     EnvironmentVisualStyle, PluginId, RgbColor, SessionId, SessionTarget, parse_hex_color,
 };
 use pawsh_plugin_api::{
-    CommandId, HostAction, NotificationUrgency, ObserverInterest, SyncContributor,
-    SyncScopeDescriptor, TerminalLineEvent, TerminalOutputObserver, TerminalOutputObserverRegistry,
+    CommandId, EnvironmentStylePolicy, HostAction, NotificationUrgency, ObserverInterest,
+    ServiceRegistry, SyncContributor, SyncScopeDescriptor, TerminalLineEvent,
+    TerminalOutputObserver, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
@@ -69,12 +71,27 @@ impl TriggersConfig {
             return Self::default();
         };
         let mut parsed: Self = raw.clone().try_into().unwrap_or_default();
+        parsed.migrate_legacy_builtins();
         parsed.clamp();
         parsed
     }
 
     pub fn to_toml(&self) -> toml::Value {
         toml::Value::try_from(self).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
+    }
+
+    /// Automatically upgrades the legacy overly-broad `builtin.env.prod_banner` rule (global
+    /// scope + bare `PRODUCTION` regex) without touching user-customized rules.
+    pub fn migrate_legacy_builtins(&mut self) {
+        for rule in &mut self.rules {
+            if rule.id == "builtin.env.prod_banner"
+                && rule.pattern == LEGACY_BUILTIN_PROD_BANNER_PATTERN
+                && rule.scope == TriggerScope::Global
+            {
+                rule.pattern = SMART_BUILTIN_PROD_BANNER_PATTERN.to_string();
+                rule.scope = TriggerScope::RemoteOnly;
+            }
+        }
     }
 
     pub fn clamp(&mut self) {
@@ -311,9 +328,9 @@ pub enum TriggersMessage {
         mode: TriggerMatchMode,
     },
     ToggleRuleCaseInsensitive(String),
-    SetRuleScopeGlobal {
+    SetRuleScopeKind {
         rule_id: String,
-        global: bool,
+        kind: TriggerScopeKind,
     },
     SetRuleActionKind {
         rule_id: String,
@@ -368,6 +385,16 @@ pub enum TriggersMessage {
     DismissToast(SessionId),
 }
 
+/// Per-session environment preset override applied strictly to the single matching session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEnvOverride {
+    pub preset_id: String,
+    pub rule_id: String,
+    /// `true` when triggered while a local shell ran a nested remote command (`ssh`, etc.), so
+    /// exiting back to the local shell auto-reverts the override and clears `fire_once`.
+    pub from_nested_remote: bool,
+}
+
 /// Mutable state container synchronized across domain plugin, `TerminalOutputObserver`,
 /// `SyncContributor`, and GPUI UI plugin.
 pub struct TriggersRuntime {
@@ -377,13 +404,11 @@ pub struct TriggersRuntime {
 
     // Session identity & deduplication tracking
     pub sessions: HashMap<SessionId, SessionMatchMetadata>,
-    pub session_target_keys: HashMap<SessionId, String>,
     pub last_evaluated_seq: HashMap<SessionId, (u64, u64)>,
 
-    // Live trigger side-effect states
+    // Live trigger side-effect states (strictly session-scoped — never shared across targets!)
     pub session_badges: HashMap<SessionId, ActiveSessionBadge>,
-    pub session_env_overrides: HashMap<SessionId, EnvironmentVisualStyle>,
-    pub target_env_overrides: HashMap<String, EnvironmentVisualStyle>,
+    pub session_env_overrides: HashMap<SessionId, SessionEnvOverride>,
     pub pending_notifications: VecDeque<TriggerNotificationEvent>,
     pub session_toasts: HashMap<SessionId, TriggerNotificationEvent>,
     pub audit_log: VecDeque<TriggerAuditEntry>,
@@ -405,11 +430,9 @@ impl Default for TriggersRuntime {
             config: TriggersConfig::default(),
             guardrails: GuardrailTracker::new(),
             sessions: HashMap::new(),
-            session_target_keys: HashMap::new(),
             last_evaluated_seq: HashMap::new(),
             session_badges: HashMap::new(),
             session_env_overrides: HashMap::new(),
-            target_env_overrides: HashMap::new(),
             pending_notifications: VecDeque::new(),
             session_toasts: HashMap::new(),
             audit_log: VecDeque::new(),
@@ -441,12 +464,6 @@ impl TriggersRuntime {
 
     pub fn forget_session(&mut self, session_id: SessionId) {
         self.sessions.remove(&session_id);
-        if let Some(tkey) = self.session_target_keys.remove(&session_id) {
-            let still_used = self.session_target_keys.values().any(|k| k == &tkey);
-            if !still_used {
-                self.target_env_overrides.remove(&tkey);
-            }
-        }
         self.last_evaluated_seq.remove(&session_id);
         self.session_badges.remove(&session_id);
         self.session_env_overrides.remove(&session_id);
@@ -460,21 +477,13 @@ impl TriggersRuntime {
     }
 }
 
-/// Stable deduplication key identifying a [`SessionTarget`] for `resolve_environment_style`.
-pub fn target_identity_key(target: &SessionTarget) -> String {
-    format!(
-        "{}|{}|{}",
-        target.transport_id,
-        target.label,
-        target.subtitle.as_deref().unwrap_or("")
-    )
-}
-
 /// Thread-safe shared bridge holding both lock-free [`TriggerMatcherEngine`] and mutable [`TriggersRuntime`].
 pub struct TriggersSharedState {
     pub engine: TriggerMatcherEngine,
     inner: RwLock<TriggersRuntime>,
     observers: RwLock<Option<Arc<TerminalOutputObserverRegistry>>>,
+    env_policy: RwLock<Option<Arc<dyn EnvironmentStylePolicy>>>,
+    env_policy_dirty: AtomicBool,
     interest_bits: AtomicU8,
     has_pending_auto_sends: AtomicBool,
 }
@@ -491,9 +500,37 @@ impl TriggersSharedState {
             engine: TriggerMatcherEngine::new(),
             inner: RwLock::new(TriggersRuntime::default()),
             observers: RwLock::new(None),
+            env_policy: RwLock::new(None),
+            env_policy_dirty: AtomicBool::new(false),
             interest_bits: AtomicU8::new(ObserverInterest::EMPTY.bits()),
             has_pending_auto_sends: AtomicBool::new(false),
         }
+    }
+
+    /// Binds the optional [`EnvironmentStylePolicy`] service from `pawsh.env_isolation`.
+    pub fn set_env_policy(&self, policy: Option<Arc<dyn EnvironmentStylePolicy>>) {
+        *self.env_policy.write() = policy;
+    }
+
+    /// Marks the cached [`EnvironmentStylePolicy`] reference stale after `pawsh.env_isolation`
+    /// is enabled dynamically.
+    #[inline]
+    pub fn mark_env_policy_dirty(&self) {
+        self.env_policy_dirty.store(true, Ordering::Release);
+    }
+
+    /// Atomically consumes the dirty flag for [`Self::sync_env_policy`].
+    #[inline]
+    pub fn take_env_policy_dirty(&self) -> bool {
+        self.env_policy_dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Refreshes the cached [`EnvironmentStylePolicy`] handle from `services`.
+    pub fn sync_env_policy(&self, services: &ServiceRegistry) {
+        let next = services
+            .get::<Arc<dyn EnvironmentStylePolicy>>()
+            .map(|s| Arc::clone(&*s));
+        *self.env_policy.write() = next;
     }
 
     /// Binds Core's [`TerminalOutputObserverRegistry`] so toggling triggers or editing rules
@@ -561,7 +598,6 @@ impl TriggersSharedState {
             guard.expanded_rule_id = None;
             guard.session_badges.clear();
             guard.session_env_overrides.clear();
-            guard.target_env_overrides.clear();
             guard.pending_notifications.clear();
             guard.session_toasts.clear();
             guard.last_evaluated_seq.clear();
@@ -571,12 +607,15 @@ impl TriggersSharedState {
         self.has_pending_auto_sends.store(false, Ordering::Release);
         self.sync_observer_interest(false, false, 0);
         *self.observers.write() = None;
+        *self.env_policy.write() = None;
+        self.env_policy_dirty.store(false, Ordering::Release);
     }
 
     pub fn apply_config(&self, config: TriggersConfig) {
         let (active, enabled, compiled_count) = {
             let mut guard = self.inner.write();
             guard.config = config;
+            guard.config.migrate_legacy_builtins();
             guard.config.clamp();
             self.engine.set_enabled(guard.config.enabled);
             let count = self.engine.rebuild(&guard.config.rules);
@@ -600,9 +639,46 @@ impl TriggersSharedState {
         guard
             .sessions
             .insert(session_id, SessionMatchMetadata::from_target(target));
-        guard
-            .session_target_keys
-            .insert(session_id, target_identity_key(target));
+    }
+
+    /// Updates nested remote command tracking for `session_id`; when exiting back to a local
+    /// shell, auto-reverts any nested-remote environment override and clears its `fire_once` lock.
+    pub fn update_running_command(
+        &self,
+        session_id: SessionId,
+        command: Option<&str>,
+    ) -> Vec<HostAction> {
+        let mut guard = self.inner.write();
+        let mut reverted = false;
+        let entry = guard.sessions.entry(session_id).or_default();
+        if let Some(cmd) = command
+            && let Some(ctx) = pawsh_core::parse_interactive_remote_command(cmd)
+        {
+            entry.in_remote_command = true;
+            entry.active_remote_host = ctx.target_candidates.first().cloned();
+        } else {
+            entry.in_remote_command = false;
+            entry.active_remote_host = None;
+            if let Some(ov) = guard.session_env_overrides.get(&session_id)
+                && ov.from_nested_remote
+                && let Some(removed) = guard.session_env_overrides.remove(&session_id)
+            {
+                guard
+                    .guardrails
+                    .clear_fire_once(session_id, &removed.rule_id);
+                reverted = true;
+            }
+        }
+        drop(guard);
+        if reverted {
+            vec![
+                HostAction::RefreshEnvironment,
+                HostAction::RefreshSessionVisuals,
+                HostAction::NotifyPluginUi,
+            ]
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn update_session_title(&self, session_id: SessionId, title: &str) {
@@ -690,6 +766,18 @@ impl TriggersSharedState {
         guard.prune_expired_visuals(now_ms);
 
         for m in matches {
+            // Skip `OverrideEnvPreset` before consuming `fire_once` or writing audit entries
+            // when inside an alternate-screen TUI (`vim`, `less`, `man`) or when the built-in
+            // banner rule would clobber an explicit SSH host environment tag.
+            if matches!(m.rule.action, TriggerAction::OverrideEnvPreset { .. })
+                && (event.in_alt_screen
+                    || (m.rule.id == "builtin.env.prod_banner"
+                        && meta.has_explicit_env
+                        && !meta.in_remote_command))
+            {
+                continue;
+            }
+
             let decision = guard.guardrails.check_and_record(
                 &m.rule.id,
                 event.session_id,
@@ -786,14 +874,19 @@ impl TriggersSharedState {
                     format!("Badge \"{label}\" ({ttl}ms)")
                 }
                 TriggerAction::OverrideEnvPreset { preset_id } => {
-                    let style = resolve_preset_style(preset_id);
-                    let style_label = style.label.clone();
-                    guard
-                        .session_env_overrides
-                        .insert(event.session_id, style.clone());
-                    if let Some(tkey) = guard.session_target_keys.get(&event.session_id).cloned() {
-                        guard.target_env_overrides.insert(tkey, style);
-                    }
+                    let from_nested_remote = meta
+                        .transport_id
+                        .eq_ignore_ascii_case(pawsh_core::LOCAL_TRANSPORT_ID)
+                        && meta.in_remote_command;
+                    let style_label = resolve_preset_style(preset_id).label;
+                    guard.session_env_overrides.insert(
+                        event.session_id,
+                        SessionEnvOverride {
+                            preset_id: preset_id.clone(),
+                            rule_id: m.rule.id.clone(),
+                            from_nested_remote,
+                        },
+                    );
                     env_changed = true;
                     ui_dirty = true;
                     format!("Env Override -> {style_label}")
@@ -899,15 +992,39 @@ impl TriggersSharedState {
             .read()
             .session_env_overrides
             .get(&session_id)
-            .cloned()
+            .map(|ov| resolve_preset_style(&ov.preset_id))
     }
 
-    pub fn env_override_for_target(
+    /// Resolves a session-scoped trigger environment override through the active
+    /// [`EnvironmentStylePolicy`] (from `pawsh.env_isolation`) when present, respecting master
+    /// toggles, layer switches, disabled rules, and explicit per-host opt-out.
+    pub fn resolve_session_env_style(
         &self,
+        session_id: SessionId,
         target: &SessionTarget,
     ) -> Option<EnvironmentVisualStyle> {
-        let key = target_identity_key(target);
-        self.inner.read().target_env_overrides.get(&key).cloned()
+        if target
+            .payload
+            .get("environment")
+            .and_then(|v| v.as_object())
+            .and_then(|env_obj| env_obj.get("enabled"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(false)
+        {
+            return None;
+        }
+        let preset_id = self
+            .inner
+            .read()
+            .session_env_overrides
+            .get(&session_id)
+            .map(|ov| ov.preset_id.clone())?;
+        let policy = self.env_policy.read().clone();
+        if let Some(policy) = policy {
+            policy.resolve_override_preset(&preset_id, target)
+        } else {
+            Some(resolve_preset_style(&preset_id))
+        }
     }
 
     pub fn drain_pending_notifications(&self) -> Vec<TriggerNotificationEvent> {

@@ -1,7 +1,7 @@
 //! Subtle non-interactive per-pane environment border & corner badge overlay so split panes
 //! connected to different environments (e.g. Prod next to Dev) are immediately distinguishable.
 
-use crate::rules::EnvIsolationConfig;
+use crate::rules::EnvIsolationState;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_ui::components::{Icon, StatusDot};
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
@@ -12,17 +12,18 @@ use pawsh_ui::{ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, rgb_t
 ///
 /// Strictly non-interactive (zero click handlers) so terminal mouse selection & focus pass through.
 pub fn render_env_pane_overlay(
-    config: &EnvIsolationConfig,
+    state: &EnvIsolationState,
     ctx: &PaneOverlayContext<'_>,
     view: &WorkspaceRenderView<'_>,
 ) -> Vec<AnyElement> {
+    let config = &state.config;
     if !config.enabled {
         return Vec::new();
     }
 
     let style = match ctx.active_env_style {
         Some(s) => s.clone(),
-        None => match config.resolve_target(ctx.target) {
+        None => match state.resolve_session(ctx.session_id, ctx.target) {
             Some(s) => s,
             None => return Vec::new(),
         },

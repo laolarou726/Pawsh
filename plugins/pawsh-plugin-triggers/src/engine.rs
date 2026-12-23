@@ -47,6 +47,21 @@ pub enum TriggerMatchMode {
     Regex,
 }
 
+/// Legacy overly-broad built-in pattern for `builtin.env.prod_banner` (auto-migrated on load).
+pub const LEGACY_BUILTIN_PROD_BANNER_PATTERN: &str = r"(?i)\b(?:PRODUCTION|PROD-CLUSTER|PROD-DB)\b";
+
+/// Banner-context-aware pattern for `builtin.env.prod_banner` so ordinary mentions of
+/// `production` in logs, builds, or dev warnings never trigger production isolation.
+pub const SMART_BUILTIN_PROD_BANNER_PATTERN: &str = r"(?i)^\s*(?:[*=#!>|]{1,4}\s*)?(?:(?:WARNING|CAUTION|DANGER|ALERT)\s*[:!\-–—]+\s*(?:PRODUCTION|PROD-(?:CLUSTER|DB|ENV|SERVER))\b|(?:WELCOME\s+TO|(?:YOU\s+ARE\s+)?(?:CONNECTED|LOGGED\s+IN(?:\s+TO|TO)))\s+(?:THE\s+)?(?:PRODUCTION|PROD-(?:CLUSTER|DB|ENV|SERVER))\b|ENVIRONMENT\s*[:=]\s*(?:PRODUCTION|PROD)\b|(?:PRODUCTION|PROD)\s+(?:ENVIRONMENT|SERVER|CLUSTER|DATABASE)\b|\[(?:PRODUCTION|PROD-(?:CLUSTER|DB|ENV))\])";
+
+/// High-level discriminant for UI scope selector chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TriggerScopeKind {
+    Global,
+    RemoteOnly,
+    Scoped,
+}
+
 /// Scope restricting where a [`TriggerRule`] is active.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -54,6 +69,9 @@ pub enum TriggerScope {
     /// Active across all local and remote terminal sessions.
     #[default]
     Global,
+    /// Active only on remote sessions (SSH/mosh/telnet/etc.) or while an interactive remote
+    /// command (`ssh`, `mosh`, `telnet`, `kubectl exec`, `docker exec`, …) runs in a local shell.
+    RemoteOnly,
     /// Active only when session hostname, target label, subtitle, or profile ID matches any
     /// glob pattern (e.g. `"prod-*"`, `"*.internal"`, `"bastion"`).
     Scoped {
@@ -63,13 +81,25 @@ pub enum TriggerScope {
 }
 
 impl TriggerScope {
+    pub fn kind(&self) -> TriggerScopeKind {
+        match self {
+            Self::Global => TriggerScopeKind::Global,
+            Self::RemoteOnly => TriggerScopeKind::RemoteOnly,
+            Self::Scoped { .. } => TriggerScopeKind::Scoped,
+        }
+    }
+
     pub fn is_global(&self) -> bool {
         matches!(self, Self::Global)
     }
 
+    pub fn is_remote_only(&self) -> bool {
+        matches!(self, Self::RemoteOnly)
+    }
+
     pub fn patterns(&self) -> &[String] {
         match self {
-            Self::Global => &[],
+            Self::Global | Self::RemoteOnly => &[],
             Self::Scoped { patterns } => patterns,
         }
     }
@@ -78,6 +108,7 @@ impl TriggerScope {
     pub fn matches_session(&self, meta: &SessionMatchMetadata) -> bool {
         match self {
             Self::Global => true,
+            Self::RemoteOnly => meta.is_remote_context(),
             Self::Scoped { patterns } => {
                 if patterns.is_empty() {
                     return false;
@@ -309,10 +340,10 @@ impl TriggerRule {
                 name: "Production Banner Auto-Isolation".to_string(),
                 enabled: true,
                 match_mode: TriggerMatchMode::Regex,
-                pattern: r"(?i)\b(?:PRODUCTION|PROD-CLUSTER|PROD-DB)\b".to_string(),
+                pattern: SMART_BUILTIN_PROD_BANNER_PATTERN.to_string(),
                 prefilter_keyword: Some("PROD".to_string()),
                 case_insensitive: true,
-                scope: TriggerScope::Global,
+                scope: TriggerScope::RemoteOnly,
                 action: TriggerAction::OverrideEnvPreset {
                     preset_id: "prod".to_string(),
                 },
@@ -400,9 +431,24 @@ pub struct SessionMatchMetadata {
     pub subtitle: Option<String>,
     pub transport_id: String,
     pub title: Option<String>,
+    /// `true` while an interactive remote command (`ssh`, `mosh`, `kubectl exec`, …) runs.
+    pub in_remote_command: bool,
+    /// `true` when the session target carries an explicit `env_tag` or `payload["environment"]`.
+    pub has_explicit_env: bool,
+    /// Active remote host/resource extracted from a running remote command.
+    pub active_remote_host: Option<String>,
 }
 
 impl SessionMatchMetadata {
+    /// Returns `true` for non-local transports or while an interactive remote command is active.
+    pub fn is_remote_context(&self) -> bool {
+        (!self.transport_id.is_empty()
+            && !self
+                .transport_id
+                .eq_ignore_ascii_case(pawsh_core::LOCAL_TRANSPORT_ID))
+            || self.in_remote_command
+    }
+
     pub fn from_target(target: &SessionTarget) -> Self {
         let mut hostname = None;
         let mut profile_id = None;
@@ -435,6 +481,12 @@ impl SessionMatchMetadata {
             }
         }
 
+        let has_explicit_env = target
+            .env_tag
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || target.payload.get("environment").is_some();
+
         Self {
             label: target.label.clone(),
             hostname,
@@ -442,6 +494,9 @@ impl SessionMatchMetadata {
             subtitle: target.subtitle.clone(),
             transport_id: target.transport_id.clone(),
             title: Some(target.label.clone()),
+            in_remote_command: false,
+            has_explicit_env,
+            active_remote_host: None,
         }
     }
 
@@ -457,16 +512,22 @@ impl SessionMatchMetadata {
             subtitle: None,
             transport_id: "ssh".to_string(),
             title: Some(trimmed.to_string()),
+            in_remote_command: false,
+            has_explicit_env: false,
+            active_remote_host: None,
         }
     }
 
     pub fn candidate_strings(&self) -> Vec<&str> {
-        let mut out = Vec::with_capacity(5);
+        let mut out = Vec::with_capacity(6);
         if !self.label.is_empty() {
             out.push(self.label.as_str());
         }
         if let Some(h) = self.hostname.as_deref().filter(|s| !s.is_empty()) {
             out.push(h);
+        }
+        if let Some(r) = self.active_remote_host.as_deref().filter(|s| !s.is_empty()) {
+            out.push(r);
         }
         if let Some(p) = self.profile_id.as_deref().filter(|s| !s.is_empty()) {
             out.push(p);

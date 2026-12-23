@@ -301,6 +301,21 @@ pub fn render_settings_tab(
                 sink,
                 EnvIsolationMessage::SetPaneBadge(!cfg.enable_pane_badge),
             )),
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-detect-nested-remote",
+                view.msg(EnvIsolationKey::SettingsDetectNestedRemoteTitle),
+                cfg.detect_nested_remote_sessions,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetDetectNestedRemote(!cfg.detect_nested_remote_sessions),
+            )),
         );
 
     root.child(visuals_group)
@@ -931,11 +946,10 @@ fn render_inline_editor(
         .child(
             ToggleRow::new(
                 SharedString::from(format!("env-edit-guard-{}", rule.id)),
-                view.msg(EnvIsolationKey::SettingsRuleGuardBadge),
+                view.msg(EnvIsolationKey::SettingsRuleGuardToggle),
                 rule.style.require_broadcast_confirm,
                 ct,
             )
-            .subtitle(view.msg(EnvIsolationKey::SettingsRuleGuardToggle))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,

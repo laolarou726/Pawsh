@@ -41,11 +41,11 @@ pawsh_core::define_catalog! {
             zh_cn: "配置生产/预发/开发环境预设与自定义主机匹配规则",
         },
         SettingsSectionVisuals => "settings.section.visuals" {
-            en: "ISOLATION VISUAL LAYERS",
-            zh_cn: "视觉隔离层级",
+            en: "Visual Layers",
+            zh_cn: "视觉层级",
         },
         SettingsEnabledTitle => "settings.enabled.title" {
-            en: "Enable Visual Environment Isolation",
+            en: "Enable Environment Isolation",
             zh_cn: "启用环境视觉隔离",
         },
         SettingsTitlebarTintTitle => "settings.titlebar_tint.title" {
@@ -53,8 +53,8 @@ pawsh_core::define_catalog! {
             zh_cn: "窗口顶部栏着色",
         },
         SettingsBorderTitle => "settings.border.title" {
-            en: "Highlighted Window & Pane Borders",
-            zh_cn: "高亮窗口与窗格边框",
+            en: "Window & Pane Borders",
+            zh_cn: "窗口与窗格边框",
         },
         SettingsWatermarkTitle => "settings.watermark.title" {
             en: "Terminal Watermark",
@@ -65,12 +65,16 @@ pawsh_core::define_catalog! {
             zh_cn: "水印强度",
         },
         SettingsTabAccentTitle => "settings.tab_accent.title" {
-            en: "Tab Pill Accent Indicator",
+            en: "Tab Color Indicator",
             zh_cn: "标签页环境色标识",
         },
         SettingsPaneBadgeTitle => "settings.pane_badge.title" {
-            en: "Per-Pane Corner Environment Badge",
-            zh_cn: "窗格角落环境徽章",
+            en: "Pane Environment Badge",
+            zh_cn: "窗格环境徽章",
+        },
+        SettingsDetectNestedRemoteTitle => "settings.detect_nested_remote.title" {
+            en: "Smart Remote Command Detection (SSH / K8s / Docker)",
+            zh_cn: "智能识别本地会话中的远程命令（SSH / K8s / Docker）",
         },
         SettingsSectionRules => "settings.section.rules" {
             en: "ENVIRONMENT RULES & PRESETS",
@@ -109,8 +113,8 @@ pawsh_core::define_catalog! {
             zh_cn: "广播保护",
         },
         SettingsRuleGuardToggle => "settings.rule.guard_toggle" {
-            en: "Require confirmation before command broadcast",
-            zh_cn: "命令广播发送前需要二次确认",
+            en: "Confirm before broadcast",
+            zh_cn: "广播前需确认",
         },
         SettingsRuleFieldName => "settings.rule.field_name" {
             en: "Display Name",
@@ -121,12 +125,12 @@ pawsh_core::define_catalog! {
             zh_cn: "徽章与水印文案",
         },
         SettingsRuleFieldTags => "settings.rule.field_tags" {
-            en: "Tag Aliases (comma-separated)",
-            zh_cn: "标签别名（逗号分隔）",
+            en: "Tag Aliases",
+            zh_cn: "标签别名",
         },
         SettingsRuleFieldPatterns => "settings.rule.field_patterns" {
-            en: "Host / Label Glob Patterns (comma-separated)",
-            zh_cn: "主机 / 标题通配规则（逗号分隔）",
+            en: "Host / Label Patterns",
+            zh_cn: "主机 / 标题通配规则",
         },
         SettingsRuleFieldColor => "settings.rule.field_color" {
             en: "Accent Color Preset",
@@ -153,20 +157,20 @@ pawsh_core::define_catalog! {
             zh_cn: "醒目",
         },
         SettingsSectionGuard => "settings.section.guard" {
-            en: "DANGEROUS COMMAND PROTECTION",
-            zh_cn: "生产高危命令防护",
+            en: "Command Protection",
+            zh_cn: "高危命令防护",
         },
         SettingsGuardEnabledTitle => "settings.guard.enabled.title" {
             en: "Protect High-Risk Commands",
-            zh_cn: "高危命令执行前拦截确认",
+            zh_cn: "拦截高危命令",
         },
         SettingsGuardEnvsLabel => "settings.guard.envs_label" {
             en: "Protected Environments",
             zh_cn: "受保护环境",
         },
         SettingsGuardAddPlaceholder => "settings.guard.add_placeholder" {
-            en: "Add dangerous command pattern (e.g. helm uninstall or (?i)flushall)…",
-            zh_cn: "添加高危命令规则（例如 helm uninstall 或 (?i)flushall）…",
+            en: "Command pattern…",
+            zh_cn: "命令匹配模式…",
         },
         SettingsGuardRegexToggle => "settings.guard.regex_toggle" {
             en: "Regex",
@@ -222,8 +226,8 @@ pawsh_core::define_catalog! {
             zh_cn: "切换环境水印显示",
         },
         ToggleWatermarkDesc => "env_isolation.toggle_watermark.desc" {
-            en: "Show or hide subtle terminal environment watermarks",
-            zh_cn: "显示或隐藏终端背景中的低干扰环境水印",
+            en: "Show or hide environment watermarks",
+            zh_cn: "显示或隐藏环境水印",
         },
         OpenSettingsTitle => "env_isolation.open_settings.title" {
             en: "Open Environment Isolation Settings",

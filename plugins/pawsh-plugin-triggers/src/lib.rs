@@ -22,9 +22,10 @@ pub mod settings_tab;
 pub mod state;
 
 pub use engine::{
-    CompiledTriggerSet, SessionLogActionMode, SessionMatchMetadata, TriggerAction,
-    TriggerActionKind, TriggerCompileError, TriggerMatch, TriggerMatchMode, TriggerMatcherEngine,
-    TriggerRule, TriggerScope, expand_capture_template, expand_escape_sequences,
+    CompiledTriggerSet, LEGACY_BUILTIN_PROD_BANNER_PATTERN, SMART_BUILTIN_PROD_BANNER_PATTERN,
+    SessionLogActionMode, SessionMatchMetadata, TriggerAction, TriggerActionKind,
+    TriggerCompileError, TriggerMatch, TriggerMatchMode, TriggerMatcherEngine, TriggerRule,
+    TriggerScope, TriggerScopeKind, expand_capture_template, expand_escape_sequences,
     extract_safe_literal_prefilter, glob_match_ci, render_send_text_bytes,
     validate_trigger_pattern,
 };
@@ -36,11 +37,11 @@ pub use guardrails::{
 };
 pub use state::{
     ActiveSessionBadge, DEFAULT_TOAST_TTL_MS, MAX_AUDIT_ENTRIES, MAX_BADGE_TTL_MS,
-    MIN_BADGE_TTL_MS, RuleTestResult, SYNC_SCHEMA_VERSION, SYNC_SCOPE_ID, TriggerAuditEntry,
-    TriggerEditField, TriggerFireOutcome, TriggerNotificationEvent, TriggerOutputObserver,
-    TriggerRuleEditor, TriggersConfig, TriggersMessage, TriggersRuntime, TriggersSharedState,
-    TriggersSyncBundle, TriggersSyncContributor, current_unix_ms, parse_csv_patterns,
-    resolve_preset_style, summarize_action_preview, target_identity_key,
+    MIN_BADGE_TTL_MS, RuleTestResult, SYNC_SCHEMA_VERSION, SYNC_SCOPE_ID, SessionEnvOverride,
+    TriggerAuditEntry, TriggerEditField, TriggerFireOutcome, TriggerNotificationEvent,
+    TriggerOutputObserver, TriggerRuleEditor, TriggersConfig, TriggersMessage, TriggersRuntime,
+    TriggersSharedState, TriggersSyncBundle, TriggersSyncContributor, current_unix_ms,
+    parse_csv_patterns, resolve_preset_style, summarize_action_preview,
 };
 
 use crate::i18n::TriggersKey;
@@ -48,11 +49,11 @@ use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled,
     SystemNotification, Window, div, px,
 };
-use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionTarget};
+use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, NotificationUrgency,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    CommandId, CommandSpec, EnvironmentStylePolicy, HookFlags, HostAction, HostEvent,
+    KeybindingSpec, NotificationUrgency, PawshPlugin, PluginActivateContext, PluginCapabilities,
+    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
     SettingsTabDescriptor, SyncContributor, TerminalOutputObserver, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::{TextEditOutcome, Toast, Tone};
@@ -94,6 +95,7 @@ const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
     .union(HookFlags::ON_SESSION_CLOSED)
     .union(HookFlags::ON_TITLE_CHANGED)
     .union(HookFlags::ON_CWD_CHANGED)
+    .union(HookFlags::ON_COMMAND_BLOCK)
     .union(HookFlags::ON_INTELLISENSE)
     .union(HookFlags::ON_LOCALE_CHANGED);
 
@@ -149,6 +151,11 @@ impl PawshPlugin for TriggersPlugin {
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         self.shared
             .set_observer_registry(ctx.services().get::<TerminalOutputObserverRegistry>());
+        let policy = ctx
+            .services()
+            .get::<Arc<dyn EnvironmentStylePolicy>>()
+            .map(|s| Arc::clone(&*s));
+        self.shared.set_env_policy(policy);
         self.shared.activate_with(ctx.raw_config());
         ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
 
@@ -210,6 +217,16 @@ impl PawshPlugin for TriggersPlugin {
                 if let Some(host) = update.hostname.as_deref() {
                     self.shared.update_session_hostname(update.session_id, host);
                 }
+                Vec::new()
+            }
+            HostEvent::SessionRunningCommandChanged {
+                session_id,
+                command,
+            } => self
+                .shared
+                .update_running_command(*session_id, command.as_deref()),
+            HostEvent::PluginEnabled(pid) if pid.as_str() == "pawsh.env_isolation" => {
+                self.shared.mark_env_policy_dirty();
                 Vec::new()
             }
             HostEvent::TerminalInputActivity { session_id, .. } => {
@@ -348,19 +365,19 @@ impl TriggersUiPlugin {
                         persist_and_rebuild = true;
                     }
                 }
-                TriggersMessage::SetRuleScopeGlobal { rule_id, global } => {
+                TriggersMessage::SetRuleScopeKind { rule_id, kind } => {
                     let scope_text = guard
                         .editor
                         .as_ref()
                         .filter(|ed| ed.rule_id == rule_id)
                         .map_or_default(|ed| ed.scope_patterns.text().to_string());
                     if let Some(r) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
-                        r.scope = if global {
-                            TriggerScope::Global
-                        } else {
-                            TriggerScope::Scoped {
+                        r.scope = match kind {
+                            TriggerScopeKind::Global => TriggerScope::Global,
+                            TriggerScopeKind::RemoteOnly => TriggerScope::RemoteOnly,
+                            TriggerScopeKind::Scoped => TriggerScope::Scoped {
                                 patterns: parse_csv_patterns(&scope_text),
-                            }
+                            },
                         };
                         persist_and_rebuild = true;
                     }
@@ -517,7 +534,6 @@ impl TriggersUiPlugin {
                 TriggersMessage::ResetGuardrails => {
                     guard.guardrails.reset_all();
                     guard.session_env_overrides.clear();
-                    guard.target_env_overrides.clear();
                     guard.session_badges.clear();
                     self.shared.clear_pending_auto_sends();
                     refresh_env = true;
@@ -785,10 +801,13 @@ impl UiPlugin for TriggersUiPlugin {
     fn render_tab_badge(
         &self,
         tab: &TabSummary,
-        _view: &WorkspaceRenderView<'_>,
+        view: &WorkspaceRenderView<'_>,
     ) -> Option<AnyElement> {
         if !self.shared.is_active() {
             return None;
+        }
+        if self.shared.take_env_policy_dirty() {
+            self.shared.sync_env_policy(view.services);
         }
         let sid = tab.focused_session_id?;
         let now_ms = current_unix_ms();
@@ -819,6 +838,9 @@ impl UiPlugin for TriggersUiPlugin {
     ) -> Vec<AnyElement> {
         if !self.shared.is_active() {
             return Vec::new();
+        }
+        if self.shared.take_env_policy_dirty() {
+            self.shared.sync_env_policy(view.services);
         }
         let now_ms = current_unix_ms();
         let mut elements = Vec::new();
@@ -906,11 +928,20 @@ impl UiPlugin for TriggersUiPlugin {
         elements
     }
 
-    fn resolve_environment_style(&self, target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
+    fn resolve_environment_style(&self, _target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
+        // Trigger-driven overrides are strictly session-scoped so they never leak to sibling tabs.
+        None
+    }
+
+    fn resolve_environment_style_for_session(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
         if !self.shared.is_active() {
             return None;
         }
-        self.shared.env_override_for_target(target)
+        self.shared.resolve_session_env_style(session_id, target)
     }
 }
 
@@ -1225,7 +1256,12 @@ mod tests {
                 .iter()
                 .any(|a| matches!(a, HostAction::RefreshEnvironment))
         );
-        assert_eq!(ui.resolve_environment_style(&target).unwrap().id, "prod");
+        assert_eq!(
+            ui.resolve_environment_style_for_session(sid, &target)
+                .unwrap()
+                .id,
+            "prod"
+        );
 
         // 5. Toggle Session Logging cooperating with pawsh.recorder
         let log_actions = shared.evaluate_line_event(&TerminalLineEvent::new_bounded(
@@ -1316,5 +1352,282 @@ mod tests {
         ui.process_message(TriggersMessage::ToggleRuleEnabled(added_id.clone()));
         ui.process_message(TriggersMessage::DeleteRule(added_id));
         assert_eq!(shared.read().config.rules.len(), initial_len);
+    }
+
+    #[test]
+    fn smart_prod_banner_avoids_local_false_positives_and_scopes_overrides_per_session() {
+        struct PolicyStub {
+            enabled: bool,
+        }
+        impl EnvironmentStylePolicy for PolicyStub {
+            fn resolve_override_preset(
+                &self,
+                preset_id: &str,
+                _target: &SessionTarget,
+            ) -> Option<EnvironmentVisualStyle> {
+                if !self.enabled {
+                    return None;
+                }
+                let mut s = resolve_preset_style(preset_id);
+                s.watermark_text = None;
+                Some(s)
+            }
+        }
+
+        let shared = Arc::new(TriggersSharedState::new());
+        let mut plugin = TriggersPlugin::with_shared(Arc::clone(&shared));
+        let ui = TriggersUiPlugin::with_shared(Arc::clone(&shared));
+        shared.activate_with(None);
+
+        let local_target = SessionTarget::local_default();
+        let local_a = SessionId::new();
+        let local_b = SessionId::new();
+        plugin.on_host_event(&HostEvent::SessionOpened {
+            session_id: local_a,
+            target: local_target.clone(),
+        });
+        plugin.on_host_event(&HostEvent::SessionOpened {
+            session_id: local_b,
+            target: local_target.clone(),
+        });
+
+        // 1. Plain local shell must NOT trigger builtin.env.prod_banner even on banner-like text
+        let local_lines = [
+            "production",
+            "PROD-DB",
+            "Creating an optimized production build",
+            "WARNING: This is a development server. Do not use it in a production deployment.",
+            "*** WARNING: PRODUCTION ENVIRONMENT ***",
+        ];
+        for (i, line) in local_lines.iter().enumerate() {
+            let ev = TerminalLineEvent::new_bounded(
+                local_a,
+                None,
+                i as u64 + 1,
+                line,
+                None,
+                1_000 + i as u64,
+            );
+            let actions = shared.evaluate_line_event(&ev);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::RefreshEnvironment)),
+                "local line `{line}` must not trigger prod isolation"
+            );
+            assert!(
+                ui.resolve_environment_style_for_session(local_a, &local_target)
+                    .is_none()
+            );
+        }
+
+        // 2. Remote SSH session ignores ordinary prose/dev warnings but detects real MOTD banners
+        let ssh_target =
+            SessionTarget::custom("ssh", "app-01", &serde_json::json!({ "host": "10.0.0.9" }))
+                .unwrap();
+        let ssh_a = SessionId::new();
+        let ssh_b = SessionId::new();
+        plugin.on_host_event(&HostEvent::SessionOpened {
+            session_id: ssh_a,
+            target: ssh_target.clone(),
+        });
+        plugin.on_host_event(&HostEvent::SessionOpened {
+            session_id: ssh_b,
+            target: ssh_target.clone(),
+        });
+
+        for (i, benign) in [
+            "Creating an optimized production build",
+            "WARNING: Do not use in production!",
+            "NODE_ENV=production",
+            "// PRODUCTION ENVIRONMENT",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let ev = TerminalLineEvent::new_bounded(
+                ssh_a,
+                None,
+                i as u64 + 1,
+                benign,
+                None,
+                2_000 + i as u64,
+            );
+            let actions = shared.evaluate_line_event(&ev);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::RefreshEnvironment)),
+                "benign remote line `{benign}` must not trigger prod isolation"
+            );
+        }
+
+        // Alt-screen TUI line must NOT trigger OR consume fire_once
+        let mut alt_ev = TerminalLineEvent::new_bounded(
+            ssh_a,
+            None,
+            10,
+            "*** WARNING: PRODUCTION ENVIRONMENT ***",
+            None,
+            3_000,
+        );
+        alt_ev.in_alt_screen = true;
+        assert!(
+            !shared
+                .evaluate_line_event(&alt_ev)
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        assert!(
+            ui.resolve_environment_style_for_session(ssh_a, &ssh_target)
+                .is_none()
+        );
+
+        // Real banner on primary screen fires on ssh_a ONLY (ssh_b sharing same target stays clean!)
+        for (i, banner) in [
+            "*** WARNING: PRODUCTION ENVIRONMENT ***",
+            "WELCOME TO PROD-CLUSTER",
+            "| ENVIRONMENT: PRODUCTION |",
+            "[PROD-DB]",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let sid = SessionId::new();
+            plugin.on_host_event(&HostEvent::SessionOpened {
+                session_id: sid,
+                target: ssh_target.clone(),
+            });
+            let ev = TerminalLineEvent::new_bounded(
+                sid,
+                None,
+                i as u64 + 1,
+                banner,
+                None,
+                4_000 + i as u64,
+            );
+            assert!(
+                shared
+                    .evaluate_line_event(&ev)
+                    .iter()
+                    .any(|a| matches!(a, HostAction::RefreshEnvironment)),
+                "expected banner `{banner}` to trigger prod"
+            );
+            assert_eq!(
+                ui.resolve_environment_style_for_session(sid, &ssh_target)
+                    .map(|s| s.id),
+                Some("prod".to_string())
+            );
+        }
+        assert!(
+            ui.resolve_environment_style_for_session(ssh_b, &ssh_target)
+                .is_none()
+        );
+
+        // 3. Nested SSH inside a local shell enables RemoteOnly banner detection & auto-reverts on exit
+        plugin.on_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: local_a,
+            command: Some("ssh 10.99.0.10".to_string()),
+        });
+        let ev_nested = TerminalLineEvent::new_bounded(
+            local_a,
+            None,
+            50,
+            "WELCOME TO PROD-CLUSTER",
+            None,
+            5_000,
+        );
+        assert!(
+            shared
+                .evaluate_line_event(&ev_nested)
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        assert_eq!(
+            ui.resolve_environment_style_for_session(local_a, &local_target)
+                .map(|s| s.id),
+            Some("prod".to_string())
+        );
+        // Sibling local session sharing identical SessionTarget is unaffected
+        assert!(
+            ui.resolve_environment_style_for_session(local_b, &local_target)
+                .is_none()
+        );
+
+        // Exiting SSH reverts AND clears fire_once so a second SSH in the same tab detects again
+        let revert = plugin.on_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: local_a,
+            command: None,
+        });
+        assert!(
+            revert
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        assert!(
+            ui.resolve_environment_style_for_session(local_a, &local_target)
+                .is_none()
+        );
+
+        plugin.on_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: local_a,
+            command: Some("ssh 10.99.0.10".to_string()),
+        });
+        let ev_nested_2 = TerminalLineEvent::new_bounded(
+            local_a,
+            None,
+            51,
+            "*** WARNING: PRODUCTION ENVIRONMENT ***",
+            None,
+            12_000,
+        );
+        assert!(
+            shared
+                .evaluate_line_event(&ev_nested_2)
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+
+        // 4. Legacy config auto-migration upgrades old global rule while leaving custom rules intact
+        let legacy_toml = toml::toml! {
+            enabled = true
+            [[rules]]
+            id = "builtin.env.prod_banner"
+            name = "Production Banner Auto-Isolation"
+            enabled = true
+            match_mode = "regex"
+            pattern = "(?i)\\b(?:PRODUCTION|PROD-CLUSTER|PROD-DB)\\b"
+            case_insensitive = true
+            scope = { type = "global" }
+            action = { kind = "override_env_preset", preset_id = "prod" }
+            [[rules]]
+            id = "custom.keep"
+            name = "Custom Keep"
+            enabled = true
+            match_mode = "keyword"
+            pattern = "PRODUCTION"
+            case_insensitive = true
+            scope = { type = "global" }
+            action = { kind = "override_env_preset", preset_id = "prod" }
+        };
+        let migrated = TriggersConfig::from_toml(Some(&toml::Value::Table(legacy_toml)));
+        assert_eq!(migrated.rules[0].scope, TriggerScope::RemoteOnly);
+        assert_eq!(migrated.rules[0].pattern, SMART_BUILTIN_PROD_BANNER_PATTERN);
+        assert_eq!(migrated.rules[1].scope, TriggerScope::Global);
+        assert_eq!(migrated.rules[1].pattern, "PRODUCTION");
+
+        // 5. EnvironmentStylePolicy enforces disabled env_isolation & layer toggles
+        shared.set_env_policy(Some(Arc::new(PolicyStub { enabled: true })));
+        assert!(
+            ui.resolve_environment_style_for_session(local_a, &local_target)
+                .unwrap()
+                .watermark_text
+                .is_none()
+        );
+        shared.set_env_policy(Some(Arc::new(PolicyStub { enabled: false })));
+        assert!(
+            ui.resolve_environment_style_for_session(local_a, &local_target)
+                .is_none()
+        );
     }
 }

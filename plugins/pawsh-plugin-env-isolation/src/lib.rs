@@ -14,18 +14,19 @@ mod settings_tab;
 pub use rules::{
     COLOR_SWATCHES, DangerousCommandGuardConfig, DangerousCommandRule, EditField, EnvColorSwatch,
     EnvIsolationConfig, EnvIsolationMessage, EnvIsolationState, EnvironmentRule, RuleEditorState,
-    extract_target_candidates, match_command_regex, match_command_substring, match_pattern,
-    parse_csv_list,
+    SessionEnvTracker, extract_target_candidates, extract_target_candidates_tiered,
+    is_negated_prod_candidate, match_command_regex, match_command_substring, match_pattern,
+    parse_csv_list, target_explicitly_disabled,
 };
 
 use gpui_kit::{AnyElement, App, Keystroke, Window};
 use parking_lot::RwLock;
-use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionTarget};
+use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
-    CommandExecutionContext, CommandId, CommandInterceptDecision, CommandSpec, GuardSeverity,
-    HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor,
+    CommandExecutionContext, CommandId, CommandInterceptDecision, CommandSpec,
+    EnvironmentStylePolicy, GuardSeverity, HookFlags, HostAction, HostEvent, PawshPlugin,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
+    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
@@ -44,7 +45,24 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::ENV_ISOLATION
     .union(PluginCapabilities::SETTINGS_UI)
     .union(PluginCapabilities::COMMANDS)
     .union(PluginCapabilities::SESSION_HOOKS)
-    .union(PluginCapabilities::CONFIG_STORAGE);
+    .union(PluginCapabilities::CONFIG_STORAGE)
+    .union(PluginCapabilities::SERVICES);
+
+struct EnvIsolationPolicy(Arc<RwLock<EnvIsolationState>>);
+
+impl EnvironmentStylePolicy for EnvIsolationPolicy {
+    fn resolve_override_preset(
+        &self,
+        preset_id: &str,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        let guard = self.0.read();
+        if !guard.active {
+            return None;
+        }
+        guard.config.resolve_override_preset(preset_id, target)
+    }
+}
 
 /// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
 /// `pawsh.env_isolation`.
@@ -85,7 +103,17 @@ impl PawshPlugin for EnvIsolationPlugin {
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         self.shared.write().activate_with(ctx.raw_config());
-        ctx.subscribe_hooks(HookFlags::ON_LOCALE_CHANGED | HookFlags::ON_COMMAND_INTERCEPT)?;
+        ctx.subscribe_hooks(
+            HookFlags::ON_LOCALE_CHANGED
+                | HookFlags::ON_COMMAND_INTERCEPT
+                | HookFlags::ON_SESSION_OPENED
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_COMMAND_BLOCK
+                | HookFlags::ON_CWD_CHANGED,
+        )?;
+        let policy: Arc<dyn EnvironmentStylePolicy> =
+            Arc::new(EnvIsolationPolicy(Arc::clone(&self.shared)));
+        ctx.register_service::<Arc<dyn EnvironmentStylePolicy>>(Arc::new(policy))?;
         ctx.register_command(
             CommandSpec::new(
                 CMD_TOGGLE_ISOLATION,
@@ -133,10 +161,43 @@ impl PawshPlugin for EnvIsolationPlugin {
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
-        if matches!(event, HostEvent::LocaleChanged(_)) {
-            return vec![HostAction::NotifyPluginUi];
+        match event {
+            HostEvent::LocaleChanged(_) => vec![HostAction::NotifyPluginUi],
+            HostEvent::SessionOpened { session_id, target } => {
+                self.shared.write().on_session_opened(*session_id, target);
+                Vec::new()
+            }
+            HostEvent::SessionClosed { session_id } => {
+                self.shared.write().on_session_closed(*session_id);
+                Vec::new()
+            }
+            HostEvent::SessionRunningCommandChanged {
+                session_id,
+                command,
+            } => {
+                let changed = self
+                    .shared
+                    .write()
+                    .on_running_command_changed(*session_id, command.as_deref());
+                if changed {
+                    vec![HostAction::RefreshEnvironment]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::SessionCwdUpdated(update) => {
+                let changed = self
+                    .shared
+                    .write()
+                    .on_cwd_updated(update.session_id, update.hostname.as_deref());
+                if changed {
+                    vec![HostAction::RefreshEnvironment]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
         }
-        Vec::new()
     }
 
     fn before_command_execute(&self, ctx: &CommandExecutionContext) -> CommandInterceptDecision {
@@ -186,6 +247,9 @@ impl EnvIsolationUiPlugin {
             }
             EnvIsolationMessage::SetTabAccent(v) => guard.config.enable_tab_accent = v,
             EnvIsolationMessage::SetPaneBadge(v) => guard.config.enable_pane_badge = v,
+            EnvIsolationMessage::SetDetectNestedRemote(v) => {
+                guard.config.detect_nested_remote_sessions = v;
+            }
             EnvIsolationMessage::ToggleRuleEnabled(rule_id) => {
                 if let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
                     rule.enabled = !rule.enabled;
@@ -847,6 +911,18 @@ impl UiPlugin for EnvIsolationUiPlugin {
         guard.config.resolve_target(target)
     }
 
+    fn resolve_environment_style_for_session(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        let guard = self.shared.read();
+        if !guard.active {
+            return None;
+        }
+        guard.resolve_session(session_id, target)
+    }
+
     fn render_pane_overlay(
         &self,
         ctx: &PaneOverlayContext<'_>,
@@ -857,7 +933,7 @@ impl UiPlugin for EnvIsolationUiPlugin {
         if !guard.active {
             return Vec::new();
         }
-        overlay::render_env_pane_overlay(&guard.config, ctx, view)
+        overlay::render_env_pane_overlay(&guard, ctx, view)
     }
 }
 
@@ -1145,7 +1221,7 @@ mod tests {
         assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_INTERCEPT));
 
         let make_ctx = |cmd: &str, env_tag: Option<&str>| CommandExecutionContext {
-            session_id: pawsh_core::SessionId::new(),
+            session_id: SessionId::new(),
             pane_id: None,
             command: cmd.to_string(),
             cwd: Some("/srv/app".to_string()),
@@ -1260,7 +1336,7 @@ mod tests {
             "custom regex rules must be precompiled on config load"
         );
         let ctx = CommandExecutionContext {
-            session_id: pawsh_core::SessionId::new(),
+            session_id: SessionId::new(),
             pane_id: None,
             command: "redis-cli -h 10.0.0.2 FLUSHALL".to_string(),
             cwd: None,
@@ -1283,5 +1359,217 @@ mod tests {
                 .evaluate(&safe_ctx, &reloaded.rules)
                 .is_allowed()
         );
+    }
+
+    #[test]
+    fn smart_isolation_avoids_local_and_negated_false_positives_and_tracks_nested_ssh() {
+        let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+        let domain = Box::new(EnvIsolationPlugin {
+            shared: Arc::clone(&shared),
+        });
+        let ui = EnvIsolationUiPlugin { shared };
+        let mut host = PluginHost::new();
+        let id = host.register(domain).unwrap();
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
+
+        // 1. Untagged local shell never triggers heuristic host patterns even if labeled "Production Shell"
+        let local_cfg = LocalShellConfig {
+            program: Some(r"C:\dev\pwsh.exe".to_string()),
+            ..LocalShellConfig::default()
+        };
+        let mut local_target = SessionTarget::local(&local_cfg);
+        local_target.label = "Production Shell".to_string();
+        assert!(ui.resolve_environment_style(&local_target).is_none());
+
+        // 2. Negated prod hostnames never resolve to prod
+        for non_prod in [
+            "non-prod-01.corp",
+            "reproduction-lab.corp",
+            "dev-prod-mirror.corp",
+            "nonproduction.internal",
+        ] {
+            let t = ssh_target(non_prod, non_prod, None);
+            assert_ne!(
+                ui.resolve_environment_style(&t).map(|s| s.id),
+                Some("prod".to_string()),
+                "expected `{non_prod}` not to match prod"
+            );
+        }
+        assert_eq!(
+            ui.resolve_environment_style(&ssh_target("pre-prod-api", "pre-prod-api.corp", None))
+                .map(|s| s.id),
+            Some("staging".to_string())
+        );
+
+        // 3. Jump host is secondary: dev host through prod-bastion -> dev; opaque IP -> prod
+        let mut dev_via_prod = ssh_target("dev-api", "dev-api.corp", None);
+        dev_via_prod.payload["jump_host"] = serde_json::json!("prod-bastion.corp");
+        assert_eq!(
+            ui.resolve_environment_style(&dev_via_prod).map(|s| s.id),
+            Some("dev".to_string())
+        );
+        let mut ip_via_prod = ssh_target("app", "10.99.0.10", None);
+        ip_via_prod.payload["jump_host"] = serde_json::json!("prod-bastion.corp");
+        assert_eq!(
+            ui.resolve_environment_style(&ip_via_prod).map(|s| s.id),
+            Some("prod".to_string())
+        );
+
+        // 4. Nested SSH inside a local shell isolates ONLY that session and auto-reverts on exit
+        let sid_a = SessionId::new();
+        let sid_b = SessionId::new();
+        let plain_local = SessionTarget::local(&LocalShellConfig::default());
+        host.dispatch_host_event(&HostEvent::SessionOpened {
+            session_id: sid_a,
+            target: plain_local.clone(),
+        });
+        host.dispatch_host_event(&HostEvent::SessionOpened {
+            session_id: sid_b,
+            target: plain_local.clone(),
+        });
+        // Local machine hostname named `prod-laptop` must NEVER trigger isolation on idle local shell
+        let local_cwd_actions = host.dispatch_host_event(&HostEvent::SessionCwdUpdated(
+            pawsh_plugin_api::SessionCwdUpdate {
+                session_id: sid_a,
+                pane_id: None,
+                cwd: "/home/dev".to_string(),
+                hostname: Some("prod-laptop".to_string()),
+                raw_uri: Some("file://prod-laptop/home/dev".to_string()),
+            },
+        ));
+        assert!(local_cwd_actions.is_empty());
+        assert!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .is_none()
+        );
+
+        let ssh_actions = host.dispatch_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: sid_a,
+            command: Some("ssh ops@prod-web-01".to_string()),
+        });
+        assert!(
+            ssh_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        assert_eq!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .map(|s| s.id),
+            Some("prod".to_string())
+        );
+        assert!(
+            ui.resolve_environment_style_for_session(sid_b, &plain_local)
+                .is_none()
+        );
+
+        // Exiting SSH reverts cleanly
+        let exit_actions = host.dispatch_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: sid_a,
+            command: None,
+        });
+        assert!(
+            exit_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        assert!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .is_none()
+        );
+
+        // 5. SSH to opaque IP with remote OSC 7 hostname `prod-web-01` triggers prod and reverts
+        host.dispatch_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: sid_a,
+            command: Some("ssh 10.99.0.10".to_string()),
+        });
+        assert!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .is_none()
+        );
+        // Same hostname as local laptop is ignored
+        host.dispatch_host_event(&HostEvent::SessionCwdUpdated(
+            pawsh_plugin_api::SessionCwdUpdate {
+                session_id: sid_a,
+                pane_id: None,
+                cwd: "/srv".to_string(),
+                hostname: Some("prod-laptop".to_string()),
+                raw_uri: None,
+            },
+        ));
+        assert!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .is_none()
+        );
+        let remote_cwd_actions = host.dispatch_host_event(&HostEvent::SessionCwdUpdated(
+            pawsh_plugin_api::SessionCwdUpdate {
+                session_id: sid_a,
+                pane_id: None,
+                cwd: "/srv".to_string(),
+                hostname: Some("prod-web-01".to_string()),
+                raw_uri: None,
+            },
+        ));
+        assert!(
+            remote_cwd_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        assert_eq!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .map(|s| s.id),
+            Some("prod".to_string())
+        );
+        host.dispatch_host_event(&HostEvent::SessionRunningCommandChanged {
+            session_id: sid_a,
+            command: None,
+        });
+        assert!(
+            ui.resolve_environment_style_for_session(sid_a, &plain_local)
+                .is_none()
+        );
+
+        // 6. EnvironmentStylePolicy enforces master toggle, layer toggles, disabled rules & host opt-out
+        let policy = host
+            .services()
+            .get::<Arc<dyn EnvironmentStylePolicy>>()
+            .expect("EnvironmentStylePolicy registered");
+        assert_eq!(
+            policy
+                .resolve_override_preset("prod", &plain_local)
+                .map(|s| s.id),
+            Some("prod".to_string())
+        );
+        let mut opt_out = plain_local.clone();
+        opt_out.payload = serde_json::json!({ "environment": { "enabled": false } });
+        assert!(policy.resolve_override_preset("prod", &opt_out).is_none());
+
+        ui.process_message(EnvIsolationMessage::SetWatermark(false));
+        assert!(
+            policy
+                .resolve_override_preset("prod", &plain_local)
+                .unwrap()
+                .watermark_text
+                .is_none()
+        );
+
+        ui.process_message(EnvIsolationMessage::ToggleRuleEnabled("prod".to_string()));
+        assert!(
+            policy
+                .resolve_override_preset("prod", &plain_local)
+                .is_none()
+        );
+        ui.process_message(EnvIsolationMessage::ToggleRuleEnabled("prod".to_string()));
+
+        ui.process_message(EnvIsolationMessage::SetEnabled(false));
+        assert!(
+            policy
+                .resolve_override_preset("prod", &plain_local)
+                .is_none()
+        );
+
+        host.deactivate_plugin(&id).unwrap();
     }
 }

@@ -11,7 +11,7 @@
 use crate::PLUGIN_ID;
 use crate::engine::{
     SessionLogActionMode, TriggerAction, TriggerActionKind, TriggerMatchMode, TriggerRule,
-    validate_trigger_pattern,
+    TriggerScope, TriggerScopeKind, validate_trigger_pattern,
 };
 use crate::guardrails::SuppressionReason;
 use crate::i18n::TriggersKey;
@@ -491,14 +491,16 @@ fn render_rule_card(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let scope_badge: SharedString = if rule.scope.is_global() {
-        view.msg(TriggersKey::ScopeGlobal)
-    } else {
-        let pats = rule.scope.patterns().join(", ");
-        if pats.is_empty() {
-            view.msg(TriggersKey::ScopeScoped)
-        } else {
-            SharedString::from(pats)
+    let scope_badge: SharedString = match &rule.scope {
+        TriggerScope::Global => view.msg(TriggersKey::ScopeGlobal),
+        TriggerScope::RemoteOnly => view.msg(TriggersKey::ScopeRemoteOnly),
+        TriggerScope::Scoped { patterns } => {
+            let pats = patterns.join(", ");
+            if pats.is_empty() {
+                view.msg(TriggersKey::ScopeScoped)
+            } else {
+                SharedString::from(pats)
+            }
         }
     };
 
@@ -758,15 +760,33 @@ fn render_inline_editor(
                 view.msg(TriggersKey::ScopeGlobal),
                 ct,
             )
-            .active(rule.scope.is_global())
+            .active(rule.scope.kind() == TriggerScopeKind::Global)
             .bordered(true)
             .size(ControlSize::Sm)
             .motion(motion)
             .on_click(dispatch(
                 sink,
-                TriggersMessage::SetRuleScopeGlobal {
+                TriggersMessage::SetRuleScopeKind {
                     rule_id: rule_id.clone(),
-                    global: true,
+                    kind: TriggerScopeKind::Global,
+                },
+            )),
+        )
+        .child(
+            Chip::new(
+                SharedString::from(format!("trig-ed-scope-remote-{idx}")),
+                view.msg(TriggersKey::ScopeRemoteOnly),
+                ct,
+            )
+            .active(rule.scope.kind() == TriggerScopeKind::RemoteOnly)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                TriggersMessage::SetRuleScopeKind {
+                    rule_id: rule_id.clone(),
+                    kind: TriggerScopeKind::RemoteOnly,
                 },
             )),
         )
@@ -776,15 +796,15 @@ fn render_inline_editor(
                 view.msg(TriggersKey::ScopeScoped),
                 ct,
             )
-            .active(!rule.scope.is_global())
+            .active(rule.scope.kind() == TriggerScopeKind::Scoped)
             .bordered(true)
             .size(ControlSize::Sm)
             .motion(motion)
             .on_click(dispatch(
                 sink,
-                TriggersMessage::SetRuleScopeGlobal {
+                TriggersMessage::SetRuleScopeKind {
                     rule_id: rule_id.clone(),
-                    global: false,
+                    kind: TriggerScopeKind::Scoped,
                 },
             )),
         );
@@ -906,7 +926,7 @@ fn render_inline_editor(
         )
         .child(scope_ctrl);
 
-    if !rule.scope.is_global() {
+    if matches!(rule.scope, TriggerScope::Scoped { .. }) {
         form = form.child(labeled_input(
             format!("trig-ed-scope-pats-{idx}"),
             TriggersKey::FieldScopePatterns,

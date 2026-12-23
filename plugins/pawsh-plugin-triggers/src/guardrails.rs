@@ -222,6 +222,13 @@ impl GuardrailTracker {
         self.consecutive_auto_sends.remove(&session_id);
     }
 
+    /// Clears the one-shot (`fire_once`) lock for a single `(session_id, rule_id)` pair
+    /// (e.g. when a nested remote SSH session exits so a subsequent SSH in the same tab can
+    /// detect banners again).
+    pub fn clear_fire_once(&mut self, session_id: SessionId, rule_id: &str) {
+        self.fired_once.remove(&(rule_id.to_string(), session_id));
+    }
+
     /// Purges all tracking state for a closed session.
     pub fn forget_session(&mut self, session_id: SessionId) {
         self.history.retain(|(_, sid), _| *sid != session_id);

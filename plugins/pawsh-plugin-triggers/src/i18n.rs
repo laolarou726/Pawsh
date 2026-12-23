@@ -10,8 +10,8 @@ pawsh_core::define_catalog! {
             zh_cn: "输出触发器与自动化",
         },
         PluginDescription => "plugin.description" {
-            en: "High-performance Aho-Corasick + RegexSet output triggers with Expect-style auto-responses, loop guardrails, notifications, badges, env presets, and session logging.",
-            zh_cn: "基于 Aho-Corasick 与 RegexSet 的高性能输出触发器，支持 Expect 自动应答、循环防呆限流、桌面通知、高亮角标、环境隔离切换与会话录制联动。",
+            en: "Terminal output triggers with auto-responses, notifications, badges, and logging.",
+            zh_cn: "终端输出触发器，支持自动应答、通知、角标与日志联动。",
         },
         SyncLabel => "sync.label" {
             en: "Output Triggers",
@@ -35,7 +35,7 @@ pawsh_core::define_catalog! {
         },
         StatusSuppressedCount => "status.suppressed_count" (fn status_suppressed_count(count)) {
             en: "{count} guarded",
-            zh_cn: "已拦截 {count} 次",
+            zh_cn: "已限流 {count} 次",
         },
         StatusErrorsCount => "status.errors_count" (fn status_errors_count(count)) {
             en: "{count, plural, one {# regex error} other {# regex errors}}",
@@ -82,40 +82,40 @@ pawsh_core::define_catalog! {
             zh_cn: "删除",
         },
         SectionTester => "section.tester" {
-            en: "LIVE RULE TESTER",
-            zh_cn: "规则实时测试器",
+            en: "Rule Tester",
+            zh_cn: "规则测试",
         },
         TesterLineLabel => "tester.line_label" {
             en: "Sample Output Line",
-            zh_cn: "示例终端输出行",
+            zh_cn: "示例输出行",
         },
         TesterLinePlaceholder => "tester.line_placeholder" {
-            en: "Paste a sample terminal line (e.g. [sudo] password for ops:)…",
-            zh_cn: "输入或粘贴示例终端输出行（如 [sudo] password for ops:）…",
+            en: "Paste a sample line…",
+            zh_cn: "粘贴示例输出行…",
         },
         TesterHostLabel => "tester.host_label" {
-            en: "Sample Host / Profile (optional)",
-            zh_cn: "示例主机名 / 配置 ID（可选）",
+            en: "Host / Profile",
+            zh_cn: "主机 / 配置",
         },
         TesterHostPlaceholder => "tester.host_placeholder" {
             en: "e.g. prod-api-01.internal",
             zh_cn: "例如：prod-api-01.internal",
         },
         TesterNoMatch => "tester.no_match" {
-            en: "No active trigger rule matched this line.",
-            zh_cn: "当前没有任何已启用的触发规则匹配该行。",
+            en: "No matching rules.",
+            zh_cn: "无匹配规则。",
         },
         TesterMatchedCount => "tester.matched_count" (fn tester_matched_count(count)) {
             en: "{count, plural, one {# rule matched} other {# rules matched}}",
             zh_cn: "命中 {count} 条规则",
         },
         SectionRules => "section.rules" {
-            en: "TRIGGER RULES",
-            zh_cn: "触发规则列表",
+            en: "Trigger Rules",
+            zh_cn: "触发规则",
         },
         RulesEmpty => "rules.empty" {
-            en: "No output trigger rules configured yet.",
-            zh_cn: "尚未配置任何输出触发规则。",
+            en: "No trigger rules.",
+            zh_cn: "暂无触发规则。",
         },
         RuleNewName => "rule.new_name" {
             en: "Custom Trigger",
@@ -130,8 +130,8 @@ pawsh_core::define_catalog! {
             zh_cn: "匹配模式",
         },
         FieldPrefilter => "field.prefilter" {
-            en: "Literal Prefilter Keyword (optional)",
-            zh_cn: "字面量预过滤关键字（可选）",
+            en: "Prefilter Keyword",
+            zh_cn: "预过滤关键字",
         },
         FieldMatchMode => "field.match_mode" {
             en: "Match Mode",
@@ -146,8 +146,8 @@ pawsh_core::define_catalog! {
             zh_cn: "生效范围",
         },
         FieldScopePatterns => "field.scope_patterns" {
-            en: "Host / Profile Glob Patterns (comma-separated)",
-            zh_cn: "主机 / 配置通配符（逗号分隔）",
+            en: "Host / Profile Patterns",
+            zh_cn: "主机 / 配置通配符",
         },
         FieldActionType => "field.action_type" {
             en: "Trigger Action",
@@ -158,8 +158,8 @@ pawsh_core::define_catalog! {
             zh_cn: "发送文本 / 按键序列",
         },
         FieldAppendNewline => "field.append_newline" {
-            en: "Append Enter (\\r)",
-            zh_cn: "自动追加回车 (\\r)",
+            en: "Append Enter",
+            zh_cn: "自动追加回车",
         },
         FieldMaskInLog => "field.mask_in_log" {
             en: "Redact payload in audit log",
@@ -198,8 +198,8 @@ pawsh_core::define_catalog! {
             zh_cn: "会话录制控制",
         },
         FieldGuardrails => "field.guardrails" {
-            en: "LOOP & RATE-LIMIT GUARDRAILS",
-            zh_cn: "防循环与限流安全护栏",
+            en: "Rate Limits",
+            zh_cn: "限流与防循环",
         },
         FieldCooldownMs => "field.cooldown_ms" {
             en: "Cooldown (ms)",
@@ -207,19 +207,19 @@ pawsh_core::define_catalog! {
         },
         FieldMaxPerMin => "field.max_per_min" {
             en: "Max Triggers / Minute",
-            zh_cn: "每分钟最大触发次数",
+            zh_cn: "每分钟最大次数",
         },
         FieldMaxConsec => "field.max_consec" {
             en: "Max Consecutive Auto-Sends",
-            zh_cn: "无人工输入最大连续自动发送",
+            zh_cn: "最大连续自动发送",
         },
         FieldFireOnce => "field.fire_once" {
-            en: "One-Shot (fire once per session)",
-            zh_cn: "单次触发（每个会话仅触发一次）",
+            en: "Fire once per session",
+            zh_cn: "每会话仅触发一次",
         },
         FieldStopOnMatch => "field.stop_on_match" {
-            en: "Stop evaluating lower rules after match",
-            zh_cn: "命中后停止评估后续规则",
+            en: "Stop after match",
+            zh_cn: "命中后停止匹配",
         },
         MatchKeyword => "match.keyword" {
             en: "Keyword",
@@ -230,11 +230,15 @@ pawsh_core::define_catalog! {
             zh_cn: "正则",
         },
         ScopeGlobal => "scope.global" {
-            en: "Global (All Sessions)",
-            zh_cn: "全局（所有会话）",
+            en: "All Sessions",
+            zh_cn: "所有会话",
+        },
+        ScopeRemoteOnly => "scope.remote_only" {
+            en: "Remote Sessions Only",
+            zh_cn: "仅远程会话",
         },
         ScopeScoped => "scope.scoped" {
-            en: "Scoped (Host / Profile)",
+            en: "Host / Profile",
             zh_cn: "指定主机 / 配置",
         },
         ActionKindSendText => "action_kind.send_text" {
@@ -318,19 +322,19 @@ pawsh_core::define_catalog! {
             zh_cn: "例如：ALERT 或 $1",
         },
         SectionAudit => "section.audit" {
-            en: "AUDIT LOG & GUARDRAIL STATUS",
-            zh_cn: "触发审计日志与限流状态",
+            en: "Audit Log",
+            zh_cn: "触发日志",
         },
         AuditEmpty => "audit.empty" {
-            en: "No trigger firings recorded in this session yet.",
-            zh_cn: "当前会话暂无触发器执行记录。",
+            en: "No trigger activity yet.",
+            zh_cn: "暂无触发记录。",
         },
         AuditFired => "audit.fired" {
-            en: "FIRED",
+            en: "Fired",
             zh_cn: "已触发",
         },
         AuditSuppressed => "audit.suppressed" {
-            en: "GUARDED",
+            en: "Guarded",
             zh_cn: "已限流",
         },
         GuardFireOnce => "guard.fire_once" {
@@ -346,8 +350,8 @@ pawsh_core::define_catalog! {
             zh_cn: "超出频率限制（{limit}/分钟）",
         },
         GuardConsecutive => "guard.consecutive" (fn guard_consecutive(limit)) {
-            en: "Auto-send cap ({limit} without user input)",
-            zh_cn: "连续自动发送达上限（无用户输入 {limit} 次）",
+            en: "Auto-send cap ({limit})",
+            zh_cn: "连续自动发送达上限（{limit} 次）",
         },
         ErrorInvalidRegex => "error.invalid_regex" (fn error_invalid_regex(message)) {
             en: "Invalid regex: {message}",
@@ -368,16 +372,16 @@ pawsh_core::define_catalog! {
             zh_cn: "打开输出触发器管理",
         },
         OpenManagerDesc => "pawsh.triggers.open_manager.desc" {
-            en: "Create, test, reorder, and audit terminal output trigger rules and Expect automation",
-            zh_cn: "创建、测试、排序并审计终端输出触发规则与 Expect 自动应答",
+            en: "Manage and test terminal output triggers",
+            zh_cn: "管理与测试终端输出触发规则",
         },
         ToggleEnabledTitle => "pawsh.triggers.toggle_enabled.title" {
             en: "Toggle Output Triggers",
             zh_cn: "切换输出触发器开关",
         },
         ToggleEnabledDesc => "pawsh.triggers.toggle_enabled.desc" {
-            en: "Enable or pause all terminal output triggers and auto-response rules",
-            zh_cn: "全局启用或暂停所有终端输出触发器与自动应答规则",
+            en: "Enable or pause all output triggers",
+            zh_cn: "启用或暂停所有输出触发器",
         },
     }
 }
