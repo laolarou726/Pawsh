@@ -147,7 +147,7 @@ The notification step uses `continue-on-error: true`, so a missing secret or tra
 
 After a stable (non-draft, non-prerelease) GitHub Release is published, `.github/workflows/release.yml` runs two dedicated publishing stages in parallel:
 
-1. **`publish-homebrew` (`macos-15`)** — Validates `Casks/pawsh.rb` (`ruby -c`, local-tap `brew info --cask`, and DMG availability) and pushes directly to `laolarou726/homebrew-tap` (`main`).
+1. **`publish-homebrew` (`ubuntu-24.04`)** — Validates `Casks/pawsh.rb` (`ruby -c`, dual-arch arm64/x86_64 Cask DSL evaluation, and DMG availability) and pushes directly to `laolarou726/homebrew-tap` (`main`).
 2. **`publish-winget` (`windows-latest`)** — Validates the schema `1.28.0` Winget manifests for `Pawsh.Pawsh` with `winget validate`, checks installer availability, syncs the `winget-pkgs` fork, and submits a PR to `microsoft/winget-pkgs` via SHA-256-verified Komac (`komac submit --yes`).
 
 | GitHub Setting | Type | Default / Requirement | Purpose |

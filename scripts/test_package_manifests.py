@@ -1316,12 +1316,12 @@ class ReleaseWorkflowValidationTests(unittest.TestCase):
 
         # Verify dedicated publish-homebrew stage.
         brew_job = jobs["publish-homebrew"]
-        self.assertEqual(brew_job["runs-on"], "macos-15")
+        self.assertEqual(brew_job["runs-on"], "ubuntu-24.04")
         self.assertEqual(brew_job["needs"], ["prepare", "publish"])
         brew_steps = brew_job["steps"]
         brew_validate = next(s for s in brew_steps if "Validate Homebrew Cask" in s.get("name", ""))
         self.assertIn("ruby -c", brew_validate["run"])
-        self.assertIn("brew info --cask", brew_validate["run"])
+        self.assertIn("Verified Homebrew Cask", brew_validate["run"])
         brew_push = next(s for s in brew_steps if "Push Homebrew Cask" in s.get("name", ""))
         brew_env = brew_push.get("env") or {}
         self.assertIn("secrets.HOMEBREW_TAP_TOKEN", str(brew_env.get("HOMEBREW_TAP_TOKEN")))

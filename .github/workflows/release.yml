@@ -741,7 +741,7 @@ jobs:
       needs.prepare.outputs.is_prerelease != 'true' &&
       needs.prepare.outputs.publish_homebrew == 'true' &&
       (needs.publish.result == 'success' || (needs.prepare.outputs.publish_packages_only == 'true' && needs.publish.result == 'skipped'))
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -797,14 +797,75 @@ jobs:
 
           ruby -c "$CASK_FILE"
 
-          BREW_REPO="$(brew --repository)"
-          VERIFY_TAP_PARENT="${BREW_REPO}/Library/Taps/pawsh-ci"
-          VERIFY_TAP_DIR="${VERIFY_TAP_PARENT}/homebrew-local-verify"
-          trap 'rm -rf "$VERIFY_TAP_PARENT"' EXIT
-          mkdir -p "${VERIFY_TAP_DIR}/Casks"
-          git -C "$VERIFY_TAP_DIR" init -q
-          cp "$CASK_FILE" "${VERIFY_TAP_DIR}/Casks/pawsh.rb"
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew info --cask pawsh-ci/local-verify/pawsh
+          # Evaluate the Cask DSL for both Apple Silicon (arm) and Intel (intel) architectures.
+          ruby - "$CASK_FILE" <<'RB'
+          cask_file = ARGV.fetch(0)
+          expected_ver = ENV.fetch("VERSION")
+          expected_tag = ENV.fetch("TAG")
+          expected_repo = ENV.fetch("REPO")
+
+          class LivecheckCtx
+            attr_reader :values
+            def initialize; @values = {}; end
+            def url(v); @values[:url] = v; end
+            def strategy(v); @values[:strategy] = v; end
+          end
+
+          class CaskCtx
+            attr_reader :data
+            def initialize(cpu)
+              @cpu = cpu
+              @data = {}
+            end
+            def appdir; "/Applications"; end
+            def arch(val = nil)
+              if val.is_a?(Hash)
+                @arch = val.fetch(@cpu)
+              else
+                @arch
+              end
+            end
+            def version(v = nil); v ? (@version = v) : @version; end
+            def sha256(v); @data[:sha256] = v.is_a?(Hash) ? v.fetch(@cpu) : v; end
+            def url(v, **kw); @data[:url] = v; @data[:url_opts] = kw; end
+            def name(v); @data[:name] = v; end
+            def desc(v); @data[:desc] = v; end
+            def homepage(v); @data[:homepage] = v; end
+            def livecheck(&blk)
+              lc = LivecheckCtx.new
+              lc.instance_eval(&blk)
+              @data[:livecheck] = lc.values
+            end
+            def depends_on(**kw); @data[:depends_on] = kw; end
+            def app(v); @data[:app] = v; end
+            def binary(v); @data[:binary] = v; end
+            def zap(**kw); @data[:zap] = kw; end
+            def caveats(v); @data[:caveats] = v; end
+          end
+
+          %i[arm intel].each do |cpu|
+            ctx = CaskCtx.new(cpu)
+            token_seen = nil
+            loader = Object.new
+            loader.define_singleton_method(:cask) do |tok, &blk|
+              token_seen = tok
+              ctx.instance_eval(&blk)
+            end
+            loader.instance_eval(File.read(cask_file), cask_file)
+
+            raise "unexpected token: #{token_seen.inspect}" unless token_seen == "pawsh"
+            raise "version mismatch: #{ctx.version}" unless ctx.version == expected_ver
+            sha = ctx.data[:sha256].to_s
+            raise "invalid sha256 for #{cpu}: #{sha}" unless sha.match?(/\A[0-9a-f]{64}\z/) && sha != "0" * 64
+            expected_url = "https://github.com/#{expected_repo}/releases/download/#{expected_tag}/Pawsh-#{expected_ver}-macos-#{ctx.arch}.dmg"
+            raise "url mismatch for #{cpu}: #{ctx.data[:url]} != #{expected_url}" unless ctx.data[:url] == expected_url
+            raise "missing app stanza" unless ctx.data[:app] == "Pawsh.app"
+            raise "missing binary stanza" unless ctx.data[:binary] == "/Applications/Pawsh.app/Contents/MacOS/pawsh"
+            raise "missing zap trash" unless ctx.data[:zap]&.fetch(:trash, nil)&.any?
+            raise "missing caveats" unless ctx.data[:caveats].to_s.include?("com.apple.quarantine")
+            puts "Verified Homebrew Cask (#{cpu} / #{ctx.arch}): #{token_seen} #{ctx.version} -> #{ctx.data[:url]}"
+          end
+          RB
 
           for arch in arm64 x86_64; do
             url="https://github.com/${REPO}/releases/download/${TAG}/Pawsh-${VERSION}-macos-${arch}.dmg"
