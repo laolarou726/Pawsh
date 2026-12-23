@@ -17,9 +17,48 @@ pub const LOCAL_TRANSPORT_ID: &str = "local";
 /// Default POSIX UTF-8 locale injected into spawned PTYs when no valid UTF-8 locale is present.
 pub const DEFAULT_UTF8_LOCALE: &str = "en_US.UTF-8";
 
-/// Default `LESSCHARSET` injected into spawned PTYs when unset so `less` (including `git log`)
-/// renders UTF-8 characters directly instead of escaping bytes as `<XX>`.
+/// Default `LESSCHARSET` injected into spawned PTYs when unset or non-UTF-8 so `less`
+/// (including `git diff` and `git log`) renders UTF-8 characters directly instead of escaping
+/// bytes as `<E6><B7><BB>`.
 pub const DEFAULT_LESSCHARSET: &str = "utf-8";
+
+/// Returns `true` when `value` selects UTF-8 decoding in `less` (`utf-8` / `utf8`).
+pub fn is_utf8_lesscharset(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.eq_ignore_ascii_case("utf-8") || trimmed.eq_ignore_ascii_case("utf8")
+}
+
+/// Merges Windows `WSLENV` entries (e.g. `["LESSCHARSET/u", "COLORTERM/u"]`) onto an optional
+/// existing colon-delimited `WSLENV` value without duplicating variables already present
+/// (matched case-insensitively on the variable name before any `/flags` suffix).
+pub fn merge_wslenv_entries(existing: Option<&str>, entries: &[&str]) -> String {
+    let mut parts: Vec<String> = existing
+        .unwrap_or_default()
+        .split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let target_name = trimmed.split_once('/').map_or(trimmed, |(name, _)| name);
+        let already_present = parts.iter().any(|existing_entry| {
+            let existing_name = existing_entry
+                .split_once('/')
+                .map_or(existing_entry.as_str(), |(name, _)| name);
+            existing_name.eq_ignore_ascii_case(target_name)
+        });
+        if !already_present {
+            parts.push(trimmed.to_string());
+        }
+    }
+
+    parts.join(":")
+}
 
 /// Returns `true` for bare macOS-style `"UTF-8"` / `"utf8"` locale tags that lack a
 /// `language_TERRITORY.` prefix and cause GNU/MSYS2/Linux `setlocale()` to fall back to `C`.
@@ -94,7 +133,7 @@ where
         }
     }
 
-    if lesscharset.is_none() {
+    if !lesscharset.is_some_and(is_utf8_lesscharset) {
         plan.set
             .push(("LESSCHARSET", DEFAULT_LESSCHARSET.to_string()));
     }
@@ -613,6 +652,38 @@ mod tests {
         assert_eq!(
             plan.set,
             vec![("LESSCHARSET", DEFAULT_LESSCHARSET.to_string())]
+        );
+
+        // 6. Inherited non-UTF-8 `LESSCHARSET` (e.g. `dos` / `ascii` / `latin1`) is normalized.
+        let plan = plan_utf8_pty_locale_env(|k| match k {
+            "LANG" => Some("en_US.UTF-8"),
+            "LESSCHARSET" => Some("dos"),
+            _ => None,
+        });
+        assert_eq!(plan.remove, Vec::<&str>::new());
+        assert_eq!(
+            plan.set,
+            vec![("LESSCHARSET", DEFAULT_LESSCHARSET.to_string())]
+        );
+    }
+
+    #[test]
+    fn merge_wslenv_entries_appends_missing_vars_without_duplicating() {
+        assert_eq!(
+            merge_wslenv_entries(None, &["LESSCHARSET/u", "COLORTERM/u"]),
+            "LESSCHARSET/u:COLORTERM/u"
+        );
+        assert_eq!(
+            merge_wslenv_entries(Some("WT_SESSION:USERPROFILE/up"), &["LESSCHARSET/u"]),
+            "WT_SESSION:USERPROFILE/up:LESSCHARSET/u"
+        );
+        // Existing entries (with or without flags, any case) are preserved untouched.
+        assert_eq!(
+            merge_wslenv_entries(
+                Some("lesscharset/p:WT_SESSION"),
+                &["LESSCHARSET/u", "COLORTERM/u"]
+            ),
+            "lesscharset/p:WT_SESSION:COLORTERM/u"
         );
     }
 }

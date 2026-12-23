@@ -64,8 +64,8 @@ pub use session::{
     LocalShellConfig, NoticeLevel, SessionControlEvent, SessionNotice, SessionTarget,
     TERMINAL_EVENT_CLIPBOARD_LOAD, TERMINAL_EVENT_NOTIFICATION, TERMINAL_EVENT_PROGRESS,
     TERMINAL_EVENT_SOURCE_ID, TerminalProtocolEvent, TransportControl, TransportPluginEvent,
-    TransportStreams, Utf8LocaleEnvPlan, is_bare_utf8_locale, is_valid_utf8_locale,
-    plan_utf8_pty_locale_env,
+    TransportStreams, Utf8LocaleEnvPlan, is_bare_utf8_locale, is_utf8_lesscharset,
+    is_valid_utf8_locale, merge_wslenv_entries, plan_utf8_pty_locale_env,
 };
 pub use terminal::{
     CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
