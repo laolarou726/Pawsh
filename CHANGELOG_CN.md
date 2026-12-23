@@ -8,6 +8,24 @@
 
 ## [Unreleased]
 
+## [1.7.6] - 2026-12-23
+
+### 亮点
+
+引入基于纯 Rust 原生系统全局热键的跨平台 Quake 下拉窗口模式、支持嵌套远程会话感知的环境隔离与 `RemoteOnly` 智能触发器作用域及备用屏幕（Alt-Screen）防误触发机制、完整的 macOS TCC 权限说明与双语本地化及强化运行时（Hardened Runtime）授权文件、带动画且置于浮层之上的终端右键菜单、自动化 Homebrew Cask 与 Winget 发布流水线，并全面精简优化核心与所有内置插件的中英双语界面文案。
+
+### 新增
+
+- **跨平台 Quake 下拉窗口与系统全局热键（`pawsh-app`）**：新增纯 Rust 原生全局热键管理（Windows `RegisterHotKey`、macOS Carbon `RegisterEventHotKey`、Linux X11 运行时动态加载 `libX11` `XGrabKey`），支持延迟安全的跨平台窗口几何与层级控制（Windows/macOS/X11/Wayland）、显示器选择、失焦宽限与触发防抖、标题栏退出按钮（`core.exit_quake_mode`）、Dock/重启动唤醒以及 `pawsh cli toggle-quake` 命令。
+- **嵌套远程会话环境隔离与智能触发作用域（`pawsh-core`、`pawsh-plugin-api`、`pawsh-ui`、`pawsh.env_isolation`、`pawsh.triggers`、`pawsh-app`）**：新增参数感知的 `parse_interactive_remote_command`（覆盖 `ssh`/`mosh`/`telnet`/`kubectl`/`docker`/`podman`）、`HostEvent::SessionRunningCommandChanged`、会话级 `resolve_environment_style_for_session` 与 `EnvironmentStylePolicy`、嵌套远程检测开关、`TriggerScope::RemoteOnly` 以及 `in_alt_screen` 全屏 TUI 抑制，确保生产环境横幅仅在远程会话内触发且不会污染其他本地标签页。
+- **macOS TCC 权限声明、双语本地化与强化运行时授权（`assets/icons/macos/`、`scripts/bundle-macos.sh`）**：为 `Info.plist` 补齐 32 项面向子进程的 `NS*UsageDescription` 声明，新增 `en.lproj`/`zh-Hans.lproj` 双语 `InfoPlist.strings` 与 Hardened Runtime `entitlements.plist`，更新 `bundle-macos.sh` 自动打包本地化资源、签名授权并执行 `plutil -lint` 校验，并补充 `scripts/tests/test_macos_bundle.py` 单元测试。
+- **自动化 Homebrew Cask 与 Winget 发布阶段（`.github/workflows/release.yml`、`scripts/`）**：新增 `Publish Homebrew Cask`（在 `ubuntu-24.04` 上执行双架构 Ruby Cask DSL 校验）与 `Publish Winget Manifest` 自动发布阶段，并同步更新中英双语 README 安装指引与清单测试。
+
+### 变更
+
+- **浮层进出场动画与宿主托管终端右键菜单（`pawsh-motion`、`pawsh-app`）**：新增 `PresenceController::for_popover` / `PresenceSlot::for_popover`、边缘自动翻转动画，并将终端右键菜单提升至工作台宿主层渲染，确保始终显示在命令块、搜索、智能补全及小地图等浮层之上。
+- **双语界面与文案精简（`pawsh-core`、`pawsh-ui`、`pawsh-app`、`plugins/*`）**：统一精简偏好设置、初始设置向导（OOBE）、远程桌面实时控制抽屉、高危命令拦截以及全部内置插件的中英双语标题、说明与冗余提示。
+
 ## [1.7.2] - 2026-12-23
 
 ### 亮点

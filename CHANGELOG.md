@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.6] - 2026-12-23
+
+### Highlights
+
+Introduces cross-platform Quake drop-down visor mode with pure-Rust OS global hotkeys, nested remote session environment isolation with `RemoteOnly` smart triggers and alt-screen TUI suppression, full macOS TCC permission localization and Hardened Runtime entitlements, animated hosted terminal context menus, automated Homebrew Cask and Winget release publishing workflows, and streamlined bilingual UI copy across Core and built-in plugins.
+
+### Added
+
+- **Cross-Platform Quake Drop-Down Visor & OS Global Hotkeys (`pawsh-app`)**: Added pure-Rust OS-level global hotkey registration (`Win32 RegisterHotKey`, macOS Carbon `RegisterEventHotKey`, Linux X11 runtime-loaded `libX11` `XGrabKey`), deferred cross-platform visor geometry and Z-order management (`Windows`/`macOS`/`X11`/`Wayland`), monitor targeting, blur grace & toggle debouncing, titlebar exit button (`core.exit_quake_mode`), Dock/relaunch wake handling, and `pawsh cli toggle-quake`.
+- **Nested Remote Session Isolation & Smart Trigger Scoping (`pawsh-core`, `pawsh-plugin-api`, `pawsh-ui`, `pawsh.env_isolation`, `pawsh.triggers`, `pawsh-app`)**: Added flag-aware `parse_interactive_remote_command` (`ssh`, `mosh`, `telnet`, `kubectl`, `docker`, `podman`), `HostEvent::SessionRunningCommandChanged`, session-scoped `resolve_environment_style_for_session` + `EnvironmentStylePolicy`, a nested-remote detection toggle, `TriggerScope::RemoteOnly`, and `in_alt_screen` TUI output suppression so production banners are detected only in remote sessions without leaking across local tabs.
+- **macOS TCC Declarations, Localizations & Hardened Runtime Entitlements (`assets/icons/macos/`, `scripts/bundle-macos.sh`)**: Added 32 `NS*UsageDescription` keys for child processes in `Info.plist`, bilingual `en.lproj`/`zh-Hans.lproj` `InfoPlist.strings`, Hardened Runtime `entitlements.plist`, automated `.lproj`/entitlements bundling with `plutil -lint` checks in `bundle-macos.sh`, and unit tests in `scripts/tests/test_macos_bundle.py`.
+- **Automated Homebrew Cask & Winget Release Publishing (`.github/workflows/release.yml`, `scripts/`)**: Added `Publish Homebrew Cask` (with dual-arch Ruby Cask DSL validation on `ubuntu-24.04`) and `Publish Winget Manifest` release pipeline stages alongside updated bilingual README installation guides and manifest tests.
+
+### Changed
+
+- **Animated Popover Presence & Hosted Context Menus (`pawsh-motion`, `pawsh-app`)**: Added `PresenceController::for_popover` and `PresenceSlot::for_popover`, flip-aware anchor edges, and workbench-hosted terminal right-click context menus rendered above pane overlays and scrollback minimaps.
+- **Streamlined Bilingual UI & Copy (`pawsh-core`, `pawsh-ui`, `pawsh-app`, `plugins/*`)**: Tightened and simplified labels, descriptions, subtitles, and redundant hints across Core Preferences, OOBE, Desktop live-controls drawer, Command Guard, and all built-in plugins in English and Simplified Chinese.
+
 ## [1.7.2] - 2026-12-23
 
 ### Highlights
