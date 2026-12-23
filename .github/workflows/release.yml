@@ -958,10 +958,30 @@ jobs:
             }
           }
 
-          Write-Host "Running winget validate on $manifestDir..."
-          winget validate --manifest $manifestDir
-          if ($LASTEXITCODE -ne 0) {
-            throw "winget validate failed with exit code $LASTEXITCODE"
+          Write-Host "Running winget validate ($(winget --version)) on $manifestDir..."
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $validateLines = @()
+          & winget validate --manifest $manifestDir 2>&1 | ForEach-Object {
+            $line = $_.ToString()
+            Write-Host $line
+            $validateLines += $line
+          }
+          $validateRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+
+          # 0x8A150028 (-1978335192) = APPINSTALLER_CLI_ERROR_MANIFEST_VALIDATION_WARNING.
+          # GitHub's windows-latest image may bundle a winget CLI older than schema 1.28.0,
+          # which validates the YAML cleanly except for a schema-header regex warning.
+          if ($validateRc -eq -1978335192) {
+            $warnings = @($validateLines | Where-Object { $_ -match '^\s*Manifest Warning:' })
+            $unexpected = @($warnings | Where-Object { $_ -notmatch 'schema header URL does not match the expected pattern' })
+            if ($warnings.Count -eq 0 -or $unexpected.Count -gt 0) {
+              throw "winget validate returned unexpected warnings (exit code $validateRc)"
+            }
+            Write-Host "::warning::winget CLI on this runner is older than schema 1.28.0 (schema header pattern warning only); continuing."
+          } elseif ($validateRc -ne 0) {
+            throw "winget validate failed with exit code $validateRc"
           }
 
           foreach ($arch in @('x86_64', 'arm64')) {
