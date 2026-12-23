@@ -504,11 +504,15 @@ pub fn render_keybindings_tab(
 
     // Recording prompt banner when actively capturing a chord
     if let Some(ref rec_id) = ui_state.recording_action_id {
+        let rec_label = all_rows
+            .iter()
+            .find(|r| r.action_id == *rec_id)
+            .map_or_else(|| rec_id.clone(), |r| r.title.to_string());
         let cancel_cb = Rc::clone(on_action);
         root = root.child(
             Banner::new(
                 "core-kb-recording-banner",
-                i18n.fmt_shared(AppSettingsKey::keybindings_recording_hint(rec_id)),
+                i18n.fmt_shared(AppSettingsKey::keybindings_recording_hint(&rec_label)),
                 ct,
             )
             .title(i18n.msg_shared(AppSettingsKey::KeybindingsRecordingTitle))
@@ -616,6 +620,15 @@ fn render_keybinding_row(
         );
     }
 
+    let cat_lower = row.category.to_ascii_lowercase();
+    let cat_key = format!("cmd.category.{cat_lower}");
+    let cat_resolved = i18n.t(&cat_key);
+    let cat_label = if cat_resolved.as_ref() == cat_key {
+        row.category.clone()
+    } else {
+        cat_resolved.into_owned()
+    };
+
     let left = div()
         .flex_1()
         .min_w(px(140.0))
@@ -630,7 +643,7 @@ fn render_keybinding_row(
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
                 .truncate()
-                .child(format!("{} · {}", row.category, row.action_id)),
+                .child(cat_label),
         );
 
     let mut chords_box = div()

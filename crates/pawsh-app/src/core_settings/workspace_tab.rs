@@ -318,7 +318,6 @@ pub fn render_workspace_tab(
                 quake.enabled,
                 ct,
             )
-            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledSubtitle))
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 quake_en_cb(

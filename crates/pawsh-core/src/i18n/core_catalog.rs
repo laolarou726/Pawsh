@@ -49,7 +49,7 @@ crate::define_catalog! {
         },
         CursorBlinkSmoothFade => "cursor.blink.smooth_fade" {
             en: "Fade",
-            zh_cn: "平滑淡入淡出",
+            zh_cn: "淡入淡出",
         },
         CursorBlinkPulse => "cursor.blink.pulse" {
             en: "Pulse",
@@ -106,8 +106,8 @@ crate::define_catalog! {
             zh_cn: "全部启用",
         },
         PluginsDisableAll => "plugins.disable_all" {
-            en: "Disable All (Core Only)",
-            zh_cn: "全部禁用（纯核心模式）",
+            en: "Disable All",
+            zh_cn: "全部禁用",
         },
         PluginsActive => "plugins.active" {
             en: "Active",
@@ -124,8 +124,8 @@ crate::define_catalog! {
 
         // Core actions
         ActionNewTab => "action.new_tab" {
-            en: "New Local Terminal Tab",
-            zh_cn: "新建本地终端标签页",
+            en: "New Tab",
+            zh_cn: "新建标签页",
         },
         ActionNewWindow => "action.new_window" {
             en: "New Window",
@@ -141,7 +141,7 @@ crate::define_catalog! {
         },
         ActionClearScrollback => "action.clear_scrollback" {
             en: "Clear Scrollback",
-            zh_cn: "清空回滚缓冲区",
+            zh_cn: "清空滚动历史",
         },
         ActionCopy => "action.copy" {
             en: "Copy",

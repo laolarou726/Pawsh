@@ -197,11 +197,6 @@ pub fn render_command_guard_modal(
     } else {
         WorkbenchKey::CmdGuardTitle
     };
-    let subtitle_key = if pending.blocked {
-        WorkbenchKey::CmdGuardSubtitleBlocked
-    } else {
-        WorkbenchKey::CmdGuardSubtitle
-    };
 
     let badges_row = div()
         .w_full()
@@ -426,7 +421,6 @@ pub fn render_command_guard_modal(
         .scrollable(true)
         .title(modal_title.clone())
         .a11y_label(modal_title)
-        .subtitle(i18n.msg_shared(subtitle_key))
         .icon(IconName::ShieldAlert)
         .close_icon(IconName::Close)
         .presence(phase, progress)

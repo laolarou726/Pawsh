@@ -276,8 +276,7 @@ impl OobeStep {
     #[must_use]
     pub const fn subtitle_key(self) -> Option<OobeKey> {
         match self {
-            Self::Language => Some(OobeKey::Step1Subtitle),
-            Self::ThemeAndColors | Self::Plugins | Self::Ready => None,
+            Self::Language | Self::ThemeAndColors | Self::Plugins | Self::Ready => None,
         }
     }
 }

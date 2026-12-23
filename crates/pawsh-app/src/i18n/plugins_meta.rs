@@ -149,8 +149,8 @@ define_builtin_plugins_meta! {
     "pawsh.themes" => "themes" {
         name_en: "Themes & Color Studio",
         name_zh: "主题与配色工坊",
-        desc_en: "Built-in themes, custom TOML, and color editor",
-        desc_zh: "内置主题、自定义 TOML 与调色板编辑",
+        desc_en: "Built-in themes, custom palettes, and color editor",
+        desc_zh: "内置主题、自定义配色与调色板编辑",
     },
     "pawsh.window_effects" => "window_effects" {
         name_en: "Window Effects & Acrylic",
@@ -184,10 +184,10 @@ define_builtin_plugins_meta! {
         desc_zh: "快速搜索命令、标签页与主机",
     },
     "pawsh.command_blocks" => "command_blocks" {
-        name_en: "Command Blocks (OSC 133)",
-        name_zh: "命令块 (OSC 133)",
-        desc_en: "Shell command blocks, exit codes, and durations",
-        desc_zh: "命令块、退出码与耗时",
+        name_en: "Command Blocks",
+        name_zh: "命令块",
+        desc_en: "Prompt boundaries, exit codes, and command durations",
+        desc_zh: "提示符分块、退出码与耗时",
     },
     "pawsh.intellisense" => "intellisense" {
         name_en: "IntelliSense",
@@ -216,8 +216,8 @@ define_builtin_plugins_meta! {
     "pawsh.quick_launch" => "quick_launch" {
         name_en: "Taskbar & Dock Quick Launch",
         name_zh: "任务栏与程序坞快捷历史",
-        desc_en: "Right-click taskbar or dock icon to reopen recent & pinned sessions",
-        desc_zh: "右键任务栏或程序坞图标快速打开最近与固定的会话",
+        desc_en: "Recent and pinned sessions in taskbar or dock menu",
+        desc_zh: "任务栏或程序坞右键打开最近与固定会话",
     },
     "pawsh.shortcuts_hud" => "shortcuts_hud" {
         name_en: "Shortcuts Cheat Sheet HUD",
@@ -250,10 +250,10 @@ define_builtin_plugins_meta! {
         desc_zh: "会话日志、asciinema 回放与导出",
     },
     "pawsh.ai" => "ai" {
-        name_en: "AI Terminal Assistant (BYOK)",
-        name_zh: "AI 终端助手 (BYOK)",
-        desc_en: "Opt-in BYOK assistant using OpenAI, Anthropic, Gemini, or Ollama",
-        desc_zh: "按需启用的自备密钥助手（OpenAI / Anthropic / Gemini / Ollama）",
+        name_en: "AI Assistant",
+        name_zh: "AI 助手",
+        desc_en: "Command generation and diagnostics (OpenAI, Anthropic, Gemini, Ollama)",
+        desc_zh: "命令生成与诊断（OpenAI / Anthropic / Gemini / Ollama）",
     },
     // Remote & Transports (8)
     "pawsh.ssh" => "ssh" {
@@ -289,8 +289,8 @@ define_builtin_plugins_meta! {
     "pawsh.mosh" => "mosh" {
         name_en: "Mosh Roaming Sessions",
         name_zh: "Mosh 漫游会话",
-        desc_en: "Roaming UDP sessions with SSH bootstrap",
-        desc_zh: "SSH 引导的 UDP 漫游会话",
+        desc_en: "Roaming UDP sessions over unstable networks",
+        desc_zh: "弱网环境下的 UDP 漫游会话",
     },
     "pawsh.serial" => "serial" {
         name_en: "Serial Console",
@@ -307,14 +307,14 @@ define_builtin_plugins_meta! {
     "pawsh.vnc" => "vnc" {
         name_en: "VNC Remote Desktop",
         name_zh: "VNC 远程桌面",
-        desc_en: "High-performance pure-Rust VNC (RFB 3.8) graphical sessions",
-        desc_zh: "高性能纯 Rust VNC (RFB 3.8) 图形远程桌面会话",
+        desc_en: "VNC remote desktop sessions",
+        desc_zh: "VNC 远程桌面会话",
     },
     "pawsh.rdp" => "rdp" {
         name_en: "RDP Remote Desktop",
         name_zh: "RDP 远程桌面",
-        desc_en: "High-performance pure-Rust RDP (NLA / GFX / HiDPI) graphical sessions",
-        desc_zh: "高性能纯 Rust RDP (NLA / GFX / HiDPI) 图形远程桌面会话",
+        desc_en: "RDP remote desktop sessions",
+        desc_zh: "RDP 远程桌面会话",
     },
     // Workspace (7)
     "pawsh.tabs" => "tabs" {
@@ -326,38 +326,38 @@ define_builtin_plugins_meta! {
     "pawsh.split_panes" => "split_panes" {
         name_en: "Split Panes",
         name_zh: "分屏窗格",
-        desc_en: "Split panes, resizing, and pane zoom",
-        desc_zh: "分屏布局、拖拽调整与窗格缩放",
+        desc_en: "Horizontal and vertical splits, resizing, and zoom",
+        desc_zh: "水平与垂直分屏、调整大小与窗格缩放",
     },
     "pawsh.status_bar" => "status_bar" {
         name_en: "Status Bar",
         name_zh: "状态栏",
-        desc_en: "Bottom status bar",
-        desc_zh: "底部工作区状态栏",
+        desc_en: "Session status, dimensions, and task progress",
+        desc_zh: "会话状态、尺寸与任务进度",
     },
     "pawsh.telemetry" => "telemetry" {
-        name_en: "System Info Telemetry",
-        name_zh: "系统信息监控",
+        name_en: "System Monitor",
+        name_zh: "系统监控",
         desc_en: "CPU, memory, network, and uptime bar",
         desc_zh: "CPU、内存、网络与运行时间栏",
     },
     "pawsh.env_isolation" => "env_isolation" {
-        name_en: "Visual Environment Isolation",
-        name_zh: "环境视觉隔离",
+        name_en: "Environment Isolation",
+        name_zh: "环境隔离",
         desc_en: "Color-coded window borders and badges by environment",
         desc_zh: "按环境着色窗口边框与角标",
     },
     "pawsh.mux" => "mux" {
-        name_en: "Terminal Multiplexer (tmux -CC & Pawsh Mux)",
-        name_zh: "终端复用器 (tmux -CC 与 Pawsh Mux)",
-        desc_en: "tmux -CC control mode and Pawsh Mux sessions",
-        desc_zh: "tmux -CC 与 Pawsh Mux 会话",
+        name_en: "Terminal Multiplexer",
+        name_zh: "终端复用器",
+        desc_en: "tmux -CC and persistent Pawsh Mux sessions",
+        desc_zh: "tmux -CC 与持久化 Pawsh Mux 会话",
     },
     "pawsh.external_runtime" => "external_runtime" {
-        name_en: "External Plugin Runtime (WASM / Lua)",
-        name_zh: "外部插件运行时 (WASM / Lua)",
-        desc_en: "Sandboxed WASM and Lua plugins from plugins/external/",
-        desc_zh: "plugins/external/ 沙箱 WASM 与 Lua 插件",
+        name_en: "External Plugins",
+        name_zh: "外部插件运行时",
+        desc_en: "Sandboxed WASM and Lua extensions",
+        desc_zh: "沙箱化 WASM 与 Lua 扩展插件",
     },
 }
 

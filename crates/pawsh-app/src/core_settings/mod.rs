@@ -257,16 +257,6 @@ pub fn render_core_settings_modal(
         f32::from(view.viewport_size.height),
     );
 
-    let active_plugins = view
-        .plugin_descriptors
-        .iter()
-        .filter(|d| d.state == PluginState::Active)
-        .count();
-    let subtitle = i18n.fmt_shared(AppSettingsKey::subtitle_plugins(
-        &theme.palette.name,
-        active_plugins,
-    ));
-
     let close_sink = sink.clone();
     let header = div()
         .w_full()
@@ -283,28 +273,12 @@ pub fn render_core_settings_modal(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(i18n.msg_shared(CoreKey::Preferences)),
-                )
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(subtitle),
-                ),
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .whitespace_nowrap()
+                .truncate()
+                .child(i18n.msg_shared(CoreKey::Preferences)),
         )
         .child(
             IconButton::new("settings-panel-close", IconName::Close, comp)
@@ -432,6 +406,11 @@ pub fn render_core_settings_modal(
     // Pinned Plugins & About footer items so plugin management and updates are always 1 click away.
     let plugins_label = i18n.msg_shared(CoreKey::TabPlugins);
     let about_label = i18n.msg_shared(AppSettingsKey::TabAbout);
+    let active_plugins = view
+        .plugin_descriptors
+        .iter()
+        .filter(|p| p.state == PluginState::Active)
+        .count();
     let plugin_badge = (!view.plugin_descriptors.is_empty()).then(|| active_plugins.to_string());
     let about_badge = resolve_about_nav_badge(update_snapshot, update_settings);
     let nav_footer = div()

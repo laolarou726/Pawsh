@@ -13,11 +13,11 @@ use pawsh_components::{
 use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{
-    HostAction, PluginCapabilities, PluginCategory, PluginDescriptor, PluginState,
+    HostAction, PluginDescriptor, PluginState,
 };
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
-use pawsh_ui::{HostActionSink, I18nUiExt, LocalizedTextExt};
+use pawsh_ui::{HostActionSink, I18nUiExt};
 
 /// Renders Core's built-in `Plugins` manager tab inside the Preferences drawer.
 pub fn render_plugins_tab(
@@ -180,36 +180,6 @@ fn render_plugin_card(
     let localized_name = localized_plugin_name(manifest.id.as_str(), manifest.name, i18n);
     let localized_desc = localized_plugin_desc(manifest.id.as_str(), manifest.description, i18n);
 
-    let category_text = i18n.msg(category_label_key(manifest.category));
-    let category_str = category_text.as_str();
-    let mut cap_labels: Vec<pawsh_core::LocalizedText> = Vec::with_capacity(6);
-    for cap_key in capability_label_keys(manifest.capabilities) {
-        let label = i18n.msg(cap_key);
-        let label_str = label.as_str();
-        if !label_str.eq_ignore_ascii_case(category_str)
-            && !cap_labels
-                .iter()
-                .any(|existing| existing.as_str().eq_ignore_ascii_case(label_str))
-        {
-            cap_labels.push(label);
-        }
-    }
-    let meta_line = if cap_labels.is_empty() {
-        category_text.into_shared()
-    } else {
-        let mut line = String::from(category_str);
-        for cap in cap_labels.iter().take(3) {
-            line.push_str(" · ");
-            line.push_str(cap.as_str());
-        }
-        let extra = cap_labels.len().saturating_sub(3);
-        if extra > 0 {
-            use std::fmt::Write as _;
-            let _ = write!(line, " +{extra}");
-        }
-        gpui_kit::SharedString::from(line)
-    };
-
     let mut title_row = div()
         .flex_1()
         .min_w(px(0.0))
@@ -318,16 +288,6 @@ fn render_plugin_card(
                                 theme.text_muted.alpha(0.78)
                             })
                             .child(localized_desc),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .text_size(px(10.0))
-                            .text_color(theme.text_muted.alpha(0.72))
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(meta_line),
                     ),
             ),
     );
@@ -354,68 +314,4 @@ fn render_plugin_card(
         .motion(*motion)
         .child(card_body)
         .into_any_element()
-}
-
-const fn category_label_key(category: PluginCategory) -> AppSettingsKey {
-    match category {
-        PluginCategory::Transport => AppSettingsKey::PluginsCatTransport,
-        PluginCategory::Layout => AppSettingsKey::PluginsCatLayout,
-        PluginCategory::Appearance => AppSettingsKey::PluginsCatAppearance,
-        PluginCategory::Chrome => AppSettingsKey::PluginsCatChrome,
-        PluginCategory::Navigation => AppSettingsKey::PluginsCatNavigation,
-        PluginCategory::Utility => AppSettingsKey::PluginsCatUtility,
-    }
-}
-
-fn capability_label_keys(caps: PluginCapabilities) -> Vec<AppSettingsKey> {
-    let mut keys = Vec::new();
-    if caps.contains(PluginCapabilities::TRANSPORT) {
-        keys.push(AppSettingsKey::PluginsCapTransport);
-    }
-    if caps.contains(PluginCapabilities::WORKSPACE_LAYOUT) {
-        keys.push(AppSettingsKey::PluginsCapLayout);
-    }
-    if caps.contains(PluginCapabilities::SIDEBAR_UI) {
-        keys.push(AppSettingsKey::PluginsCapSidebar);
-    }
-    if caps.contains(PluginCapabilities::STATUS_BAR_UI) {
-        keys.push(AppSettingsKey::PluginsCapStatusBar);
-    }
-    if caps.contains(PluginCapabilities::OVERLAY_UI) {
-        keys.push(AppSettingsKey::PluginsCapOverlay);
-    }
-    if caps.contains(PluginCapabilities::THEME_PROVIDER) {
-        keys.push(AppSettingsKey::PluginsCapThemes);
-    }
-    if caps.contains(PluginCapabilities::SURFACE_EFFECTS) {
-        keys.push(AppSettingsKey::PluginsCapWindowFx);
-    }
-    if caps.contains(PluginCapabilities::MOTION_EFFECTS) {
-        keys.push(AppSettingsKey::PluginsCapMotion);
-    }
-    if caps.contains(PluginCapabilities::SETTINGS_UI) {
-        keys.push(AppSettingsKey::PluginsCapSettings);
-    }
-    if caps.contains(PluginCapabilities::TERMINAL_BAR_UI) {
-        keys.push(AppSettingsKey::PluginsCapTerminalBar);
-    }
-    if caps.contains(PluginCapabilities::PANE_OVERLAY_UI) {
-        keys.push(AppSettingsKey::PluginsCapPaneOverlay);
-    }
-    if caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
-        keys.push(AppSettingsKey::PluginsCapWorkspaceView);
-    }
-    if caps.contains(PluginCapabilities::ROW_HIGHLIGHTER) {
-        keys.push(AppSettingsKey::PluginsCapHighlighter);
-    }
-    if caps.contains(PluginCapabilities::ENV_ISOLATION) {
-        keys.push(AppSettingsKey::PluginsCapEnvIsolation);
-    }
-    if caps.contains(PluginCapabilities::FILE_DROP) {
-        keys.push(AppSettingsKey::PluginsCapFileDrop);
-    }
-    if caps.contains(PluginCapabilities::SERVICES) {
-        keys.push(AppSettingsKey::PluginsCapServices);
-    }
-    keys
 }

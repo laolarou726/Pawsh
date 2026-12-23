@@ -583,22 +583,10 @@ pub fn render_live_settings_drawer(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(DesktopKey::DrawerTitle)),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(theme.text_muted)
-                        .child(i18n.msg_shared(DesktopKey::DrawerSubtitle)),
-                ),
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(i18n.msg_shared(DesktopKey::DrawerTitle)),
         )
         .child(
             IconButton::new(("desktop-drawer-close", sid_u64), IconName::Close, comp)
@@ -703,7 +691,6 @@ pub fn render_live_settings_drawer(
                 i18n.msg_shared(DesktopKey::LabelDynamicResize),
                 comp,
             )
-            .subtitle(i18n.msg_shared(DesktopKey::LabelDynamicResizeDesc))
             .control(
                 Switch::new(("desktop-dyn-resize", sid_u64), live.dynamic_resize, comp)
                     .size(ControlSize::Sm)

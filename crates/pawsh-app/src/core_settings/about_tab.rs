@@ -323,17 +323,23 @@ fn render_hero_card(
     }
 
     // 3. Inline update status panel directly below the version row
-    let (card_tone, status_panel) = match &snapshot.status {
+    let (card_tone, status_panel): (Tone, Option<AnyElement>) = match &snapshot.status {
+        UpdateStatus::Idle if settings.last_checked_epoch_secs.is_none() => (Tone::Neutral, None),
         UpdateStatus::Idle => (
             Tone::Neutral,
-            render_idle_or_up_to_date(None, settings.last_checked_epoch_secs, i18n, theme),
+            Some(render_idle_or_up_to_date(
+                None,
+                settings.last_checked_epoch_secs,
+                i18n,
+                theme,
+            )),
         ),
         UpdateStatus::UpToDate {
             checked_at_epoch,
             latest_version,
         } => (
             Tone::Neutral,
-            render_idle_or_up_to_date(
+            Some(render_idle_or_up_to_date(
                 Some(
                     latest_version
                         .as_deref()
@@ -342,24 +348,28 @@ fn render_hero_card(
                 Some(*checked_at_epoch),
                 i18n,
                 theme,
-            ),
+            )),
         ),
         UpdateStatus::Checking => (
             Tone::Neutral,
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(11.5))
-                .text_color(theme.text_muted)
-                .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
-                .child(i18n.msg_shared(AppSettingsKey::UpdatesChecking))
-                .into_any_element(),
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
+                    .child(i18n.msg_shared(AppSettingsKey::UpdatesChecking))
+                    .into_any_element(),
+            ),
         ),
         UpdateStatus::Available(release) => (
             Tone::Accent,
-            render_available_body(snapshot, release, i18n, theme, motion, on_action),
+            Some(render_available_body(
+                snapshot, release, i18n, theme, motion, on_action,
+            )),
         ),
         UpdateStatus::Downloading {
             release,
@@ -367,7 +377,7 @@ fn render_hero_card(
             total_bytes,
         } => (
             Tone::Accent,
-            render_downloading_body(
+            Some(render_downloading_body(
                 &release.version,
                 *downloaded_bytes,
                 *total_bytes,
@@ -375,24 +385,26 @@ fn render_hero_card(
                 theme,
                 motion,
                 on_action,
-            ),
+            )),
         ),
         UpdateStatus::ReadyToInstall(prepared) => (
             Tone::Success,
-            render_ready_body(prepared, i18n, theme, motion, on_action),
+            Some(render_ready_body(prepared, i18n, theme, motion, on_action)),
         ),
         UpdateStatus::Installing { version } => (
             Tone::Accent,
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(12.0))
-                .text_color(theme.text)
-                .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
-                .child(i18n.fmt_shared(AppSettingsKey::updates_installing(version)))
-                .into_any_element(),
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text)
+                    .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
+                    .child(i18n.fmt_shared(AppSettingsKey::updates_installing(version)))
+                    .into_any_element(),
+            ),
         ),
         UpdateStatus::Error {
             message,
@@ -404,65 +416,69 @@ fn render_hero_card(
             let (_, err_fg, _) = comp.tone_colors(Tone::Danger);
             (
                 Tone::Danger,
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .text_size(px(11.5))
-                            .text_color(err_fg)
-                            .child(i18n.fmt_shared(AppSettingsKey::updates_error_prefix(message))),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                Button::new(
-                                    "updates-retry-btn",
-                                    i18n.msg_shared(AppSettingsKey::UpdatesRetry),
-                                    comp,
+                Some(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .text_color(err_fg)
+                                .child(
+                                    i18n.fmt_shared(AppSettingsKey::updates_error_prefix(message)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new(
+                                        "updates-retry-btn",
+                                        i18n.msg_shared(AppSettingsKey::UpdatesRetry),
+                                        comp,
+                                    )
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ControlSize::Sm)
+                                    .icon(IconName::RefreshCw)
+                                    .motion(*motion)
+                                    .on_click(move |window, cx| {
+                                        cb_retry(CoreUpdateAction::CheckNow, window, cx);
+                                    }),
                                 )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::RefreshCw)
-                                .motion(*motion)
-                                .on_click(move |window, cx| {
-                                    cb_retry(CoreUpdateAction::CheckNow, window, cx);
-                                }),
-                            )
-                            .child(
-                                Button::new(
-                                    "updates-error-open-btn",
-                                    i18n.msg_shared(AppSettingsKey::UpdatesOpenReleases),
-                                    comp,
-                                )
-                                .variant(ButtonVariant::Secondary)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Download)
-                                .motion(*motion)
-                                .on_click(move |window, cx| {
-                                    cb_open(
-                                        CoreUpdateAction::OpenReleaseUrl(open_url.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    )
-                    .into_any_element(),
+                                .child(
+                                    Button::new(
+                                        "updates-error-open-btn",
+                                        i18n.msg_shared(AppSettingsKey::UpdatesOpenReleases),
+                                        comp,
+                                    )
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ControlSize::Sm)
+                                    .icon(IconName::Download)
+                                    .motion(*motion)
+                                    .on_click(move |window, cx| {
+                                        cb_open(
+                                            CoreUpdateAction::OpenReleaseUrl(open_url.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .into_any_element(),
+                ),
             )
         }
     };
 
-    Card::new(comp)
+    let mut card = Card::new(comp)
         .padding(14.0)
         .gap(12.0)
         .radius(comp.radius_lg)
@@ -470,10 +486,11 @@ fn render_hero_card(
         .motion(*motion)
         .child(identity_row)
         .child(Divider::horizontal(comp))
-        .child(version_row)
-        .child(Divider::horizontal(comp))
-        .child(status_panel)
-        .into_any_element()
+        .child(version_row);
+    if let Some(panel) = status_panel {
+        card = card.child(Divider::horizontal(comp)).child(panel);
+    }
+    card.into_any_element()
 }
 
 fn render_idle_or_up_to_date(
@@ -590,10 +607,11 @@ fn render_available_body(
 
     if let Some(asset) = matched_asset {
         let size_str = format_bytes(asset.size);
-        let sha_badge = if asset.sha256.is_some() {
-            i18n.msg(AppSettingsKey::UpdatesShaPresent)
+        let meta_line = if asset.sha256.is_some() {
+            format!("{} · {size_str}", asset.filename)
         } else {
-            i18n.msg(AppSettingsKey::UpdatesShaMissing)
+            let sha_missing = i18n.msg(AppSettingsKey::UpdatesShaMissing);
+            format!("{} · {size_str} · {sha_missing}", asset.filename)
         };
         col = col.child(
             div()
@@ -601,7 +619,7 @@ fn render_available_body(
                 .min_w(px(0.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(format!("{} · {size_str} · {sha_badge}", asset.filename)),
+                .child(meta_line),
         );
     }
 
@@ -1417,14 +1435,5 @@ fn render_links_row(
         );
     }
 
-    let mut col = div().w_full().flex().flex_col().gap(px(8.0)).child(row);
-    if snapshot.is_auto_updater_enabled() {
-        col = col.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(i18n.fmt_shared(AppSettingsKey::updates_repo_label(&snapshot.repo))),
-        );
-    }
-    col.into_any_element()
+    row.into_any_element()
 }

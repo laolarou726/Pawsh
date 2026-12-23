@@ -389,7 +389,7 @@ pub fn render_terminal_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(SectionHeader::new(
-                    i18n.msg_shared(AppSettingsKey::CursorStyleSection),
+                    i18n.msg_shared(AppSettingsKey::CursorSection),
                     comp,
                 ))
                 .child(cursor_group),
@@ -1002,7 +1002,7 @@ fn render_audio_bell_section(
     let mut group = SettingsGroup::new(comp).motion(*motion).child(
         SettingRow::new(
             "term-audio-bell-row",
-            i18n.msg_shared(AppSettingsKey::AudioBellSection),
+            i18n.msg_shared(AppSettingsKey::AudioBellModeLabel),
             comp,
         )
         .control(bell_segmented)
@@ -2555,6 +2555,14 @@ fn render_logging_section(
             .motion(*motion),
         );
 
+    let active_level_key = match log_config.level {
+        LogLevel::Error => AppSettingsKey::LoggingLevelError,
+        LogLevel::Warn => AppSettingsKey::LoggingLevelWarn,
+        LogLevel::Info => AppSettingsKey::LoggingLevelInfo,
+        LogLevel::Debug => AppSettingsKey::LoggingLevelDebug,
+        LogLevel::Trace => AppSettingsKey::LoggingLevelTrace,
+    };
+
     div()
         .w_full()
         .flex()
@@ -2562,7 +2570,7 @@ fn render_logging_section(
         .gap(px(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::LoggingSection), comp)
-                .trailing(log_config.level.as_filter_str().to_uppercase()),
+                .trailing(i18n.msg_shared(active_level_key)),
         )
         .child(group)
         .into_any_element()

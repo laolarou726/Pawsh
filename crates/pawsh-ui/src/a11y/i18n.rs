@@ -172,8 +172,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已进入全屏终端应用",
         },
         AnnounceAltScreenExited => "announce.alt_screen_exited" {
-            en: "Returned to primary terminal buffer",
-            zh_cn: "已返回主终端缓冲区",
+            en: "Returned to main terminal",
+            zh_cn: "已返回主终端",
         },
 
         // Confirmations
@@ -182,8 +182,8 @@ pawsh_core::define_catalog! {
             zh_cn: "多行粘贴确认：共 {lines} 行，{chars} 个字符",
         },
         AnnounceDangerConfirm => "announce.danger_confirm" (fn announce_danger_confirm(summary)) {
-            en: "Danger confirmation required: {summary}",
-            zh_cn: "危险操作确认：{summary}",
+            en: "Confirm dangerous action: {summary}",
+            zh_cn: "高危操作确认：{summary}",
         },
 
         // Bounded output deltas
@@ -259,7 +259,7 @@ pawsh_core::define_catalog! {
         },
         ModalGuardExecute => "modal.guard.execute" {
             en: "Execute Anyway",
-            zh_cn: "仍要执行",
+            zh_cn: "仍然执行",
         },
 
         // Multi-line Paste Confirmation modal accessible scope labels
@@ -407,7 +407,7 @@ mod tests {
             ),
             "命令已退出，退出码 127"
         );
-        assert_eq!(A11yKey::ModalGuardExecute.resolve(Locale::ZhCn), "仍要执行");
+        assert_eq!(A11yKey::ModalGuardExecute.resolve(Locale::ZhCn), "仍然执行");
         assert_eq!(
             A11yKey::announce_command_exit(127i32).format_static(Locale::ZhCn),
             "命令已退出，退出码 127"

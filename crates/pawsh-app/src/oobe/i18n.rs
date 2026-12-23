@@ -309,8 +309,8 @@ pawsh_core::define_catalog! {
             zh_cn: "均衡",
         },
         MotionPresetLowEnd => "motion.preset.low_end" {
-            en: "Low-End",
-            zh_cn: "低配优化",
+            en: "Reduced",
+            zh_cn: "精简",
         },
         MotionPresetMinimal => "motion.preset.minimal" {
             en: "Minimal",
@@ -329,20 +329,20 @@ pawsh_core::define_catalog! {
             zh_cn: "弹簧与过渡动画",
         },
         MotionHintLowEnd => "motion.hint.low_end" {
-            en: "30 FPS, fades only",
-            zh_cn: "30 FPS，仅淡入淡出",
+            en: "Fades only",
+            zh_cn: "仅淡入淡出",
         },
         MotionHintMinimal => "motion.hint.minimal" {
-            en: "30 FPS, quick fades",
-            zh_cn: "30 FPS，快速淡入淡出",
+            en: "Quick fades",
+            zh_cn: "快速淡入淡出",
         },
         MotionHintOff => "motion.hint.off" {
             en: "No animations",
             zh_cn: "无动画",
         },
         MotionOsReducedHint => "motion.os_reduced_hint" {
-            en: "OS reduced motion active. Select a preset to override.",
-            zh_cn: "系统已开启减弱动态效果，选择预设可覆盖。",
+            en: "OS reduced motion is active.",
+            zh_cn: "系统已开启减弱动态效果。",
         },
         SummaryMotionBadge => "summary.motion.badge" (fn summary_motion_badge(preset)) {
             en: "Motion · {preset}",
@@ -383,16 +383,16 @@ pawsh_core::define_catalog! {
             zh_cn: "自定义",
         },
         PluginsPresetRecommendedDesc => "plugins.preset.recommended.desc" {
-            en: "Balanced defaults for daily terminal and SSH work",
-            zh_cn: "适合日常终端与 SSH 工作的均衡默认值",
+            en: "Daily essentials for terminal and SSH",
+            zh_cn: "日常终端与 SSH 常用功能",
         },
         PluginsPresetMinimalDesc => "plugins.preset.minimal.desc" {
             en: "Clean terminal with theme support only",
             zh_cn: "纯净终端，仅保留主题配色支持",
         },
         PluginsPresetFullSuiteDesc => "plugins.preset.full_suite.desc" {
-            en: "Enable all built-in workspace and remote modules",
-            zh_cn: "启用全部内置工作区与远程模块",
+            en: "Enable every built-in feature",
+            zh_cn: "启用全部内置功能",
         },
         PluginsCustomizeDisclosure => "plugins.customize.disclosure" (fn plugins_customize_disclosure(enabled, total)) {
             en: "Customize individual plugins ({enabled} / {total})",
@@ -423,8 +423,8 @@ pawsh_core::define_catalog! {
             zh_cn: "{enabled} / {total}",
         },
         PluginsCoreOnlyTitle => "plugins.core_only.title" {
-            en: "Core-Only Build",
-            zh_cn: "纯核心构建",
+            en: "Core Only",
+            zh_cn: "仅核心",
         },
         PluginsCoreOnlyDesc => "plugins.core_only.desc" {
             en: "No optional plugins in this build.",
@@ -441,16 +441,16 @@ pawsh_core::define_catalog! {
 
         // Feature tags (all 33 plugins)
         TagThemes => "tag.themes" {
-            en: "10 Palettes",
-            zh_cn: "10 款主题",
+            en: "Themes",
+            zh_cn: "主题",
         },
         TagAcrylic => "tag.acrylic" {
-            en: "Acrylic Blur",
-            zh_cn: "亚克力模糊",
+            en: "Acrylic",
+            zh_cn: "亚克力",
         },
         TagMotion => "tag.motion" {
-            en: "Spring Motion",
-            zh_cn: "弹簧动效",
+            en: "Motion",
+            zh_cn: "动效",
         },
         TagRegex => "tag.regex" {
             en: "Keyword & Regex",
@@ -461,8 +461,8 @@ pawsh_core::define_catalog! {
             zh_cn: "全局搜索",
         },
         TagShellBlocks => "tag.shell_blocks" {
-            en: "OSC 133",
-            zh_cn: "OSC 133",
+            en: "Blocks",
+            zh_cn: "命令块",
         },
         TagAutocomplete => "tag.autocomplete" {
             en: "Autocomplete",
@@ -473,8 +473,8 @@ pawsh_core::define_catalog! {
             zh_cn: "多窗格广播",
         },
         TagSshCore => "tag.ssh_core" {
-            en: "Pure-Rust SSH",
-            zh_cn: "纯 Rust SSH",
+            en: "SSH",
+            zh_cn: "SSH",
         },
         TagFileTransfer => "tag.file_transfer" {
             en: "File Browser",
@@ -505,12 +505,12 @@ pawsh_core::define_catalog! {
             zh_cn: "环境标识",
         },
         TagMinimap => "tag.minimap" {
-            en: "GPU Minimap",
-            zh_cn: "GPU 小地图",
+            en: "Minimap",
+            zh_cn: "小地图",
         },
         TagConsoleSearch => "tag.console_search" {
-            en: "SIMD Find",
-            zh_cn: "SIMD 搜索",
+            en: "Find",
+            zh_cn: "搜索",
         },
         TagNotifications => "tag.notifications" {
             en: "OS Alerts",
@@ -525,8 +525,8 @@ pawsh_core::define_catalog! {
             zh_cn: "标签分组",
         },
         TagCloudSync => "tag.cloud_sync" {
-            en: "E2E Sync",
-            zh_cn: "端到端同步",
+            en: "Sync",
+            zh_cn: "同步",
         },
         TagShortcutsHud => "tag.shortcuts_hud" {
             en: "Hold-a-Key",
@@ -545,8 +545,8 @@ pawsh_core::define_catalog! {
             zh_cn: "会话录制",
         },
         TagAi => "tag.ai" {
-            en: "BYOK AI",
-            zh_cn: "自备密钥 AI",
+            en: "AI",
+            zh_cn: "AI",
         },
         TagSerial => "tag.serial" {
             en: "COM / TTY",
@@ -557,12 +557,12 @@ pawsh_core::define_catalog! {
             zh_cn: "TCP 调试",
         },
         TagVnc => "tag.vnc" {
-            en: "VNC / RFB",
-            zh_cn: "VNC 远程桌面",
+            en: "VNC",
+            zh_cn: "VNC",
         },
         TagRdp => "tag.rdp" {
-            en: "RDP / GFX",
-            zh_cn: "RDP 远程桌面",
+            en: "RDP",
+            zh_cn: "RDP",
         },
         TagContainers => "tag.containers" {
             en: "Containers",
@@ -641,8 +641,8 @@ pawsh_core::define_catalog! {
             zh_cn: "{preset} · 已启用 {enabled} / {total}",
         },
         SummaryPluginsNone => "summary.plugins.none" {
-            en: "Core only (0 enabled)",
-            zh_cn: "仅核心（已启用 0）",
+            en: "Core only",
+            zh_cn: "仅核心",
         },
         SummaryMotionTitle => "summary.motion.title" {
             en: "Motion",

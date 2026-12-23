@@ -86,8 +86,8 @@ pawsh_core::define_catalog! {
             zh_cn: "终端配置文件",
         },
         ProfilesAutoDefault => "profiles.auto_default" {
-            en: "Auto (System / WT Default)",
-            zh_cn: "自动（系统 / WT 默认）",
+            en: "Auto (System Default)",
+            zh_cn: "自动（系统默认）",
         },
         ProfilesSourceWt => "profiles.source.wt" (fn profiles_source_wt(count)) {
             en: "Windows Terminal · {count}",
@@ -112,8 +112,8 @@ pawsh_core::define_catalog! {
 
         // Font fallback chain, typography & OpenType ligatures/features
         FontSection => "font.section" {
-            en: "FONT FALLBACK CHAIN",
-            zh_cn: "字体回退链",
+            en: "FONTS",
+            zh_cn: "字体",
         },
         FontInputPlaceholder => "font.input_placeholder" {
             en: "Add custom font family…",
@@ -124,20 +124,20 @@ pawsh_core::define_catalog! {
             zh_cn: "添加",
         },
         FontGroupIcon => "font.group.icon" {
-            en: "Icons (Nerd Font)",
-            zh_cn: "图标字体 (Nerd Font)",
+            en: "Icon Font",
+            zh_cn: "图标字体",
         },
         FontGroupMono => "font.group.mono" {
-            en: "English Mono",
-            zh_cn: "英文等宽字体",
+            en: "Monospace",
+            zh_cn: "等宽字体",
         },
         FontGroupCjk => "font.group.cjk" {
             en: "Chinese / CJK",
             zh_cn: "中文 / CJK 字体",
         },
         FontSpecimenTitle => "font.specimen.title" {
-            en: "LIVE SPECIMEN",
-            zh_cn: "实时字体预览",
+            en: "PREVIEW",
+            zh_cn: "预览",
         },
         FontRolePrimary => "font.role.primary" {
             en: "Primary",
@@ -160,16 +160,16 @@ pawsh_core::define_catalog! {
             zh_cn: "回退",
         },
         FontSizeSection => "font.size_section" {
-            en: "FONT SIZE",
+            en: "Font Size",
             zh_cn: "字体大小",
         },
         FontLineHeightSection => "font.line_height_section" {
-            en: "LINE HEIGHT",
-            zh_cn: "行高倍数",
+            en: "Line Height",
+            zh_cn: "行高",
         },
         FontLigatures => "font.ligatures" {
-            en: "Programming Font Ligatures",
-            zh_cn: "编程字体连字",
+            en: "Font Ligatures",
+            zh_cn: "字体连字",
         },
         FontOpenTypeFeatures => "font.opentype_features" {
             en: "OpenType Features",
@@ -205,9 +205,13 @@ pawsh_core::define_catalog! {
         },
 
         // Cursor style & blink
+        CursorSection => "cursor.section" {
+            en: "CURSOR",
+            zh_cn: "光标",
+        },
         CursorStyleSection => "cursor.style_section" {
-            en: "CURSOR STYLE",
-            zh_cn: "光标样式",
+            en: "Cursor Shape",
+            zh_cn: "光标形状",
         },
         CursorShapeBlock => "cursor.shape.block" {
             en: "Block",
@@ -222,11 +226,11 @@ pawsh_core::define_catalog! {
             zh_cn: "下划线",
         },
         CursorBlinkSection => "cursor.blink_section" {
-            en: "CURSOR BLINK STYLE",
-            zh_cn: "光标闪烁模式",
+            en: "Blink Style",
+            zh_cn: "闪烁方式",
         },
         CursorBlinkRateSection => "cursor.blink_rate_section" {
-            en: "BLINK RATE",
+            en: "Blink Rate",
             zh_cn: "闪烁频率",
         },
 
@@ -256,8 +260,8 @@ pawsh_core::define_catalog! {
             zh_cn: "鼠标中键粘贴",
         },
         ToggleOsc52Clipboard => "toggle.osc52_clipboard" {
-            en: "OSC 52 Clipboard Sync",
-            zh_cn: "OSC 52 剪贴板写入",
+            en: "Allow OSC 52 Clipboard Write",
+            zh_cn: "允许 OSC 52 写入剪贴板",
         },
         ToggleShowRunningCommandInTitle => "toggle.show_running_command_in_title" {
             en: "Show Running Command in Title",
@@ -286,8 +290,8 @@ pawsh_core::define_catalog! {
             zh_cn: "直接粘贴",
         },
         ClipboardReadPolicyLabel => "clipboard.read_policy.label" {
-            en: "OSC 52 Clipboard Read Policy",
-            zh_cn: "OSC 52 剪贴板读取策略",
+            en: "Clipboard Read Policy",
+            zh_cn: "剪贴板读取策略",
         },
         ClipboardReadPolicyDisabled => "clipboard.read_policy.disabled" {
             en: "Disabled",
@@ -304,34 +308,38 @@ pawsh_core::define_catalog! {
 
         // Multi-line paste safety settings
         PasteSafetySection => "paste_safety.section" {
-            en: "Multi-Line Paste Safety",
-            zh_cn: "多行粘贴安全防护",
+            en: "MULTI-LINE PASTE",
+            zh_cn: "多行粘贴",
         },
         PasteSafetyConfirmMultiline => "paste_safety.confirm_multiline" {
             en: "Confirm Multi-Line Paste",
             zh_cn: "多行粘贴前弹窗确认",
         },
         PasteSafetyThresholdLabel => "paste_safety.threshold_label" {
-            en: "Minimum Line Count Threshold",
-            zh_cn: "触发确认的最小行数",
+            en: "Line Threshold",
+            zh_cn: "触发行数阈值",
         },
         PasteSafetyLines => "paste_safety.lines" (fn paste_safety_lines(count)) {
             en: "{count, plural, one {# line} other {# lines}}",
             zh_cn: "{count} 行",
         },
         PasteSafetySkipBracketed => "paste_safety.skip_bracketed" {
-            en: "Skip When Bracketed Paste Is Active",
-            zh_cn: "启用括号粘贴模式时跳过确认",
+            en: "Skip in Bracketed Paste Mode",
+            zh_cn: "括号粘贴模式跳过确认",
         },
         PasteSafetyAlwaysProtected => "paste_safety.always_protected" {
             en: "Always Confirm in Protected Environments",
-            zh_cn: "受保护环境 (PROD/STAGING) 中始终确认",
+            zh_cn: "受保护环境中始终确认",
         },
 
         // Audio bell settings
         AudioBellSection => "audio_bell.section" {
-            en: "Audio Bell",
-            zh_cn: "声音响铃 (BEL)",
+            en: "AUDIO BELL",
+            zh_cn: "声音响铃",
+        },
+        AudioBellModeLabel => "audio_bell.mode_label" {
+            en: "Sound",
+            zh_cn: "提示音",
         },
         AudioBellModeOff => "audio_bell.mode.off" {
             en: "Off",
@@ -351,7 +359,7 @@ pawsh_core::define_catalog! {
         },
         AudioBellPathPlaceholder => "audio_bell.path_placeholder" {
             en: "/path/to/bell.wav",
-            zh_cn: "输入自定义 WAV / 音频文件路径",
+            zh_cn: "/path/to/bell.wav",
         },
 
         // Window settings
@@ -360,8 +368,8 @@ pawsh_core::define_catalog! {
             zh_cn: "窗口与会话标题",
         },
         WindowCloseBehaviorLabel => "window.close_behavior_label" {
-            en: "When Closing Window with Active Sessions",
-            zh_cn: "关闭含活动会话的窗口时",
+            en: "On Close with Active Sessions",
+            zh_cn: "存在活动会话时关闭窗口",
         },
         WindowCloseBehaviorConfirm => "window.close_behavior.confirm" {
             en: "Ask for Confirmation",
@@ -472,8 +480,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已启用 {active} / {total}",
         },
         AboutPluginsPureCore => "about.plugins_pure_core" {
-            en: "Pure Core Mode",
-            zh_cn: "纯核心模式",
+            en: "Core Only",
+            zh_cn: "仅核心",
         },
         AboutLicense => "about.license" {
             en: "License",
@@ -564,8 +572,8 @@ pawsh_core::define_catalog! {
             zh_cn: "正在下载 v{version}…",
         },
         UpdatesReadyTitle => "updates.ready_title" (fn updates_ready_title(version)) {
-            en: "SHA-256 Verified · v{version} Ready to Install",
-            zh_cn: "SHA-256 校验通过 · v{version} 已就绪",
+            en: "v{version} Ready to Install",
+            zh_cn: "v{version} 已就绪",
         },
         UpdatesInstallRestart => "updates.install_restart" {
             en: "Install & Restart",
@@ -608,7 +616,7 @@ pawsh_core::define_catalog! {
             zh_cn: "自动检查更新",
         },
         UpdatesChannelSection => "updates.channel.section" {
-            en: "RELEASE CHANNEL",
+            en: "Release Channel",
             zh_cn: "发布渠道",
         },
         UpdatesChannelStable => "updates.channel.stable" {
@@ -616,11 +624,11 @@ pawsh_core::define_catalog! {
             zh_cn: "稳定版",
         },
         UpdatesChannelPrerelease => "updates.channel.prerelease" {
-            en: "Prerelease (Beta)",
-            zh_cn: "测试版 (Beta)",
+            en: "Beta",
+            zh_cn: "测试版",
         },
         UpdatesIntervalSection => "updates.interval.section" {
-            en: "CHECK FREQUENCY",
+            en: "Check Frequency",
             zh_cn: "检查频率",
         },
         UpdatesInterval6h => "updates.interval.6h" {
@@ -636,8 +644,8 @@ pawsh_core::define_catalog! {
             zh_cn: "每周",
         },
         UpdatesSkippedHint => "updates.skipped_hint" (fn updates_skipped_hint(version)) {
-            en: "Currently skipping version v{version}",
-            zh_cn: "当前已跳过版本 v{version}",
+            en: "Skipped v{version}",
+            zh_cn: "已跳过 v{version}",
         },
         UpdatesClearSkipped => "updates.clear_skipped" {
             en: "Clear",
@@ -694,20 +702,20 @@ pawsh_core::define_catalog! {
             zh_cn: "已安装插件",
         },
         PluginsSummaryCoreOnly => "plugins.summary.core_only" (fn plugins_summary_core_only(total)) {
-            en: "Core-only mode · 0 of {total} active",
-            zh_cn: "纯核心模式 · 0 / {total} 已启用",
+            en: "0 of {total} active",
+            zh_cn: "已启用 0 / {total}",
         },
         PluginsSummaryActive => "plugins.summary.active" (fn plugins_summary_active(active, total)) {
             en: "{active} of {total} active",
             zh_cn: "已启用 {active} / {total}",
         },
         PluginsPureCoreTitle => "plugins.pure_core.title" {
-            en: "Pure Core Mode",
-            zh_cn: "纯核心模式",
+            en: "No Optional Plugins",
+            zh_cn: "无可选插件",
         },
         PluginsPureCoreDesc => "plugins.pure_core.desc" {
-            en: "No optional plugins in this build.",
-            zh_cn: "当前构建未包含可选插件。",
+            en: "This build includes core terminal features only.",
+            zh_cn: "当前构建仅包含核心终端功能。",
         },
         PluginsErrorPrefix => "plugins.error_prefix" (fn plugins_error_prefix(reason)) {
             en: "Error: {reason}",
@@ -790,8 +798,8 @@ pawsh_core::define_catalog! {
             zh_cn: "外观",
         },
         PluginsCatChrome => "plugins.cat.chrome" {
-            en: "Chrome",
-            zh_cn: "界面框架",
+            en: "Interface",
+            zh_cn: "界面",
         },
         PluginsCatNavigation => "plugins.cat.navigation" {
             en: "Navigation",
@@ -842,12 +850,12 @@ pawsh_core::define_catalog! {
             zh_cn: "全部重置",
         },
         KeybindingsConflictBanner => "keybindings.conflict_banner" (fn keybindings_conflict_banner(count)) {
-            en: "{count, plural, one {# shortcut conflict detected} other {# shortcut conflicts detected}}",
-            zh_cn: "检测到 {count} 处快捷键冲突",
+            en: "{count, plural, one {# shortcut conflict} other {# shortcut conflicts}}",
+            zh_cn: "{count} 处快捷键冲突",
         },
         KeybindingsSearchPlaceholder => "keybindings.search_placeholder" {
-            en: "Filter by action, ID, category, or key chord…",
-            zh_cn: "按动作名称、ID、分类或按键组合筛选…",
+            en: "Search shortcuts…",
+            zh_cn: "搜索快捷键…",
         },
         KeybindingsClearSearch => "keybindings.clear_search" {
             en: "Clear Search",
@@ -870,8 +878,8 @@ pawsh_core::define_catalog! {
             zh_cn: "正在录制快捷键",
         },
         KeybindingsRecordingHint => "keybindings.recording_hint" (fn keybindings_recording_hint(action)) {
-            en: "Press your desired key combination for {action} (Esc to cancel)",
-            zh_cn: "请按下要绑定到 {action} 的按键组合（按 Esc 取消）",
+            en: "Press keys for {action} · Esc to cancel",
+            zh_cn: "按下 {action} 的快捷键 · Esc 取消",
         },
         KeybindingsPressKeys => "keybindings.press_keys" {
             en: "Press keys…",
@@ -910,8 +918,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已解绑",
         },
         KeybindingsEmpty => "keybindings.empty" {
-            en: "No shortcuts match the current search or filter",
-            zh_cn: "没有匹配当前搜索或筛选条件的快捷键",
+            en: "No matching shortcuts",
+            zh_cn: "无匹配的快捷键",
         },
 
         // Workspace & Window settings tab
@@ -964,11 +972,11 @@ pawsh_core::define_catalog! {
             zh_cn: "终端铃声提示音",
         },
         WorkspaceSectionQuake => "workspace.section.quake" {
-            en: "QUAKE DROP-DOWN VISOR",
-            zh_cn: "QUAKE 下拉终端模式",
+            en: "QUAKE DROP-DOWN WINDOW",
+            zh_cn: "QUAKE 下拉窗口",
         },
         WorkspaceQuakeEnabledTitle => "workspace.quake.enabled.title" {
-            en: "Enable Quake Visor Mode",
+            en: "Enable Quake Drop-Down",
             zh_cn: "启用 Quake 下拉窗口",
         },
         WorkspaceQuakeEnabledSubtitle => "workspace.quake.enabled.subtitle" {
@@ -996,7 +1004,7 @@ pawsh_core::define_catalog! {
             zh_cn: "右侧",
         },
         WorkspaceQuakeHeightLabel => "workspace.quake.height.label" {
-            en: "Visor Span",
+            en: "Window Size",
             zh_cn: "窗口占比",
         },
         WorkspaceQuakeHideOnBlurTitle => "workspace.quake.hide_on_blur.title" {
@@ -1016,15 +1024,15 @@ mod tests {
         pawsh_core::assert_catalog_valid!(AppSettingsKey);
         assert_eq!(
             AppSettingsKey::keybindings_conflict_banner(1usize).format_static(Locale::En),
-            "1 shortcut conflict detected"
+            "1 shortcut conflict"
         );
         assert_eq!(
             AppSettingsKey::keybindings_conflict_banner(3usize).format_static(Locale::En),
-            "3 shortcut conflicts detected"
+            "3 shortcut conflicts"
         );
         assert_eq!(
             AppSettingsKey::keybindings_conflict_banner(3usize).format_static(Locale::ZhCn),
-            "检测到 3 处快捷键冲突"
+            "3 处快捷键冲突"
         );
         assert_eq!(
             AppSettingsKey::subtitle_plugins("Obsidian", 0usize).format_static(Locale::En),

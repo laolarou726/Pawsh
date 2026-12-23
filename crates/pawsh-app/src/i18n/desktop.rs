@@ -19,8 +19,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已连接",
         },
         StatusReconnecting => "status.reconnecting" (fn status_reconnecting(attempt)) {
-            en: "Reconnecting (attempt {attempt})…",
-            zh_cn: "正在重连（第 {attempt} 次）…",
+            en: "Reconnecting (#{attempt})…",
+            zh_cn: "正在重连 (#{attempt})…",
         },
         StatusDisconnected => "status.disconnected" {
             en: "Disconnected",
@@ -73,8 +73,8 @@ pawsh_core::define_catalog! {
             zh_cn: "模拟键入剪贴板",
         },
         ToolbarRefresh => "toolbar.refresh" {
-            en: "Force Full Refresh",
-            zh_cn: "强制刷新整屏",
+            en: "Refresh Screen",
+            zh_cn: "刷新画面",
         },
         ToolbarReconnect => "toolbar.reconnect" {
             en: "Reconnect",
@@ -95,8 +95,8 @@ pawsh_core::define_catalog! {
 
         // Live settings drawer
         DrawerTitle => "drawer.title" {
-            en: "Session Live Settings",
-            zh_cn: "会话实时设置",
+            en: "Live Settings",
+            zh_cn: "实时设置",
         },
         DrawerSubtitle => "drawer.subtitle" {
             en: "Changes apply immediately without reconnecting",
@@ -179,7 +179,7 @@ pawsh_core::define_catalog! {
             zh_cn: "均衡",
         },
         QualityLow => "drawer.quality.low" {
-            en: "Low BW",
+            en: "Low",
             zh_cn: "省流量",
         },
         LabelCompression => "drawer.compression" {
@@ -191,12 +191,12 @@ pawsh_core::define_catalog! {
             zh_cn: "JPEG 画质",
         },
         LabelTelemetryHud => "drawer.telemetry_hud" {
-            en: "Show Telemetry HUD",
-            zh_cn: "显示性能遥测",
+            en: "Performance Overlay",
+            zh_cn: "性能监控条",
         },
         LabelViewOnly => "drawer.view_only" {
-            en: "View-Only Mode",
-            zh_cn: "只读观察模式",
+            en: "View-Only",
+            zh_cn: "只读模式",
         },
         LabelCaptureKeys => "drawer.capture_keys" {
             en: "Capture All Shortcuts",
@@ -215,7 +215,7 @@ pawsh_core::define_catalog! {
             zh_cn: "仅发送",
         },
         ClipRecvOnly => "drawer.clip.recv" {
-            en: "Recv",
+            en: "Receive",
             zh_cn: "仅接收",
         },
         ClipOff => "drawer.clip.off" {

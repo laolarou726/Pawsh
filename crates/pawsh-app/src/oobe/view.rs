@@ -10,7 +10,7 @@ use crate::oobe::state::{
     OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_MOTION_PRESETS,
     OobeAppearanceMode, OobeExitGuard, OobeLaunchConfig, OobePluginCategory, OobePluginOption,
     OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption, dependency_label_msg,
-    oobe_exit_duration, oobe_motion_preset_hint_msg, oobe_motion_preset_label_msg,
+    oobe_exit_duration, oobe_motion_preset_label_msg,
 };
 use crate::terminal_pane::font_plan::{font_from_plan, resolve_window_font_plan};
 use crate::workspace_hub::AppSharedContext;
@@ -1043,23 +1043,6 @@ impl OobeWindowView {
                         .text_color(theme.text)
                         .whitespace_nowrap()
                         .child("Pawsh"),
-                )
-                .child(
-                    div()
-                        .w(px(1.0))
-                        .h(px(11.0))
-                        .flex_shrink_0()
-                        .bg(glass.divider),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(i18n.msg_shared(OobeKey::HeaderSubtitle)),
                 ),
         );
 
@@ -1507,19 +1490,12 @@ impl OobeWindowView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.0))
                     .child(
                         div()
                             .text_size(px(22.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(i18n.msg_shared(OobeKey::Step1Title)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text_muted)
-                            .child(i18n.msg_shared(OobeKey::Step1Subtitle)),
                     ),
             );
 
@@ -2311,30 +2287,26 @@ impl OobeWindowView {
                 });
             }
 
-            let hint_key = if self.state.is_os_reduced_motion_active() {
-                OobeKey::MotionOsReducedHint
-            } else {
-                oobe_motion_preset_hint_msg(eff_preset)
-            };
+            let mut motion_row = SettingRow::new(
+                "oobe-cust-motion",
+                i18n.msg_shared(OobeKey::MotionSection),
+                ct,
+            )
+            .stacked(true)
+            .control(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .when_some(self.probe_layer("s2-motion-ctrl"), ParentElement::child)
+                    .child(motion_ctrl),
+            )
+            .motion(policy);
+            if self.state.is_os_reduced_motion_active() {
+                motion_row = motion_row.subtitle(i18n.msg_shared(OobeKey::MotionOsReducedHint));
+            }
 
-            group = group.child(
-                SettingRow::new(
-                    "oobe-cust-motion",
-                    i18n.msg_shared(OobeKey::MotionSection),
-                    ct,
-                )
-                .subtitle(i18n.msg_shared(hint_key))
-                .stacked(true)
-                .control(
-                    div()
-                        .relative()
-                        .w_full()
-                        .flex()
-                        .when_some(self.probe_layer("s2-motion-ctrl"), ParentElement::child)
-                        .child(motion_ctrl),
-                )
-                .motion(policy),
-            );
+            group = group.child(motion_row);
         }
 
         group.into_any_element()
@@ -3366,20 +3338,13 @@ fn preview_mono_font(window: &Window) -> Font {
 fn render_mini_terminal_box(
     palette: &ThemePalette,
     colors: MiniTerminalColors,
-    blink_style: CursorBlinkStyle,
+    _blink_style: CursorBlinkStyle,
     cursor_opacity: f32,
     i18n: &I18nSnapshot,
     window: &Window,
 ) -> AnyElement {
     let a = &palette.ansi;
     let mono = preview_mono_font(window);
-
-    let blink_key = match blink_style {
-        CursorBlinkStyle::Solid => OobeKey::ThemeBlinkSolid,
-        CursorBlinkStyle::StepBlink => OobeKey::ThemeBlinkStepBlink,
-        CursorBlinkStyle::SmoothFade => OobeKey::ThemeBlinkSmoothFade,
-        CursorBlinkStyle::Pulse => OobeKey::ThemeBlinkPulse,
-    };
 
     div()
         .w_full()
@@ -3632,18 +3597,6 @@ fn render_mini_terminal_box(
                                 ),
                         ),
                 ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .text_size(px(11.0))
-                .text_color(colors.text_muted.alpha(0.85))
-                .child(palette.name.clone())
-                .child(i18n.msg_shared(blink_key)),
         )
         .into_any_element()
 }
