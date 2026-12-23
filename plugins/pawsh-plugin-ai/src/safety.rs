@@ -245,35 +245,35 @@ fn hazard_rules() -> &'static [HazardRule] {
         let specs: &[(&str, &str)] = &[
             (
                 r"(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\bRemove-Item\b.*-Recurse.*-Force",
-                "Recursive forced file deletion detected",
+                "Recursive forced file deletion",
             ),
             (
                 r"(?i)\b(drop\s+table|drop\s+database|truncate\s+table)\b",
-                "Destructive SQL schema/data mutation detected",
+                "Destructive SQL schema/data mutation",
             ),
             (
                 r"(?i)\b(mkfs|fdisk|parted|dd\s+if=)\b",
-                "Low-level disk/filesystem overwrite detected",
+                "Low-level disk/filesystem overwrite",
             ),
             (
                 r"(?i)\b(shutdown|reboot|poweroff|halt|Stop-Computer|Restart-Computer)\b",
-                "Host power or reboot command detected",
+                "Host power or reboot command",
             ),
             (
                 r"(?i)\bkubectl\s+delete\b",
-                "Kubernetes resource deletion detected",
+                "Kubernetes resource deletion",
             ),
             (
                 r"(?i)\bgit\s+push\b.*(--force|-f\b)|\bgit\s+reset\s+--hard\b",
-                "Destructive Git history overwrite detected",
+                "Destructive Git history overwrite",
             ),
             (
                 r"(?i)\bchmod\s+-R\s+777\b",
-                "Overly permissive recursive chmod 777 detected",
+                "Overly permissive recursive chmod 777",
             ),
             (
                 r"(?i)(curl|wget)[^\r\n|]+\|\s*(sudo\s+)?(sh|bash|zsh|pwsh|iex)\b",
-                "Piping remote script directly into shell detected",
+                "Piping remote script directly into shell",
             ),
         ];
         specs

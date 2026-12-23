@@ -693,7 +693,6 @@ pub fn render_settings_tab(
                         cfg.notify_on_bell,
                         ct,
                     )
-                    .subtitle(view.msg(NotificationsKey::SettingsBellSubtitle))
                     .disabled(child_disabled)
                     .motion(motion)
                     .on_toggle(dispatch_msg(

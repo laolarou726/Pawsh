@@ -10,8 +10,8 @@ pawsh_core::define_catalog! {
             zh_cn: "平滑动效",
         },
         PluginDesc => "plugin.desc" {
-            en: "GPU-frame-paced animations, spring physics, and low-end PC performance presets.",
-            zh_cn: "GPU 帧率同步动画、物理弹簧与低配电脑性能预设。",
+            en: "Frame-paced animations and performance presets.",
+            zh_cn: "帧率同步动画与性能预设。",
         },
         TabTitle => "tab.title" {
             en: "Motion",
@@ -31,7 +31,7 @@ pawsh_core::define_catalog! {
         },
         SectionEffects => "section.effects" {
             en: "Animation Effects",
-            zh_cn: "动效细分开关",
+            zh_cn: "动效开关",
         },
         SectionEffectsCore => "section.effects.core" {
             en: "Core Physics & Controls",
@@ -42,8 +42,8 @@ pawsh_core::define_catalog! {
             zh_cn: "过渡与面板展开",
         },
         SectionEffectsRendering => "section.effects.rendering" {
-            en: "Rendering & Low-End",
-            zh_cn: "渲染与低配优化",
+            en: "Rendering & Efficiency",
+            zh_cn: "渲染与能效",
         },
         BadgeCustom => "badge.custom" {
             en: "Custom",
@@ -98,16 +98,16 @@ pawsh_core::define_catalog! {
             zh_cn: "重播预览",
         },
         ActionIgnoreOs => "action.ignore_os" {
-            en: "Ignore OS Setting",
-            zh_cn: "忽略系统设置",
+            en: "Ignore OS",
+            zh_cn: "忽略系统",
         },
         ActionOpenAcrylic => "action.open_acrylic" {
             en: "Acrylic Settings →",
             zh_cn: "前往亚克力设置 →",
         },
         TooltipResetDefaults => "tooltip.reset_defaults" {
-            en: "Reset all motion settings to Balanced defaults",
-            zh_cn: "将所有动效选项恢复为“均衡”默认值",
+            en: "Reset to Balanced",
+            zh_cn: "恢复为均衡预设",
         },
         TooltipDecrease => "tooltip.decrease" {
             en: "Decrease",
@@ -138,8 +138,8 @@ pawsh_core::define_catalog! {
             zh_cn: "推荐",
         },
         PresetBalancedDesc => "preset.balanced.desc" {
-            en: "0.9× timing with springs",
-            zh_cn: "0.9× 节奏与弹簧动效",
+            en: "Smooth transitions with springs",
+            zh_cn: "流畅过渡与弹簧动效",
         },
         PresetLowEndName => "preset.low_end.name" {
             en: "Low-End PC",
@@ -230,8 +230,8 @@ pawsh_core::define_catalog! {
             zh_cn: "已启用减弱动态效果",
         },
         ReducedOverrideDesc => "reduced.override_desc" {
-            en: "Animations paused. Choose Ignore OS to override.",
-            zh_cn: "动画已暂停，选择“忽略系统”可覆盖。",
+            en: "System reduced motion is active.",
+            zh_cn: "系统已开启减弱动态效果。",
         },
         ReducedPausedDesc => "reduced.paused_desc" {
             en: "Animations are paused by the current preset or reduced motion setting.",
@@ -266,24 +266,24 @@ pawsh_core::define_catalog! {
             zh_cn: "20 FPS",
         },
         ToggleSpringsTitle => "toggle.springs.title" {
-            en: "Spring Physics",
-            zh_cn: "物理弹簧曲线",
+            en: "Spring Motion",
+            zh_cn: "弹簧动效",
         },
         ToggleSmoothScrollTitle => "toggle.smooth_scroll.title" {
             en: "Smooth Scrolling",
             zh_cn: "平滑滚动",
         },
         ToggleControlsTitle => "toggle.controls.title" {
-            en: "Control Micro-Animations",
-            zh_cn: "控件微动效",
+            en: "Control Animations",
+            zh_cn: "控件动效",
         },
         TogglePagesTitle => "toggle.pages.title" {
             en: "Page & Tab Transitions",
             zh_cn: "页面与标签切换过渡",
         },
         ToggleSlidesTitle => "toggle.slides.title" {
-            en: "Directional Slide Motion",
-            zh_cn: "方向滑动位移",
+            en: "Slide Transitions",
+            zh_cn: "滑动过渡",
         },
         ToggleStaggerTitle => "toggle.stagger.title" {
             en: "Staggered Entrances",
@@ -294,8 +294,8 @@ pawsh_core::define_catalog! {
             zh_cn: "侧边栏与抽屉平滑展开",
         },
         ToggleOverlaysTitle => "toggle.overlays.title" {
-            en: "Modal, Popover & Toast Transitions",
-            zh_cn: "弹窗、浮层与提示动效",
+            en: "Overlay Transitions",
+            zh_cn: "弹窗与浮层动效",
         },
         ToggleOobeTitle => "toggle.oobe.title" {
             en: "Simplified Setup Animations",
@@ -306,8 +306,8 @@ pawsh_core::define_catalog! {
             zh_cn: "动态层级阴影",
         },
         ToggleCursorTitle => "toggle.cursor.title" {
-            en: "Smooth Breathing Terminal Cursor",
-            zh_cn: "终端平滑呼吸光标",
+            en: "Breathing Terminal Cursor",
+            zh_cn: "光标呼吸动效",
         },
     }
 }
@@ -320,48 +320,48 @@ pawsh_core::define_catalog! {
             zh_cn: "切换动效性能预设",
         },
         CyclePresetDesc => "pawsh.motion.cycle_preset.desc" {
-            en: "Cycle animation performance preset (Ultra → Balanced → Low-End → Minimal → Off)",
-            zh_cn: "循环切换动效预设（极致 → 均衡 → 低配优化 → 极简 → 关闭）",
+            en: "Cycle animation preset",
+            zh_cn: "循环切换动效预设",
         },
         ToggleLowEndTitle => "pawsh.motion.toggle_low_end.title" {
             en: "Toggle Low-End PC Motion Mode",
             zh_cn: "切换低配电脑动效模式",
         },
         ToggleLowEndDesc => "pawsh.motion.toggle_low_end.desc" {
-            en: "Quickly switch between Low-End PC (30 FPS fade-only) and your previous preset",
-            zh_cn: "在低配优化模式（30 FPS 纯淡变）与先前预设之间快速切换",
+            en: "Toggle low-end PC motion preset",
+            zh_cn: "切换低配优化动效预设",
         },
         ToggleSmoothScrollingTitle => "pawsh.motion.toggle_smooth_scrolling.title" {
             en: "Toggle Smooth Scrolling",
             zh_cn: "切换平滑滚动",
         },
         ToggleSmoothScrollingDesc => "pawsh.motion.toggle_smooth_scrolling.desc" {
-            en: "Switch between smooth spring scrolling and instant step scrolling across the app",
-            zh_cn: "在平滑插值滚动与即时步进滚动之间切换",
+            en: "Toggle smooth or instant scrolling",
+            zh_cn: "切换平滑滚动与即时滚动",
         },
         ToggleReduceMotionTitle => "pawsh.motion.toggle_reduce_motion.title" {
             en: "Toggle Reduce Motion",
             zh_cn: "切换减弱动态效果",
         },
         ToggleReduceMotionDesc => "pawsh.motion.toggle_reduce_motion.desc" {
-            en: "Switch between smooth animations and instant 0ms transitions",
-            zh_cn: "在平滑动画与零延迟即时切换之间切换",
+            en: "Toggle animations on or off",
+            zh_cn: "开启或关闭动画效果",
         },
         ToggleCursorBreathingTitle => "pawsh.motion.toggle_cursor_breathing.title" {
             en: "Toggle Breathing Cursor",
             zh_cn: "切换光标呼吸动效",
         },
         ToggleCursorBreathingDesc => "pawsh.motion.toggle_cursor_breathing.desc" {
-            en: "Switch between smooth sine-breathing cursor and binary blink",
-            zh_cn: "在平滑呼吸渐变光标与普通闪烁光标之间切换",
+            en: "Toggle smooth fade or standard cursor blink",
+            zh_cn: "切换渐变呼吸或普通闪烁光标",
         },
         OpenSettingsTitle => "pawsh.motion.open_settings.title" {
             en: "Open Motion Settings",
             zh_cn: "打开动效设置",
         },
         OpenSettingsDesc => "pawsh.motion.open_settings.desc" {
-            en: "Open Preferences directly to the Motion & Low-End PC Performance tab",
-            zh_cn: "打开偏好设置并直接跳转到动效与低配优化标签页",
+            en: "Configure animation presets and effects",
+            zh_cn: "配置动效预设与开关",
         },
     }
 }

@@ -13,12 +13,12 @@ use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString,
 use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
+    Badge, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
     SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionPolicy, ResolvedTheme,
-    SliderPickHandler, Tone, WorkspaceRenderView, platform_blur_backend_label, rgb_to_hsla,
+    SliderPickHandler, Tone, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -90,7 +90,6 @@ pub fn render_acrylic_tab_with_inputs(
     let motion = effective_motion(view);
     let i18n = view.i18n.as_ref();
     let is_opaque = config.backdrop_mode == BackdropMode::Opaque;
-    let platform_hint = platform_blur_backend_label();
 
     // 1. Clean 3-way animated segmented backdrop control
     let mode_segmented = SegmentedControl::new(
@@ -122,9 +121,6 @@ pub fn render_acrylic_tab_with_inputs(
     .motion(motion);
 
     // 2. Window opacity slider (0.45..=1.00)
-    let show_low_tip = config
-        .to_surface_style()
-        .is_low_legibility(theme.palette.is_light);
     let window_opacity_section = render_opacity_control(
         "win-opacity",
         i18n.msg_shared(WindowEffectsKey::SectionWindowOpacity),
@@ -215,7 +211,7 @@ pub fn render_acrylic_tab_with_inputs(
     // 7. Visual Post-Processing / Shader Presets section
     let shader_section = render_shader_section(config, i18n, theme, motion, sink);
 
-    let mut container = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
@@ -226,29 +222,14 @@ pub fn render_acrylic_tab_with_inputs(
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
-                .child(
-                    SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionBackdrop), ct)
-                        .trailing(platform_hint),
-                )
+                .child(SectionHeader::new(
+                    i18n.msg_shared(WindowEffectsKey::SectionBackdrop),
+                    ct,
+                ))
                 .child(mode_segmented),
         )
         .child(Divider::horizontal(ct))
-        .child(window_opacity_section);
-
-    if show_low_tip {
-        container = container.child(
-            Banner::new(
-                "acrylic-low-legibility-banner",
-                i18n.msg_shared(WindowEffectsKey::HintLowLegibility),
-                ct,
-            )
-            .tone(Tone::Warning)
-            .icon(IconName::AlertCircle)
-            .motion(motion),
-        );
-    }
-
-    container
+        .child(window_opacity_section)
         .child(chrome_opacity_section)
         .child(Divider::horizontal(ct))
         .child(blur_radius_section)
@@ -449,52 +430,6 @@ fn render_wallpaper_section(
         sink,
     );
 
-    let preview_box = if has_path {
-        let fit_s = i18n.msg(desc.fit.message_key());
-        let op_pct = round_nonneg_u32(desc.opacity * 100.0);
-        let blur_px = round_nonneg_u32(desc.blur_radius);
-        let summary = i18n.fmt_shared(WindowEffectsKey::wallpaper_preview_summary(
-            &fit_s, op_pct, blur_px,
-        ));
-        let tint_swatch = desc.tint_rgb.map(|rgb| {
-            div()
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded_full()
-                .bg(rgb_to_hsla(rgb, desc.tint_opacity.max(0.25)))
-                .border_1()
-                .border_color(ct.border_subtle)
-        });
-        let mut row = div()
-            .w_full()
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(ct.radius_sm))
-            .bg(ct.control_bg)
-            .border_1()
-            .border_color(ct.border_divider)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .text_color(ct.text_muted)
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(summary),
-            );
-        if let Some(swatch) = tint_swatch {
-            row = row.child(swatch);
-        }
-        Some(row)
-    } else {
-        None
-    };
-
     let mut tint_header = div()
         .w_full()
         .min_w(px(0.0))
@@ -580,8 +515,7 @@ fn render_wallpaper_section(
                         .child(tint_input)
                         .child(tint_swatches),
                 )
-                .child(tint_opacity)
-                .children(preview_box),
+                .child(tint_opacity),
         )
         .into_any_element()
 }
@@ -684,7 +618,6 @@ fn render_shader_section(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
-    let shader = config.shader_descriptor(true);
     let preset_disabled = !config.shader_preset.is_active();
 
     let preset_items: Vec<SegmentedItem> = VisualShaderPreset::ALL
@@ -722,67 +655,12 @@ fn render_shader_section(
         sink,
     );
 
-    let mut card = Card::new(ct)
+    let card = Card::new(ct)
         .padding(10.0)
         .gap(10.0)
         .motion(motion)
         .child(preset_segmented)
         .child(intensity_control);
-
-    if shader.enabled {
-        let preset_name = i18n.msg(shader.preset.message_key());
-        let intensity_pct = round_nonneg_u32(shader.intensity * 100.0);
-        let header_text = i18n.fmt_shared(WindowEffectsKey::shader_preview_active(
-            &preset_name,
-            intensity_pct,
-        ));
-        let metric_text = match shader.preset {
-            VisualShaderPreset::SubtleCrt => {
-                let s_pct = round_nonneg_u32(shader.scanline_opacity * 100.0);
-                i18n.fmt_shared(WindowEffectsKey::shader_preview_scanlines(s_pct))
-            }
-            VisualShaderPreset::SoftBloom => {
-                let r_s = format!("{:.1}", shader.bloom_radius_px);
-                i18n.fmt_shared(WindowEffectsKey::shader_preview_bloom(&r_s))
-            }
-            VisualShaderPreset::CursorTrail => i18n.fmt_shared(
-                WindowEffectsKey::shader_preview_trail(shader.cursor_trail_decay_ms),
-            ),
-            VisualShaderPreset::None => SharedString::new_static(""),
-        };
-
-        card = card.child(
-            div()
-                .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(ct.radius_sm))
-                .bg(ct.control_bg)
-                .border_1()
-                .border_color(ct.border_divider)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(header_text),
-                )
-                .child(
-                    Badge::new(metric_text, ct)
-                        .tone(Tone::Accent)
-                        .monospace(true)
-                        .size(ControlSize::Xs),
-                ),
-        );
-    }
 
     div()
         .w_full()

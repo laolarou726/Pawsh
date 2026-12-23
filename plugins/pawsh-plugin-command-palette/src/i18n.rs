@@ -6,8 +6,8 @@ pawsh_core::define_catalog! {
     /// Typed UI translation keys for `pawsh.command_palette` (`palette.*`).
     pub catalog PaletteKey (namespace = "palette") {
         PlaceholderWithProviders => "placeholder.with_providers" {
-            en: "Connect (user@host:port), search hosts, or type > command…",
-            zh_cn: "快速连接 (user@host:port)、搜索主机，或输入 > 搜索命令…",
+            en: "Connect, search hosts, or > command…",
+            zh_cn: "连接、搜索主机，或 > 命令…",
         },
         PlaceholderCommandsOnly => "placeholder.commands_only" {
             en: "Search commands…",
@@ -46,8 +46,8 @@ pawsh_core::define_catalog! {
             zh_cn: "↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭",
         },
         FooterCommandsOnly => "footer.commands_only" {
-            en: "↑↓ Navigate   ↵ Run   ⇧↵ Split   Esc Close",
-            zh_cn: "↑↓ 选择   ↵ 执行   ⇧↵ 分屏   Esc 关闭",
+            en: "↑↓ Navigate   ↵ Run   Esc Close",
+            zh_cn: "↑↓ 选择   ↵ 执行   Esc 关闭",
         },
         FooterCommandsPrefix => "footer.commands_prefix" {
             en: "> Commands",
@@ -58,7 +58,7 @@ pawsh_core::define_catalog! {
             zh_cn: "新建本地终端标签页",
         },
         LocalTabDesc => "local_tab.desc" {
-            en: "Open a new local PTY shell tab",
+            en: "Open a new local terminal tab",
             zh_cn: "打开新的本地终端标签页",
         },
         TooltipOpenInSplit => "tooltip.open_in_split" {
@@ -82,8 +82,8 @@ pawsh_core::define_catalog! {
             zh_cn: "命令面板与快速连接",
         },
         ToggleDesc => "palette.toggle.desc" {
-            en: "Search active commands and quick-connect targets",
-            zh_cn: "搜索已启用的命令与快速连接目标",
+            en: "Search commands and quick-connect targets",
+            zh_cn: "搜索命令与快速连接目标",
         },
         CategoryAppearance => "category.appearance" {
             en: "Appearance",
@@ -140,7 +140,7 @@ mod tests {
 
         assert_eq!(
             PaletteKey::LocalTabDesc.resolve(Locale::En),
-            "Open a new local PTY shell tab"
+            "Open a new local terminal tab"
         );
         assert_eq!(
             PaletteKey::LocalTabDesc.resolve(Locale::ZhCn),

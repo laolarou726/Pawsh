@@ -223,7 +223,6 @@ pub fn render_settings_tab(
         config.remote_enabled,
         ct,
     )
-    .subtitle(view.msg(TelemetryKey::ToggleRemoteDesc))
     .indent(true)
     .disabled(child_disabled)
     .motion(motion)

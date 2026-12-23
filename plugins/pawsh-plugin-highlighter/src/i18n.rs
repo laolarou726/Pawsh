@@ -10,8 +10,8 @@ pawsh_core::define_catalog! {
             zh_cn: "输出高亮",
         },
         PluginDescription => "plugin.description" {
-            en: "High-performance keyword and regex output highlighting with Aho-Corasick and RegexSet.",
-            zh_cn: "基于 Aho-Corasick 与 RegexSet 的高性能关键字与正则表达式终端输出高亮。",
+            en: "Keyword and regex terminal output highlighting.",
+            zh_cn: "关键字与正则表达式终端输出高亮。",
         },
         TabTitle => "tab.title" {
             en: "Highlighting",
@@ -74,8 +74,8 @@ pawsh_core::define_catalog! {
             zh_cn: "实时预览",
         },
         PreviewDisabledHint => "preview.disabled_hint" {
-            en: "Highlighting is currently disabled",
-            zh_cn: "当前已关闭输出高亮",
+            en: "Highlighting disabled",
+            zh_cn: "已关闭输出高亮",
         },
         SectionRules => "section.rules" {
             en: "HIGHLIGHT RULES",
@@ -98,8 +98,8 @@ pawsh_core::define_catalog! {
             zh_cn: "自定义规则",
         },
         RuleEmpty => "rule.empty" {
-            en: "No highlighting rules configured yet.",
-            zh_cn: "尚未配置任何高亮规则。",
+            en: "No highlighting rules",
+            zh_cn: "暂无高亮规则",
         },
         FieldName => "field.name" {
             en: "Name",
@@ -158,20 +158,20 @@ pawsh_core::define_catalog! {
             zh_cn: "背景色",
         },
         FieldPriority => "field.priority" {
-            en: "Priority (Lower Wins)",
-            zh_cn: "优先级（数值越小越优先）",
+            en: "Priority",
+            zh_cn: "优先级",
         },
         PriorityHigh => "priority.high" {
-            en: "High (10)",
-            zh_cn: "高 (10)",
+            en: "High",
+            zh_cn: "高",
         },
         PriorityNormal => "priority.normal" {
-            en: "Normal (50)",
-            zh_cn: "中 (50)",
+            en: "Normal",
+            zh_cn: "中",
         },
         PriorityLow => "priority.low" {
-            en: "Low (100)",
-            zh_cn: "低 (100)",
+            en: "Low",
+            zh_cn: "低",
         },
         ErrorInvalidRegex => "error.invalid_regex" (fn error_invalid_regex(message)) {
             en: "Invalid regex: {message}",

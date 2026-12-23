@@ -223,11 +223,6 @@ pub fn render_settings_tab(
                 Badge::new(key_badge_label, ct)
                     .tone(key_badge_tone)
                     .size(ControlSize::Sm),
-            )
-            .child(
-                Badge::new(view.fmt(AiKey::keychain_backend(&snap.vault_backend)), ct)
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
             ),
     );
 

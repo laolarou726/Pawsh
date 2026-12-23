@@ -11,12 +11,12 @@ pawsh_core::define_catalog! {
             zh_cn: "快捷键",
         },
         SettingsSectionHold => "settings.section.hold" {
-            en: "Hold-to-Peek Trigger",
-            zh_cn: "长按呼出快捷键速查",
+            en: "Hold Trigger",
+            zh_cn: "长按触发",
         },
         SettingsEnabledTitle => "settings.enabled.title" {
-            en: "Enable Hold-a-Key Shortcuts HUD",
-            zh_cn: "启用长按快捷键提示面板",
+            en: "Enable Shortcuts HUD",
+            zh_cn: "启用快捷键面板",
         },
         SettingsTriggerTitle => "settings.trigger.title" {
             en: "Hold Trigger Key",
@@ -31,8 +31,8 @@ pawsh_core::define_catalog! {
             zh_cn: "显示与预览",
         },
         SettingsShowUnboundTitle => "settings.show_unbound.title" {
-            en: "Include Commands Without Shortcuts",
-            zh_cn: "包含未绑定快捷键的命令",
+            en: "Show Unbound Commands",
+            zh_cn: "显示未绑定命令",
         },
         SettingsPreviewBtn => "settings.preview_btn" {
             en: "Preview Shortcuts HUD",
@@ -87,8 +87,8 @@ pawsh_core::define_catalog! {
             zh_cn: "固定",
         },
         HudPinTooltip => "hud.pin_tooltip" {
-            en: "Keep overlay open to search and run shortcuts",
-            zh_cn: "保持浮层打开以搜索并点击执行快捷键",
+            en: "Pin overlay to search",
+            zh_cn: "固定以搜索",
         },
         HudSettingsTooltip => "hud.settings_tooltip" {
             en: "Shortcuts HUD Settings",
@@ -99,8 +99,8 @@ pawsh_core::define_catalog! {
             zh_cn: "关闭快捷键面板",
         },
         HudSearchPlaceholder => "hud.search_placeholder" {
-            en: "Filter shortcuts by name, category, or key…",
-            zh_cn: "按名称、分类或按键筛选快捷键…",
+            en: "Filter shortcuts…",
+            zh_cn: "筛选快捷键…",
         },
         HudClearFilter => "hud.clear_filter" {
             en: "Clear filter",
@@ -127,8 +127,8 @@ pawsh_core::define_catalog! {
             zh_cn: "自定义快捷键",
         },
         HudEditKeybindingsTooltip => "hud.edit_keybindings_tooltip" {
-            en: "Customize shortcuts and resolve conflicts in Preferences",
-            zh_cn: "在偏好设置中自定义快捷键并解决冲突",
+            en: "Edit keybindings in Preferences",
+            zh_cn: "在设置中自定义快捷键",
         },
         HudUnboundDash => "hud.unbound_dash" {
             en: "No key",
@@ -187,32 +187,32 @@ pawsh_core::define_catalog! {
             zh_cn: "智能复制 / 中断",
         },
         EntrySmartCtrlCDesc => "entry.smart_ctrl_c.desc" {
-            en: "Copies selection when text is selected, otherwise sends SIGINT to the terminal",
-            zh_cn: "存在选区时复制选中文本，无选区时向终端发送 SIGINT 中断信号",
+            en: "Copies selection or sends SIGINT",
+            zh_cn: "有选区时复制，否则发送 SIGINT",
         },
         EntryCtrlVPasteTitle => "entry.ctrl_v_paste.title" {
             en: "Quick Paste",
             zh_cn: "快捷粘贴",
         },
         EntryCtrlVPasteDesc => "entry.ctrl_v_paste.desc" {
-            en: "Pastes clipboard text when outside alternate-screen TUI apps",
-            zh_cn: "在非全屏 TUI 应用模式下直接粘贴剪贴板文本",
+            en: "Pastes clipboard outside full-screen apps",
+            zh_cn: "非全屏应用下粘贴剪贴板",
         },
         EntryLegacyCopyTitle => "entry.legacy_copy.title" {
-            en: "Copy Selection (Insert)",
-            zh_cn: "复制选区（Insert）",
+            en: "Copy Selection",
+            zh_cn: "复制选区",
         },
         EntryLegacyCopyDesc => "entry.legacy_copy.desc" {
-            en: "Copy selected terminal text using Ctrl+Insert",
-            zh_cn: "使用 Ctrl+Insert 复制终端选中文本",
+            en: "Copy selected text with Ctrl+Insert",
+            zh_cn: "使用 Ctrl+Insert 复制文本",
         },
         EntryLegacyPasteTitle => "entry.legacy_paste.title" {
-            en: "Paste Clipboard (Insert)",
-            zh_cn: "粘贴剪贴板（Insert）",
+            en: "Paste Clipboard",
+            zh_cn: "粘贴剪贴板",
         },
         EntryLegacyPasteDesc => "entry.legacy_paste.desc" {
-            en: "Paste clipboard text using Shift+Insert",
-            zh_cn: "使用 Shift+Insert 粘贴剪贴板文本",
+            en: "Paste clipboard with Shift+Insert",
+            zh_cn: "使用 Shift+Insert 粘贴文本",
         },
     }
 }
@@ -225,16 +225,16 @@ pawsh_core::define_catalog! {
             zh_cn: "显示快捷键速查",
         },
         ToggleDesc => "shortcuts_hud.toggle.desc" {
-            en: "Open or close the pinned Keyboard Shortcuts quick reference overlay",
-            zh_cn: "打开或关闭固定模式的快捷键速查浮层面板",
+            en: "Show or hide the shortcuts overlay",
+            zh_cn: "显示或隐藏快捷键面板",
         },
         OpenSettingsTitle => "shortcuts_hud.open_settings.title" {
             en: "Open Shortcuts HUD Settings",
             zh_cn: "打开快捷键面板设置",
         },
         OpenSettingsDesc => "shortcuts_hud.open_settings.desc" {
-            en: "Configure hold-to-peek trigger key, hold delay, and shortcut display options",
-            zh_cn: "配置长按呼出触发键、长按延迟及快捷键显示选项",
+            en: "Configure trigger key and delay",
+            zh_cn: "配置触发键与长按延迟",
         },
     }
 }

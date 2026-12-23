@@ -38,8 +38,8 @@ const PREVIEW_LINES: &[&str] = &[
     "2026-06-15T12:34:56Z ERROR HTTP 502 from 10.0.4.21 https://api.prod.internal/v1",
     "2026-06-15T12:34:57Z WARN  req=550e8400-e29b-41d4-a716-446655440000 status 200 OK",
     "@@ -42,3 +42,4 @@ fn deploy() // INFO DEBUG TRACE",
-    "+ enabled zero-alloc SIMD highlighter",
-    "- legacy slow matcher removed",
+    "+ added connection timeout retry",
+    "- removed deprecated fallback flag",
 ];
 
 const FG_SWATCHES: &[RgbColor] = &[
@@ -306,48 +306,39 @@ fn render_live_preview(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = view.effective_motion();
 
-    let preview_body: AnyElement = if master_enabled {
-        let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
-        let mut lines_col = div()
-            .id("hl-live-preview")
-            .w_full()
-            .p(px(10.0))
-            .rounded(px(ct.radius_md))
-            .bg(theme.term_bg)
-            .border_1()
-            .border_color(ct.border_subtle)
-            .overflow_x_scroll()
-            .font_family(mono_font)
-            .text_size(px(11.0))
-            .flex()
-            .flex_col()
-            .gap(px(3.0));
+    if !master_enabled {
+        return div().into_any_element();
+    }
 
-        let mut spans: Vec<HighlightSpan> = Vec::with_capacity(16);
-        for &sample in PREVIEW_LINES {
-            spans.clear();
-            let col_map = if sample.is_ascii() {
-                None
-            } else {
-                Some(build_col_map(sample))
-            };
-            engine.highlight_row(sample, col_map.as_deref(), &mut spans);
-            lines_col = lines_col.child(render_highlighted_line(sample, &spans, theme));
-        }
-        lines_col.smooth_scroll().into_any_element()
-    } else {
-        Banner::new(
-            "hl-preview-disabled",
-            view.msg(HighlighterKey::PreviewDisabledHint),
-            ct,
-        )
-        .tone(Tone::Neutral)
-        .icon(IconName::EyeOff)
-        .motion(motion)
-        .into_any_element()
-    };
+    let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
+    let mut lines_col = div()
+        .id("hl-live-preview")
+        .w_full()
+        .p(px(10.0))
+        .rounded(px(ct.radius_md))
+        .bg(theme.term_bg)
+        .border_1()
+        .border_color(ct.border_subtle)
+        .overflow_x_scroll()
+        .font_family(mono_font)
+        .text_size(px(11.0))
+        .flex()
+        .flex_col()
+        .gap(px(3.0));
+
+    let mut spans: Vec<HighlightSpan> = Vec::with_capacity(16);
+    for &sample in PREVIEW_LINES {
+        spans.clear();
+        let col_map = if sample.is_ascii() {
+            None
+        } else {
+            Some(build_col_map(sample))
+        };
+        engine.highlight_row(sample, col_map.as_deref(), &mut spans);
+        lines_col = lines_col.child(render_highlighted_line(sample, &spans, theme));
+    }
+    let preview_body = lines_col.smooth_scroll().into_any_element();
 
     div()
         .w_full()

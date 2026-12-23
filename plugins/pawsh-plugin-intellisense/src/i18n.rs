@@ -11,8 +11,8 @@ pawsh_core::define_catalog! {
             zh_cn: "智能补全",
         },
         PluginDescription => "plugin.description" {
-            en: "VSCode-like cursor-anchored command, flag, history, and path completion popup",
-            zh_cn: "类 VSCode 光标跟随终端命令、参数、历史与路径智能补全弹窗",
+            en: "Command, flag, history, and path completions",
+            zh_cn: "命令、参数、历史与路径补全",
         },
         SettingsTabLabel => "settings.tab_label" {
             en: "IntelliSense",
@@ -63,32 +63,32 @@ pawsh_core::define_catalog! {
             zh_cn: "显示说明文本",
         },
         SettingsShowParamHintsLabel => "settings.show_parameter_hints.label" {
-            en: "Show Parameter & Signature Hints",
-            zh_cn: "显示命令签名与参数提示",
+            en: "Show Parameter Hints",
+            zh_cn: "显示参数提示",
         },
         SettingsShowParamHintsDesc => "settings.show_parameter_hints.desc" {
-            en: "Display active command syntax and flag parameter hints in the popup",
-            zh_cn: "在弹窗顶部或光标旁显示当前命令语法与参数用法提示",
+            en: "Command syntax and flag hints",
+            zh_cn: "显示命令语法与参数提示",
         },
         SettingsSpecsLabel => "settings.specs.label" {
-            en: "Built-in CLI Command Specs",
-            zh_cn: "内置 CLI 命令规格库",
+            en: "Built-in CLI Commands",
+            zh_cn: "内置 CLI 命令库",
         },
         SettingsFilterByEnvLabel => "settings.filter_by_environment.label" {
             en: "Filter by OS, Distro & PATH",
             zh_cn: "按系统环境与 PATH 过滤",
         },
         SettingsFilterByEnvDesc => "settings.filter_by_environment.desc" {
-            en: "Only suggest commands compatible with the active OS, Linux distro, shell, and installed binaries",
-            zh_cn: "仅建议与当前操作系统、发行版、Shell 及已安装命令兼容的补全项",
+            en: "Match active OS, distro, shell, and PATH",
+            zh_cn: "仅显示适用于当前系统、Shell 与 PATH 的补全",
         },
         SettingsLiveContextLabel => "settings.enable_live_context.label" {
             en: "Live Context Suggestions",
-            zh_cn: "实时上下文智能感知",
+            zh_cn: "实时上下文补全",
         },
         SettingsLiveContextDesc => "settings.enable_live_context.desc" {
-            en: "Suggest live folders, Git refs, SSH hosts, Cargo/npm/Make targets, and environment variables",
-            zh_cn: "自动感知当前目录、Git 分支标签、SSH 主机、Cargo/npm/Make 目标与环境变量",
+            en: "Git refs, SSH hosts, Cargo/npm/Make targets, env vars",
+            zh_cn: "Git 分支、SSH 主机、Cargo/npm/Make 任务与环境变量",
         },
         SettingsHistoryLabel => "settings.history.label" {
             en: "Shell History Suggestions",
@@ -119,8 +119,8 @@ pawsh_core::define_catalog! {
             zh_cn: "远程 Shell 历史补全",
         },
         SettingsRemoteHistoryDesc => "settings.remote_history.desc" {
-            en: "Read-only over SFTP, isolated from local history",
-            zh_cn: "通过 SFTP 只读加载，与本地历史隔离",
+            en: "Read-only, separate from local history",
+            zh_cn: "只读，与本地历史隔离",
         },
         SettingsHistoryCount => "settings.history_count" (fn history_count(count)) {
             en: "{count, plural, one {# history entry indexed} other {# history entries indexed}}",
@@ -243,7 +243,7 @@ pawsh_core::define_catalog! {
             zh_cn: "参数",
         },
         PopupLoading => "popup.loading" {
-            en: "Updating…",
+            en: "Loading…",
             zh_cn: "加载中…",
         },
         PopupUsageLabel => "popup.usage.label" {
@@ -261,24 +261,24 @@ pawsh_core::define_catalog! {
             zh_cn: "触发终端智能补全",
         },
         TriggerDesc => "intellisense.trigger.desc" {
-            en: "Open the cursor-anchored completion popup at the active terminal cursor",
-            zh_cn: "在当前终端光标处手动打开命令智能补全弹窗",
+            en: "Open completions at the cursor",
+            zh_cn: "在光标处打开补全列表",
         },
         ToggleTitle => "intellisense.toggle.title" {
             en: "Toggle IntelliSense",
             zh_cn: "开关终端智能补全",
         },
         ToggleDesc => "intellisense.toggle.desc" {
-            en: "Enable or disable automatic terminal command IntelliSense",
-            zh_cn: "启用或停用终端输入时的自动智能补全",
+            en: "Enable or disable terminal completions",
+            zh_cn: "启用或停用终端智能补全",
         },
         ReloadHistoryTitle => "intellisense.reload_history.title" {
             en: "Reload IntelliSense Shell History",
             zh_cn: "重载智能补全历史索引",
         },
         ReloadHistoryDesc => "intellisense.reload_history.desc" {
-            en: "Re-index shell history files from bash, zsh, PowerShell, and fish",
-            zh_cn: "重新解析 bash、zsh、PowerShell 和 fish 的历史记录文件",
+            en: "Re-index shell history files",
+            zh_cn: "重新索引 Shell 历史记录",
         },
     }
 }

@@ -82,12 +82,12 @@ pawsh_core::define_catalog! {
             zh_cn: "当前没有可用终端目标",
         },
         BarPlaceholder => "bar.placeholder" (fn bar_placeholder(count)) {
-            en: "Broadcast command to {count, plural, one {# terminal} other {# terminals}}… (Enter: send, Shift+Enter: no CR, ↑↓: history)",
-            zh_cn: "向 {count} 个终端广播命令…（Enter 发送，Shift+Enter 不带回车，↑↓ 历史）",
+            en: "Broadcast to {count, plural, one {# terminal} other {# terminals}}…",
+            zh_cn: "向 {count} 个终端广播命令…",
         },
         BarPlaceholderEmpty => "bar.placeholder_empty" {
-            en: "Select one or more terminals above to broadcast commands…",
-            zh_cn: "请先在上方选择一个或多个终端作为广播目标…",
+            en: "Select terminals above…",
+            zh_cn: "请在上方选择终端…",
         },
         BarSend => "bar.send" {
             en: "Send",
@@ -110,16 +110,20 @@ pawsh_core::define_catalog! {
             zh_cn: "已发送 {bytes}B → {count} 个终端",
         },
         BarProdWarning => "bar.prod_warning" (fn bar_prod_warning(count)) {
-            en: "{count, plural, one {# production target} other {# production targets}} selected. Arm confirmation before broadcasting.",
-            zh_cn: "已选中 {count} 个生产环境终端，请先开启生产确认开关后再发送。",
+            en: "{count, plural, one {# production target} other {# production targets}} selected. Confirm to broadcast.",
+            zh_cn: "已选中 {count} 个生产环境终端，请确认后发送。",
+        },
+        BarProdConfirmed => "bar.prod_confirmed" (fn bar_prod_confirmed(count)) {
+            en: "{count, plural, one {# production target} other {# production targets}} confirmed.",
+            zh_cn: "已确认 {count} 个生产环境终端。",
         },
         BarProdConfirm => "bar.prod_confirm" {
             en: "Confirm Prod",
             zh_cn: "确认生产发送",
         },
         BarProdArmed => "bar.prod_armed" {
-            en: "Prod Armed ✓",
-            zh_cn: "生产已确认 ✓",
+            en: "Confirmed",
+            zh_cn: "已确认",
         },
         OverlayBadge => "overlay.badge" {
             en: "BROADCAST",
@@ -144,8 +148,8 @@ pawsh_core::define_catalog! {
             zh_cn: "广播：全选所有终端",
         },
         SelectAllDesc => "broadcast.select_all.desc" {
-            en: "Select every open terminal pane across all windows as broadcast targets",
-            zh_cn: "将所有窗口中的全部终端窗格设为广播目标",
+            en: "Select all open terminals",
+            zh_cn: "选择所有已打开的终端",
         },
         SelectWindowTitle => "broadcast.select_window.title" {
             en: "Broadcast: Select Current Window Terminals",
@@ -186,19 +190,19 @@ mod tests {
 
         assert_eq!(
             BroadcastKey::bar_placeholder(1usize).format_static(Locale::En),
-            "Broadcast command to 1 terminal… (Enter: send, Shift+Enter: no CR, ↑↓: history)"
+            "Broadcast to 1 terminal…"
         );
         assert_eq!(
             BroadcastKey::bar_placeholder(3usize).format_static(Locale::En),
-            "Broadcast command to 3 terminals… (Enter: send, Shift+Enter: no CR, ↑↓: history)"
+            "Broadcast to 3 terminals…"
         );
         assert_eq!(
             BroadcastKey::bar_prod_warning(1usize).format_static(Locale::En),
-            "1 production target selected. Arm confirmation before broadcasting."
+            "1 production target selected. Confirm to broadcast."
         );
         assert_eq!(
             BroadcastKey::bar_prod_warning(2usize).format_static(Locale::En),
-            "2 production targets selected. Arm confirmation before broadcasting."
+            "2 production targets selected. Confirm to broadcast."
         );
     }
 }

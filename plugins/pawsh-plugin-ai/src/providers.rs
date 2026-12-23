@@ -156,7 +156,7 @@ pub fn validate_base_url(raw: &str, allow_insecure_http: bool) -> Result<String,
         "https" => Ok(trimmed.to_string()),
         "http" if is_loopback_host(host) || allow_insecure_http => Ok(trimmed.to_string()),
         "http" => Err(AiError::InvalidConfig(
-            "HTTPS is required for non-loopback endpoints (enable 'Allow insecure HTTP' only for trusted LAN servers)".to_string(),
+            "HTTPS is required for non-loopback endpoints.".to_string(),
         )),
         other => Err(AiError::InvalidConfig(format!(
             "unsupported URL scheme '{other}'"

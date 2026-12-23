@@ -359,15 +359,6 @@ fn render_team_vault_card(
         .child(cat_badges)
         .child(actions);
 
-    if is_read_only {
-        card = card.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(view.msg(CloudSyncKey::TeamReadonlyPushBlocked)),
-        );
-    }
-
     if let Some(status) = status_line
         && !status.is_empty()
     {

@@ -158,9 +158,12 @@ pub fn render_ai_overlay(
             }),
         )
         .child(
-            Badge::new(format!("{} · {}", snap.provider.slug(), snap.model), ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
+            Badge::new(
+                format!("{} · {}", view.msg(snap.provider.key()), snap.model),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .size(ControlSize::Xs),
         );
 
     // Context pills (Shell, OS, CWD, Environment Tier)

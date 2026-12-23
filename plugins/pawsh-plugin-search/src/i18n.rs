@@ -30,28 +30,28 @@ pawsh_core::define_catalog! {
             zh_cn: "清空搜索词",
         },
         BarCaseTooltip => "bar.case_tooltip" {
-            en: "Match Case (Alt+C)",
-            zh_cn: "区分大小写 (Alt+C)",
+            en: "Match Case",
+            zh_cn: "区分大小写",
         },
         BarWordTooltip => "bar.word_tooltip" {
-            en: "Match Whole Word (Alt+W)",
-            zh_cn: "全字匹配 (Alt+W)",
+            en: "Match Whole Word",
+            zh_cn: "全字匹配",
         },
         BarRegexTooltip => "bar.regex_tooltip" {
-            en: "Use Regular Expression (Alt+R)",
-            zh_cn: "使用正则表达式 (Alt+R)",
+            en: "Regular Expression",
+            zh_cn: "正则表达式",
         },
         BarPrevTooltip => "bar.prev_tooltip" {
-            en: "Previous Match (Shift+Enter / Shift+F3)",
-            zh_cn: "上一个匹配项 (Shift+Enter / Shift+F3)",
+            en: "Previous Match",
+            zh_cn: "上一个匹配项",
         },
         BarNextTooltip => "bar.next_tooltip" {
-            en: "Next Match (Enter / F3)",
-            zh_cn: "下一个匹配项 (Enter / F3)",
+            en: "Next Match",
+            zh_cn: "下一个匹配项",
         },
         BarCloseTooltip => "bar.close_tooltip" {
-            en: "Close Search (Esc)",
-            zh_cn: "关闭搜索栏 (Esc)",
+            en: "Close Search",
+            zh_cn: "关闭搜索栏",
         },
         SettingsTitle => "settings.title" {
             en: "Console Search",
@@ -62,15 +62,15 @@ pawsh_core::define_catalog! {
             zh_cn: "默认搜索选项",
         },
         SettingsCaseDefault => "settings.case_default" {
-            en: "Match case by default",
+            en: "Match Case by Default",
             zh_cn: "默认区分大小写",
         },
         SettingsWordDefault => "settings.word_default" {
-            en: "Match whole word by default",
+            en: "Match Whole Word by Default",
             zh_cn: "默认全字匹配",
         },
         SettingsRegexDefault => "settings.regex_default" {
-            en: "Regular expression by default",
+            en: "Regular Expression by Default",
             zh_cn: "默认使用正则表达式",
         },
         SettingsBehaviorSection => "settings.behavior_section" {
@@ -78,12 +78,12 @@ pawsh_core::define_catalog! {
             zh_cn: "导航与交互",
         },
         SettingsWrapAround => "settings.wrap_around" {
-            en: "Wrap around search",
+            en: "Wrap Around Search",
             zh_cn: "循环跳转匹配项",
         },
         SettingsAutoJump => "settings.auto_jump" {
-            en: "Jump to nearest match while typing",
-            zh_cn: "输入时自动定位到最近匹配项",
+            en: "Jump to Match While Typing",
+            zh_cn: "输入时自动定位匹配项",
         },
         SettingsShortcutsSection => "settings.shortcuts_section" {
             en: "Keyboard Shortcuts",

@@ -50,12 +50,12 @@ pawsh_core::define_catalog! {
 
         // Settings Tab Sections & Controls
         SettingsSectionGeneral => "settings.section.general" {
-            en: "OS TASKBAR & DOCK HISTORY",
-            zh_cn: "系统任务栏 / 程序坞快捷历史",
+            en: "TASKBAR & DOCK",
+            zh_cn: "任务栏与程序坞",
         },
         SettingsEnabledTitle => "settings.enabled.title" {
-            en: "Enable Right-Click Quick Launch History",
-            zh_cn: "启用应用图标右键快捷历史",
+            en: "Taskbar & Dock History",
+            zh_cn: "启用任务栏与程序坞历史",
         },
         SettingsEnabledSubtitle => "settings.enabled.subtitle" {
             en: "Right-click Pawsh's pinned taskbar or dock icon to reopen recent folders and sessions",
@@ -74,8 +74,8 @@ pawsh_core::define_catalog! {
             zh_cn: "Linux XDG 桌面快捷列表",
         },
         SettingsPlatformFlatpakHint => "settings.platform.flatpak_hint" {
-            en: "Running inside a Flatpak sandbox: host .desktop quicklist editing is read-only; in-app history remains active.",
-            zh_cn: "当前运行在 Flatpak 沙箱中：宿主 .desktop 快捷列表不可写，应用内历史仍可正常使用。",
+            en: "Flatpak sandbox restricts host menu edits; in-app history still works.",
+            zh_cn: "Flatpak 沙箱限制修改系统菜单，应用内历史仍可用。",
         },
         SettingsPlatformHintWindows => "settings.platform.hint.windows" {
             en: "Pin Pawsh to the Windows taskbar and right-click its icon to launch pinned or recent sessions even when Pawsh is closed.",
@@ -95,8 +95,8 @@ pawsh_core::define_catalog! {
             zh_cn: "打开方式与数量上限",
         },
         SettingsOpenBehaviorTitle => "settings.open_behavior.title" {
-            en: "When Opening from Taskbar / Dock",
-            zh_cn: "从任务栏 / 程序坞打开时",
+            en: "Open Action",
+            zh_cn: "打开方式",
         },
         SettingsOpenBehaviorReuse => "settings.open_behavior.reuse" {
             en: "New Tab in Active Window",
@@ -107,12 +107,12 @@ pawsh_core::define_catalog! {
             zh_cn: "打开新窗口",
         },
         SettingsMaxItemsTitle => "settings.max_items.title" {
-            en: "Maximum History Entries in OS Menu",
-            zh_cn: "系统右键菜单最大历史条数",
+            en: "Max History Entries",
+            zh_cn: "历史条数上限",
         },
         SettingsQuickTasksTitle => "settings.quick_tasks.title" {
-            en: "Show Quick Tasks (New Window / New Tab)",
-            zh_cn: "显示快捷任务（新建窗口 / 新建标签页）",
+            en: "Show Quick Tasks",
+            zh_cn: "显示快捷任务",
         },
 
         SettingsSectionSources => "settings.section.sources" {
@@ -120,7 +120,7 @@ pawsh_core::define_catalog! {
             zh_cn: "记录的会话来源",
         },
         SettingsTrackLocalTitle => "settings.track.local.title" {
-            en: "Local Directories & Shells",
+            en: "Local Folders & Shells",
             zh_cn: "本地目录与 Shell",
         },
         SettingsTrackLocalSubtitle => "settings.track.local.subtitle" {
@@ -136,8 +136,8 @@ pawsh_core::define_catalog! {
             zh_cn: "记录最近连接的 SSH 服务器（凭据始终保存在系统钥匙串）",
         },
         SettingsTrackOtherTitle => "settings.track.other.title" {
-            en: "Containers, Serial, Mosh, Telnet & Mux",
-            zh_cn: "容器、串口、Mosh、Telnet 与 Mux",
+            en: "Other Transports",
+            zh_cn: "其他传输协议",
         },
         SettingsTrackOtherSubtitle => "settings.track.other.subtitle" {
             en: "Include Docker, Podman, Kubernetes, serial ports, and remote multiplexers",
@@ -165,12 +165,12 @@ pawsh_core::define_catalog! {
             zh_cn: "已固定",
         },
         SettingsHistoryOpenTooltip => "settings.history.open_tooltip" {
-            en: "Click to open session now",
-            zh_cn: "点击立即打开此会话",
+            en: "Open session",
+            zh_cn: "打开会话",
         },
         SettingsHistoryPinTooltip => "settings.history.pin_tooltip" {
-            en: "Pin to top of taskbar/dock menu",
-            zh_cn: "固定到任务栏/程序坞菜单顶部",
+            en: "Pin to menu",
+            zh_cn: "固定到菜单",
         },
         SettingsHistoryUnpinTooltip => "settings.history.unpin_tooltip" {
             en: "Unpin entry",
@@ -185,8 +185,8 @@ pawsh_core::define_catalog! {
             zh_cn: "清空",
         },
         SettingsSyncNow => "settings.sync_now" {
-            en: "Sync OS Menu Now",
-            zh_cn: "立即同步系统菜单",
+            en: "Sync Menu",
+            zh_cn: "同步系统菜单",
         },
         SettingsSyncedBadge => "settings.synced_badge" {
             en: "Synced",

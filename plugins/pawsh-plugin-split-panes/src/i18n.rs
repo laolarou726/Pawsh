@@ -48,104 +48,104 @@ pawsh_core::define_catalog! {
             zh_cn: "关闭窗格",
         },
         SplitClosePaneDesc => "split.close_pane.desc" {
-            en: "Close the focused split pane (or tab if single pane)",
-            zh_cn: "关闭当前聚焦窗格（若为单窗格则关闭标签页）",
+            en: "Close the focused pane",
+            zh_cn: "关闭当前窗格",
         },
         SplitFocusNextTitle => "split.focus_next.title" {
             en: "Focus Next Pane",
             zh_cn: "聚焦下一个窗格",
         },
         SplitFocusNextDesc => "split.focus_next.desc" {
-            en: "Move keyboard focus to the next split pane in the active tab",
-            zh_cn: "将键盘焦点移至当前标签页的下一个分屏窗格",
+            en: "Focus the next pane",
+            zh_cn: "聚焦下一个窗格",
         },
         SplitFocusPrevTitle => "split.focus_prev.title" {
             en: "Focus Previous Pane",
             zh_cn: "聚焦上一个窗格",
         },
         SplitFocusPrevDesc => "split.focus_prev.desc" {
-            en: "Move keyboard focus to the previous split pane in the active tab",
-            zh_cn: "将键盘焦点移至当前标签页的上一个分屏窗格",
+            en: "Focus the previous pane",
+            zh_cn: "聚焦上一个窗格",
         },
         FocusUpTitle => "pawsh.split_panes.focus_up.title" {
             en: "Focus Pane Up",
             zh_cn: "向上聚焦窗格",
         },
         FocusUpDesc => "pawsh.split_panes.focus_up.desc" {
-            en: "Move keyboard focus to the adjacent split pane above",
-            zh_cn: "将键盘焦点移至上方的相邻分屏窗格",
+            en: "Focus the pane above",
+            zh_cn: "聚焦上方的窗格",
         },
         FocusDownTitle => "pawsh.split_panes.focus_down.title" {
             en: "Focus Pane Down",
             zh_cn: "向下聚焦窗格",
         },
         FocusDownDesc => "pawsh.split_panes.focus_down.desc" {
-            en: "Move keyboard focus to the adjacent split pane below",
-            zh_cn: "将键盘焦点移至下方的相邻分屏窗格",
+            en: "Focus the pane below",
+            zh_cn: "聚焦下方的窗格",
         },
         FocusLeftTitle => "pawsh.split_panes.focus_left.title" {
             en: "Focus Pane Left",
             zh_cn: "向左聚焦窗格",
         },
         FocusLeftDesc => "pawsh.split_panes.focus_left.desc" {
-            en: "Move keyboard focus to the adjacent split pane to the left",
-            zh_cn: "将键盘焦点移至左侧的相邻分屏窗格",
+            en: "Focus the pane to the left",
+            zh_cn: "聚焦左侧的窗格",
         },
         FocusRightTitle => "pawsh.split_panes.focus_right.title" {
             en: "Focus Pane Right",
             zh_cn: "向右聚焦窗格",
         },
         FocusRightDesc => "pawsh.split_panes.focus_right.desc" {
-            en: "Move keyboard focus to the adjacent split pane to the right",
-            zh_cn: "将键盘焦点移至右侧的相邻分屏窗格",
+            en: "Focus the pane to the right",
+            zh_cn: "聚焦右侧的窗格",
         },
         ResizeUpTitle => "pawsh.split_panes.resize_up.title" {
             en: "Resize Pane Up",
             zh_cn: "向上调整窗格大小",
         },
         ResizeUpDesc => "pawsh.split_panes.resize_up.desc" {
-            en: "Shift the focused pane's horizontal divider upward",
-            zh_cn: "向上移动当前聚焦窗格的水平分隔线",
+            en: "Move divider up",
+            zh_cn: "向上移动分隔线",
         },
         ResizeDownTitle => "pawsh.split_panes.resize_down.title" {
             en: "Resize Pane Down",
             zh_cn: "向下调整窗格大小",
         },
         ResizeDownDesc => "pawsh.split_panes.resize_down.desc" {
-            en: "Shift the focused pane's horizontal divider downward",
-            zh_cn: "向下移动当前聚焦窗格的水平分隔线",
+            en: "Move divider down",
+            zh_cn: "向下移动分隔线",
         },
         ResizeLeftTitle => "pawsh.split_panes.resize_left.title" {
             en: "Resize Pane Left",
             zh_cn: "向左调整窗格大小",
         },
         ResizeLeftDesc => "pawsh.split_panes.resize_left.desc" {
-            en: "Shift the focused pane's vertical divider to the left",
-            zh_cn: "向左移动当前聚焦窗格的垂直分隔线",
+            en: "Move divider left",
+            zh_cn: "向左移动分隔线",
         },
         ResizeRightTitle => "pawsh.split_panes.resize_right.title" {
             en: "Resize Pane Right",
             zh_cn: "向右调整窗格大小",
         },
         ResizeRightDesc => "pawsh.split_panes.resize_right.desc" {
-            en: "Shift the focused pane's vertical divider to the right",
-            zh_cn: "向右移动当前聚焦窗格的垂直分隔线",
+            en: "Move divider right",
+            zh_cn: "向右移动分隔线",
         },
         EqualizeTitle => "pawsh.split_panes.equalize.title" {
             en: "Equalize Panes",
             zh_cn: "均分所有窗格",
         },
         EqualizeDesc => "pawsh.split_panes.equalize.desc" {
-            en: "Distribute space evenly across all split panes in the active tab",
-            zh_cn: "平均分配当前标签页中所有分屏窗格的尺寸比例",
+            en: "Size all panes evenly",
+            zh_cn: "均分所有窗格尺寸",
         },
         SwapNextTitle => "pawsh.split_panes.swap_next.title" {
             en: "Swap with Next Pane",
             zh_cn: "与下一个窗格交换",
         },
         SwapNextDesc => "pawsh.split_panes.swap_next.desc" {
-            en: "Swap the focused pane's position with the next pane in the active tab",
-            zh_cn: "将当前聚焦窗格与当前标签页的下一个窗格互换位置",
+            en: "Swap with the next pane",
+            zh_cn: "与下一个窗格交换",
         },
         SwapUpTitle => "pawsh.split_panes.swap_up.title" {
             en: "Swap Pane Up",
@@ -184,8 +184,8 @@ pawsh_core::define_catalog! {
             zh_cn: "拆分窗格到新标签页",
         },
         BreakToTabDesc => "pawsh.split_panes.break_to_tab.desc" {
-            en: "Extract the focused split pane into its own top-level tab",
-            zh_cn: "将当前聚焦的分屏窗格独立拆分为顶层标签页",
+            en: "Move the focused pane to a new tab",
+            zh_cn: "将当前窗格移至新标签页",
         },
     }
 }

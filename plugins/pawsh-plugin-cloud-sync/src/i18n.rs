@@ -9,8 +9,8 @@ pawsh_core::define_catalog! {
             zh_cn: "云端同步",
         },
         SettingsTitle => "settings.title" {
-            en: "Encrypted Cloud & Vault Sync",
-            zh_cn: "加密云端与保险库同步",
+            en: "Cloud Sync",
+            zh_cn: "云端同步",
         },
         StatusLocked => "status.locked" {
             en: "Vault Locked",
@@ -33,16 +33,16 @@ pawsh_core::define_catalog! {
             zh_cn: "正在拉取并解密…",
         },
         StatusUnlocking => "status.unlocking" {
-            en: "Deriving key & unlocking…",
-            zh_cn: "正在派生密钥并解锁…",
+            en: "Unlocking…",
+            zh_cn: "正在解锁…",
         },
         StatusMerging => "status.merging" {
-            en: "Applying merged resolution…",
-            zh_cn: "正在应用合并结果…",
+            en: "Applying merge…",
+            zh_cn: "正在合并…",
         },
         StatusRollingBack => "status.rolling_back" {
-            en: "Creating backup & rolling back…",
-            zh_cn: "正在创建安全备份并回滚…",
+            en: "Rolling back…",
+            zh_cn: "正在回滚…",
         },
         StatusTeamSyncing => "status.team_syncing" {
             en: "Syncing team vault…",
@@ -81,8 +81,8 @@ pawsh_core::define_catalog! {
             zh_cn: "锁定保险库",
         },
         ActionSaveCreds => "action.save_creds" {
-            en: "Save Encrypted",
-            zh_cn: "加密保存凭据",
+            en: "Save Credentials",
+            zh_cn: "保存凭据",
         },
         ActionPullRemote => "action.pull_remote" {
             en: "Pull Remote",
@@ -97,12 +97,12 @@ pawsh_core::define_catalog! {
             zh_cn: "忽略",
         },
         ActionResolveConflicts => "action.resolve_conflicts" {
-            en: "Review & Merge Conflicts…",
-            zh_cn: "查看差异并合并冲突…",
+            en: "Resolve Conflicts…",
+            zh_cn: "解决冲突…",
         },
         ActionOpenHistory => "action.open_history" {
             en: "Revision History…",
-            zh_cn: "版本历史与回滚…",
+            zh_cn: "版本历史…",
         },
         ActionCreateCheckpoint => "action.create_checkpoint" {
             en: "Save Snapshot",
@@ -121,20 +121,20 @@ pawsh_core::define_catalog! {
             zh_cn: "保存",
         },
         SectionEncryption => "section.encryption" {
-            en: "Zero-Knowledge Encryption",
-            zh_cn: "零知识端到端加密",
+            en: "Encryption",
+            zh_cn: "加密",
         },
         FieldPassphrase => "field.passphrase" {
-            en: "Sync Passphrase (min 8 chars)",
-            zh_cn: "同步主口令（至少 8 位）",
+            en: "Sync Passphrase",
+            zh_cn: "同步口令",
         },
         PlaceholderPassphrase => "placeholder.passphrase" {
-            en: "Master passphrase (never saved to config.toml)",
-            zh_cn: "主口令（不写入 config.toml）",
+            en: "Master passphrase",
+            zh_cn: "主口令",
         },
         FieldCipher => "field.cipher" {
-            en: "AEAD Cipher",
-            zh_cn: "AEAD 加密算法",
+            en: "Cipher",
+            zh_cn: "加密算法",
         },
         CipherAes256Gcm => "cipher.aes256gcm" {
             en: "AES-256-GCM",
@@ -145,16 +145,16 @@ pawsh_core::define_catalog! {
             zh_cn: "ChaCha20-Poly1305",
         },
         FieldKdfProfile => "field.kdf_profile" {
-            en: "Argon2id Strength",
-            zh_cn: "Argon2id 派生强度",
+            en: "KDF Strength",
+            zh_cn: "密钥派生强度",
         },
         KdfInteractive => "kdf.interactive" {
             en: "Interactive (64 MiB)",
-            zh_cn: "标准交互（64 MiB）",
+            zh_cn: "标准（64 MiB）",
         },
         KdfSensitive => "kdf.sensitive" {
             en: "Sensitive (128 MiB)",
-            zh_cn: "高强度敏感（128 MiB）",
+            zh_cn: "高强度（128 MiB）",
         },
         TooltipShowSecret => "tooltip.show_secret" {
             en: "Show secret",
@@ -169,16 +169,16 @@ pawsh_core::define_catalog! {
             zh_cn: "检测到本地保险库，输入口令即可解锁。",
         },
         ToggleRememberCreds => "toggle.remember_creds" {
-            en: "Store encrypted provider & team credentials locally",
-            zh_cn: "在本地加密保存服务商与团队凭据",
+            en: "Save provider and team credentials",
+            zh_cn: "保存服务商与团队凭据",
         },
         ToggleRememberCredsDesc => "toggle.remember_creds_desc" {
-            en: "Encrypted in credentials.enc (0600); off keeps RAM-only.",
-            zh_cn: "加密存至 credentials.enc（0600）；关闭则仅存内存。",
+            en: "Off keeps credentials in memory only.",
+            zh_cn: "关闭则仅保留在内存中。",
         },
         SectionProvider => "section.provider" {
             en: "Storage Provider",
-            zh_cn: "第三方同步服务商",
+            zh_cn: "存储服务商",
         },
         ProviderGithubGist => "provider.github_gist" {
             en: "GitHub Gist",
@@ -197,16 +197,16 @@ pawsh_core::define_catalog! {
             zh_cn: "同步文件夹",
         },
         FieldGithubPat => "field.github_pat" {
-            en: "GitHub Personal Access Token (gist scope)",
-            zh_cn: "GitHub 个人访问令牌（需 gist 权限）",
+            en: "Personal Access Token",
+            zh_cn: "个人访问令牌",
         },
         PlaceholderGithubPat => "placeholder.github_pat" {
             en: "ghp_… or github_pat_…",
             zh_cn: "ghp_… 或 github_pat_…",
         },
         FieldGistId => "field.gist_id" {
-            en: "Gist ID (optional)",
-            zh_cn: "Gist ID（可选）",
+            en: "Gist ID",
+            zh_cn: "Gist ID",
         },
         PlaceholderGistId => "placeholder.gist_id" {
             en: "Leave empty to auto-create",
@@ -253,8 +253,8 @@ pawsh_core::define_catalog! {
             zh_cn: "Bearer 令牌",
         },
         ToggleAllowHttp => "toggle.allow_http" {
-            en: "Allow insecure HTTP (trusted LAN only)",
-            zh_cn: "允许不安全的 HTTP（仅限可信局域网）",
+            en: "Allow insecure HTTP",
+            zh_cn: "允许不安全的 HTTP",
         },
         FieldS3Endpoint => "field.s3_endpoint" {
             en: "S3 Endpoint URL",
@@ -266,15 +266,15 @@ pawsh_core::define_catalog! {
         },
         FieldS3Region => "field.s3_region" {
             en: "Region",
-            zh_cn: "区域 (Region)",
+            zh_cn: "区域",
         },
         FieldS3Bucket => "field.s3_bucket" {
             en: "Bucket Name",
-            zh_cn: "存储桶名称 (Bucket)",
+            zh_cn: "存储桶",
         },
         FieldS3ObjectKey => "field.s3_object_key" {
             en: "Object Key",
-            zh_cn: "对象路径 (Key)",
+            zh_cn: "对象路径",
         },
         FieldS3AccessKey => "field.s3_access_key" {
             en: "Access Key ID",
@@ -289,16 +289,16 @@ pawsh_core::define_catalog! {
             zh_cn: "强制使用 Path-Style URL",
         },
         ToggleS3PathStyleDesc => "toggle.s3_path_style_desc" {
-            en: "For R2, MinIO, B2, and custom endpoints.",
-            zh_cn: "适用于 R2、MinIO、B2 及自定义端点。",
+            en: "For R2, MinIO, B2, and custom endpoints",
+            zh_cn: "适用于 R2、MinIO、B2 及自定义端点",
         },
         FieldFolderPath => "field.folder_path" {
-            en: "Synced Folder Path",
-            zh_cn: "本地 / 网盘同步文件夹路径",
+            en: "Sync Folder Path",
+            zh_cn: "同步文件夹路径",
         },
         PlaceholderFolderPath => "placeholder.folder_path" {
-            en: "e.g. C:\\Users\\you\\OneDrive\\PawshSync or ~/Library/Mobile Documents/…",
-            zh_cn: "例如 OneDrive、iCloud Drive、Dropbox 或 Syncthing 同步目录",
+            en: "OneDrive, iCloud Drive, Dropbox, or Syncthing folder",
+            zh_cn: "OneDrive、iCloud Drive、Dropbox 或 Syncthing 目录",
         },
         FieldFolderFilename => "field.folder_filename" {
             en: "Encrypted File Name",
@@ -321,8 +321,8 @@ pawsh_core::define_catalog! {
             zh_cn: "外观与自定义主题",
         },
         ScopeAppearanceDesc => "scope.appearance_desc" {
-            en: "Active theme, acrylic effects, motion, minimap, status bar, and custom themes/*.toml.",
-            zh_cn: "当前主题、亚克力背景、动效、小地图、状态栏及自定义 themes/*.toml。",
+            en: "Theme, acrylic effects, motion, minimap, status bar, and custom themes.",
+            zh_cn: "主题、亚克力背景、动效、小地图、状态栏与自定义主题。",
         },
         ScopePlugins => "scope.plugins" {
             en: "Plugins & SSH Host Metadata",
@@ -333,12 +333,12 @@ pawsh_core::define_catalog! {
             zh_cn: "插件启用状态、SSH 主机配置、标签分组、高亮规则与通知。",
         },
         SectionVault => "section.vault" {
-            en: "Encrypted Credential & Snippet Vault (Opt-In)",
-            zh_cn: "加密凭据与片段保险库（可选启用）",
+            en: "Credential & Snippet Vault",
+            zh_cn: "凭据与片段保险库",
         },
         ScopeEncryptedVault => "scope.encrypted_vault" {
-            en: "Enable End-to-End Encrypted Vault Sync",
-            zh_cn: "启用端到端加密保险库同步",
+            en: "Enable vault sync",
+            zh_cn: "启用保险库同步",
         },
         ScopeVaultSshCreds => "scope.vault_ssh_creds" {
             en: "SSH Credentials & Key Passphrases",
@@ -365,12 +365,12 @@ pawsh_core::define_catalog! {
             zh_cn: "配置修改后自动推送",
         },
         ConflictBanner => "conflict.banner" (fn conflict_banner(device, rev, time)) {
-            en: "Remote changed on {device} (rev {rev}, {time}). Review diffs, pull, or overwrite.",
-            zh_cn: "远端已由 {device} 更新（版本 {rev}，{time}）。请查看差异、拉取或覆盖。",
+            en: "Remote changed on {device} (rev {rev}, {time}).",
+            zh_cn: "远端已由 {device} 更新（版本 {rev}，{time}）。",
         },
         ConflictModalTitle => "conflict.modal.title" {
             en: "Resolve Sync Conflicts",
-            zh_cn: "字段级同步冲突合并",
+            zh_cn: "解决同步冲突",
         },
         ConflictModalSubtitle => "conflict.modal.subtitle" (fn conflict_modal_subtitle(vault, rev, device, time, count, auto)) {
             en: "{vault} · Remote rev {rev} from {device} ({time}) · {count, plural, one {# conflict} other {# conflicts}} ({auto} auto-merged)",
@@ -385,8 +385,8 @@ pawsh_core::define_catalog! {
             zh_cn: "全部采用远端",
         },
         ConflictApplyMerged => "conflict.apply_merged" {
-            en: "Apply Merged Resolution",
-            zh_cn: "应用合并方案",
+            en: "Apply Merge",
+            zh_cn: "应用合并",
         },
         ConflictUseLocal => "conflict.use_local" {
             en: "Use Local",
@@ -473,16 +473,16 @@ pawsh_core::define_catalog! {
             zh_cn: "本地保留 {count} 个快照（上限 {max} 个）。",
         },
         HistoryModalTitle => "history.modal.title" {
-            en: "Revision History & Safe Rollback",
-            zh_cn: "历史快照与安全回滚",
+            en: "Revision History",
+            zh_cn: "历史快照",
         },
         HistoryModalSubtitle => "history.modal.subtitle" (fn history_modal_subtitle(vault, count)) {
             en: "{vault} · {count, plural, one {# snapshot} other {# snapshots}}",
             zh_cn: "{vault} · {count} 个快照",
         },
         HistoryEmpty => "history.empty" {
-            en: "No encrypted snapshots recorded yet. Push, pull, or click Save Snapshot to create one.",
-            zh_cn: "暂无历史加密快照。执行推送、拉取或点击“创建快照”后将在此展示。",
+            en: "No snapshots yet.",
+            zh_cn: "暂无快照。",
         },
         HistoryInspect => "history.inspect" {
             en: "Inspect",
@@ -493,16 +493,24 @@ pawsh_core::define_catalog! {
             zh_cn: "回滚至此版本",
         },
         HistoryConfirmRollback => "history.confirm_rollback" {
-            en: "Confirm Safe Rollback",
-            zh_cn: "确认安全回滚",
+            en: "Confirm Rollback",
+            zh_cn: "确认回滚",
         },
         HistoryRollbackWarning => "history.rollback_warning" (fn history_rollback_warning(rev, time)) {
             en: "Creates a backup before rolling back to rev {rev} ({time}).",
             zh_cn: "回滚至版本 {rev}（{time}）前会自动创建备份。",
         },
         HistoryInspectedTitle => "history.inspected_title" {
-            en: "Inspected Snapshot Preview",
-            zh_cn: "快照内容预览",
+            en: "Snapshot Preview",
+            zh_cn: "快照预览",
+        },
+        HistoryInspectedCreds => "history.inspected_creds" (fn history_inspected_creds(items)) {
+            en: "Credentials: {items}",
+            zh_cn: "凭据：{items}",
+        },
+        HistoryInspectedScopes => "history.inspected_scopes" (fn history_inspected_scopes(items)) {
+            en: "Scopes: {items}",
+            zh_cn: "同步域：{items}",
         },
         HistoryItemCounts => "history.item_counts" (fn history_item_counts(sections, hosts, tunnels, creds, keys, scopes)) {
             en: "Sections: {sections} · Hosts: {hosts} · Tunnels: {tunnels} · Creds: {creds} · Keys: {keys} · Scopes: {scopes}",
@@ -545,8 +553,8 @@ pawsh_core::define_catalog! {
             zh_cn: "共享团队保险库",
         },
         TeamAdd => "team.add" {
-            en: "Create / Join Team Vault",
-            zh_cn: "创建 / 加入团队保险库",
+            en: "Add Team Vault",
+            zh_cn: "添加团队保险库",
         },
         TeamEmpty => "team.empty" {
             en: "No team vaults configured.",
@@ -554,11 +562,11 @@ pawsh_core::define_catalog! {
         },
         TeamRoleReadOnly => "team.role.read_only" {
             en: "Read-Only",
-            zh_cn: "只读 (Read-Only)",
+            zh_cn: "只读",
         },
         TeamRoleReadWrite => "team.role.read_write" {
             en: "Read-Write",
-            zh_cn: "读写 (Read-Write)",
+            zh_cn: "读写",
         },
         TeamSwitchToRw => "team.switch_to_rw" {
             en: "Switch to Read-Write",
@@ -653,40 +661,40 @@ pawsh_core::define_catalog! {
             zh_cn: "例如：SRE 平台运维团队",
         },
         TeamFieldVaultId => "team.field.vault_id" {
-            en: "Team Vault ID (namespace slug)",
-            zh_cn: "团队 Vault ID（命名空间标识）",
+            en: "Team Vault ID",
+            zh_cn: "团队 Vault ID",
         },
         TeamPlaceholderVaultId => "team.placeholder.vault_id" {
-            en: "e.g. sre-prod (paste ID to join existing)",
-            zh_cn: "例如：sre-prod（粘贴已有 ID 即可加入）",
+            en: "e.g. sre-prod",
+            zh_cn: "例如：sre-prod",
         },
         TeamFieldPassphrase => "team.field.passphrase" {
-            en: "Team Shared Passphrase (min 8 chars)",
-            zh_cn: "团队共享主口令（至少 8 位）",
+            en: "Shared Passphrase",
+            zh_cn: "共享口令",
         },
         TeamPlaceholderPassphrase => "team.placeholder.passphrase" {
-            en: "Team passphrase (never saved to config.toml)",
-            zh_cn: "团队口令（不写入 config.toml）",
+            en: "Team passphrase",
+            zh_cn: "团队口令",
         },
         TeamFieldRole => "team.field.role" {
-            en: "Access Policy / Role",
-            zh_cn: "访问权限角色",
+            en: "Role",
+            zh_cn: "权限角色",
         },
         TeamFieldCategories => "team.field.categories" {
             en: "Synced Team Categories",
             zh_cn: "团队同步类别",
         },
         TeamFieldFolderOverride => "team.field.folder_override" {
-            en: "Optional Folder Override (Sync Folder provider)",
-            zh_cn: "可选文件夹覆盖（同步文件夹服务商）",
+            en: "Folder Override",
+            zh_cn: "文件夹覆盖",
         },
         TeamPlaceholderFolderOverride => "team.placeholder.folder_override" {
             en: "Leave empty to inherit personal folder",
             zh_cn: "留空则复用个人同步目录",
         },
         TeamFieldGistOverride => "team.field.gist_override" {
-            en: "Optional Shared Gist ID (GitHub Gist provider)",
-            zh_cn: "可选共享 Gist ID（GitHub Gist 服务商）",
+            en: "Shared Gist ID",
+            zh_cn: "共享 Gist ID",
         },
         TeamPlaceholderGistOverride => "team.placeholder.gist_override" {
             en: "Leave empty to inherit personal gist",
@@ -701,7 +709,7 @@ pawsh_core::define_catalog! {
             zh_cn: "上次同步：{time}（版本 {rev}）",
         },
         MetaNeverSynced => "meta.never_synced" {
-            en: "Never synced yet",
+            en: "Never synced",
             zh_cn: "尚未同步",
         },
     }
@@ -714,40 +722,40 @@ pawsh_core::define_catalog! {
             zh_cn: "云端同步：立即推送配置",
         },
         PushDesc => "cloud_sync.push.desc" {
-            en: "Encrypt and upload Pawsh settings and opted-in vault scopes to the configured cloud sync provider",
-            zh_cn: "将当前 Pawsh 配置及已启用的加密保险库范围加密并上传至第三方同步服务商",
+            en: "Upload encrypted settings and vault scopes",
+            zh_cn: "上传加密配置与保险库数据",
         },
         PullTitle => "cloud_sync.pull.title" {
             en: "Cloud Sync: Pull Settings Now",
             zh_cn: "云端同步：立即拉取配置",
         },
         PullDesc => "cloud_sync.pull.desc" {
-            en: "Download, decrypt, and live-apply Pawsh settings and vault scopes from the cloud sync provider",
-            zh_cn: "从第三方同步服务商拉取、解密并即时应用 Pawsh 配置与保险库数据",
+            en: "Download and apply settings from cloud sync",
+            zh_cn: "拉取并应用云端配置与保险库数据",
         },
         OpenSettingsTitle => "cloud_sync.open_settings.title" {
             en: "Open Cloud Sync Settings",
             zh_cn: "打开云端同步设置",
         },
         OpenSettingsDesc => "cloud_sync.open_settings.desc" {
-            en: "Configure zero-knowledge encrypted settings sync, credential vault, revision history, and team vaults",
-            zh_cn: "配置零知识加密云端同步、加密凭据保险库、历史版本与共享团队保险库",
+            en: "Configure sync provider, vault, history, and teams",
+            zh_cn: "配置同步服务商、保险库、历史版本与团队",
         },
         OpenHistoryTitle => "cloud_sync.open_history.title" {
             en: "Cloud Sync: Revision History & Rollback",
             zh_cn: "云端同步：历史快照与回滚",
         },
         OpenHistoryDesc => "cloud_sync.open_history.desc" {
-            en: "Inspect bounded encrypted revision snapshots and perform one-click safe rollback",
-            zh_cn: "查看本地加密历史快照并执行带安全备份的一键回滚",
+            en: "Browse snapshots and roll back changes",
+            zh_cn: "查看历史快照并回滚变更",
         },
         OpenConflictDiffTitle => "cloud_sync.open_conflict_diff.title" {
             en: "Cloud Sync: Resolve Sync Conflicts",
             zh_cn: "云端同步：解决同步冲突",
         },
         OpenConflictDiffDesc => "cloud_sync.open_conflict_diff.desc" {
-            en: "Open the interactive side-by-side field-level conflict resolution diff modal",
-            zh_cn: "打开交互式字段级本地/远端冲突对比与合并窗口",
+            en: "Compare and merge local and remote changes",
+            zh_cn: "对比并合并本地与远端差异",
         },
     }
 }
@@ -808,11 +816,11 @@ mod tests {
         assert_eq!(zh_snap.t("cloud_sync.tab.label"), "云端同步");
         assert_eq!(
             zh_snap.t("cloud_sync.conflict.modal.title"),
-            "字段级同步冲突合并"
+            "解决同步冲突"
         );
         assert_eq!(
             zh_snap.t("cloud_sync.team.role.read_only"),
-            "只读 (Read-Only)"
+            "只读"
         );
         assert_eq!(
             zh_snap.t("cmd.cloud_sync.push.title"),

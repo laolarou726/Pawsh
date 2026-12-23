@@ -944,7 +944,7 @@ mod tests {
         );
         assert_eq!(
             localized_command_description(&spec, Some(&zh)),
-            "搜索已启用的命令与快速连接目标"
+            "搜索命令与快速连接目标"
         );
         assert_eq!(localized_command_category(&spec, Some(&zh)), "导航");
 

@@ -204,7 +204,6 @@ pub fn render_settings_tab(
                         config.reserve_space,
                         comp,
                     )
-                    .subtitle(view.msg(MinimapKey::SettingsReserveSpaceDesc))
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_reserve(

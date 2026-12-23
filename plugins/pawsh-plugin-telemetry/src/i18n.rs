@@ -21,12 +21,12 @@ pawsh_core::define_catalog! {
             zh_cn: "显示指标",
         },
         SectionSampling => "section.sampling" {
-            en: "Refresh & Transport",
-            zh_cn: "刷新与传输",
+            en: "Refresh & Remote",
+            zh_cn: "刷新与远程",
         },
         SectionLive => "section.live" {
-            en: "Active Probe Snapshot",
-            zh_cn: "当前采集状态",
+            en: "Live Status",
+            zh_cn: "实时状态",
         },
         ToggleEnabledTitle => "toggle.enabled.title" {
             en: "Show Telemetry Bar",
@@ -206,8 +206,8 @@ pawsh_core::define_catalog! {
             zh_cn: "配置系统监控",
         },
         OpenSettingsDesc => "telemetry.open_settings.desc" {
-            en: "Open Preferences to the System Telemetry settings tab",
-            zh_cn: "打开偏好设置的系统监控选项卡",
+            en: "Configure telemetry display and metrics",
+            zh_cn: "配置监控栏显示与指标",
         },
     }
 }

@@ -17,7 +17,7 @@ use gpui_kit::{
 use pawsh_core::{I18nSnapshot, RgbColor};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ButtonVariant, Card, CardRow, Divider, GradientSlider, IconButton,
+    Badge, ButtonVariant, Card, CardRow, Divider, GradientSlider, IconButton,
     NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SelectableCard, SwatchPill,
     TextInput, TooltipView,
 };
@@ -218,7 +218,7 @@ fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> 
 /// continuous 6px gradient sliders, 16 harmony swatches, before/after comparison, and WCAG pill.
 fn render_inline_color_editor(
     ui: &ThemesUiState,
-    use_system_accent: bool,
+    _use_system_accent: bool,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -462,19 +462,6 @@ fn render_inline_color_editor(
             )
             .child(header_right),
     );
-
-    if slot == ColorSlotId::Accent && use_system_accent {
-        content = content.child(
-            Banner::new(
-                "colors-system-accent-hint",
-                view.msg(ThemesKey::SystemAccentEditingHint),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .icon(IconName::Palette)
-            .motion(motion),
-        );
-    }
 
     content = content
         .child(

@@ -34,12 +34,12 @@ pawsh_core::define_catalog! {
             zh_cn: "窗格视觉效果",
         },
         SectionWallpaper => "section.wallpaper" {
-            en: "BACKGROUND IMAGE / WALLPAPER",
-            zh_cn: "自定义背景图片 / 壁纸",
+            en: "Wallpaper",
+            zh_cn: "背景壁纸",
         },
         SectionShaders => "section.shaders" {
-            en: "VISUAL SHADER PRESETS",
-            zh_cn: "视觉后处理 / 着色器预设",
+            en: "Shader Presets",
+            zh_cn: "着色器预设",
         },
         ModeAcrylic => "mode.acrylic" {
             en: "Acrylic",
@@ -126,8 +126,8 @@ pawsh_core::define_catalog! {
             zh_cn: "色调叠加",
         },
         WallpaperTintPlaceholder => "wallpaper.tint.placeholder" {
-            en: "#0B0E14 (optional)",
-            zh_cn: "#0B0E14（可选）",
+            en: "#0B0E14",
+            zh_cn: "#0B0E14",
         },
         WallpaperTintNone => "wallpaper.tint.none" {
             en: "None",
@@ -260,8 +260,8 @@ pawsh_core::define_catalog! {
             zh_cn: "打开亚克力与特效设置",
         },
         OpenSettingsDesc => "pawsh.window_effects.open_settings.desc" {
-            en: "Open Preferences to the Acrylic, Wallpaper & Visual Shaders tab",
-            zh_cn: "打开偏好设置中的亚克力、壁纸与视觉着色器标签页",
+            en: "Configure backdrop, wallpaper, and shader effects",
+            zh_cn: "配置背景材质、壁纸与着色器效果",
         },
     }
 }

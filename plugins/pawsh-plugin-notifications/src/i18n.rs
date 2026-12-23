@@ -130,8 +130,8 @@ pawsh_core::define_catalog! {
             zh_cn: "最短命令耗时阈值",
         },
         SettingsSectionOsc => "settings.section.osc" {
-            en: "TERMINAL PROTOCOLS (OSC 9 / 99 / 777)",
-            zh_cn: "终端协议通知（OSC 9 / 99 / 777）",
+            en: "Terminal App Alerts",
+            zh_cn: "终端应用通知",
         },
         SettingsOscEnabledTitle => "settings.osc.enabled.title" {
             en: "Allow Terminal App Notifications",
@@ -162,12 +162,12 @@ pawsh_core::define_catalog! {
             zh_cn: "聚焦时也推送",
         },
         SettingsOscCooldownTitle => "settings.osc.cooldown.title" {
-            en: "Per-Session Rate-Limit Cooldown",
-            zh_cn: "单会话限流冷却时间",
+            en: "Cooldown",
+            zh_cn: "冷却时间",
         },
         SettingsSectionContent => "settings.section.content" {
-            en: "CONTENT & FALLBACK",
-            zh_cn: "通知内容与回退",
+            en: "Content",
+            zh_cn: "通知内容",
         },
         SettingsIncludeCmdTitle => "settings.include_cmd.title" {
             en: "Include Command Text",
@@ -178,8 +178,8 @@ pawsh_core::define_catalog! {
             zh_cn: "显示退出码",
         },
         SettingsBellTitle => "settings.bell.title" {
-            en: "Also Notify on Terminal Bell (BEL)",
-            zh_cn: "收到终端响铃 (BEL) 时也发送通知",
+            en: "Notify on Terminal Bell",
+            zh_cn: "终端响铃时发送通知",
         },
         SettingsBellSubtitle => "settings.bell.subtitle" {
             en: "1.5s cooldown",
@@ -194,8 +194,8 @@ pawsh_core::define_catalog! {
             zh_cn: "vim, nvim, less, top, htop, ssh, tmux",
         },
         SettingsSectionHistory => "settings.section.history" {
-            en: "RECENT NOTIFICATION HISTORY",
-            zh_cn: "最近通知历史",
+            en: "History",
+            zh_cn: "通知历史",
         },
         SettingsHistoryClear => "settings.history.clear" {
             en: "Clear History",
@@ -238,8 +238,8 @@ pawsh_core::define_catalog! {
             zh_cn: "跳转到对应会话",
         },
         SettingsOsc133Hint => "settings.osc133_hint" {
-            en: "Requires OSC 133 shell integration (configurable under Command Blocks).",
-            zh_cn: "依赖 OSC 133 Shell 集成（可在「命令块」中配置）。",
+            en: "Requires shell integration.",
+            zh_cn: "需要配置 Shell 集成。",
         },
         SettingsOpenCommandBlocks => "settings.open_command_blocks" {
             en: "Shell Integration",
@@ -250,7 +250,7 @@ pawsh_core::define_catalog! {
             zh_cn: "发送测试通知",
         },
         SettingsTestSent => "settings.test_sent" {
-            en: "Test notification dispatched",
+            en: "Test notification sent",
             zh_cn: "已发送测试通知",
         },
         SettingsSentCount => "settings.sent_count" (fn settings_sent_count(count)) {
@@ -272,24 +272,24 @@ pawsh_core::define_catalog! {
             zh_cn: "切换命令完成通知",
         },
         ToggleDesc => "notifications.toggle.desc" {
-            en: "Enable or disable native OS notifications when terminal commands finish",
-            zh_cn: "启用或禁用终端命令执行完成后的原生操作系统通知",
+            en: "Enable or disable command notifications",
+            zh_cn: "启用或禁用命令完成通知",
         },
         TestTitle => "notifications.test.title" {
             en: "Send Test System Notification",
             zh_cn: "发送测试系统通知",
         },
         TestDesc => "notifications.test.desc" {
-            en: "Dispatch a test OS notification to verify notification center delivery",
-            zh_cn: "发送一条测试通知以验证桌面通知中心接收状态",
+            en: "Send a test notification",
+            zh_cn: "发送一条测试通知",
         },
         OpenSettingsTitle => "notifications.open_settings.title" {
             en: "Open Notification Settings",
             zh_cn: "打开系统通知设置",
         },
         OpenSettingsDesc => "notifications.open_settings.desc" {
-            en: "Configure command completion and OSC 9/99/777 notification rules, cooldown, and history",
-            zh_cn: "配置命令完成与 OSC 9/99/777 通知规则、限流冷却及通知历史",
+            en: "Configure notifications, cooldown, and history",
+            zh_cn: "配置通知规则、冷却时间与历史记录",
         },
     }
 }

@@ -544,8 +544,7 @@ fn render_community_import_section(
         .gap(px(8.0))
         .child(
             SectionHeader::new(i18n.msg_shared(ThemesKey::SectionCommunityImport), ct)
-                .icon(IconName::FileInput)
-                .trailing(ui.import_format.extension_hint()),
+                .icon(IconName::FileInput),
         )
         .child(card)
         .into_any_element()

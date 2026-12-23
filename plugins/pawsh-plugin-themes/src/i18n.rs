@@ -62,8 +62,8 @@ pawsh_core::define_catalog! {
             zh_cn: "当前系统强调色",
         },
         SystemAccentUnavailable => "system_accent.unavailable" {
-            en: "System accent unavailable on this platform",
-            zh_cn: "当前平台未检测到系统强调色",
+            en: "Unavailable on this platform",
+            zh_cn: "当前平台不支持",
         },
         SystemAccentEditingHint => "system_accent.editing_hint" {
             en: "Editing switches to a custom accent.",
@@ -150,12 +150,12 @@ pawsh_core::define_catalog! {
             zh_cn: "已调整 {count} 个界面槽位以提高对比度",
         },
         ImportWarningLowTerm => "import.warning.low_term" (fn import_warning_low_term(ratio)) {
-            en: "Terminal foreground/background contrast ({ratio}:1) is below WCAG 2.1 AA (4.5:1)",
-            zh_cn: "终端前景/背景对比度（{ratio}:1）低于 WCAG 2.1 AA（4.5:1）",
+            en: "Low terminal contrast ({ratio}:1)",
+            zh_cn: "终端对比度较低（{ratio}:1）",
         },
         ImportWarningLowUi => "import.warning.low_ui" (fn import_warning_low_ui(ratio)) {
-            en: "UI text contrast ({ratio}:1) is below WCAG 2.1 AA (4.5:1)",
-            zh_cn: "界面文字对比度（{ratio}:1）低于 WCAG 2.1 AA（4.5:1）",
+            en: "Low UI text contrast ({ratio}:1)",
+            zh_cn: "界面文字对比度较低（{ratio}:1）",
         },
         ImportPathEmpty => "import.path_empty" {
             en: "Enter a theme file path first",

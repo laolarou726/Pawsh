@@ -42,8 +42,8 @@ pawsh_core::define_catalog! {
             zh_cn: "任务出错（{pct}%）",
         },
         ProgressTooltipErrorUnknown => "progress.tooltip.error_unknown" {
-            en: "Task reported an error",
-            zh_cn: "任务报告错误",
+            en: "Task error",
+            zh_cn: "任务出错",
         },
         ProgressTooltipIndeterminate => "progress.tooltip.indeterminate" {
             en: "Task running…",
@@ -68,8 +68,8 @@ pawsh_core::define_catalog! {
             zh_cn: "切换状态栏",
         },
         ToggleDesc => "status_bar.toggle.desc" {
-            en: "Show or hide the bottom workspace status bar",
-            zh_cn: "显示或隐藏底部工作区状态栏",
+            en: "Show or hide the status bar",
+            zh_cn: "显示或隐藏状态栏",
         },
     }
 }

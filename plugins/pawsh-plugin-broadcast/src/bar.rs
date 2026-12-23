@@ -496,7 +496,11 @@ fn build_broadcast_bar_div(
 
     // Production safety guard banner (shown when any prod target is selected)
     if state.config.require_prod_confirm && prod_count > 0 {
-        let warn_msg = view.fmt(BroadcastKey::bar_prod_warning(prod_count));
+        let warn_msg = if state.prod_confirmed {
+            view.fmt(BroadcastKey::bar_prod_confirmed(prod_count))
+        } else {
+            view.fmt(BroadcastKey::bar_prod_warning(prod_count))
+        };
         let confirm_label = if state.prod_confirmed {
             view.msg(BroadcastKey::BarProdArmed)
         } else {

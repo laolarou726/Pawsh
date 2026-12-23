@@ -50,7 +50,7 @@ pawsh_core::define_catalog! {
         },
         SettingsActiveSessionsLeftList => "settings.active_sessions_display.left_list" {
             en: "Left Sidebar",
-            zh_cn: "左侧列表",
+            zh_cn: "左侧边栏",
         },
         SettingsActiveSessionsBoth => "settings.active_sessions_display.both" {
             en: "Both",
@@ -135,8 +135,8 @@ pawsh_core::define_catalog! {
             zh_cn: "重命名标签页…",
         },
         MenuResetTitle => "menu.reset_title" {
-            en: "Reset Auto Title",
-            zh_cn: "恢复自动标题",
+            en: "Reset Title",
+            zh_cn: "恢复默认标题",
         },
         MenuPin => "menu.pin" {
             en: "Pin Tab",
@@ -404,8 +404,8 @@ pawsh_core::define_catalog! {
             zh_cn: "切换标签树侧边栏",
         },
         ToggleSidebarDesc => "tabs.toggle_sidebar.desc" {
-            en: "Show or hide the collapsible Tabs & Groups tree sidebar",
-            zh_cn: "显示或隐藏左侧可折叠的标签与分组树形侧边栏",
+            en: "Show or hide the tabs sidebar",
+            zh_cn: "显示或隐藏标签侧边栏",
         },
         PinActiveTitle => "tabs.pin_active.title" {
             en: "Pin or Unpin Active Tab",
@@ -428,32 +428,32 @@ pawsh_core::define_catalog! {
             zh_cn: "将当前标签页添加到新分组",
         },
         NewGroupActiveDesc => "tabs.new_group_active.desc" {
-            en: "Create a colored Chrome-like tab group for the focused tab",
-            zh_cn: "为当前聚焦标签页创建彩色标签分组",
+            en: "Create a tab group for the active tab",
+            zh_cn: "为当前标签页创建分组",
         },
         ToggleWatermarkActiveTitle => "tabs.toggle_watermark_active.title" {
             en: "Toggle Session Watermark",
             zh_cn: "切换当前会话水印",
         },
         ToggleWatermarkActiveDesc => "tabs.toggle_watermark_active.desc" {
-            en: "Enable or disable the subtle background watermark for the focused session",
-            zh_cn: "为当前聚焦终端会话开启或关闭背景水印",
+            en: "Show or hide the session watermark",
+            zh_cn: "显示或隐藏当前会话水印",
         },
         ReopenClosedTitle => "tabs.reopen_closed.title" {
             en: "Reopen Closed Tab",
             zh_cn: "重新打开已关闭的标签页",
         },
         ReopenClosedDesc => "tabs.reopen_closed.desc" {
-            en: "Restore the most recently closed terminal tab and its split layout",
-            zh_cn: "恢复最近关闭的终端标签页及其分屏布局",
+            en: "Restore the most recently closed tab",
+            zh_cn: "恢复最近关闭的标签页",
         },
         DetachToWindowTitle => "tabs.detach_to_window.title" {
             en: "Move Tab to New Window",
             zh_cn: "将标签页移至新窗口",
         },
         DetachToWindowDesc => "tabs.detach_to_window.desc" {
-            en: "Tear off the active tab into an independent Pawsh window without terminating sessions",
-            zh_cn: "在不中断终端会话的情况下将当前标签页拆分为独立窗口",
+            en: "Move the active tab to a new window",
+            zh_cn: "将当前标签页移至新窗口",
         },
         OpenSettingsTitle => "tabs.open_settings.title" {
             en: "Open Tabs Settings",

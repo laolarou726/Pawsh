@@ -212,7 +212,6 @@ pub fn render_quick_run_modal(
         .max_height(modal_max_h)
         .scrollable(true)
         .title(view.msg(SnippetsKey::QuickRunTitle))
-        .subtitle(view.msg(SnippetsKey::QuickRunSubtitle))
         .icon(IconName::Code)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
@@ -361,37 +360,20 @@ pub fn render_param_prompt_modal(
         .w_full()
         .flex()
         .items_center()
-        .justify_between()
-        .gap(px(8.0))
+        .justify_end()
+        .gap(px(6.0))
         .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .truncate()
-                .child(view.msg(SnippetsKey::PromptHintKeys)),
+            Button::new("snippets-param-cancel", view.msg(CoreKey::CommonCancel), ct)
+                .variant(ButtonVariant::Secondary)
+                .motion(motion)
+                .on_click(dispatch(sink, SnippetsMessage::CancelParamPrompt)),
         )
         .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    Button::new("snippets-param-cancel", view.msg(CoreKey::CommonCancel), ct)
-                        .variant(ButtonVariant::Secondary)
-                        .motion(motion)
-                        .on_click(dispatch(sink, SnippetsMessage::CancelParamPrompt)),
-                )
-                .child(
-                    Button::new("snippets-param-confirm", confirm_label, ct)
-                        .variant(ButtonVariant::Primary)
-                        .icon(IconName::Check)
-                        .motion(motion)
-                        .on_click(dispatch(sink, SnippetsMessage::ConfirmParamPrompt)),
-                ),
+            Button::new("snippets-param-confirm", confirm_label, ct)
+                .variant(ButtonVariant::Primary)
+                .icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch(sink, SnippetsMessage::ConfirmParamPrompt)),
         );
 
     let vw = f32::from(view.viewport_size.width);
@@ -499,7 +481,7 @@ pub fn render_editor_modal(
         "snippets-editor-shell",
         ShellHint::ALL
             .iter()
-            .map(|s| SegmentedItem::new(s.short_label()))
+            .map(|s| SegmentedItem::new(view.msg(s.key())))
             .collect(),
         editor.shell_hint.index(),
         ct,
@@ -522,7 +504,7 @@ pub fn render_editor_modal(
         "snippets-editor-os",
         OsHint::ALL
             .iter()
-            .map(|o| SegmentedItem::new(o.short_label()))
+            .map(|o| SegmentedItem::new(view.msg(o.key())))
             .collect(),
         editor.os_hint.index(),
         ct,

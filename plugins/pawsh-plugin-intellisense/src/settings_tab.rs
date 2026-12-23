@@ -267,7 +267,6 @@ pub fn render_intellisense_settings_tab_v2(
                         config.show_parameter_hints,
                         ct,
                     )
-                    .subtitle(view.msg(IntellisenseKey::SettingsShowParamHintsDesc))
                     .indent(true)
                     .disabled(child_disabled)
                     .motion(motion)
@@ -300,7 +299,6 @@ pub fn render_intellisense_settings_tab_v2(
                         config.filter_by_environment,
                         ct,
                     )
-                    .subtitle(view.msg(IntellisenseKey::SettingsFilterByEnvDesc))
                     .disabled(child_disabled)
                     .motion(motion)
                     .on_toggle(on_env_filter),
@@ -355,7 +353,6 @@ pub fn render_intellisense_settings_tab_v2(
                         config.enable_remote_paths,
                         ct,
                     )
-                    .subtitle(view.msg(IntellisenseKey::SettingsRemotePathsDesc))
                     .disabled(child_disabled)
                     .motion(motion)
                     .on_toggle(on_remote_paths),

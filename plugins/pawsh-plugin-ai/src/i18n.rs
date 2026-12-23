@@ -10,20 +10,20 @@ pawsh_core::define_catalog! {
             zh_cn: "AI 助手",
         },
         SettingsTitle => "settings.title" {
-            en: "AI Assistant (BYOK)",
-            zh_cn: "AI 助手 (BYOK)",
+            en: "AI Assistant",
+            zh_cn: "AI 助手",
         },
         SectionProvider => "section.provider" {
-            en: "Provider Profile",
-            zh_cn: "模型服务商配置",
+            en: "Provider",
+            zh_cn: "模型服务商",
         },
         SectionCredentials => "section.credentials" {
-            en: "OS Keychain Credentials",
-            zh_cn: "系统钥匙串凭据管理",
+            en: "Credentials",
+            zh_cn: "凭据",
         },
         SectionContext => "section.context" {
             en: "Context & Safety",
-            zh_cn: "上下文与安全策略",
+            zh_cn: "上下文与安全",
         },
         ProviderOpenAi => "provider.openai" {
             en: "OpenAI",
@@ -47,39 +47,39 @@ pawsh_core::define_catalog! {
         },
         FieldModel => "field.model" {
             en: "Model",
-            zh_cn: "模型名称",
+            zh_cn: "模型",
         },
         FieldBaseUrl => "field.base_url" {
-            en: "Endpoint Base URL",
-            zh_cn: "接口基础 URL",
+            en: "Base URL",
+            zh_cn: "接口地址",
         },
         FieldApiKey => "field.api_key" {
             en: "API Key",
             zh_cn: "API 密钥",
         },
         PlaceholderModel => "placeholder.model" {
-            en: "e.g. gpt-4o-mini / claude-sonnet-4-20250514 / llama3.2",
-            zh_cn: "例如 gpt-4o-mini / claude-sonnet-4-20250514 / llama3.2",
+            en: "gpt-4o-mini, claude-sonnet-4, llama3.2",
+            zh_cn: "gpt-4o-mini、claude-sonnet-4、llama3.2",
         },
         PlaceholderBaseUrl => "placeholder.base_url" {
             en: "https://api.openai.com/v1",
             zh_cn: "https://api.openai.com/v1",
         },
         PlaceholderApiKey => "placeholder.api_key" {
-            en: "Stored in OS Keychain",
-            zh_cn: "保存于系统钥匙串",
+            en: "API key",
+            zh_cn: "API 密钥",
         },
         KeychainStored => "keychain.stored" {
-            en: "Key stored in OS Keychain",
-            zh_cn: "密钥已存储于系统钥匙串",
+            en: "API key saved",
+            zh_cn: "密钥已保存",
         },
         KeychainMissing => "keychain.missing" {
             en: "No API key stored",
             zh_cn: "尚未保存 API 密钥",
         },
         KeychainNotRequired => "keychain.not_required" {
-            en: "No API key required (Local Ollama)",
-            zh_cn: "无需 API 密钥（本地 Ollama）",
+            en: "No API key required",
+            zh_cn: "无需 API 密钥",
         },
         KeychainBackend => "keychain.backend" (fn keychain_backend(backend)) {
             en: "Vault: {backend}",
@@ -115,19 +115,19 @@ pawsh_core::define_catalog! {
         },
         ActionInsertPrompt => "action.insert_prompt" {
             en: "Insert into Prompt",
-            zh_cn: "插入提示符（不执行）",
+            zh_cn: "插入提示符",
         },
         ActionCopy => "action.copy" {
             en: "Copy",
             zh_cn: "复制",
         },
         ActionRunArm => "action.run_arm" {
-            en: "Run (Confirm)",
-            zh_cn: "运行（需确认）",
+            en: "Run",
+            zh_cn: "运行",
         },
         ActionRunConfirm => "action.run_confirm" {
-            en: "Confirm & Run Command",
-            zh_cn: "确认并运行命令",
+            en: "Confirm Run",
+            zh_cn: "确认运行",
         },
         ActionCancel => "action.cancel" {
             en: "Cancel",
@@ -142,28 +142,28 @@ pawsh_core::define_catalog! {
             zh_cn: "恢复默认设置",
         },
         ToggleAllowHttp => "toggle.allow_http" {
-            en: "Allow insecure HTTP (trusted LAN only)",
-            zh_cn: "允许不安全的 HTTP（仅限受信任局域网）",
+            en: "Allow insecure HTTP",
+            zh_cn: "允许不安全的 HTTP",
         },
         ToggleAllowHttpDesc => "toggle.allow_http_desc" {
-            en: "localhost / 127.0.0.1 is always allowed.",
-            zh_cn: "始终允许 localhost / 127.0.0.1。",
+            en: "localhost is always allowed",
+            zh_cn: "始终允许 localhost",
         },
         ToggleOsVerify => "toggle.os_verify" {
-            en: "Require OS verification when reading API key",
-            zh_cn: "读取 API 密钥时要求系统验证",
+            en: "Require biometric verification",
+            zh_cn: "读取密钥时要求系统验证",
         },
         ToggleOsVerifyDesc => "toggle.os_verify_desc" {
-            en: "Windows Hello / Touch ID if supported.",
-            zh_cn: "支持时触发 Windows Hello / Touch ID。",
+            en: "Windows Hello / Touch ID",
+            zh_cn: "Windows Hello / Touch ID",
         },
         ToggleIncludeCwd => "toggle.include_cwd" {
-            en: "Include current working directory (CWD)",
-            zh_cn: "附带当前工作目录（CWD）上下文",
+            en: "Include working directory",
+            zh_cn: "附带当前工作目录",
         },
         ToggleFailedBadge => "toggle.failed_badge" {
-            en: "Show 'Explain & Fix' badge on failed commands",
-            zh_cn: "命令失败时显示「诊断并修复」徽章",
+            en: "Show fix action on failed commands",
+            zh_cn: "命令失败时显示修复按钮",
         },
         OverlayTitle => "overlay.title" {
             en: "AI Terminal Assistant",
@@ -175,19 +175,19 @@ pawsh_core::define_catalog! {
         },
         ModeExplain => "mode.explain" {
             en: "Explain & Fix",
-            zh_cn: "失败诊断与修复",
+            zh_cn: "诊断并修复",
         },
         ModeSummarize => "mode.summarize" {
             en: "Summarize Output",
-            zh_cn: "日志输出总结",
+            zh_cn: "总结输出",
         },
         PlaceholderPrompt => "placeholder.prompt" {
-            en: "Describe the shell command you need (e.g. find large log files modified in last 24h)…",
-            zh_cn: "描述你需要的 Shell 命令（例如：查找过去 24 小时修改过的大型日志文件）…",
+            en: "Describe the command you need…",
+            zh_cn: "描述你需要的命令…",
         },
         PlaceholderOutput => "placeholder.output" {
-            en: "Paste terminal output or leave blank to summarize the active session's recent output…",
-            zh_cn: "粘贴终端输出文本，或留空以自动总结当前会话最近输出…",
+            en: "Paste output, or leave blank for recent output…",
+            zh_cn: "粘贴输出，或留空以总结最近输出…",
         },
         ContextShell => "context.shell" (fn context_shell(shell)) {
             en: "Shell: {shell}",
@@ -226,8 +226,8 @@ pawsh_core::define_catalog! {
             zh_cn: "命令说明",
         },
         PreviewDiagnosis => "preview.diagnosis" {
-            en: "Root Cause Diagnosis",
-            zh_cn: "失败原因分析",
+            en: "Diagnosis",
+            zh_cn: "原因分析",
         },
         PreviewRiskWarnings => "preview.risk_warnings" {
             en: "Safety Warnings",
@@ -238,23 +238,23 @@ pawsh_core::define_catalog! {
             zh_cn: "确认在当前活动终端中执行此命令吗？",
         },
         SafetyProdTitle => "safety.prod_title" {
-            en: "PRODUCTION WARNING",
-            zh_cn: "生产环境警告",
+            en: "Production Session",
+            zh_cn: "生产环境",
         },
         SafetyProdBody => "safety.prod_body" {
-            en: "PRODUCTION session. Review carefully before running.",
-            zh_cn: "当前为 PRODUCTION 会话，运行前请仔细检查。",
+            en: "Review carefully before running.",
+            zh_cn: "运行前请仔细检查。",
         },
         SafetyStagingTitle => "safety.staging_title" {
-            en: "STAGING WARNING",
-            zh_cn: "预发布环境警告",
+            en: "Staging Session",
+            zh_cn: "预发布环境",
         },
         SafetyStagingBody => "safety.staging_body" {
-            en: "STAGING session. Confirm before running.",
-            zh_cn: "当前为 STAGING 会话，运行前请确认。",
+            en: "Confirm before running.",
+            zh_cn: "运行前请确认。",
         },
         SafetyConfirmElevated => "safety.confirm_elevated" {
-            en: "I reviewed this command for this environment",
+            en: "I reviewed this command",
             zh_cn: "我已检查该命令并确认继续",
         },
         FailedBadge => "failed.badge" (fn failed_badge(code)) {
@@ -286,24 +286,24 @@ pawsh_core::define_catalog! {
             zh_cn: "建议后续步骤",
         },
         FeedbackKeySaved => "feedback.key_saved" {
-            en: "API key saved securely to OS Keychain.",
-            zh_cn: "API 密钥已安全保存至系统钥匙串。",
+            en: "API key saved.",
+            zh_cn: "API 密钥已保存。",
         },
         FeedbackKeyCleared => "feedback.key_cleared" {
-            en: "API key removed from OS Keychain.",
-            zh_cn: "已从系统钥匙串移除 API 密钥。",
+            en: "API key removed.",
+            zh_cn: "API 密钥已移除。",
         },
         FeedbackCopied => "feedback.copied" {
-            en: "Command copied to clipboard.",
-            zh_cn: "已复制命令到剪贴板。",
+            en: "Command copied.",
+            zh_cn: "已复制命令。",
         },
         FeedbackInserted => "feedback.inserted" {
-            en: "Command inserted into terminal prompt (not executed).",
-            zh_cn: "已将命令插入终端提示符（未按下回车）。",
+            en: "Inserted into prompt.",
+            zh_cn: "已插入提示符。",
         },
         FeedbackExecuted => "feedback.executed" {
-            en: "Confirmed command sent to terminal.",
-            zh_cn: "已确认并将命令发送至终端执行。",
+            en: "Sent to terminal.",
+            zh_cn: "已发送至终端。",
         },
     }
 }

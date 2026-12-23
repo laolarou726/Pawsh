@@ -225,28 +225,20 @@ pub fn render_settings_tab(
     let child_disabled = !cfg.enabled;
     let home_dir = dirs::home_dir();
 
-    // 1. Platform integration header + banner
-    let (platform_label_key, platform_hint_key, platform_tone) = match state.backend {
-        PlatformMenuBackend::WindowsJumpList => (
-            QuickLaunchKey::SettingsPlatformWindows,
-            QuickLaunchKey::SettingsPlatformHintWindows,
-            Tone::Accent,
-        ),
-        PlatformMenuBackend::MacOsDockMenu => (
-            QuickLaunchKey::SettingsPlatformMacos,
-            QuickLaunchKey::SettingsPlatformHintMacos,
-            Tone::Accent,
-        ),
-        PlatformMenuBackend::LinuxDesktopQuicklist => (
-            QuickLaunchKey::SettingsPlatformLinux,
-            QuickLaunchKey::SettingsPlatformHintLinux,
-            Tone::Accent,
-        ),
-        PlatformMenuBackend::LinuxFlatpakReadOnly => (
-            QuickLaunchKey::SettingsPlatformLinux,
-            QuickLaunchKey::SettingsPlatformFlatpakHint,
-            Tone::Warning,
-        ),
+    // 1. Platform integration header (+ Flatpak read-only warning only)
+    let (platform_label_key, platform_tone) = match state.backend {
+        PlatformMenuBackend::WindowsJumpList => {
+            (QuickLaunchKey::SettingsPlatformWindows, Tone::Accent)
+        }
+        PlatformMenuBackend::MacOsDockMenu => {
+            (QuickLaunchKey::SettingsPlatformMacos, Tone::Accent)
+        }
+        PlatformMenuBackend::LinuxDesktopQuicklist => {
+            (QuickLaunchKey::SettingsPlatformLinux, Tone::Accent)
+        }
+        PlatformMenuBackend::LinuxFlatpakReadOnly => {
+            (QuickLaunchKey::SettingsPlatformLinux, Tone::Warning)
+        }
     };
 
     let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
@@ -274,7 +266,6 @@ pub fn render_settings_tab(
             cfg.enabled,
             ct,
         )
-        .subtitle(view.msg(QuickLaunchKey::SettingsEnabledSubtitle))
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -282,10 +273,16 @@ pub fn render_settings_tab(
         )),
     );
 
-    let platform_banner = Banner::new("ql-platform-banner", view.msg(platform_hint_key), ct)
-        .tone(platform_tone)
+    let flatpak_banner = (state.backend == PlatformMenuBackend::LinuxFlatpakReadOnly).then(|| {
+        Banner::new(
+            "ql-platform-banner",
+            view.msg(QuickLaunchKey::SettingsPlatformFlatpakHint),
+            ct,
+        )
+        .tone(Tone::Warning)
         .icon(IconName::AppWindow)
-        .motion(motion);
+        .motion(motion)
+    });
 
     // 2. Launch behavior & limits
     let open_items = vec![
@@ -399,7 +396,6 @@ pub fn render_settings_tab(
                 cfg.track_local_dirs,
                 ct,
             )
-            .subtitle(view.msg(QuickLaunchKey::SettingsTrackLocalSubtitle))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -414,7 +410,6 @@ pub fn render_settings_tab(
                 cfg.track_ssh_hosts,
                 ct,
             )
-            .subtitle(view.msg(QuickLaunchKey::SettingsTrackSshSubtitle))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -429,7 +424,6 @@ pub fn render_settings_tab(
                 cfg.track_other_transports,
                 ct,
             )
-            .subtitle(view.msg(QuickLaunchKey::SettingsTrackOtherSubtitle))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -479,7 +473,6 @@ pub fn render_settings_tab(
             .motion(motion)
             .child(
                 EmptyState::new(view.msg(QuickLaunchKey::SettingsHistoryEmptyTitle), ct)
-                    .description(view.msg(QuickLaunchKey::SettingsHistoryEmptyDesc))
                     .icon(IconName::History)
                     .motion(motion),
             )
@@ -540,8 +533,10 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(general_header)
-        .child(general_card)
-        .child(platform_banner);
+        .child(general_card);
+    if let Some(banner) = flatpak_banner {
+        root = root.child(banner);
+    }
 
     if let Some(ref err_msg) = state.last_sync_error {
         root = root.child(

@@ -265,7 +265,7 @@ fn render_presets_section(
 fn render_preview_sandbox(
     preview: &MotionPreviewState,
     policy: MotionPolicy,
-    os_reduce_motion: bool,
+    _os_reduce_motion: bool,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     sink: &HostActionSink,
@@ -286,39 +286,9 @@ fn render_preview_sandbox(
         Badge::new(i18n.msg_shared(MotionKey::BadgeNativeHz), ct).tone(Tone::Accent)
     };
 
-    let engine_badge = if !policy.enabled {
-        None
-    } else if policy.allows_springs() {
-        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeSprings), ct).tone(Tone::Accent))
-    } else {
-        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeEased), ct).tone(Tone::Neutral))
-    };
-
-    let page_badge = if !policy.enabled {
-        None
-    } else if policy.page_slide_motion {
-        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeSlide), ct).tone(Tone::Neutral))
-    } else {
-        Some(Badge::new(i18n.msg_shared(MotionKey::BadgeFadeOnly), ct).tone(Tone::Success))
-    };
-
     let speed_badge = policy
         .enabled
         .then(|| Badge::new(format!("{:.2}×", policy.duration_scale), ct).tone(Tone::Neutral));
-
-    let os_badge = Badge::new(
-        i18n.msg_shared(if os_reduce_motion {
-            MotionKey::BadgeOsReduced
-        } else {
-            MotionKey::BadgeOsNormal
-        }),
-        ct,
-    )
-    .tone(if os_reduce_motion {
-        Tone::Warning
-    } else {
-        Tone::Neutral
-    });
 
     let mut readout_row = div()
         .flex()
@@ -329,13 +299,6 @@ fn render_preview_sandbox(
     if let Some(b) = speed_badge {
         readout_row = readout_row.child(b);
     }
-    if let Some(b) = engine_badge {
-        readout_row = readout_row.child(b);
-    }
-    if let Some(b) = page_badge {
-        readout_row = readout_row.child(b);
-    }
-    readout_row = readout_row.child(os_badge);
 
     // Interactive sandbox controls (explicitly using `effective_policy`)
     let seg_sink = Rc::clone(sink);
@@ -553,17 +516,6 @@ fn render_system_and_pacing_section(
                 },
             ),
         )
-    } else if animations_suppressed {
-        Some(
-            Banner::new(
-                "motion-paused-banner",
-                i18n.msg_shared(MotionKey::ReducedPausedDesc),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::Sliders)
-            .motion(policy),
-        )
     } else {
         None
     };
@@ -704,13 +656,7 @@ fn render_system_and_pacing_section(
                         )),
                 ),
         )
-        .child(speed_chips)
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(ct.text_muted)
-                .child(i18n.msg_shared(MotionKey::SpeedHint)),
-        );
+        .child(speed_chips);
 
     // Frame rate cap segmented control
     let fps_idx = FPS_CHOICES

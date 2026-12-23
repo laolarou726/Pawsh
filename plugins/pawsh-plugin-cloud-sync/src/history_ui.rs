@@ -64,17 +64,8 @@ pub fn render_revision_history_modal(
             .w_full()
             .flex()
             .items_center()
-            .justify_between()
+            .justify_end()
             .gap(px(8.0))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.text_muted)
-                    .child(view.fmt(CloudSyncKey::history_summary(
-                        snap.store.entries.len(),
-                        snap.store.max_entries,
-                    ))),
-            )
             .child(
                 Button::new(
                     "history-create-checkpoint",
@@ -275,10 +266,9 @@ fn render_inspected_preview(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text)
-                .child(format!(
-                    "Vault Credentials (encrypted): {}",
-                    info.credential_labels.join(", ")
-                )),
+                .child(view.fmt(CloudSyncKey::history_inspected_creds(
+                    info.credential_labels.join(", ").as_str(),
+                ))),
         );
     }
     if !info.contributor_scopes.is_empty() {
@@ -286,7 +276,9 @@ fn render_inspected_preview(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text)
-                .child(format!("Scopes: {}", info.contributor_scopes.join(", "))),
+                .child(view.fmt(CloudSyncKey::history_inspected_scopes(
+                    info.contributor_scopes.join(", ").as_str(),
+                ))),
         );
     }
 

@@ -18,8 +18,8 @@ pawsh_core::define_catalog! {
             zh_cn: "会话记录导出",
         },
         SectionAutolog => "section.autolog" {
-            en: "Real-Time Auto-Logging",
-            zh_cn: "实时自动日志",
+            en: "Auto-Logging",
+            zh_cn: "自动日志",
         },
         SectionHostPolicies => "section.host_policies" {
             en: "Per-Host Logging Policies",
@@ -30,8 +30,8 @@ pawsh_core::define_catalog! {
             zh_cn: "敏感信息脱敏",
         },
         SectionRecording => "section.recording" {
-            en: "Asciinema v2 Recording",
-            zh_cn: "Asciinema v2 录制",
+            en: "Session Recording",
+            zh_cn: "会话录制",
         },
         FieldExportDir => "field.export_dir" {
             en: "Export & Recording Directory",
@@ -46,8 +46,8 @@ pawsh_core::define_catalog! {
             zh_cn: "导出文件名模板",
         },
         FieldCastTemplate => "field.cast_template" {
-            en: "Recording (.cast) Template",
-            zh_cn: "录制文件（.cast）模板",
+            en: "Recording Template",
+            zh_cn: "录制文件模板",
         },
         FieldLogTemplate => "field.log_template" {
             en: "Auto-Log Filename Template",
@@ -186,20 +186,20 @@ pawsh_core::define_catalog! {
             zh_cn: "暂无主机策略。",
         },
         ToggleRedactSecrets => "toggle.redact_secrets" {
-            en: "Redact secrets before writing to disk",
-            zh_cn: "写入磁盘前自动脱敏密钥",
+            en: "Redact secrets",
+            zh_cn: "自动脱敏敏感信息",
         },
         ToggleRedactSecretsDesc => "toggle.redact_secrets_desc" {
-            en: "AWS, Bearer/JWT, GitHub/GitLab PAT, password/secret/api_key, PEM keys",
-            zh_cn: "AWS、Bearer/JWT、GitHub/GitLab PAT、password/secret/api_key、PEM 私钥",
+            en: "AWS, Bearer/JWT, GitHub/GitLab tokens, passwords, PEM keys",
+            zh_cn: "AWS、Bearer/JWT、GitHub/GitLab 令牌、密码与 PEM 私钥",
         },
         PlaceholderCustomRegex => "placeholder.custom_regex" {
-            en: "Custom regex pattern (e.g. MYAPP_TOKEN=[A-Za-z0-9]+)",
-            zh_cn: "自定义正则脱敏规则（例如 MYAPP_TOKEN=[A-Za-z0-9]+）",
+            en: "Custom regex pattern",
+            zh_cn: "自定义正则表达式",
         },
         RedactionCustomEmpty => "redaction.custom_empty" {
-            en: "No custom redaction patterns configured.",
-            zh_cn: "尚未配置自定义脱敏正则规则。",
+            en: "No custom patterns.",
+            zh_cn: "暂无自定义规则。",
         },
         RedactionInvalidRegex => "redaction.invalid_regex" (fn redaction_invalid_regex(error)) {
             en: "Invalid regex: {error}",
@@ -250,8 +250,8 @@ pawsh_core::define_catalog! {
             zh_cn: "点击停止录制或打开回放查看器",
         },
         StatusTooltipLog => "status.tooltip_log" {
-            en: "Real-time session auto-logging active",
-            zh_cn: "实时会话自动日志记录中",
+            en: "Session auto-logging active",
+            zh_cn: "会话自动日志记录中",
         },
         ReplayTitle => "replay.title" {
             en: "Asciinema Replay Viewer",
@@ -310,8 +310,8 @@ pawsh_core::define_catalog! {
             zh_cn: "录制已恢复",
         },
         FeedbackNoSession => "feedback.no_session" {
-            en: "No active terminal session to export or record.",
-            zh_cn: "当前没有活动的终端会话可供导出或录制。",
+            en: "No active terminal session.",
+            zh_cn: "当前没有活动的终端会话。",
         },
         FeedbackError => "feedback.error" (fn feedback_error(error)) {
             en: "Recorder error: {error}",
@@ -324,76 +324,76 @@ pawsh_core::define_catalog! {
     /// Command Palette localization catalog for `pawsh.recorder` (`namespace = "cmd"`).
     pub catalog RecorderCmdKey (namespace = "cmd") {
         ToggleRecordingTitle => "pawsh.recorder.toggle_recording.title" {
-            en: "Recorder: Start / Stop Asciinema (.cast) Recording",
-            zh_cn: "录制器：开始 / 停止 Asciinema (.cast) 录制",
+            en: "Recorder: Toggle Recording",
+            zh_cn: "录制器：开始 / 停止录制",
         },
         ToggleRecordingDesc => "pawsh.recorder.toggle_recording.desc" {
-            en: "Start or stop recording the active terminal session as an asciinema v2 .cast file",
-            zh_cn: "开始或停止将当前终端会话录制为 asciinema v2 .cast 文件",
+            en: "Start or stop recording the active session",
+            zh_cn: "开始或停止录制当前会话",
         },
         StartRecordingTitle => "pawsh.recorder.start.title" {
-            en: "Recorder: Start Asciinema (.cast) Recording",
-            zh_cn: "录制器：开始 Asciinema (.cast) 录制",
+            en: "Recorder: Start Recording",
+            zh_cn: "录制器：开始录制",
         },
         StartRecordingDesc => "pawsh.recorder.start.desc" {
-            en: "Start recording the active terminal session as an asciinema v2 .cast file",
-            zh_cn: "开始将当前终端会话录制为 asciinema v2 .cast 文件",
+            en: "Start recording the active session",
+            zh_cn: "开始录制当前会话",
         },
         StopRecordingTitle => "pawsh.recorder.stop.title" {
-            en: "Recorder: Stop Asciinema (.cast) Recording",
-            zh_cn: "录制器：停止 Asciinema (.cast) 录制",
+            en: "Recorder: Stop Recording",
+            zh_cn: "录制器：停止录制",
         },
         StopRecordingDesc => "pawsh.recorder.stop.desc" {
-            en: "Stop and save the active terminal session's asciinema v2 .cast recording",
-            zh_cn: "停止并保存当前终端会话的 asciinema v2 .cast 录制文件",
+            en: "Stop and save the active recording",
+            zh_cn: "停止并保存当前录制",
         },
         PauseResumeRecordingTitle => "pawsh.recorder.pause_resume_recording.title" {
-            en: "Recorder: Pause / Resume Active Recording",
-            zh_cn: "录制器：暂停 / 恢复当前录制",
+            en: "Recorder: Pause / Resume Recording",
+            zh_cn: "录制器：暂停 / 恢复录制",
         },
         PauseResumeRecordingDesc => "pawsh.recorder.pause_resume_recording.desc" {
-            en: "Pause or resume the active asciinema v2 recording without dead-air gaps",
-            zh_cn: "暂停或恢复当前 asciinema v2 录制且不产生空闲停顿",
+            en: "Pause or resume the active recording",
+            zh_cn: "暂停或恢复当前录制",
         },
         ExportTextTitle => "pawsh.recorder.export_text.title" {
-            en: "Recorder: Export Transcript as Plain Text (.txt)",
-            zh_cn: "录制器：导出会话记录为纯文本 (.txt)",
+            en: "Recorder: Export Plain Text (.txt)",
+            zh_cn: "录制器：导出纯文本 (.txt)",
         },
         ExportTextDesc => "pawsh.recorder.export_text.desc" {
-            en: "Export active terminal scrollback/viewport as clean UTF-8 plain text",
-            zh_cn: "将当前终端回滚缓冲或视口导出为纯 UTF-8 文本",
+            en: "Export session output as plain text",
+            zh_cn: "将当前会话导出为纯文本",
         },
         ExportAnsiTitle => "pawsh.recorder.export_ansi.title" {
-            en: "Recorder: Export Transcript as Raw ANSI (.ans)",
-            zh_cn: "录制器：导出会话记录为原始 ANSI (.ans)",
+            en: "Recorder: Export Raw ANSI (.ans)",
+            zh_cn: "录制器：导出原始 ANSI (.ans)",
         },
         ExportAnsiDesc => "pawsh.recorder.export_ansi.desc" {
-            en: "Export active terminal scrollback/viewport preserving ANSI colors and OSC 8 links",
-            zh_cn: "导出保留 ANSI 色彩与 OSC 8 链接的终端会话记录",
+            en: "Export session output with ANSI colors and links",
+            zh_cn: "导出保留 ANSI 色彩与链接的会话记录",
         },
         ExportHtmlTitle => "pawsh.recorder.export_html.title" {
-            en: "Recorder: Export Transcript as Styled HTML (.html)",
-            zh_cn: "录制器：导出会话记录为样式化 HTML (.html)",
+            en: "Recorder: Export HTML (.html)",
+            zh_cn: "录制器：导出 HTML (.html)",
         },
         ExportHtmlDesc => "pawsh.recorder.export_html.desc" {
-            en: "Export active terminal scrollback/viewport as a self-contained styled HTML5 page",
-            zh_cn: "将当前终端会话记录导出为独立的样式化 HTML5 页面",
+            en: "Export session output as HTML",
+            zh_cn: "将当前会话导出为 HTML 文件",
         },
         OpenReplayTitle => "pawsh.recorder.open_replay.title" {
-            en: "Recorder: Open Asciinema Replay Viewer",
-            zh_cn: "录制器：打开 Asciinema 回放查看器",
+            en: "Recorder: Open Replay Viewer",
+            zh_cn: "录制器：打开回放查看器",
         },
         OpenReplayDesc => "pawsh.recorder.open_replay.desc" {
-            en: "Open the built-in asciinema v2 (.cast) player with scrub bar and speed controls",
-            zh_cn: "打开内置 asciinema v2 (.cast) 播放器，支持进度拖动与倍速控制",
+            en: "Play back saved session recordings",
+            zh_cn: "回放已保存的会话录制文件",
         },
         OpenSettingsTitle => "pawsh.recorder.open_settings.title" {
-            en: "Recorder: Open Logging & Recording Settings",
-            zh_cn: "录制器：打开日志与录制设置",
+            en: "Recorder: Open Settings",
+            zh_cn: "录制器：打开设置",
         },
         OpenSettingsDesc => "pawsh.recorder.open_settings.desc" {
-            en: "Configure export directory, filename templates, auto-log policies, and secret redaction",
-            zh_cn: "配置导出目录、文件名模板、自动日志策略与敏感信息脱敏",
+            en: "Configure logging, recording, and redaction",
+            zh_cn: "配置日志、录制与脱敏规则",
         },
     }
 }

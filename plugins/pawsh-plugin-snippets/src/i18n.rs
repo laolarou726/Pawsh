@@ -10,8 +10,8 @@ pawsh_core::define_catalog! {
             zh_cn: "命令片段库",
         },
         PluginDescription => "plugin.description" {
-            en: "Hierarchical parameterized command snippets library with fuzzy search, cloud sync, and Insert/Execute/Broadcast actions.",
-            zh_cn: "支持分层文件夹、参数模板、模糊搜索、云同步及插入/执行/广播执行的可复用命令片段库。",
+            en: "Reusable command snippets with folders, parameters, and quick run.",
+            zh_cn: "支持文件夹、参数模板与快速运行的可复用命令片段。",
         },
         SyncLabel => "sync.label" {
             en: "Command Snippets",
@@ -26,8 +26,8 @@ pawsh_core::define_catalog! {
             zh_cn: "{count} 条片段",
         },
         DrawerSearchPlaceholder => "drawer.search_placeholder" {
-            en: "Search snippets, tags, folders…",
-            zh_cn: "模糊搜索标题、标签、文件夹或命令…",
+            en: "Search snippets…",
+            zh_cn: "搜索片段…",
         },
         DrawerFavorites => "drawer.favorites" {
             en: "Favorites",
@@ -142,16 +142,16 @@ pawsh_core::define_catalog! {
             zh_cn: "切换命令片段抽屉",
         },
         TooltipInsert => "tooltip.insert" {
-            en: "Insert command into active terminal (no newline)",
-            zh_cn: "插入到当前终端提示符（不自动回车）",
+            en: "Insert into active terminal",
+            zh_cn: "插入当前终端",
         },
         TooltipExecute => "tooltip.execute" {
-            en: "Execute command immediately in active terminal",
-            zh_cn: "立即在当前终端执行该命令",
+            en: "Run in active terminal",
+            zh_cn: "在当前终端运行",
         },
         TooltipBroadcast => "tooltip.broadcast" {
-            en: "Broadcast execute across all open terminals",
-            zh_cn: "向所有打开的终端窗格广播执行",
+            en: "Broadcast to all open terminals",
+            zh_cn: "广播到所有终端",
         },
         TooltipQuickRun => "tooltip.quick_run" {
             en: "Open Quick Run Snippet Picker",
@@ -202,8 +202,8 @@ pawsh_core::define_catalog! {
             zh_cn: "{count} 个参数",
         },
         QuickRunEmpty => "quick_run.empty" {
-            en: "No snippets match your query.",
-            zh_cn: "没有匹配当前关键字的命令片段。",
+            en: "No matching snippets",
+            zh_cn: "未找到匹配的片段",
         },
         PromptTitle => "prompt.title" {
             en: "Fill Snippet Parameters",
@@ -214,8 +214,8 @@ pawsh_core::define_catalog! {
             zh_cn: "命令预览",
         },
         PromptRememberDefaults => "prompt.remember_defaults" {
-            en: "Save values as snippet defaults",
-            zh_cn: "将当前值保存为该片段的默认参数",
+            en: "Save as defaults",
+            zh_cn: "保存为默认值",
         },
         PromptPlaceholder => "prompt.placeholder" (fn prompt_placeholder(name)) {
             en: "Enter value for {name}…",
@@ -226,12 +226,12 @@ pawsh_core::define_catalog! {
             zh_cn: "Tab 切换字段 · Enter 确认 · Esc 取消",
         },
         EditorTitleNew => "editor.title_new" {
-            en: "New Command Snippet",
-            zh_cn: "新建命令片段",
+            en: "New Snippet",
+            zh_cn: "新建片段",
         },
         EditorTitleEdit => "editor.title_edit" {
-            en: "Edit Command Snippet",
-            zh_cn: "编辑命令片段",
+            en: "Edit Snippet",
+            zh_cn: "编辑片段",
         },
         EditorFieldTitle => "editor.field.title" {
             en: "Title",
@@ -242,8 +242,8 @@ pawsh_core::define_catalog! {
             zh_cn: "文件夹路径",
         },
         EditorFieldTags => "editor.field.tags" {
-            en: "Tags (comma-separated)",
-            zh_cn: "标签（逗号分隔）",
+            en: "Tags",
+            zh_cn: "标签",
         },
         EditorFieldDescription => "editor.field.description" {
             en: "Description",
@@ -266,7 +266,7 @@ pawsh_core::define_catalog! {
             zh_cn: "设为收藏",
         },
         EditorFieldAutoExecute => "editor.field.auto_execute" {
-            en: "Auto-execute on default launch",
+            en: "Auto-execute",
             zh_cn: "默认自动执行",
         },
         EditorPlaceholderTitle => "editor.placeholder.title" {
@@ -290,8 +290,8 @@ pawsh_core::define_catalog! {
             zh_cn: "例如：docker logs -f --tail {{lines:100}} {{container|容器名称|app}}",
         },
         EditorVarsHelp => "editor.vars_help" {
-            en: "Built-in vars: {{host}} {{user}} {{cwd}} {{session}} {{date}} {{time}} · Prompted: {{name}}, {{name:default}}, {{name|Prompt|default}}",
-            zh_cn: "内置变量：{{host}} {{user}} {{cwd}} {{session}} {{date}} {{time}} · 交互参数：{{name}}、{{name:默认值}}、{{name|提示文本|默认值}}",
+            en: "Vars: {{host}} {{user}} {{cwd}} {{date}} {{time}} · Params: {{name:default}}",
+            zh_cn: "变量：{{host}} {{user}} {{cwd}} {{date}} {{time}} · 参数：{{name:默认值}}",
         },
         EditorErrTitleRequired => "editor.err.title_required" {
             en: "Snippet title cannot be empty.",
@@ -302,12 +302,12 @@ pawsh_core::define_catalog! {
             zh_cn: "命令模板不能为空。",
         },
         ShellAny => "shell.any" {
-            en: "Any Shell",
-            zh_cn: "任意 Shell",
+            en: "Any",
+            zh_cn: "任意",
         },
         ShellPosix => "shell.posix" {
-            en: "POSIX sh",
-            zh_cn: "POSIX sh",
+            en: "sh",
+            zh_cn: "sh",
         },
         ShellBash => "shell.bash" {
             en: "Bash",
@@ -330,8 +330,8 @@ pawsh_core::define_catalog! {
             zh_cn: "CMD",
         },
         OsAny => "os.any" {
-            en: "Any OS",
-            zh_cn: "任意系统",
+            en: "Any",
+            zh_cn: "任意",
         },
         OsLinux => "os.linux" {
             en: "Linux",
@@ -354,12 +354,12 @@ pawsh_core::define_catalog! {
             zh_cn: "已执行 “{title}”",
         },
         StatusBroadcasted => "status.broadcasted" (fn status_broadcasted(title, count)) {
-            en: "Broadcasted \"{title}\" to {count, plural, one {# terminal} other {# terminals}}",
-            zh_cn: "已向 {count} 个终端广播执行 “{title}”",
+            en: "Broadcast \"{title}\" to {count, plural, one {# terminal} other {# terminals}}",
+            zh_cn: "已向 {count} 个终端广播 “{title}”",
         },
         StatusNoTargets => "status.no_targets" {
-            en: "No active terminal target available",
-            zh_cn: "当前没有可用的终端目标",
+            en: "No active terminal",
+            zh_cn: "无活动终端",
         },
         StatusFolderCreated => "status.folder_created" (fn status_folder_created(path)) {
             en: "Folder \"{path}\" created",
@@ -392,16 +392,16 @@ pawsh_core::define_catalog! {
             zh_cn: "命令片段：快速运行…",
         },
         QuickRunDesc => "pawsh.snippets.quick_run.desc" {
-            en: "Fuzzy-search and insert, execute, or broadcast a command snippet",
-            zh_cn: "模糊搜索命令片段并执行插入、运行或广播执行",
+            en: "Search and run a snippet",
+            zh_cn: "搜索并运行命令片段",
         },
         NewSnippetTitle => "pawsh.snippets.new_snippet.title" {
-            en: "Snippets: New Command Snippet…",
+            en: "Snippets: New Snippet…",
             zh_cn: "命令片段：新建片段…",
         },
         NewSnippetDesc => "pawsh.snippets.new_snippet.desc" {
-            en: "Create a new parameterized command snippet in your library",
-            zh_cn: "在命令片段库中创建一条新的参数化命令片段",
+            en: "Create a new snippet",
+            zh_cn: "创建新的命令片段",
         },
     }
 }
@@ -458,15 +458,15 @@ mod tests {
         );
         assert_eq!(
             SnippetsKey::status_broadcasted("Deploy", 1usize).format_static(Locale::En),
-            "Broadcasted \"Deploy\" to 1 terminal"
+            "Broadcast \"Deploy\" to 1 terminal"
         );
         assert_eq!(
             SnippetsKey::status_broadcasted("Deploy", 3usize).format_static(Locale::En),
-            "Broadcasted \"Deploy\" to 3 terminals"
+            "Broadcast \"Deploy\" to 3 terminals"
         );
         assert_eq!(
             SnippetsKey::status_broadcasted("Deploy", 3usize).format_static(Locale::ZhCn),
-            "已向 3 个终端广播执行 “Deploy”"
+            "已向 3 个终端广播 “Deploy”"
         );
     }
 }

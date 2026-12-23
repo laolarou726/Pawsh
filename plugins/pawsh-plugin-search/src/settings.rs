@@ -4,10 +4,10 @@ use crate::PLUGIN_ID;
 use crate::config::SearchPluginConfig;
 use crate::i18n::SearchKey;
 use crate::state::SearchMessage;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, ControlSize, SectionHeader, SettingRow, SettingsGroup, ToggleRow,
+    Button, ButtonVariant, ControlSize, SectionHeader, SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -44,12 +44,6 @@ pub fn render_settings_tab(
     cfg_jump.auto_jump_on_type = !config.auto_jump_on_type;
 
     let s_reset = Rc::clone(sink);
-
-    let (open_hint, next_hint, prev_hint) = if cfg!(target_os = "macos") {
-        ("⌘F", "Enter / ⌘G", "⇧Enter / ⇧⌘G")
-    } else {
-        ("Ctrl+Shift+F", "Enter / F3", "Shift+Enter / Shift+F3")
-    };
 
     div()
         .w_full()
@@ -187,54 +181,6 @@ pub fn render_settings_tab(
                         );
                     }),
                 ),
-        )
-        .child(SectionHeader::new(
-            view.msg(SearchKey::SettingsShortcutsSection),
-            comp,
-        ))
-        .child(
-            SettingsGroup::new(comp)
-                .motion(motion)
-                .child(shortcut_row(
-                    "search-shortcut-open",
-                    view.msg(SearchKey::SettingsShortcutOpen),
-                    open_hint,
-                    theme,
-                ))
-                .child(shortcut_row(
-                    "search-shortcut-next",
-                    view.msg(SearchKey::SettingsShortcutNext),
-                    next_hint,
-                    theme,
-                ))
-                .child(shortcut_row(
-                    "search-shortcut-prev",
-                    view.msg(SearchKey::SettingsShortcutPrev),
-                    prev_hint,
-                    theme,
-                ))
-                .child(shortcut_row(
-                    "search-shortcut-close",
-                    view.msg(SearchKey::SettingsShortcutClose),
-                    "Esc",
-                    theme,
-                )),
-        )
-        .into_any_element()
-}
-
-fn shortcut_row(
-    id: &'static str,
-    label: SharedString,
-    shortcut: &'static str,
-    theme: &pawsh_ui::ResolvedTheme,
-) -> AnyElement {
-    SettingRow::new(id, label, &theme.components)
-        .control(
-            Badge::new(SharedString::new_static(shortcut), &theme.components)
-                .bordered(true)
-                .monospace(true)
-                .size(ControlSize::Xs),
         )
         .into_any_element()
 }

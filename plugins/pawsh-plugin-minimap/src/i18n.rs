@@ -34,15 +34,15 @@ pawsh_core::define_catalog! {
             zh_cn: "不透明度",
         },
         SettingsReserveSpace => "settings.reserve_space" {
-            en: "Reserve right-edge space",
+            en: "Reserve Right-Edge Space",
             zh_cn: "预留右侧空间",
         },
         SettingsReserveSpaceDesc => "settings.reserve_space_desc" {
-            en: "Keep text clear of the minimap rail",
+            en: "Keep text clear of the minimap",
             zh_cn: "让文本避开小地图区域",
         },
         SettingsSearchMarkers => "settings.search_markers" {
-            en: "Show search match markers",
+            en: "Show Search Match Markers",
             zh_cn: "显示搜索匹配标记",
         },
         SettingsDecrease => "settings.decrease" {
@@ -68,8 +68,8 @@ pawsh_core::define_catalog! {
             zh_cn: "切换终端滚动条小地图",
         },
         ToggleDesc => "minimap.toggle.desc" {
-            en: "Switch terminal scrollbar between Standard and Minimap modes",
-            zh_cn: "在标准滚动条与终端滚屏小地图模式之间切换",
+            en: "Switch between Standard and Minimap scrollbar",
+            zh_cn: "在标准滚动条与小地图之间切换",
         },
     }
 }

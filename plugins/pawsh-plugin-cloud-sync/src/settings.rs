@@ -357,21 +357,7 @@ pub fn render_settings_tab(
         .child(SectionHeader::new(
             view.msg(CloudSyncKey::SectionEncryption),
             comp,
-        ));
-
-    if !snap.unlocked && snap.has_vault_on_disk {
-        enc_section = enc_section.child(
-            Banner::new(
-                "cloud-sync-vault-detected",
-                view.msg(CloudSyncKey::HintVaultPresent),
-                comp,
-            )
-            .tone(Tone::Accent)
-            .motion(motion),
-        );
-    }
-
-    enc_section = enc_section
+        ))
         .child(
             div()
                 .flex()
@@ -485,7 +471,6 @@ pub fn render_settings_tab(
                         cfg.remember_encrypted_credentials,
                         comp,
                     )
-                    .subtitle(view.msg(CloudSyncKey::ToggleRememberCredsDesc))
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_rem(
@@ -750,23 +735,18 @@ pub fn render_settings_tab(
         ))
         .child(vault_group);
 
-    if cfg.scopes.encrypted_vault && cfg.scopes.vault_plugin_scopes {
-        if snap.discovered_contributors.is_empty() {
-            vault_section = vault_section.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(view.msg(CloudSyncKey::VaultContributorsNone)),
-            );
-        } else {
-            let mut contrib_row = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(view.fmt(CloudSyncKey::vault_contributors_active(
-                        snap.discovered_contributors.len(),
-                    ))),
-            );
+    if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_plugin_scopes
+        && !snap.discovered_contributors.is_empty()
+    {
+        let mut contrib_row = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(view.fmt(CloudSyncKey::vault_contributors_active(
+                    snap.discovered_contributors.len(),
+                ))),
+        );
             for (c_idx, desc) in snap.discovered_contributors.iter().enumerate() {
                 let enabled = cfg.is_contributor_scope_enabled(&desc.scope_id);
                 let scope_id = desc.scope_id.clone();
@@ -793,7 +773,6 @@ pub fn render_settings_tab(
                 );
             }
             vault_section = vault_section.child(contrib_row);
-        }
     }
 
     // 6. Snapshot Revision History & Safe Rollback Section

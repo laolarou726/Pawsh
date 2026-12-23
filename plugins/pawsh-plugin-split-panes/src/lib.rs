@@ -108,7 +108,7 @@ impl PawshPlugin for SplitPanesPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Split Panes",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Recursive split-pane layouts, spatial focus & resize, equalize, swap, break-to-tab, and pane zoom",
+            description: "Split-pane layouts, resize, swap, break-to-tab, and zoom",
             author: "Pawsh",
             category: PluginCategory::Layout,
             capabilities: CAPABILITIES,
@@ -152,7 +152,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_CLOSE_PANE, PLUGIN_ID, "Close Pane")
-                .with_description("Close the focused split pane (or tab if single pane)")
+                .with_description("Close the focused pane")
                 .with_category("Layout")
                 .with_icon(IconName::Close.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-w", "ctrl-shift-w"))
@@ -323,7 +323,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_BREAK_TO_TAB, PLUGIN_ID, "Break Pane to Tab")
-                .with_description("Extract the focused split pane into its own top-level tab")
+                .with_description("Move the focused pane to a new tab")
                 .with_category("Layout")
                 .with_icon(IconName::ExternalLink.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-shift-t", "ctrl-alt-shift-t"))

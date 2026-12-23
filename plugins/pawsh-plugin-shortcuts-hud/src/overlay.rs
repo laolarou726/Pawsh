@@ -9,12 +9,12 @@
 use crate::catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog_with_overrides};
 use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, HudMode, ShortcutsHudShared};
-use crate::{CMD_TOGGLE_HUD, OVERLAY_HUD, PLUGIN_ID};
+use crate::{OVERLAY_HUD, PLUGIN_ID};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, div, point, px,
 };
-use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, KeybindingsSnapshotProvider};
+use pawsh_plugin_api::{HostAction, KeybindingsSnapshotProvider};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ComponentTheme, ControlSize, EmptyState, IconButton, SearchInput,
     Tone, TooltipView,
@@ -398,55 +398,6 @@ pub fn render_shortcuts_hud_overlay(
         .child(body_content)
         .smooth_scroll();
 
-    // Footer bar
-    let footer_hint = if is_pinned {
-        view.fmt(ShortcutsHudKey::hud_footer_pinned(
-            state.config.trigger_key.inline_label(),
-        ))
-    } else {
-        view.msg(ShortcutsHudKey::HudFooterHold)
-    };
-
-    let toggle_hint = view
-        .commands
-        .get(&CommandId::from(CMD_TOGGLE_HUD))
-        .and_then(CommandSpec::shortcut_hint)
-        .map(str::to_string);
-
-    let mut footer = div()
-        .h(px(32.0))
-        .w_full()
-        .flex_shrink_0()
-        .px(px(16.0))
-        .bg(ct.control_bg)
-        .border_t_1()
-        .border_color(ct.border_divider)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .text_size(px(11.0))
-        .text_color(ct.text_muted)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .whitespace_nowrap()
-                .truncate()
-                .child(footer_hint),
-        );
-
-    if let Some(hint) = toggle_hint {
-        footer = footer.child(
-            Badge::new(hint, ct)
-                .tone(Tone::Neutral)
-                .bordered(true)
-                .monospace(true)
-                .size(ControlSize::Xs),
-        );
-    }
-
     let exiting = view
         .active_overlay
         .is_none_or(|id| id.as_str() != OVERLAY_HUD);
@@ -495,8 +446,7 @@ pub fn render_shortcuts_hud_overlay(
         })
         .child(header)
         .when_some(search_row, ParentElement::child)
-        .child(body)
-        .child(footer);
+        .child(body);
 
     // Zero-reflow modal entrance animation honoring `MotionPolicy` (0 frames on Off / reduce motion).
     let (scrim_layer, card_el): (AnyElement, AnyElement) =
