@@ -38,6 +38,21 @@ on:
         required: false
         default: true
         type: boolean
+      publish_homebrew:
+        description: 'Publish Homebrew Cask to tap repository (when secrets.HOMEBREW_TAP_TOKEN is configured)'
+        required: false
+        default: true
+        type: boolean
+      publish_winget:
+        description: 'Validate and submit Winget manifests to microsoft/winget-pkgs (when secrets.WINGET_GITHUB_TOKEN is configured)'
+        required: false
+        default: true
+        type: boolean
+      publish_packages_only:
+        description: 'Skip building binaries and GitHub Release; publish Homebrew/Winget manifests for an already-released tag'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: release-${{ github.ref }}
@@ -49,6 +64,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   NFPM_VERSION: '2.49.2'
+  KOMAC_VERSION: '2.17.2'
+  KOMAC_WINDOWS_X64_SHA256: '38a5a53b2291e959157a46a9ed2f20c1c66e9e238666780519650fcc8d37ad58'
 
 jobs:
   prepare:
@@ -62,6 +79,9 @@ jobs:
       is_draft: ${{ steps.meta.outputs.is_draft }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
       notify_website: ${{ steps.meta.outputs.notify_website }}
+      publish_homebrew: ${{ steps.meta.outputs.publish_homebrew }}
+      publish_winget: ${{ steps.meta.outputs.publish_winget }}
+      publish_packages_only: ${{ steps.meta.outputs.publish_packages_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -79,6 +99,9 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_NOTIFY_WEBSITE: ${{ inputs.notify_website }}
+          INPUT_PUBLISH_HOMEBREW: ${{ inputs.publish_homebrew }}
+          INPUT_PUBLISH_WINGET: ${{ inputs.publish_winget }}
+          INPUT_PUBLISH_PACKAGES_ONLY: ${{ inputs.publish_packages_only }}
         run: |
           python3 - <<'PY'
           import os
@@ -101,12 +124,18 @@ jobs:
               prerelease_mode = os.environ.get("INPUT_PRERELEASE", "auto").lower()
               dry_run = os.environ.get("INPUT_DRY_RUN", "false").lower() == "true"
               notify_website = os.environ.get("INPUT_NOTIFY_WEBSITE", "true").lower() == "true"
+              publish_homebrew = os.environ.get("INPUT_PUBLISH_HOMEBREW", "true").lower() == "true"
+              publish_winget = os.environ.get("INPUT_PUBLISH_WINGET", "true").lower() == "true"
+              publish_packages_only = os.environ.get("INPUT_PUBLISH_PACKAGES_ONLY", "false").lower() == "true"
           else:
               tag = os.environ["REF_NAME"].strip()
               is_draft = False
               prerelease_mode = "auto"
               dry_run = False
               notify_website = True
+              publish_homebrew = True
+              publish_winget = True
+              publish_packages_only = False
 
           pattern = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
           if not pattern.match(tag):
@@ -114,7 +143,7 @@ jobs:
               sys.exit(1)
 
           version = tag[1:]
-          if version != cargo_version:
+          if not publish_packages_only and version != cargo_version:
               print(
                   f"Error: tag version '{version}' does not match Cargo.toml [workspace.package].version '{cargo_version}'. "
                   "Bump Cargo.toml (or pass matching tag) before releasing.",
@@ -137,11 +166,29 @@ jobs:
               out.write(f"is_draft={'true' if is_draft else 'false'}\n")
               out.write(f"dry_run={'true' if dry_run else 'false'}\n")
               out.write(f"notify_website={'true' if notify_website else 'false'}\n")
+              out.write(f"publish_homebrew={'true' if publish_homebrew else 'false'}\n")
+              out.write(f"publish_winget={'true' if publish_winget else 'false'}\n")
+              out.write(f"publish_packages_only={'true' if publish_packages_only else 'false'}\n")
 
-          print(f"Release prepared: tag={tag}, version={version}, rust={rust_channel}, prerelease={is_prerelease}, draft={is_draft}, dry_run={dry_run}, notify_website={notify_website}")
+          print(
+              f"Release prepared: tag={tag}, version={version}, rust={rust_channel}, "
+              f"prerelease={is_prerelease}, draft={is_draft}, dry_run={dry_run}, "
+              f"notify_website={notify_website}, publish_homebrew={publish_homebrew}, "
+              f"publish_winget={publish_winget}, publish_packages_only={publish_packages_only}"
+          )
           PY
 
+      - name: Verify existing GitHub Release (packages-only mode)
+        if: steps.meta.outputs.publish_packages_only == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease
+
       - name: Extract bilingual release notes
+        if: steps.meta.outputs.publish_packages_only != 'true'
         shell: bash
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -168,6 +215,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Upload prepared release notes
+        if: steps.meta.outputs.publish_packages_only != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: release-notes-bundle
@@ -179,6 +227,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: prepare
+    if: needs.prepare.outputs.publish_packages_only != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -395,7 +444,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [prepare, build]
-    if: needs.prepare.outputs.dry_run != 'true'
+    if: needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.publish_packages_only != 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -494,19 +543,15 @@ jobs:
             gh release create "$TAG" dist/* "${CREATE_ARGS[@]}"
           fi
 
-      - name: Publish package manager manifests (optional, token-gated)
+      - name: Publish community package manifests (Scoop, AUR, Flathub — optional)
         if: needs.prepare.outputs.is_draft != 'true' && needs.prepare.outputs.is_prerelease != 'true'
         continue-on-error: true
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO }}
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          WINGET_FORK_REPO: ${{ vars.WINGET_FORK_REPO }}
-          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           AUR_USERNAME: ${{ vars.AUR_USERNAME }}
           AUR_EMAIL: ${{ vars.AUR_EMAIL }}
@@ -560,21 +605,6 @@ jobs:
 
           PUBLISHED=0
 
-          if [[ -n "$HOMEBREW_TAP_REPO" && -n "$HOMEBREW_TAP_TOKEN" ]]; then
-            echo "Updating Homebrew Tap (${HOMEBREW_TAP_REPO})..."
-            (
-              DIR="$WORK_ROOT/homebrew-tap"
-              prepare_pr_repo "$DIR" "$HOMEBREW_TAP_REPO" "$HOMEBREW_TAP_TOKEN" "pawsh-${TAG}"
-              mkdir -p "$DIR/Casks"
-              cp package-manifests/homebrew/pawsh.rb "$DIR/Casks/pawsh.rb"
-              finalize_pr_repo "$DIR" "$HOMEBREW_TAP_REPO" "$HOMEBREW_TAP_TOKEN" "pawsh-${TAG}" \
-                "pawsh ${VERSION}" "Update Pawsh cask to ${TAG}" "Automated release update for Pawsh ${TAG}."
-            ) || echo "::warning::Homebrew Tap publish failed"
-            PUBLISHED=1
-          else
-            echo "Skipping Homebrew Tap publish (configure vars.HOMEBREW_TAP_REPO + secrets.HOMEBREW_TAP_TOKEN)."
-          fi
-
           if [[ -n "$SCOOP_BUCKET_REPO" && -n "$SCOOP_BUCKET_TOKEN" ]]; then
             echo "Updating Scoop Bucket (${SCOOP_BUCKET_REPO})..."
             (
@@ -588,22 +618,6 @@ jobs:
             PUBLISHED=1
           else
             echo "Skipping Scoop Bucket publish (configure vars.SCOOP_BUCKET_REPO + secrets.SCOOP_BUCKET_TOKEN)."
-          fi
-
-          if [[ -n "$WINGET_FORK_REPO" && -n "$WINGET_GITHUB_TOKEN" ]]; then
-            echo "Preparing Winget PR from ${WINGET_FORK_REPO} -> microsoft/winget-pkgs..."
-            (
-              DIR="$WORK_ROOT/winget-pkgs"
-              prepare_pr_repo "$DIR" "$WINGET_FORK_REPO" "$WINGET_GITHUB_TOKEN" "pawsh-${TAG}"
-              mkdir -p "$DIR/manifests/p/Pawsh/Pawsh/${VERSION}"
-              cp package-manifests/winget/*.yaml "$DIR/manifests/p/Pawsh/Pawsh/${VERSION}/"
-              finalize_pr_repo "$DIR" "$WINGET_FORK_REPO" "$WINGET_GITHUB_TOKEN" "pawsh-${TAG}" \
-                "New version: Pawsh.Pawsh version ${VERSION}" "New version: Pawsh.Pawsh version ${VERSION}" \
-                "Automated Winget 1.6.0 manifest submission for Pawsh ${TAG}." "microsoft/winget-pkgs"
-            ) || echo "::warning::Winget PR publish failed"
-            PUBLISHED=1
-          else
-            echo "Skipping Winget publish (configure vars.WINGET_FORK_REPO + secrets.WINGET_GITHUB_TOKEN)."
           fi
 
           if [[ -n "$AUR_SSH_PRIVATE_KEY" ]]; then
@@ -647,7 +661,7 @@ jobs:
           fi
 
           if [[ "$PUBLISHED" -eq 0 ]]; then
-            echo "No external package manager publish credentials configured; generated manifests are archived in the 'package-manifests' workflow artifact and release tar.gz."
+            echo "No optional Scoop/AUR/Flathub credentials configured; Homebrew and Winget run in dedicated publish stages."
           fi
 
       - name: Notify larou.io release page (optional)
@@ -715,3 +729,394 @@ jobs:
         shell: bash
         run: |
           cat release-body.md >> "$GITHUB_STEP_SUMMARY"
+
+  publish-homebrew:
+    name: Publish Homebrew Cask
+    needs: [prepare, publish]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.dry_run != 'true' &&
+      needs.prepare.outputs.is_draft != 'true' &&
+      needs.prepare.outputs.is_prerelease != 'true' &&
+      needs.prepare.outputs.publish_homebrew == 'true' &&
+      (needs.publish.result == 'success' || (needs.prepare.outputs.publish_packages_only == 'true' && needs.publish.result == 'skipped'))
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download generated package manifests
+        if: needs.publish.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: package-manifests
+          path: package-manifests
+
+      - name: Generate Homebrew Cask from existing GitHub Release
+        if: needs.publish.result != 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p .release-assets
+          gh release download "$TAG" --repo "$REPO" --pattern "SHA256SUMS.txt" --dir .release-assets --clobber
+          RELEASE_DATE="$(gh release view "$TAG" --repo "$REPO" --json publishedAt --jq '.publishedAt[0:10]')"
+          if [[ -z "$RELEASE_DATE" ]]; then
+            RELEASE_DATE="$(date -u +%Y-%m-%d)"
+          fi
+          python3 scripts/generate-package-manifests.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "$REPO" \
+            --release-date "$RELEASE_DATE" \
+            --checksums-file .release-assets/SHA256SUMS.txt \
+            --out-dir package-manifests
+
+      - name: Validate Homebrew Cask syntax, DSL, and release URLs
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          CASK_FILE="package-manifests/homebrew/pawsh.rb"
+          test -f "$CASK_FILE"
+
+          if grep -q '0000000000000000000000000000000000000000000000000000000000000000' "$CASK_FILE"; then
+            echo "::error::Homebrew Cask still contains placeholder all-zero SHA-256 checksums."
+            exit 1
+          fi
+
+          ruby -c "$CASK_FILE"
+
+          BREW_REPO="$(brew --repository)"
+          VERIFY_TAP_PARENT="${BREW_REPO}/Library/Taps/pawsh-ci"
+          VERIFY_TAP_DIR="${VERIFY_TAP_PARENT}/homebrew-local-verify"
+          trap 'rm -rf "$VERIFY_TAP_PARENT"' EXIT
+          mkdir -p "${VERIFY_TAP_DIR}/Casks"
+          git -C "$VERIFY_TAP_DIR" init -q
+          cp "$CASK_FILE" "${VERIFY_TAP_DIR}/Casks/pawsh.rb"
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew info --cask pawsh-ci/local-verify/pawsh
+
+          for arch in arm64 x86_64; do
+            url="https://github.com/${REPO}/releases/download/${TAG}/Pawsh-${VERSION}-macos-${arch}.dmg"
+            echo "Verifying DMG availability: ${url}"
+            curl -fsSL --retry 3 --retry-delay 5 -r 0-0 -o /dev/null "$url"
+          done
+
+      - name: Push Homebrew Cask to tap repository
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+          HOMEBREW_TAP_BRANCH: ${{ vars.HOMEBREW_TAP_BRANCH || 'main' }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "::notice::Skipping Homebrew Tap push for ${HOMEBREW_TAP_REPO} (configure secrets.HOMEBREW_TAP_TOKEN)."
+            {
+              echo "### Homebrew Cask (Skipped)"
+              echo ""
+              echo "- Validated \`Casks/pawsh.rb\` for Pawsh \`${VERSION}\` on macOS."
+              echo "- Skipped push to \`${HOMEBREW_TAP_REPO}\` because \`secrets.HOMEBREW_TAP_TOKEN\` is not configured."
+              echo "- To enable automatic publishing, create \`${HOMEBREW_TAP_REPO}\` and add a fine-grained PAT with \`Contents: Read and write\` as \`secrets.HOMEBREW_TAP_TOKEN\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          BASIC_CREDS="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+          AUTH_HEADER="Authorization: Basic ${BASIC_CREDS}"
+          echo "::add-mask::${BASIC_CREDS}"
+          echo "::add-mask::${AUTH_HEADER}"
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          TAP_DIR="${WORK_DIR}/homebrew-tap"
+          REMOTE_URL="https://github.com/${HOMEBREW_TAP_REPO}.git"
+
+          if ! git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" clone --depth 1 --branch "$HOMEBREW_TAP_BRANCH" "$REMOTE_URL" "$TAP_DIR" 2>/dev/null; then
+            rm -rf "$TAP_DIR"
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" clone --depth 1 "$REMOTE_URL" "$TAP_DIR"
+            git -C "$TAP_DIR" checkout -B "$HOMEBREW_TAP_BRANCH"
+          fi
+
+          git -C "$TAP_DIR" config user.name "Pawsh Release Bot"
+          git -C "$TAP_DIR" config user.email "pawsh@larou.io"
+
+          mkdir -p "${TAP_DIR}/Casks"
+          cp package-manifests/homebrew/pawsh.rb "${TAP_DIR}/Casks/pawsh.rb"
+
+          if git -C "$TAP_DIR" status --porcelain | grep -q .; then
+            git -C "$TAP_DIR" add Casks/pawsh.rb
+            git -C "$TAP_DIR" commit -m "pawsh ${VERSION}"
+            git -C "$TAP_DIR" -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin "HEAD:refs/heads/${HOMEBREW_TAP_BRANCH}"
+            COMMIT_SHA="$(git -C "$TAP_DIR" rev-parse --short HEAD)"
+            TAP_SLUG="$(printf '%s' "$HOMEBREW_TAP_REPO" | sed 's|/homebrew-|/|')"
+            echo "Published Casks/pawsh.rb (${VERSION}) to ${HOMEBREW_TAP_REPO}@${HOMEBREW_TAP_BRANCH} (${COMMIT_SHA})."
+            {
+              echo "### Homebrew Cask Published"
+              echo ""
+              echo "- Repository: [\`${HOMEBREW_TAP_REPO}\`](https://github.com/${HOMEBREW_TAP_REPO}) (\`${HOMEBREW_TAP_BRANCH}\` @ \`${COMMIT_SHA}\`)"
+              echo "- Version: \`${VERSION}\`"
+              echo "- Install: \`brew install --cask ${TAP_SLUG}/pawsh\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Homebrew Cask in ${HOMEBREW_TAP_REPO}@${HOMEBREW_TAP_BRANCH} is already up to date at ${VERSION}."
+            {
+              echo "### Homebrew Cask Up to Date"
+              echo ""
+              echo "- \`${HOMEBREW_TAP_REPO}\` (\`${HOMEBREW_TAP_BRANCH}\`) already contains \`Casks/pawsh.rb\` for \`${VERSION}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish-winget:
+    name: Publish Winget Manifest
+    needs: [prepare, publish]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.dry_run != 'true' &&
+      needs.prepare.outputs.is_draft != 'true' &&
+      needs.prepare.outputs.is_prerelease != 'true' &&
+      needs.prepare.outputs.publish_winget == 'true' &&
+      (needs.publish.result == 'success' || (needs.prepare.outputs.publish_packages_only == 'true' && needs.publish.result == 'skipped'))
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download generated package manifests
+        if: needs.publish.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: package-manifests
+          path: package-manifests
+
+      - name: Generate Winget manifests from existing GitHub Release
+        if: needs.publish.result != 'success'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path '.release-assets' -Force | Out-Null
+          gh release download $env:TAG --repo $env:REPO --pattern 'SHA256SUMS.txt' --dir '.release-assets' --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download SHA256SUMS.txt for $env:TAG" }
+
+          $publishedAt = (gh release view $env:TAG --repo $env:REPO --json publishedAt --jq '.publishedAt').Trim()
+          $releaseDate = if ($publishedAt.Length -ge 10) { $publishedAt.Substring(0, 10) } else { (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') }
+
+          python scripts/generate-package-manifests.py `
+            --version $env:VERSION `
+            --tag $env:TAG `
+            --repo $env:REPO `
+            --release-date $releaseDate `
+            --checksums-file '.release-assets\SHA256SUMS.txt' `
+            --out-dir 'package-manifests'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to generate package manifests (exit code $LASTEXITCODE)" }
+
+      - name: Validate Winget manifests and installer URLs
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestDir = 'package-manifests\winget'
+          $expectedFiles = @(
+            'Pawsh.Pawsh.yaml',
+            'Pawsh.Pawsh.installer.yaml',
+            'Pawsh.Pawsh.locale.en-US.yaml',
+            'Pawsh.Pawsh.locale.zh-CN.yaml'
+          )
+          foreach ($file in $expectedFiles) {
+            $path = Join-Path $manifestDir $file
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing Winget manifest file: $path"
+            }
+            $content = Get-Content -LiteralPath $path -Raw -Encoding utf8
+            if ($content -match '0{64}') {
+              throw "Winget manifest still contains placeholder all-zero SHA-256: $path"
+            }
+          }
+
+          Write-Host "Running winget validate on $manifestDir..."
+          winget validate --manifest $manifestDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "winget validate failed with exit code $LASTEXITCODE"
+          }
+
+          foreach ($arch in @('x86_64', 'arm64')) {
+            $url = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)/Pawsh-$($env:VERSION)-windows-$arch-setup.exe"
+            Write-Host "Verifying Windows installer availability: $url"
+            $ok = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                $resp = Invoke-WebRequest -Uri $url -Headers @{ Range = 'bytes=0-0' } -MaximumRedirection 5 -UseBasicParsing
+                if ($resp.StatusCode -in 200, 206) {
+                  $ok = $true
+                  break
+                }
+              } catch {
+                if ($attempt -eq 3) { throw }
+                Start-Sleep -Seconds 5
+              }
+            }
+            if (-not $ok) {
+              throw "Installer URL is not reachable: $url"
+            }
+          }
+
+      - name: Submit Winget manifests via Komac
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          WINGET_PACKAGE_ID: Pawsh.Pawsh
+          WINGET_FORK_REPO: ${{ vars.WINGET_FORK_REPO }}
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          KOMAC_VERSION: ${{ env.KOMAC_VERSION }}
+          KOMAC_WINDOWS_X64_SHA256: ${{ env.KOMAC_WINDOWS_X64_SHA256 }}
+          KOMAC_NO_UPDATE_NOTIFIER: '1'
+          FORCE_HYPERLINK: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_GITHUB_TOKEN)) {
+            Write-Host "::notice::Skipping Winget submission (configure secrets.WINGET_GITHUB_TOKEN and fork microsoft/winget-pkgs)."
+            @(
+              '### Winget Manifest (Skipped)',
+              '',
+              "- Validated ``$($env:WINGET_PACKAGE_ID)`` ``$($env:VERSION)`` manifests with ``winget validate`` (schema 1.28.0).",
+              '- Skipped PR submission to `microsoft/winget-pkgs` because `secrets.WINGET_GITHUB_TOKEN` is not configured.',
+              '- To enable automatic submission, fork `microsoft/winget-pkgs` under your GitHub account and add a classic PAT (`public_repo` scope) as `secrets.WINGET_GITHUB_TOKEN`.'
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            exit 0
+          }
+
+          $komacUrl = "https://github.com/russellbanks/Komac/releases/download/v$($env:KOMAC_VERSION)/komac-$($env:KOMAC_VERSION)-x86_64-pc-windows-msvc.exe"
+          $komacExe = Join-Path $env:RUNNER_TEMP 'komac.exe'
+          Write-Host "Downloading Komac v$($env:KOMAC_VERSION)..."
+          Invoke-WebRequest -Uri $komacUrl -OutFile $komacExe -UseBasicParsing
+          $actualHash = (Get-FileHash -LiteralPath $komacExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:KOMAC_WINDOWS_X64_SHA256.ToLowerInvariant()) {
+            throw "Komac SHA-256 mismatch! Expected $($env:KOMAC_WINDOWS_X64_SHA256), got $actualHash"
+          }
+
+          $env:GITHUB_TOKEN = $env:WINGET_GITHUB_TOKEN
+          $env:GH_TOKEN = $env:WINGET_GITHUB_TOKEN
+
+          # Idempotency check 1: skip if this version already exists in microsoft/winget-pkgs.
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $existingVersionsRaw = & $komacExe list-versions $env:WINGET_PACKAGE_ID --json 2>$null
+          $listRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($listRc -eq 0 -and -not [string]::IsNullOrWhiteSpace(($existingVersionsRaw -join ''))) {
+            $existingVersions = ($existingVersionsRaw -join "`n") | ConvertFrom-Json -NoEnumerate
+            if ($existingVersions -contains $env:VERSION) {
+              Write-Host "Winget package $($env:WINGET_PACKAGE_ID) version $($env:VERSION) already exists in microsoft/winget-pkgs."
+              @(
+                '### Winget Manifest Already Published',
+                '',
+                "- ``$($env:WINGET_PACKAGE_ID)`` version ``$($env:VERSION)`` is already in ``microsoft/winget-pkgs``."
+              ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+              exit 0
+            }
+          }
+
+          # Idempotency check 2: skip if an open PR already exists for this exact version.
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $openPrsRaw = gh pr list --repo microsoft/winget-pkgs --state open --search "$($env:WINGET_PACKAGE_ID) $($env:VERSION) in:title" --json url,title 2>$null
+          $prListRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($prListRc -eq 0 -and -not [string]::IsNullOrWhiteSpace(($openPrsRaw -join ''))) {
+            $openPrs = ($openPrsRaw -join "`n") | ConvertFrom-Json -NoEnumerate
+            $escapedId = [regex]::Escape($env:WINGET_PACKAGE_ID)
+            $escapedVer = [regex]::Escape($env:VERSION)
+            $matchingPr = $openPrs | Where-Object {
+              $_.title -match $escapedId -and $_.title -match "(?<!\d)$escapedVer(?!\d)"
+            } | Select-Object -First 1
+            if ($matchingPr) {
+              Write-Host "Open Winget PR already exists: $($matchingPr.url)"
+              @(
+                '### Winget PR Already Open',
+                '',
+                "- Package: ``$($env:WINGET_PACKAGE_ID)`` ``$($env:VERSION)``",
+                "- Pull Request: $($matchingPr.url)"
+              ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+              exit 0
+            }
+          }
+
+          Write-Host 'Syncing winget-pkgs fork with upstream...'
+          $syncArgs = @('sync-fork')
+          if (-not [string]::IsNullOrWhiteSpace($env:WINGET_FORK_REPO)) {
+            $syncArgs += @('--fork', $env:WINGET_FORK_REPO)
+          }
+          & $komacExe @syncArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "komac sync-fork failed with exit code $LASTEXITCODE"
+          }
+
+          Write-Host "Submitting package-manifests\winget via Komac..."
+          $submitLines = @()
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & $komacExe submit 'package-manifests\winget' --yes 2>&1 | ForEach-Object {
+            $line = $_.ToString()
+            Write-Host $line
+            $submitLines += $line
+          }
+          $submitRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($submitRc -ne 0) {
+            throw "komac submit failed with exit code $submitRc"
+          }
+
+          $prUrl = $null
+          $fullOut = $submitLines -join "`n"
+          if ($fullOut -match 'https://github\.com/microsoft/winget-pkgs/pull/\d+') {
+            $prUrl = $Matches[0]
+          }
+
+          Write-Host 'Cleaning up merged fork branches (best-effort)...'
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & $komacExe cleanup --only-merged --all
+          $cleanupRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($cleanupRc -ne 0) {
+            Write-Warning "komac cleanup exited with code $cleanupRc (non-fatal)"
+          }
+
+          $summary = @(
+            '### Winget Manifest Submitted',
+            '',
+            "- Package: ``$($env:WINGET_PACKAGE_ID)`` ``$($env:VERSION)`` (schema 1.28.0)"
+          )
+          if ($prUrl) {
+            $summary += "- Pull Request: $prUrl"
+          }
+          $summary += '- Install (once merged): `winget install --id Pawsh.Pawsh --exact`'
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

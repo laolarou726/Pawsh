@@ -143,8 +143,27 @@ The notification step uses `continue-on-error: true`, so a missing secret or tra
 
 ---
 
+## Automated Package Manager Publishing (Homebrew & Winget)
+
+After a stable (non-draft, non-prerelease) GitHub Release is published, `.github/workflows/release.yml` runs two dedicated publishing stages in parallel:
+
+1. **`publish-homebrew` (`macos-15`)** — Validates `Casks/pawsh.rb` (`ruby -c`, local-tap `brew info --cask`, and DMG availability) and pushes directly to `laolarou726/homebrew-tap` (`main`).
+2. **`publish-winget` (`windows-latest`)** — Validates the schema `1.28.0` Winget manifests for `Pawsh.Pawsh` with `winget validate`, checks installer availability, syncs the `winget-pkgs` fork, and submits a PR to `microsoft/winget-pkgs` via SHA-256-verified Komac (`komac submit --yes`).
+
+| GitHub Setting | Type | Default / Requirement | Purpose |
+| :--- | :--- | :--- | :--- |
+| `HOMEBREW_TAP_TOKEN` | Secret | Fine-grained PAT (`Contents: Read and write` on `laolarou726/homebrew-tap`) | Enables pushing `Casks/pawsh.rb` directly to the Homebrew tap |
+| `HOMEBREW_TAP_REPO` | Variable | Optional (defaults to `<owner>/homebrew-tap`) | Overrides the target Homebrew tap repository |
+| `HOMEBREW_TAP_BRANCH` | Variable | Optional (defaults to `main`) | Overrides the target branch in the Homebrew tap |
+| `WINGET_GITHUB_TOKEN` | Secret | Classic PAT (`public_repo` scope) for an account that has forked `microsoft/winget-pkgs` | Enables syncing the fork and opening `microsoft/winget-pkgs` PRs via Komac |
+| `WINGET_FORK_REPO` | Variable | Optional (defaults to `<token-owner>/winget-pkgs`) | Overrides the `winget-pkgs` fork used by `komac sync-fork` |
+
+When a token secret is not configured, the corresponding stage still validates the generated manifests and exits cleanly with a notice so GitHub Releases are never blocked. To publish Homebrew/Winget manifests for an already-released tag (e.g. `v1.7.2`) without rebuilding binaries, trigger the **Release** workflow manually via `workflow_dispatch` with `publish_packages_only: true` and `tag: v1.7.2`.
+
+---
+
 ## Release Checklist
 
 1. Update `CHANGELOG.md` and `CHANGELOG_CN.md` with a `## [X.Y.Z] - YYYY-MM-DD` section (if omitted, CI automatically falls back to Conventional Commits since the previous tag).
-2. Bump `[workspace.package].version` in `Cargo.toml` to `X.Y.Z`.
+2. Bump `[workspace.package].version` in `Cargo.toml` to `X.Y.Z` and refresh checked-in templates with `python3 scripts/generate-package-manifests.py --version X.Y.Z --release-date YYYY-MM-DD --allow-placeholder-checksums --out-dir packaging`.
 3. Push tag `vX.Y.Z` (or run the `Release` workflow manually via `workflow_dispatch`).

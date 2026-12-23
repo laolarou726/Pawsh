@@ -24,6 +24,7 @@ from xml.sax.saxutils import escape as xml_escape
 DEFAULT_REPO = "laolarou726/Pawsh"
 DEFAULT_HOMEPAGE = "https://pawsh.larou.io"
 DEFAULT_WINGET_ID = "Pawsh.Pawsh"
+WINGET_MANIFEST_VERSION = "1.28.0"
 FLATPAK_APP_ID = "io.github.pawsh.Pawsh"
 INNO_PRODUCT_CODE = "{B3C7F8E2-4D91-4A6F-8E3B-9F2C6D1A5B7E}_is1"
 PLACEHOLDER_SHA256 = "0" * 64
@@ -207,6 +208,13 @@ def render_homebrew_cask(ctx: ManifestContext) -> str:
         '    "~/Library/Saved Application State/dev.pawsh.Pawsh.savedState",\n'
         '    "~/Library/Services/New Pawsh Tab at Folder.workflow",\n'
         "  ]\n"
+        "\n"
+        "  caveats <<~EOS\n"
+        "    Pawsh is currently ad-hoc signed rather than Apple-notarized.\n"
+        "    If macOS Gatekeeper blocks the first launch, allow it in System Settings\n"
+        "    → Privacy & Security, or clear the quarantine attribute:\n"
+        '      xattr -dr com.apple.quarantine "#{appdir}/Pawsh.app"\n'
+        "  EOS\n"
         "end\n"
     )
 
@@ -230,18 +238,18 @@ def render_winget_manifests(ctx: ManifestContext) -> dict[str, str]:
 
     version_yaml = (
         f"{header}\n"
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {pkg_id}\n"
         f"PackageVersion: {ctx.version}\n"
         "DefaultLocale: en-US\n"
         "ManifestType: version\n"
-        "ManifestVersion: 1.6.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     installer_yaml = (
         f"{header}\n"
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {pkg_id}\n"
         f"PackageVersion: {ctx.version}\n"
@@ -263,17 +271,25 @@ def render_winget_manifests(ctx: ManifestContext) -> dict[str, str]:
         f"    InstallerUrl: {x64_url}\n"
         f"    InstallerSha256: {_yaml_safe_sha(ctx.checksums.windows_x86_64_setup.upper())}\n"
         f"    ProductCode: '{INNO_PRODUCT_CODE}'\n"
+        "    AppsAndFeaturesEntries:\n"
+        "      - DisplayName: Pawsh (x86_64)\n"
+        f"        DisplayVersion: {ctx.version}\n"
+        f"        ProductCode: '{INNO_PRODUCT_CODE}'\n"
         "  - Architecture: arm64\n"
         f"    InstallerUrl: {arm64_url}\n"
         f"    InstallerSha256: {_yaml_safe_sha(ctx.checksums.windows_arm64_setup.upper())}\n"
         f"    ProductCode: '{INNO_PRODUCT_CODE}'\n"
+        "    AppsAndFeaturesEntries:\n"
+        "      - DisplayName: Pawsh (arm64)\n"
+        f"        DisplayVersion: {ctx.version}\n"
+        f"        ProductCode: '{INNO_PRODUCT_CODE}'\n"
         "ManifestType: installer\n"
-        "ManifestVersion: 1.6.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     locale_en_yaml = (
         f"{header}\n"
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {pkg_id}\n"
         f"PackageVersion: {ctx.version}\n"
@@ -305,12 +321,12 @@ def render_winget_manifests(ctx: ManifestContext) -> dict[str, str]:
         "  - cli\n"
         f"ReleaseNotesUrl: {ctx.release_url}\n"
         "ManifestType: defaultLocale\n"
-        "ManifestVersion: 1.6.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     locale_zh_yaml = (
         f"{header}\n"
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {pkg_id}\n"
         f"PackageVersion: {ctx.version}\n"
@@ -338,7 +354,7 @@ def render_winget_manifests(ctx: ManifestContext) -> dict[str, str]:
         "  - gpu\n"
         f"ReleaseNotesUrl: {ctx.release_url}\n"
         "ManifestType: locale\n"
-        "ManifestVersion: 1.6.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     return {

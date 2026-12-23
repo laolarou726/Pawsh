@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GENERATOR_SCRIPT = REPO_ROOT / "scripts" / "generate-package-manifests.py"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 PAWSH_ISS = REPO_ROOT / "packaging" / "windows" / "pawsh.iss"
 ZH_CN_ISL = REPO_ROOT / "packaging" / "windows" / "ChineseSimplified.isl"
@@ -517,7 +518,7 @@ class PackageManifestGenerationTests(unittest.TestCase):
                 intel_sha="b2" * 32,
             )
 
-            # 2. Validate Winget multi-file schema 1.6.0 YAML
+            # 2. Validate Winget multi-file schema 1.28.0 YAML
             self._assert_valid_winget_dir(
                 out_a / "winget",
                 pkg_id="Pawsh.Pawsh",
@@ -804,6 +805,9 @@ class PackageManifestGenerationTests(unittest.TestCase):
         self.assertIn('app "Pawsh.app"', text)
         self.assertIn('binary "#{appdir}/Pawsh.app/Contents/MacOS/pawsh"', text)
         self.assertIn("zap trash: [", text)
+        self.assertIn("caveats <<~EOS", text)
+        self.assertIn("com.apple.quarantine", text)
+        self.assertLess(text.index("zap trash: ["), text.index("caveats <<~EOS"))
         # Balanced Ruby `do` ... `end` blocks and brackets.
         do_count = len(re.findall(r"\bdo\b", text))
         end_count = len(re.findall(r"^\s*end\s*$", text, re.MULTILINE))
@@ -847,7 +851,19 @@ class PackageManifestGenerationTests(unittest.TestCase):
             self.assertEqual(doc["PackageIdentifier"], pkg_id)
             self.assertEqual(doc["PackageVersion"], version)
             self.assertEqual(doc["ManifestType"], mtype)
-            self.assertEqual(doc["ManifestVersion"], "1.6.0")
+            self.assertEqual(doc["ManifestVersion"], "1.28.0")
+
+        for filename, schema_kind in (
+            (f"{pkg_id}.yaml", "version"),
+            (f"{pkg_id}.installer.yaml", "installer"),
+            (f"{pkg_id}.locale.en-US.yaml", "defaultLocale"),
+            (f"{pkg_id}.locale.zh-CN.yaml", "locale"),
+        ):
+            raw_yaml = (winget_dir / filename).read_text(encoding="utf-8")
+            self.assertIn(
+                f"winget-manifest.{schema_kind}.1.28.0.schema.json",
+                raw_yaml,
+            )
 
         self.assertEqual(ver_doc["DefaultLocale"], "en-US")
         self.assertEqual(inst_doc["InstallerType"], "inno")
@@ -863,7 +879,27 @@ class PackageManifestGenerationTests(unittest.TestCase):
             installers["x64"]["ProductCode"],
             "{B3C7F8E2-4D91-4A6F-8E3B-9F2C6D1A5B7E}_is1",
         )
+        self.assertEqual(
+            installers["x64"]["AppsAndFeaturesEntries"],
+            [
+                {
+                    "DisplayName": "Pawsh (x86_64)",
+                    "DisplayVersion": version,
+                    "ProductCode": "{B3C7F8E2-4D91-4A6F-8E3B-9F2C6D1A5B7E}_is1",
+                }
+            ],
+        )
         self.assertEqual(installers["arm64"]["InstallerSha256"], arm64_sha)
+        self.assertEqual(
+            installers["arm64"]["AppsAndFeaturesEntries"],
+            [
+                {
+                    "DisplayName": "Pawsh (arm64)",
+                    "DisplayVersion": version,
+                    "ProductCode": "{B3C7F8E2-4D91-4A6F-8E3B-9F2C6D1A5B7E}_is1",
+                }
+            ],
+        )
 
         self.assertEqual(en_doc["PackageLocale"], "en-US")
         self.assertEqual(en_doc["License"], "MIT")
@@ -1225,7 +1261,12 @@ class ReleaseWorkflowValidationTests(unittest.TestCase):
         workflow = parse_yaml_strict(raw_text, ".github/workflows/release.yml")
 
         self.assertEqual(workflow["name"], "Release")
-        publish_steps = workflow["jobs"]["publish"]["steps"]
+        jobs = workflow["jobs"]
+        prepare_outputs = jobs["prepare"]["outputs"]
+        for out_key in ("publish_homebrew", "publish_winget", "publish_packages_only"):
+            self.assertIn(out_key, prepare_outputs)
+
+        publish_steps = jobs["publish"]["steps"]
         step_names = [step.get("name", "") for step in publish_steps]
 
         gen_release_idx = next(
@@ -1243,17 +1284,17 @@ class ReleaseWorkflowValidationTests(unittest.TestCase):
         release_idx = next(
             i for i, name in enumerate(step_names) if "Create or update GitHub Release" in name
         )
-        publish_pkg_idx = next(
+        publish_community_idx = next(
             i
             for i, name in enumerate(step_names)
-            if "Publish package manager manifests" in name
+            if "Publish community package manifests" in name
         )
 
-        # Verify pipeline ordering: SHA256SUMS -> generate manifests -> upload artifact -> GH Release -> optional publish.
+        # Verify pipeline ordering: SHA256SUMS -> generate manifests -> upload artifact -> GH Release -> optional community publish.
         self.assertLess(gen_release_idx, gen_pkg_idx)
         self.assertLess(gen_pkg_idx, upload_pkg_idx)
         self.assertLess(upload_pkg_idx, release_idx)
-        self.assertLess(release_idx, publish_pkg_idx)
+        self.assertLess(release_idx, publish_community_idx)
 
         gen_pkg_step = publish_steps[gen_pkg_idx]
         self.assertIn("scripts/generate-package-manifests.py", gen_pkg_step["run"])
@@ -1262,18 +1303,55 @@ class ReleaseWorkflowValidationTests(unittest.TestCase):
         upload_step = publish_steps[upload_pkg_idx]
         self.assertTrue(upload_step["with"].get("include-hidden-files"))
 
-        pub_step = publish_steps[publish_pkg_idx]
-        self.assertTrue(pub_step.get("continue-on-error"))
-        pub_env = pub_step.get("env") or {}
+        community_step = publish_steps[publish_community_idx]
+        self.assertTrue(community_step.get("continue-on-error"))
+        community_env = community_step.get("env") or {}
         for secret_env in (
-            "HOMEBREW_TAP_TOKEN",
             "SCOOP_BUCKET_TOKEN",
-            "WINGET_GITHUB_TOKEN",
             "AUR_SSH_PRIVATE_KEY",
             "FLATHUB_TOKEN",
         ):
-            self.assertIn(secret_env, pub_env)
-            self.assertIn("secrets.", str(pub_env[secret_env]))
+            self.assertIn(secret_env, community_env)
+            self.assertIn("secrets.", str(community_env[secret_env]))
+
+        # Verify dedicated publish-homebrew stage.
+        brew_job = jobs["publish-homebrew"]
+        self.assertEqual(brew_job["runs-on"], "macos-15")
+        self.assertEqual(brew_job["needs"], ["prepare", "publish"])
+        brew_steps = brew_job["steps"]
+        brew_validate = next(s for s in brew_steps if "Validate Homebrew Cask" in s.get("name", ""))
+        self.assertIn("ruby -c", brew_validate["run"])
+        self.assertIn("brew info --cask", brew_validate["run"])
+        brew_push = next(s for s in brew_steps if "Push Homebrew Cask" in s.get("name", ""))
+        brew_env = brew_push.get("env") or {}
+        self.assertIn("secrets.HOMEBREW_TAP_TOKEN", str(brew_env.get("HOMEBREW_TAP_TOKEN")))
+        self.assertIn("homebrew-tap", str(brew_env.get("HOMEBREW_TAP_REPO")))
+        self.assertIn("Casks/pawsh.rb", brew_push["run"])
+
+        # Verify dedicated publish-winget stage.
+        winget_job = jobs["publish-winget"]
+        self.assertEqual(winget_job["runs-on"], "windows-latest")
+        self.assertEqual(winget_job["needs"], ["prepare", "publish"])
+        winget_steps = winget_job["steps"]
+        winget_validate = next(s for s in winget_steps if "Validate Winget manifests" in s.get("name", ""))
+        self.assertIn("winget validate --manifest", winget_validate["run"])
+        winget_submit = next(s for s in winget_steps if "Submit Winget manifests via Komac" in s.get("name", ""))
+        winget_env = winget_submit.get("env") or {}
+        self.assertIn("secrets.WINGET_GITHUB_TOKEN", str(winget_env.get("WINGET_GITHUB_TOKEN")))
+        self.assertEqual(winget_env.get("WINGET_PACKAGE_ID"), "Pawsh.Pawsh")
+        self.assertIn("sync-fork", winget_submit["run"])
+        self.assertIn("submit 'package-manifests\\winget' --yes", winget_submit["run"])
+        self.assertIn("Get-FileHash", winget_submit["run"])
+
+    def test_ci_workflow_runs_package_manifest_tests(self) -> None:
+        ci_doc = parse_yaml_strict(
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            ".github/workflows/ci.yml",
+        )
+        tooling_steps = ci_doc["jobs"]["release-tooling"]["steps"]
+        combined_runs = "\n".join(str(s.get("run", "")) for s in tooling_steps)
+        self.assertIn("scripts/test_package_manifests.py", combined_runs)
+        self.assertIn("ruby -c packaging/homebrew/pawsh.rb", combined_runs)
 
 
 if __name__ == "__main__":

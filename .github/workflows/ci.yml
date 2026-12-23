@@ -58,6 +58,12 @@ jobs:
         shell: bash
         run: |
           python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+          python3 scripts/test_package_manifests.py -v
+
+      - name: Validate Homebrew Cask template syntax
+        shell: bash
+        run: |
+          ruby -c packaging/homebrew/pawsh.rb
 
       - name: Validate CHANGELOG.md and CHANGELOG_CN.md against Cargo.toml
         shell: bash

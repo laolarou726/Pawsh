@@ -132,16 +132,48 @@ Pawsh 的每一项扩展功能都是独立插件，可在 **偏好设置 → 插
 
 ## 下载与安装
 
+### 包管理器安装
+
+#### macOS（Homebrew）
+
+```bash
+brew install --cask laolarou726/tap/pawsh
+```
+
+后续升级：
+
+```bash
+brew upgrade --cask laolarou726/tap/pawsh
+```
+
+> **提示（macOS Gatekeeper）：** 预编译 macOS 应用目前采用 ad-hoc 签名，尚未经过 Apple 公证。如首次打开被系统拦截，请在 **系统设置 → 隐私与安全性** 中允许打开，或执行：
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Pawsh.app
+> ```
+
+#### Windows（Winget）
+
+```powershell
+winget install --id Pawsh.Pawsh --exact
+```
+
+后续升级：
+
+```powershell
+winget upgrade --id Pawsh.Pawsh --exact
+```
+
 ### 预编译安装包
 
 前往 [GitHub Releases](https://github.com/laolarou726/Pawsh/releases) 下载 **macOS**（`.dmg`）、**Windows**（`.exe`、`.zip`）与 **Linux**（`.AppImage`、`.deb`、`.rpm`、`.tar.gz`）安装包与校验文件。
 
-仓库 [`packaging/`](packaging/) 目录也同步维护了主流包管理器清单：
+仓库 [`packaging/`](packaging/) 目录同步维护了主流包管理器清单，并在正式版发布时自动推送更新：
 
-| 平台 | 包管理器 | 清单文件 |
+| 平台 | 包管理器 | 安装命令 / 清单文件 |
 | :--- | :--- | :--- |
-| **macOS** | Homebrew Cask | [`packaging/homebrew/pawsh.rb`](packaging/homebrew/pawsh.rb) |
-| **Windows** | Winget / Scoop | [`packaging/winget/Pawsh.Pawsh.yaml`](packaging/winget/Pawsh.Pawsh.yaml) · [`packaging/scoop/pawsh.json`](packaging/scoop/pawsh.json) |
+| **macOS** | Homebrew Cask | `brew install --cask laolarou726/tap/pawsh` · [`packaging/homebrew/pawsh.rb`](packaging/homebrew/pawsh.rb) |
+| **Windows** | Winget / Scoop | `winget install --id Pawsh.Pawsh --exact` · [`packaging/winget/Pawsh.Pawsh.yaml`](packaging/winget/Pawsh.Pawsh.yaml) · [`packaging/scoop/pawsh.json`](packaging/scoop/pawsh.json) |
 | **Linux** | AUR / Flatpak | [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) · [`packaging/flatpak/io.github.pawsh.Pawsh.yml`](packaging/flatpak/io.github.pawsh.Pawsh.yml) |
 
 ### 文件管理器右键菜单（“在此处打开 Pawsh”）

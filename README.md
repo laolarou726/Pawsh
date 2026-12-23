@@ -132,16 +132,48 @@ All **31 built-in plugins** can be turned on or off live in **Preferences → Pl
 
 ## Download & Install
 
+### Package Managers
+
+#### macOS (Homebrew)
+
+```bash
+brew install --cask laolarou726/tap/pawsh
+```
+
+Upgrade later with:
+
+```bash
+brew upgrade --cask laolarou726/tap/pawsh
+```
+
+> **Note (macOS Gatekeeper):** Prebuilt macOS releases are currently ad-hoc signed rather than Apple-notarized. If macOS blocks the first launch, allow Pawsh in **System Settings → Privacy & Security**, or run:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Pawsh.app
+> ```
+
+#### Windows (Winget)
+
+```powershell
+winget install --id Pawsh.Pawsh --exact
+```
+
+Upgrade later with:
+
+```powershell
+winget upgrade --id Pawsh.Pawsh --exact
+```
+
 ### Prebuilt Releases
 
-Download signed/checksummed installers and packages for **macOS** (`.dmg`), **Windows** (`.exe`, `.zip`), and **Linux** (`.AppImage`, `.deb`, `.rpm`, `.tar.gz`) from [GitHub Releases](https://github.com/laolarou726/Pawsh/releases).
+Download prebuilt installers and checksummed packages for **macOS** (`.dmg`), **Windows** (`.exe`, `.zip`), and **Linux** (`.AppImage`, `.deb`, `.rpm`, `.tar.gz`) from [GitHub Releases](https://github.com/laolarou726/Pawsh/releases).
 
-Package manager manifests are also maintained in [`packaging/`](packaging/):
+Package manager manifests are maintained in [`packaging/`](packaging/) and published automatically on release:
 
-| Platform | Package Manager | Manifest |
+| Platform | Package Manager | Install / Manifest |
 | :--- | :--- | :--- |
-| **macOS** | Homebrew Cask | [`packaging/homebrew/pawsh.rb`](packaging/homebrew/pawsh.rb) |
-| **Windows** | Winget / Scoop | [`packaging/winget/Pawsh.Pawsh.yaml`](packaging/winget/Pawsh.Pawsh.yaml) · [`packaging/scoop/pawsh.json`](packaging/scoop/pawsh.json) |
+| **macOS** | Homebrew Cask | `brew install --cask laolarou726/tap/pawsh` · [`packaging/homebrew/pawsh.rb`](packaging/homebrew/pawsh.rb) |
+| **Windows** | Winget / Scoop | `winget install --id Pawsh.Pawsh --exact` · [`packaging/winget/Pawsh.Pawsh.yaml`](packaging/winget/Pawsh.Pawsh.yaml) · [`packaging/scoop/pawsh.json`](packaging/scoop/pawsh.json) |
 | **Linux** | AUR / Flatpak | [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) · [`packaging/flatpak/io.github.pawsh.Pawsh.yml`](packaging/flatpak/io.github.pawsh.Pawsh.yml) |
 
 ### "Open Pawsh Here" Context Menus
