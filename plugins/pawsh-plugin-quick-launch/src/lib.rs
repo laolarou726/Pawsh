@@ -1024,12 +1024,12 @@ mod tests {
         let dir_a = if cfg!(windows) {
             r"E:\Work\Frontend\app"
         } else {
-            "/work/frontend/app"
+            "/work/Frontend/app"
         };
         let dir_b = if cfg!(windows) {
             r"E:\Work\Backend\app"
         } else {
-            "/work/backend/app"
+            "/work/Backend/app"
         };
         let mut e_a = build_entry_from_target(&make_local_target(dir_a), 200).expect("e_a");
         e_a.pinned = true;
