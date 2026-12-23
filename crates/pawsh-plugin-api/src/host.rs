@@ -12,7 +12,7 @@ use crate::manifest::{PluginDescriptor, PluginManifest, PluginState};
 use crate::services::{
     ObserverInterest, ServiceRegistry, SyncContributorRegistry, TerminalOutputObserverRegistry,
 };
-use crate::transport::{QuickConnectProvider, TransportProvider};
+use crate::transport::{DesktopSessionProvider, QuickConnectProvider, TransportProvider};
 use pawsh_config::PluginsConfig;
 use pawsh_core::{I18nRegistry, I18nScopeId, Locale, PluginId, TerminalSize, TranslationBundle};
 use std::collections::{HashMap, HashSet};
@@ -48,6 +48,7 @@ pub struct PluginHost {
     slots: Vec<PluginSlot>,
     index_by_id: HashMap<PluginId, usize>,
     transports: HashMap<String, (PluginId, Arc<dyn TransportProvider>)>,
+    desktop_providers: HashMap<String, (PluginId, Arc<dyn DesktopSessionProvider>)>,
     quick_connect: Vec<(PluginId, Arc<dyn QuickConnectProvider>)>,
     quick_connect_cache: Vec<Arc<dyn QuickConnectProvider>>,
     commands: CommandRegistry,
@@ -98,6 +99,7 @@ impl PluginHost {
             slots: Vec::new(),
             index_by_id: HashMap::new(),
             transports: HashMap::new(),
+            desktop_providers: HashMap::new(),
             quick_connect: Vec::new(),
             quick_connect_cache: Vec::new(),
             commands: CommandRegistry::new(),
@@ -294,6 +296,10 @@ impl PluginHost {
                 for provider in act_ctx.transports {
                     self.transports
                         .insert(provider.scheme().to_string(), (id.clone(), provider));
+                }
+                for desktop in act_ctx.desktop_providers {
+                    self.desktop_providers
+                        .insert(desktop.scheme().to_string(), (id.clone(), desktop));
                 }
                 for qc in act_ctx.quick_connect {
                     self.quick_connect.push((id.clone(), qc));
@@ -635,6 +641,12 @@ impl PluginHost {
         self.transports.get(scheme).map(|(_, p)| Arc::clone(p))
     }
 
+    pub fn desktop_provider(&self, scheme: &str) -> Option<Arc<dyn DesktopSessionProvider>> {
+        self.desktop_providers
+            .get(scheme)
+            .map(|(_, p)| Arc::clone(p))
+    }
+
     pub fn quick_connect_providers(&self) -> &[Arc<dyn QuickConnectProvider>] {
         &self.quick_connect_cache
     }
@@ -690,6 +702,7 @@ impl PluginHost {
 
     fn purge_plugin_contributions_inner(&mut self, id: &PluginId, rebuild_now: bool) {
         self.transports.retain(|_, (owner, _)| owner != id);
+        self.desktop_providers.retain(|_, (owner, _)| owner != id);
         self.quick_connect.retain(|(owner, _)| owner != id);
         self.commands.unregister_plugin(id);
         self.services.unregister_owner(id);

@@ -1,4 +1,5 @@
 use crate::app_config::{AppConfig, migrate_legacy_v0_table};
+use crate::recent_workspaces::{RecentWorkspacesState, RecentWorkspacesStore};
 use crate::workspace::{WorkspaceState, WorkspaceStore};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,6 +176,30 @@ impl ConfigStore {
     /// Removes `<root_dir>/workspace.json` if present.
     pub fn clear_workspace_state(&self) -> Result<(), ConfigError> {
         self.workspace_store().clear()
+    }
+
+    pub fn recent_workspaces_path(&self) -> PathBuf {
+        self.root_dir.join("recent_workspaces.json")
+    }
+
+    /// Returns a [`RecentWorkspacesStore`] backed by `<root_dir>/recent_workspaces.json`.
+    pub fn recent_workspaces_store(&self) -> RecentWorkspacesStore {
+        RecentWorkspacesStore::in_config_dir(&self.root_dir)
+    }
+
+    /// Loads persisted [`RecentWorkspacesState`] if `<root_dir>/recent_workspaces.json` exists.
+    pub fn load_recent_workspaces(&self) -> Result<Option<RecentWorkspacesState>, ConfigError> {
+        self.recent_workspaces_store().load()
+    }
+
+    /// Loads persisted [`RecentWorkspacesState`], falling back to an empty list on missing/invalid file.
+    pub fn load_recent_workspaces_or_default(&self) -> RecentWorkspacesState {
+        self.recent_workspaces_store().load_or_default()
+    }
+
+    /// Atomically persists [`RecentWorkspacesState`] to `<root_dir>/recent_workspaces.json`.
+    pub fn save_recent_workspaces(&self, state: &RecentWorkspacesState) -> Result<(), ConfigError> {
+        self.recent_workspaces_store().save(state)
     }
 
     /// Returns a plugin-scoped data subdirectory under `<root_dir>/plugins/<sanitized_id>`.

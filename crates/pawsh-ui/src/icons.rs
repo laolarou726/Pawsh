@@ -150,11 +150,13 @@ pub enum IconName {
     Wand2,
     MousePointerClick,
     Unlock,
+    Monitor,
+    ScreenShare,
 }
 
 impl IconName {
-    /// Complete ordered list of all 124 embedded icons.
-    pub const ALL: [Self; 124] = [
+    /// Complete ordered list of all 126 embedded icons.
+    pub const ALL: [Self; 126] = [
         Self::Pawsh,
         Self::Terminal,
         Self::Server,
@@ -279,6 +281,8 @@ impl IconName {
         Self::Wand2,
         Self::MousePointerClick,
         Self::Unlock,
+        Self::Monitor,
+        Self::ScreenShare,
     ];
 
     /// Asset path registered in [`crate::assets::PawshAssets`].
@@ -408,6 +412,8 @@ impl IconName {
             Self::Wand2 => "icons/wand-2.svg",
             Self::MousePointerClick => "icons/mouse-pointer-click.svg",
             Self::Unlock => "icons/unlock.svg",
+            Self::Monitor => "icons/monitor.svg",
+            Self::ScreenShare => "icons/screen-share.svg",
         }
     }
 
@@ -539,11 +545,13 @@ impl IconName {
             "icons/wand-2.svg" => Some(Self::Wand2),
             "icons/mouse-pointer-click.svg" => Some(Self::MousePointerClick),
             "icons/unlock.svg" => Some(Self::Unlock),
+            "icons/monitor.svg" => Some(Self::Monitor),
+            "icons/screen-share.svg" => Some(Self::ScreenShare),
             _ => None,
         }
     }
 
-    /// Canonical unique semantic icon for every built-in Pawsh plugin (32 unique icons).
+    /// Canonical unique semantic icon for every built-in Pawsh plugin (35 unique icons).
     pub fn for_plugin(plugin_id: &str) -> Option<Self> {
         match plugin_id {
             "pawsh.ssh" => Some(Self::Server),
@@ -566,6 +574,7 @@ impl IconName {
             "pawsh.search" => Some(Self::Search),
             "pawsh.minimap" => Some(Self::Map),
             "pawsh.notifications" => Some(Self::Bell),
+            "pawsh.quick_launch" => Some(Self::History),
             "pawsh.cloud_sync" => Some(Self::CloudSync),
             "pawsh.shortcuts_hud" => Some(Self::Keyboard),
             "pawsh.snippets" => Some(Self::Code),
@@ -577,6 +586,8 @@ impl IconName {
             "pawsh.containers" => Some(Self::Container),
             "pawsh.mosh" => Some(Self::Wifi),
             "pawsh.mux" => Some(Self::LayoutGrid),
+            "pawsh.vnc" => Some(Self::ScreenShare),
+            "pawsh.rdp" => Some(Self::Monitor),
             "pawsh.external_runtime" => Some(Self::Blocks),
             _ => None,
         }
@@ -591,6 +602,8 @@ impl IconName {
             "telnet" | "tcp" => Self::MonitorTerminal,
             "docker" | "podman" | "k8s" => Self::Container,
             "tmux-cc" | "mux" => Self::LayoutGrid,
+            "vnc" | "vncs" => Self::ScreenShare,
+            "rdp" => Self::Monitor,
             "sftp" | "pawsh.sftp" => Self::FolderSync,
             "tunnels" | "pawsh.ssh_tunnels" => Self::Route,
             _ => Self::Terminal,
@@ -723,6 +736,8 @@ impl IconName {
             Self::Wand2 => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></svg>"##,
             Self::MousePointerClick => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></svg>"##,
             Self::Unlock => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>"##,
+            Self::Monitor => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"##,
+            Self::ScreenShare => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m17 8 5-5"/><path d="M17 3h5v5"/></svg>"##,
         }
     }
 }
@@ -796,7 +811,7 @@ mod tests {
 
     #[test]
     fn all_builtin_plugins_map_to_unique_icons() {
-        const BUILTIN_IDS: [&str; 32] = [
+        const BUILTIN_IDS: [&str; 35] = [
             "pawsh.ssh",
             "pawsh.split_panes",
             "pawsh.status_bar",
@@ -817,6 +832,7 @@ mod tests {
             "pawsh.search",
             "pawsh.minimap",
             "pawsh.notifications",
+            "pawsh.quick_launch",
             "pawsh.cloud_sync",
             "pawsh.shortcuts_hud",
             "pawsh.snippets",
@@ -828,6 +844,8 @@ mod tests {
             "pawsh.containers",
             "pawsh.mosh",
             "pawsh.mux",
+            "pawsh.vnc",
+            "pawsh.rdp",
             "pawsh.external_runtime",
         ];
         let mut seen = HashSet::new();

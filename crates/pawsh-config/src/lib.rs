@@ -8,6 +8,7 @@ pub mod app_config;
 pub mod keybindings;
 pub mod logging;
 pub mod plugins;
+pub mod recent_workspaces;
 pub mod store;
 pub mod terminal;
 pub mod ui;
@@ -22,6 +23,11 @@ pub use keybindings::{
 };
 pub use logging::LogConfig;
 pub use plugins::PluginsConfig;
+pub use recent_workspaces::{
+    MAX_PINNED_WORKSPACE_FOLDERS, MAX_RECENT_WORKSPACE_FOLDERS, RECENT_WORKSPACES_VERSION,
+    RecentWorkspacesState, RecentWorkspacesStore, WorkspaceFolderEntry,
+    normalize_workspace_folder_path, workspace_folder_comparison_key,
+};
 pub use store::{
     ConfigError, ConfigStore, ConfigWatchEvent, ConfigWatchOptions, ConfigWatchState,
     ConfigWatcherHandle, atomic_write, sha256_bytes,

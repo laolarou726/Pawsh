@@ -53,6 +53,6 @@ pub use services::{
     TerminalSessionInspector, WorkspaceHub, WorkspaceWindowInfo,
 };
 pub use transport::{
-    ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry, QuickConnectProvider,
-    TransportProvider,
+    ConnectionCreateAction, ConnectionProviderMeta, DesktopSessionProvider, QuickConnectEntry,
+    QuickConnectProvider, TransportProvider,
 };

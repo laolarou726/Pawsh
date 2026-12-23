@@ -11,6 +11,7 @@ gpui-kit.workspace = true
 image.workspace = true
 pawsh-motion.workspace = true
 smallvec.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

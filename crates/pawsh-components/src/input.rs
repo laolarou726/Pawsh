@@ -354,6 +354,18 @@ impl TextEditState {
         self.selection_anchor = None;
     }
 
+    /// Securely wipes the underlying heap string buffer in place with [`zeroize::Zeroize`],
+    /// releases its allocation, and resets caret and selection state.
+    ///
+    /// Use this for password/secret inputs (`SecretInput`) on submit, cancel, modal close, and `Drop`
+    /// so plaintext credential bytes never linger in heap memory.
+    pub fn zeroize_and_clear(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.text);
+        self.text.shrink_to_fit();
+        self.cursor = 0;
+        self.selection_anchor = None;
+    }
+
     /// Sets explicit `(anchor, cursor)` byte offsets, snapping to valid UTF-8 char boundaries.
     pub fn set_selection(&mut self, anchor: Option<usize>, cursor: usize) {
         self.cursor = clamp_char_boundary(&self.text, cursor);

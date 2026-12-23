@@ -10,6 +10,7 @@
 pub use tracing as __tracing;
 
 pub mod color;
+pub mod desktop;
 pub mod environment;
 pub mod glob;
 pub mod graphics;
@@ -27,6 +28,18 @@ pub use color::{
     ColorParseError, ColorSpec, RgbColor, WcagLevel, best_contrast_text, contrast_ratio,
     format_hex_color, hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color,
     relative_luminance, resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
+};
+pub use desktop::{
+    DESKTOP_TILE_ATLAS_MAX, DESKTOP_TILE_BORDER, DESKTOP_TILE_INNER, DesktopBackBuffer,
+    DesktopCapabilities, DesktopClipboardMode, DesktopCursorMode, DesktopCursorShape,
+    DesktopCursorState, DesktopFramebuffer, DesktopInputEvent, DesktopKeyEvent,
+    DesktopLiveSettings, DesktopModifiers, DesktopMouseButton, DesktopMouseButtons,
+    DesktopPixelFormat, DesktopQualityPreset, DesktopRect, DesktopScalingMode, DesktopScancode,
+    DesktopSession, DesktopSessionStreams, DesktopSize, DesktopSpecialKeyCombo, DesktopTelemetry,
+    FrontFramebufferState, MAX_DESKTOP_CURSOR_DIM, MAX_DESKTOP_FRAMEBUFFER_BYTES,
+    MAX_DESKTOP_HEIGHT, MAX_DESKTOP_WIDTH, SecretString, char_to_x11_keysym,
+    key_name_to_xt_scancode, key_to_x11_keysym, rgb24_to_bgra_slice, rgb565_to_bgra_slice,
+    rgba_to_bgra_in_place, rgba_to_bgra_slice, validate_desktop_dimensions,
 };
 pub use environment::{EnvironmentVisualStyle, SessionWatermark};
 pub use glob::{glob_match_bytes, glob_match_ci};

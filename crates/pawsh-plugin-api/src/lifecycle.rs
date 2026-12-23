@@ -5,7 +5,7 @@ use crate::events::{
 use crate::hooks::HookFlags;
 use crate::manifest::{PluginCapabilities, PluginManifest};
 use crate::services::{ServiceRegistry, SyncContributor, TerminalOutputObserver};
-use crate::transport::{QuickConnectProvider, TransportProvider};
+use crate::transport::{DesktopSessionProvider, QuickConnectProvider, TransportProvider};
 use pawsh_core::{I18nRegistry, I18nScopeId, Locale, PluginId, PluginLogger, TranslationBundle};
 use std::any::{Any, TypeId};
 use std::path::Path;
@@ -125,6 +125,7 @@ pub struct PluginActivateContext<'a> {
     i18n: &'a Arc<I18nRegistry>,
     i18n_scope: I18nScopeId,
     pub(crate) transports: Vec<Arc<dyn TransportProvider>>,
+    pub(crate) desktop_providers: Vec<Arc<dyn DesktopSessionProvider>>,
     pub(crate) quick_connect: Vec<Arc<dyn QuickConnectProvider>>,
     pub(crate) commands: Vec<CommandSpec>,
     pub(crate) hooks: HookFlags,
@@ -154,6 +155,7 @@ impl<'a> PluginActivateContext<'a> {
             i18n,
             i18n_scope,
             transports: Vec::new(),
+            desktop_providers: Vec::new(),
             quick_connect: Vec::new(),
             commands: Vec::new(),
             hooks: HookFlags::empty(),
@@ -269,6 +271,22 @@ impl<'a> PluginActivateContext<'a> {
             });
         }
         self.transports.push(provider);
+        Ok(())
+    }
+
+    /// Registers a graphical [`DesktopSessionProvider`] (e.g. `"vnc"`, `"vncs"`, `"rdp"`;
+    /// requires `PluginCapabilities::TRANSPORT`). Automatically purged on deactivation.
+    pub fn register_desktop_provider(
+        &mut self,
+        provider: Arc<dyn DesktopSessionProvider>,
+    ) -> PluginResult<()> {
+        if !self.capabilities.contains(PluginCapabilities::TRANSPORT) {
+            return Err(PluginError::CapabilityDenied {
+                plugin_id: self.plugin_id.clone(),
+                capability: "TRANSPORT",
+            });
+        }
+        self.desktop_providers.push(provider);
         Ok(())
     }
 

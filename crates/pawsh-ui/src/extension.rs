@@ -11,10 +11,10 @@ use gpui_kit::{
 };
 use pawsh_config::{ActiveSessionsDisplay, TerminalSettings};
 use pawsh_core::{
-    CommandBlockVisualSpan, ConnectionState, EnvironmentVisualStyle, FormatArg, FormattedMessage,
-    I18nSnapshot, LayoutNode, MessageKey, PaneId, PluginId, RgbColor, RowHighlighter, SessionId,
-    SessionTarget, SessionWatermark, SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone,
-    WindowId,
+    CommandBlockVisualSpan, ConnectionState, DesktopLiveSettings, DesktopTelemetry,
+    EnvironmentVisualStyle, FormatArg, FormattedMessage, I18nSnapshot, LayoutNode, MessageKey,
+    PaneId, PluginId, RgbColor, RowHighlighter, SessionId, SessionTarget, SessionWatermark,
+    SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone, WindowId,
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
@@ -783,6 +783,26 @@ pub trait UiPlugin: 'static {
     ) -> Option<SessionWatermark> {
         None
     }
+
+    /// Override to return `true` when providing protocol-specific live settings controls inside
+    /// a graphical desktop pane's live settings drawer (e.g. `pawsh.vnc`, `pawsh.rdp`).
+    fn provides_desktop_controls(&self) -> bool {
+        false
+    }
+
+    /// Renders optional protocol-specific live controls injected into a graphical desktop pane's
+    /// live settings drawer (queried ONLY when the drawer is open — zero hot-path overhead).
+    fn render_desktop_session_controls(
+        &self,
+        _session_id: SessionId,
+        _target: &SessionTarget,
+        _live_settings: &DesktopLiveSettings,
+        _telemetry: &DesktopTelemetry,
+        _view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        None
+    }
 }
 
 struct UiPluginSlot {
@@ -823,6 +843,7 @@ pub struct UiExtensionRegistry {
     active_workspace_views: Vec<usize>,
     active_highlighters: Vec<usize>,
     active_env_isolation: Vec<usize>,
+    active_desktop_controls: Vec<usize>,
     cached_settings_tabs: Vec<SettingsTabDescriptor>,
 }
 
@@ -1680,6 +1701,36 @@ impl UiExtensionRegistry {
         })
     }
 
+    /// Renders protocol-specific live controls contributed for a graphical remote desktop session's
+    /// open live settings drawer (returns empty `Vec` in ~1ns when none are registered).
+    pub fn render_desktop_session_controls(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+        live_settings: &DesktopLiveSettings,
+        telemetry: &DesktopTelemetry,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if self.active_desktop_controls.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &idx in &self.active_desktop_controls {
+            if let Some(el) = self.slots[idx].plugin.render_desktop_session_controls(
+                session_id,
+                target,
+                live_settings,
+                telemetry,
+                view,
+                sink,
+            ) {
+                out.push(el);
+            }
+        }
+        out
+    }
+
     /// Computes the active [`ResolvedTheme`] from active theme/surface plugins (or returns Core's
     /// zero-cost static default when neither plugin is active).
     pub fn resolve_appearance(&self) -> Arc<ResolvedTheme> {
@@ -1781,6 +1832,7 @@ impl UiExtensionRegistry {
         self.active_workspace_views.clear();
         self.active_highlighters.clear();
         self.active_env_isolation.clear();
+        self.active_desktop_controls.clear();
         self.cached_settings_tabs.clear();
 
         let mut active_sorted: Vec<(i32, usize)> = self
@@ -1846,6 +1898,9 @@ impl UiExtensionRegistry {
             }
             if caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
                 self.active_workspace_views.push(idx);
+            }
+            if self.slots[idx].plugin.provides_desktop_controls() {
+                self.active_desktop_controls.push(idx);
             }
             if caps.contains(PluginCapabilities::ROW_HIGHLIGHTER) {
                 self.active_highlighters.push(idx);

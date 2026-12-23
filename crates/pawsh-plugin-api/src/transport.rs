@@ -1,6 +1,6 @@
 use crate::commands::CommandId;
 use async_trait::async_trait;
-use pawsh_core::{SessionId, SessionTarget, SessionTransport, TransportError};
+use pawsh_core::{DesktopSession, SessionId, SessionTarget, SessionTransport, TransportError};
 
 /// Extension trait implemented by transport plugins (e.g. `pawsh.ssh`, serial, container exec)
 /// to construct [`SessionTransport`] instances for non-local [`SessionTarget`] schemes.
@@ -15,6 +15,20 @@ pub trait TransportProvider: Send + Sync + 'static {
         session_id: SessionId,
         target: &SessionTarget,
     ) -> Result<Box<dyn SessionTransport>, TransportError>;
+}
+
+/// Extension trait implemented by graphical remote desktop transport plugins
+/// (e.g. `pawsh.vnc`, `pawsh.rdp`) to construct [`DesktopSession`] instances.
+pub trait DesktopSessionProvider: Send + Sync + 'static {
+    /// Transport scheme identifier handled by this provider (e.g. `"vnc"`, `"vncs"`, `"rdp"`).
+    fn scheme(&self) -> &'static str;
+
+    /// Creates a new [`DesktopSession`] for `session_id` targeting `target`.
+    fn create_desktop_session(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Result<Box<dyn DesktopSession>, TransportError>;
 }
 
 /// Generic quick-connect candidate surfaced by transport plugins to navigation plugins

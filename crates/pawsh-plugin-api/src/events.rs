@@ -1,8 +1,8 @@
 use crate::commands::CommandId;
 use pawsh_core::{
-    CommandBlockId, ConnectionState, Locale, LogLevel, Osc133Marker, PaneId, PluginId, RgbColor,
-    SessionId, SessionTarget, SplitDirection, TabId, TerminalSize, ThemeTone, TransportControl,
-    TransportPluginEvent,
+    CommandBlockId, ConnectionState, DesktopLiveSettings, Locale, LogLevel, Osc133Marker, PaneId,
+    PluginId, RgbColor, SessionId, SessionTarget, SplitDirection, TabId, TerminalSize, ThemeTone,
+    TransportControl, TransportPluginEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -631,6 +631,11 @@ pub enum HostAction {
         session_id: SessionId,
         control: TransportControl,
     },
+    /// Updates live runtime settings for an active graphical remote desktop session (VNC/RDP).
+    UpdateDesktopLiveSettings {
+        session_id: SessionId,
+        settings: DesktopLiveSettings,
+    },
 
     // --- Split Pane & Workspace Layout Mutations (consumed by `pawsh.split_panes`) ---
     SplitPane {
@@ -733,6 +738,8 @@ pub enum HostAction {
 
     // --- Multi-Window & Plugin Workspace Views (Tunnels / SFTP) ---
     OpenNewWindow,
+    /// Open a fresh Pawsh window directly initialized with `SessionTarget` (e.g. from OS quick-launch).
+    OpenNewWindowWithTarget(SessionTarget),
     OpenPluginTab {
         plugin_id: PluginId,
         view_id: String,
@@ -806,6 +813,16 @@ impl fmt::Debug for HostAction {
                 .debug_struct("SendTransportControl")
                 .field("session_id", session_id)
                 .field("kind", &control.kind)
+                .finish(),
+            Self::UpdateDesktopLiveSettings {
+                session_id,
+                settings,
+            } => f
+                .debug_struct("UpdateDesktopLiveSettings")
+                .field("session_id", session_id)
+                .field("scaling_mode", &settings.scaling_mode)
+                .field("target_fps", &settings.target_fps)
+                .field("view_only", &settings.view_only)
                 .finish(),
             Self::SplitPane {
                 pane_id, direction, ..
@@ -932,6 +949,10 @@ impl fmt::Debug for HostAction {
                 .field("paths_len", &paths.len())
                 .finish(),
             Self::OpenNewWindow => f.write_str("OpenNewWindow"),
+            Self::OpenNewWindowWithTarget(t) => f
+                .debug_tuple("OpenNewWindowWithTarget")
+                .field(&t.label)
+                .finish(),
             Self::OpenPluginTab {
                 plugin_id,
                 view_id,
