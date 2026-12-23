@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-23
+
+### 亮点
+
+紧急热修复版本，替代已撤回的 `v1.7.0`：修复 Windows 下启动后立刻卡死并触发堆损坏崩溃（`0xC0000374`）的问题——该问题由 `pawsh-plugin-quick-launch` 构建 Win32 任务栏 Jump List 时手工构造指向 Rust `Vec<u16>` 的 `VT_LPWSTR` `PROPVARIANT`，而在 `windows 0.101.0` 析构时 `PropVariantClear` 调用 `CoTaskMemFree` 导致。完整包含 `1.7.0` 的全部新特性：纯 Rust **VNC（`pawsh.vnc`）** 与 **RDP（`pawsh.rdp`）** 远程桌面插件、GPU 瓦片图集**远程桌面窗格**、跨平台**快速启动（`pawsh.quick_launch`）**与「最近工作区」，以及只读多路复用 **SSH 远程工作目录探测**与绑定 **SFTP 实时同步**。
+
+### 修复
+
+- **Windows 任务栏 Jump List 启动堆损坏崩溃（`pawsh.quick_launch`）**：将 `create_shell_link` 中手工构造的 `VT_LPWSTR` `PROPVARIANT` 替换为由 OLE 托管生命周期的 `PROPVARIANT::from(spec.title.as_str())`，并将 Windows COM STA 跳转列表同步隔离至独立短生命周期系统线程（避免污染 GPUI 共享的 Windows 线程池），同时补充 Windows `IShellLinkW` / `IPropertyStore` `PKEY_TITLE` 往返回归测试。
+
 ## [1.7.0] - 2026-12-23
 
 ### 亮点

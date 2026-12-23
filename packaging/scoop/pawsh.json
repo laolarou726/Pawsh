@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "High-performance GPU terminal emulator and pure-Rust SSH workstation",
   "homepage": "https://pawsh.larou.io",
   "license": {
@@ -9,11 +9,11 @@
   },
   "architecture": {
     "64bit": {
-      "url": "https://github.com/laolarou726/Pawsh/releases/download/v1.7.0/Pawsh-1.7.0-windows-x86_64.zip",
+      "url": "https://github.com/laolarou726/Pawsh/releases/download/v1.7.1/Pawsh-1.7.1-windows-x86_64.zip",
       "hash": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "arm64": {
-      "url": "https://github.com/laolarou726/Pawsh/releases/download/v1.7.0/Pawsh-1.7.0-windows-arm64.zip",
+      "url": "https://github.com/laolarou726/Pawsh/releases/download/v1.7.1/Pawsh-1.7.1-windows-arm64.zip",
       "hash": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },

@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-23
+
+### Highlights
+
+Hotfix release superseding the withdrawn `v1.7.0` release: fixes an immediate Windows startup freeze and heap-corruption crash (`0xC0000374`) in `pawsh-plugin-quick-launch`'s Win32 Taskbar Jump List publisher caused by manually constructing a `PROPVARIANT` (`VT_LPWSTR`) backed by a Rust `Vec<u16>` while `windows 0.101.0`'s `Drop` calls `PropVariantClear`/`CoTaskMemFree`. Includes all `1.7.0` features—pure-Rust **VNC (`pawsh.vnc`)** and **RDP (`pawsh.rdp`)** remote desktop plugins, GPU tile-atlas **Desktop Pane**, cross-platform **Quick Launch (`pawsh.quick_launch`)**, Recent Workspaces, and multiplexed **SSH remote shell CWD probing** with live bound **SFTP sync**.
+
+### Fixed
+
+- **Windows Jump List Startup Heap-Corruption Crash (`pawsh.quick_launch`)**: Replaced manual `VT_LPWSTR` `PROPVARIANT` construction in `create_shell_link` with OLE-owned `PROPVARIANT::from(spec.title.as_str())`, isolated Windows COM STA Jump List synchronization onto a dedicated short-lived OS thread instead of GPUI's shared Windows threadpool, and added a Windows `IShellLinkW` / `IPropertyStore` `PKEY_TITLE` roundtrip regression test.
+
 ## [1.7.0] - 2026-12-23
 
 ### Highlights
