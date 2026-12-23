@@ -9824,6 +9824,9 @@ mod motion_policy_tests {
         };
 
         let terminal_center = point(px(512.0), px(360.0));
+        // Strictly inside the terminal pane and to the right of the anchored local-profiles
+        // popover (right edge <= 240 + 336 = 576px across Windows, macOS, and Linux).
+        let popover_scrim_over_terminal = point(px(800.0), px(360.0));
         let settings_header = point(px(400.0), px(72.0));
         let scrim_corner = point(px(24.0), px(120.0));
 
@@ -9864,6 +9867,7 @@ mod motion_policy_tests {
         assert_eq!(cursor_at(cx, terminal_center), "IBeam");
 
         // 4. Opening Popover layer resets cursor over terminal area (both stationary and moved).
+        assert_eq!(cursor_at(cx, popover_scrim_over_terminal), "IBeam");
         win.update(cx, |wb, _, cx| {
             wb.set_active_popover(
                 Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
@@ -9879,8 +9883,13 @@ mod motion_policy_tests {
             "Open popover layer must immediately clear terminal IBeam cursor"
         );
         assert_eq!(
-            cursor_at(cx, terminal_center),
+            cursor_at(cx, popover_scrim_over_terminal),
             "Arrow",
+            "Open popover backdrop over terminal must show Arrow cursor instead of terminal IBeam"
+        );
+        assert_ne!(
+            cursor_at(cx, terminal_center),
+            "IBeam",
             "Open popover layer must not leak terminal IBeam cursor"
         );
 

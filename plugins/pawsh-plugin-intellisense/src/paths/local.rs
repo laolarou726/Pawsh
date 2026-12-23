@@ -768,6 +768,18 @@ pub(crate) fn translate_msys_path(path: &str) -> Option<PathBuf> {
     None
 }
 
+fn join_host_relative_path(base: &Path, rel: &str, dialect: Option<ShellDialect>) -> PathBuf {
+    #[cfg(not(windows))]
+    if rel.contains('\\')
+        && (dialect.is_some_and(ShellDialect::is_windows_shell) || !base.join(rel).exists())
+    {
+        return base.join(rel.replace('\\', "/"));
+    }
+    #[cfg(windows)]
+    let _ = dialect;
+    base.join(rel)
+}
+
 pub(crate) fn resolve_cwd_path(cwd: Option<&str>) -> Option<PathBuf> {
     let raw = cwd?.trim();
     if raw.is_empty() {
@@ -781,7 +793,7 @@ pub(crate) fn resolve_cwd_path(cwd: Option<&str>) -> Option<PathBuf> {
         return Some(if after_tilde.is_empty() {
             home
         } else {
-            home.join(after_tilde)
+            join_host_relative_path(&home, after_tilde, None)
         });
     }
     if cfg!(target_os = "windows")
@@ -846,7 +858,7 @@ fn split_path_token_for_dialect(
         let resolved = if dir_rel.is_empty() {
             home
         } else {
-            home.join(dir_rel)
+            join_host_relative_path(&home, dir_rel, dialect)
         };
         let display_prefix = format!("~{sep_char}{dir_rel}");
         return Some((resolved, display_prefix, query.to_string(), sep_char));
@@ -864,7 +876,7 @@ fn split_path_token_for_dialect(
         if candidate_path.is_absolute() || has_windows_drive_prefix(dir_part) {
             candidate_path.to_path_buf()
         } else {
-            resolve_cwd_path(cwd)?.join(candidate_path)
+            join_host_relative_path(&resolve_cwd_path(cwd)?, dir_part, dialect)
         }
     };
 
@@ -1163,7 +1175,7 @@ mod tests {
         // returns live folders immediately via micro-budgeted fast-sync fallback!
         let temp = TempDirGuard::new("fast_sync");
         fs::create_dir_all(temp.path().join("docs")).expect("mkdir docs");
-        fs::create_dir_all(temp.path().join("src")).expect("mkdir src");
+        fs::create_dir_all(temp.path().join("src").join("nested")).expect("mkdir src/nested");
 
         let mut provider = PathProvider::new();
         let opts = PathCompleteOptions {
@@ -1193,6 +1205,40 @@ mod tests {
             )
             .expect("stale hit");
         assert!(stale.entries.iter().any(|e| e.name == "docs"));
+
+        // Relative Windows backslash paths resolve cleanly on Windows, Linux, and macOS while
+        // preserving the user's `\` separator in `insert_text`.
+        let mut ps_provider = PathProvider::new();
+        let ps_opts = PathCompleteOptions {
+            dirs_only: true,
+            allow_sync_fs: true,
+            dialect: ShellDialect::PowerShell,
+            ..PathCompleteOptions::default()
+        };
+        let ps_rel = ps_provider
+            .complete_paths_v2(r".\sr", Some(temp.str_path()), &ps_opts, None)
+            .expect("PowerShell relative backslash path");
+        assert_eq!(ps_rel.query_segment, "sr");
+        assert!(
+            ps_rel
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Directory && i.insert_text == r".\src\"),
+            "expected .\\src\\ completion on all host OSes, got: {:?}",
+            ps_rel.items
+        );
+        let ps_nested = ps_provider
+            .complete_paths_v2(r".\src\ne", Some(temp.str_path()), &ps_opts, None)
+            .expect("PowerShell nested backslash path");
+        assert_eq!(ps_nested.query_segment, "ne");
+        assert!(
+            ps_nested
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Directory && i.insert_text == r".\src\nested\"),
+            "expected .\\src\\nested\\ completion on all host OSes, got: {:?}",
+            ps_nested.items
+        );
     }
 
     #[test]
