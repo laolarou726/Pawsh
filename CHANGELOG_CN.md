@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-23
+
+### 亮点
+
+全面加固本地 PTY、Windows WSL（`WSLENV`）、SSH 交互与 PTY 执行通道、Docker/Podman/Kubernetes 容器 Shell、Mosh 以及 `tmux -u -CC` 全链路的 UTF-8 语言环境、分页器（`less`/`git diff`/`git log`）与真彩色透传，彻底消除各类环境下的 `<XX>` 字节转义；同时修复 Unix/macOS 下的严格静态检查项并升级 GitHub Actions 工作流组件版本。
+
+### 新增
+
+- **UTF-8 `LESSCHARSET` 校验与 Windows `WSLENV` 合并（`pawsh-core`、`pawsh-term`、`pawsh.containers`、`pawsh.mosh`、`pawsh.mux`）**：新增 `is_utf8_lesscharset` 与 `merge_wslenv_entries`，自动将继承的非 UTF-8 `LESSCHARSET`（如 `dos`/`ascii`/`latin1`）规范化为 `utf-8`；在 Windows 上无重复地通过 `WSLENV` 透传 `LESSCHARSET/u` 与 `COLORTERM/u` 至 WSL；并补充 Windows ConPTY 下 `git log` / `git diff` 分页中文渲染回归测试。
+- **SSH PTY UTF-8 默认环境与严格净化（`pawsh-ssh`）**：新增 `resolve_ssh_pty_env_vars` 与 `resolve_process_pty_env_vars`，在交互式 Shell 与 PTY `SshExecTransport` 通道上自动注入安全的 `LANG`、`LESSCHARSET=utf-8` 与 `COLORTERM=truecolor` 默认值（完整尊重显式 `SetEnv` 覆盖及 `SendEnv -PATTERN` 排除规则），并过滤通过 `SendEnv` 传入的非 UTF-8 `LANG`/`LC_ALL`/`LC_CTYPE`/`LESSCHARSET`。
+
+### 修复
+
+- **容器 Shell UTF-8 自动初始化与 `tmux -u` 控制模式（`pawsh.containers`、`pawsh.mux`）**：在 `docker`/`podman exec` 中显式注入 `TERM=xterm-256color`、`COLORTERM=truecolor` 与 `LESSCHARSET=utf-8`，并在容器及 Kubernetes Shell 启动前执行 POSIX `/bin/sh` UTF-8 引导脚本（`CONTAINER_UTF8_BOOTSTRAP`，自动探测并启用镜像已安装的 UTF-8 Locale）；将 `tmux` 控制模式升级为 `-u -CC` 并在 SSH 远程连接时透传 `LANG`/`LC_*`/`LESSCHARSET`/`COLORTERM`。
+- **Unix/macOS 静态检查修复与 CI 工作流升级（`workspace`、`.github/workflows/`）**：修复 `pawsh-app`、`pawsh-ssh`、`pawsh-term` 与 `pawsh-ui` 在 Unix/macOS 下的 rustc/clippy 告警，并将 GitHub Actions 工作流中的 Action 升级至最新稳定版本。
+
 ## [1.6.0] - 2026-12-22
 
 ### 亮点

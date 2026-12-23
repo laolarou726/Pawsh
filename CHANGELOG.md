@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-23
+
+### Highlights
+
+Hardens end-to-end UTF-8 locale, pager (`less`, `git diff`, `git log`), and TrueColor propagation across local PTYs, Windows WSL (`WSLENV`), SSH interactive & exec PTY channels, Docker/Podman/Kubernetes container shells, Mosh, and `tmux -u -CC` so CJK and non-ASCII text renders directly without `<XX>` byte-escaping everywhere; also resolves Unix/macOS strict lint findings and updates GitHub Actions workflow actions to their latest stable versions.
+
+### Added
+
+- **UTF-8 `LESSCHARSET` Validation & Windows `WSLENV` Merging (`pawsh-core`, `pawsh-term`, `pawsh.containers`, `pawsh.mosh`, `pawsh.mux`)**: Added `is_utf8_lesscharset` and `merge_wslenv_entries`, normalized inherited non-UTF-8 `LESSCHARSET` values (such as `dos`/`ascii`/`latin1`) to `utf-8`, forwarded `LESSCHARSET/u` and `COLORTERM/u` via Windows `WSLENV` without duplicating existing entries, and added Windows ConPTY `git log` / `git diff` UTF-8 paging regression tests.
+- **SSH PTY UTF-8 Environment Defaults & Sanitization (`pawsh-ssh`)**: Added `resolve_ssh_pty_env_vars` and `resolve_process_pty_env_vars` to inject safe `LANG`, `LESSCHARSET=utf-8`, and `COLORTERM=truecolor` defaults on interactive shells and PTY `SshExecTransport` channels (strictly preserving explicit `SetEnv` overrides and `SendEnv -PATTERN` negations) while dropping non-UTF-8 `LANG`/`LC_ALL`/`LC_CTYPE`/`LESSCHARSET` values forwarded via `SendEnv`.
+
+### Fixed
+
+- **Container Shell UTF-8 Bootstrap & `tmux -u` Control Mode (`pawsh.containers`, `pawsh.mux`)**: Passed `-e TERM=xterm-256color`, `-e COLORTERM=truecolor`, and `-e LESSCHARSET=utf-8` on `docker`/`podman` exec commands and prepended a POSIX `/bin/sh` UTF-8 locale bootstrap (`CONTAINER_UTF8_BOOTSTRAP`) before `exec`-ing container/Kubernetes shells (auto-selecting an installed UTF-8 locale on minimal `C`/`POSIX` images); updated `tmux` control mode to pass `-u -CC` and forward `LANG`/`LC_*`/`LESSCHARSET`/`COLORTERM` over SSH.
+- **Unix/macOS Lint Compliance & CI Workflow Updates (`workspace`, `.github/workflows/`)**: Resolved Unix and macOS rustc/clippy lint issues in `pawsh-app`, `pawsh-ssh`, `pawsh-term`, and `pawsh-ui`, and updated GitHub Actions workflow steps to their latest stable versions.
+
 ## [1.6.0] - 2026-12-22
 
 ### Highlights
