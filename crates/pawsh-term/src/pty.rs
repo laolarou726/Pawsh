@@ -212,8 +212,8 @@ impl LocalPtyTransport {
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
 
         // Ensure a valid UTF-8 locale and pager charset across Windows, macOS, and Linux so
-        // editors (`vim`, `nano`, `emacs`) and pagers (`less`, `git log`) render non-English
-        // characters directly instead of escaping them as `<e4><b8><ad>` / `<4e2d>`.
+        // editors (`vim`, `nano`, `emacs`) and pagers (`less`, `git diff`, `git log`) render
+        // non-English characters directly instead of escaping them as `<E6><B7><BB>` / `<4e2d>`.
         let locale_plan =
             plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
         for key in locale_plan.remove {
@@ -221,6 +221,19 @@ impl LocalPtyTransport {
         }
         for (key, value) in locale_plan.set {
             cmd.env(key, value);
+        }
+
+        // On Windows, `wsl.exe` only propagates Windows env vars listed in `WSLENV`.
+        // Forward `LESSCHARSET/u` and `COLORTERM/u` into WSL so `git diff` / `git log` / `less`
+        // inside WSL distros with POSIX/C locale render UTF-8 cleanly.
+        #[cfg(target_os = "windows")]
+        {
+            let existing_wslenv = cmd.get_env("WSLENV").and_then(std::ffi::OsStr::to_str);
+            let merged_wslenv = pawsh_core::merge_wslenv_entries(
+                existing_wslenv,
+                &["LESSCHARSET/u", "COLORTERM/u"],
+            );
+            cmd.env("WSLENV", merged_wslenv);
         }
 
         for (key, value) in &self.config.env {
@@ -1636,6 +1649,19 @@ mod tests {
             .and_then(std::ffi::OsStr::to_str)
             .expect("LESSCHARSET must be set for git log / less");
         assert_ne!(lesscharset.trim(), "");
+        #[cfg(target_os = "windows")]
+        {
+            let wslenv = cmd
+                .get_env("WSLENV")
+                .and_then(std::ffi::OsStr::to_str)
+                .expect("WSLENV must forward LESSCHARSET/u into WSL on Windows");
+            assert!(
+                wslenv
+                    .split(':')
+                    .any(|e| e.eq_ignore_ascii_case("LESSCHARSET/u")),
+                "expected LESSCHARSET/u in WSLENV, got {wslenv:?}"
+            );
+        }
 
         // Explicit `LocalShellConfig.env` overrides always win over defaults.
         let mut custom_env = std::collections::BTreeMap::new();
@@ -1789,6 +1815,77 @@ mod tests {
             assert!(
                 less_out.contains("中文测试") && !less_out.contains("<E4>"),
                 "expected less to render UTF-8 Chinese characters without <E4> escaping, got: {less_out:?}"
+            );
+        }
+
+        // 4. When Git for Windows `git.exe` is installed, verify `git log` and `git diff`
+        //    (invoking Git's default `less` pager inside ConPTY) render CJK text directly
+        //    instead of escaping bytes as `<E6><B7><BB>`.
+        let git_exe = Path::new(r"C:\Program Files\Git\cmd\git.exe");
+        if git_exe.is_file() {
+            let repo_dir = std::env::temp_dir()
+                .join(format!("pawsh_utf8_git_diff_test_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&repo_dir);
+            std::fs::create_dir_all(&repo_dir).expect("create temp git repo dir");
+
+            let run_git = |args: &[&str]| {
+                let status = std::process::Command::new(git_exe)
+                    .current_dir(&repo_dir)
+                    .args(args)
+                    .status()
+                    .expect("spawn git helper");
+                assert!(status.success(), "git {args:?} failed: {status}");
+            };
+            run_git(&["init", "-q"]);
+            run_git(&["config", "user.name", "Pawsh Test"]);
+            run_git(&["config", "user.email", "test@pawsh.dev"]);
+            std::fs::write(repo_dir.join("demo.txt"), "line1\n").expect("write initial demo.txt");
+            run_git(&["add", "demo.txt"]);
+            run_git(&["commit", "-q", "-m", "fix(login): wegame添加好友测试"]);
+            std::fs::write(
+                repo_dir.join("demo.txt"),
+                "line1\n中文差异展示 UTF8_DIFF_OK\n",
+            )
+            .expect("update demo.txt");
+
+            let mut clear_pager_env = std::collections::BTreeMap::new();
+            clear_pager_env.insert("GIT_PAGER".to_string(), "less -FRX".to_string());
+            clear_pager_env.insert("PAGER".to_string(), "less -FRX".to_string());
+
+            let log_out = run_conpty_until(
+                LocalShellConfig {
+                    program: Some(git_exe.to_string_lossy().into_owned()),
+                    args: vec![
+                        "-p".to_string(),
+                        "log".to_string(),
+                        "-n".to_string(),
+                        "1".to_string(),
+                    ],
+                    working_dir: Some(repo_dir.clone()),
+                    env: clear_pager_env.clone(),
+                },
+                |text| text.contains("wegame"),
+            )
+            .await;
+            assert!(
+                log_out.contains("添加好友测试") && !log_out.contains("<E6>"),
+                "expected git log pager to render UTF-8 Chinese characters without <E6> escaping, got: {log_out:?}"
+            );
+
+            let diff_out = run_conpty_until(
+                LocalShellConfig {
+                    program: Some(git_exe.to_string_lossy().into_owned()),
+                    args: vec!["-p".to_string(), "diff".to_string()],
+                    working_dir: Some(repo_dir.clone()),
+                    env: clear_pager_env,
+                },
+                |text| text.contains("UTF8_DIFF_OK"),
+            )
+            .await;
+            let _ = std::fs::remove_dir_all(&repo_dir);
+            assert!(
+                diff_out.contains("中文差异展示") && !diff_out.contains("<E4>"),
+                "expected git diff pager to render UTF-8 Chinese characters without <E4> escaping, got: {diff_out:?}"
             );
         }
     }
