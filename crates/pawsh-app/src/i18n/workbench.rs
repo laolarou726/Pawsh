@@ -145,6 +145,30 @@ pawsh_core::define_catalog! {
             en: "New Window",
             zh_cn: "新建窗口",
         },
+        WorkspaceFoldersTitle => "workspace_folders.title" {
+            en: "WORKSPACE FOLDERS",
+            zh_cn: "工作区文件夹",
+        },
+        WorkspaceFoldersEmpty => "workspace_folders.empty" {
+            en: "No recent folders yet",
+            zh_cn: "暂无最近打开的文件夹",
+        },
+        WorkspaceFoldersOpenPicker => "workspace_folders.open_picker" {
+            en: "Open Folder…",
+            zh_cn: "打开文件夹…",
+        },
+        WorkspaceFoldersPin => "workspace_folders.pin" {
+            en: "Pin Folder",
+            zh_cn: "固定文件夹",
+        },
+        WorkspaceFoldersUnpin => "workspace_folders.unpin" {
+            en: "Unpin Folder",
+            zh_cn: "取消固定文件夹",
+        },
+        WorkspaceFoldersMissing => "workspace_folders.missing" (fn workspace_folders_missing(path)) {
+            en: "Folder not found: {path}",
+            zh_cn: "找不到文件夹：{path}",
+        },
         DragBadgeNewWindow => "drag.badge_new_window" {
             en: "↗ New Window",
             zh_cn: "↗ 新窗口",

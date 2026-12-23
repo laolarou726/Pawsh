@@ -111,11 +111,10 @@ pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGr
     match tab.id.as_str() {
         "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
         "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "tabs" | "search"
-        | "notifications" | "cloud_sync" | "shortcuts_hud" | "triggers" | "recorder" | "ai" => {
-            SettingsNavGroup::Tools
-        }
+        | "notifications" | "quick_launch" | "cloud_sync" | "shortcuts_hud" | "triggers"
+        | "recorder" | "ai" => SettingsNavGroup::Tools,
         "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" | "serial" | "telnet"
-        | "containers" | "mosh" | "mux" => SettingsNavGroup::Remote,
+        | "containers" | "mosh" | "mux" | "vnc" | "rdp" => SettingsNavGroup::Remote,
         _ => {
             if tab.priority < 40 {
                 SettingsNavGroup::Appearance

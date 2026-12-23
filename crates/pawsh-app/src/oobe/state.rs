@@ -450,7 +450,7 @@ pub enum OobePresetBundle {
     Recommended,
     /// Ultra-clean minimal setup (retains only `pawsh.themes` if available so Step 2's palette applies).
     Minimal,
-    /// Enables every compiled plugin (all 32 in default builds: 31 built-in + `pawsh.external_runtime`).
+    /// Enables every compiled plugin (all 33 in default builds: 32 built-in + `pawsh.external_runtime`).
     FullSuite,
 }
 
@@ -803,7 +803,7 @@ pub fn default_theme_options() -> Vec<OobeThemeOption> {
     }
 }
 
-/// Returns the complete 32-plugin catalog metadata (31 built-in plugins + `pawsh.external_runtime`,
+/// Returns the complete 33-plugin catalog metadata (32 built-in plugins + `pawsh.external_runtime`,
 /// with zero compile-time coupling to plugin crates).
 pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
     vec![
@@ -853,7 +853,7 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             true,
         )
         .with_feature_tags(["oobe.tag.minimap"]),
-        // Productivity (12)
+        // Productivity (13)
         OobePluginOption::new(
             "pawsh.command_palette",
             "oobe.plugin.command_palette.name",
@@ -909,6 +909,15 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
         )
         .with_dependencies(["pawsh.command_blocks"])
         .with_feature_tags(["oobe.tag.notifications"]),
+        OobePluginOption::new(
+            "pawsh.quick_launch",
+            "oobe.plugin.quick_launch.name",
+            "oobe.plugin.quick_launch.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.quick_launch"]),
         OobePluginOption::new(
             "pawsh.shortcuts_hud",
             "oobe.plugin.shortcuts_hud.name",
@@ -1039,6 +1048,24 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             false,
         )
         .with_feature_tags(["oobe.tag.telnet"]),
+        OobePluginOption::new(
+            "pawsh.vnc",
+            "oobe.plugin.vnc.name",
+            "oobe.plugin.vnc.desc",
+            OobePluginCategory::RemoteSsh,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.vnc"]),
+        OobePluginOption::new(
+            "pawsh.rdp",
+            "oobe.plugin.rdp.name",
+            "oobe.plugin.rdp.desc",
+            OobePluginCategory::RemoteSsh,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.rdp"]),
         // Workspace (7)
         OobePluginOption::new(
             "pawsh.tabs",
@@ -1144,6 +1171,7 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
         "pawsh.search" => cfg!(feature = "plugin-search"),
         "pawsh.minimap" => cfg!(feature = "plugin-minimap"),
         "pawsh.notifications" => cfg!(feature = "plugin-notifications"),
+        "pawsh.quick_launch" => cfg!(feature = "plugin-quick-launch"),
         "pawsh.cloud_sync" => cfg!(feature = "plugin-cloud-sync"),
         "pawsh.shortcuts_hud" => cfg!(feature = "plugin-shortcuts-hud"),
         "pawsh.snippets" => cfg!(feature = "plugin-snippets"),
@@ -1154,6 +1182,8 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
         "pawsh.mosh" => cfg!(feature = "plugin-mosh"),
         "pawsh.serial" => cfg!(feature = "plugin-serial"),
         "pawsh.telnet" => cfg!(feature = "plugin-telnet"),
+        "pawsh.vnc" => cfg!(feature = "plugin-vnc"),
+        "pawsh.rdp" => cfg!(feature = "plugin-rdp"),
         "pawsh.mux" => cfg!(feature = "plugin-mux"),
         "pawsh.external_runtime" => cfg!(feature = "external-plugins"),
         _ => false,
@@ -1794,11 +1824,11 @@ mod tests {
     #[test]
     fn plugin_presets_recommended_minimal_and_full_suite_behave_accurately() {
         let mut state = sample_state();
-        assert_eq!(state.plugins.len(), 32);
+        assert_eq!(state.plugins.len(), 35);
 
-        // Initialized to Recommended (17 core-polish & productivity plugins, not cluttered)
+        // Initialized to Recommended (18 core-polish & productivity plugins, not cluttered)
         assert_eq!(state.active_preset(), Some(OobePresetBundle::Recommended));
-        assert_eq!(state.enabled_plugin_count(), 17);
+        assert_eq!(state.enabled_plugin_count(), 18);
         assert!(state.is_plugin_enabled("pawsh.themes"));
         assert!(state.is_plugin_enabled("pawsh.command_palette"));
         assert!(state.is_plugin_enabled("pawsh.ssh"));
@@ -1806,6 +1836,7 @@ mod tests {
         assert!(state.is_plugin_enabled("pawsh.search"));
         assert!(state.is_plugin_enabled("pawsh.minimap"));
         assert!(state.is_plugin_enabled("pawsh.notifications"));
+        assert!(state.is_plugin_enabled("pawsh.quick_launch"));
         assert!(state.is_plugin_enabled("pawsh.shortcuts_hud"));
         assert!(state.is_plugin_enabled("pawsh.cloud_sync"));
         assert!(state.is_plugin_enabled("pawsh.snippets"));
@@ -1818,6 +1849,8 @@ mod tests {
         assert!(!state.is_plugin_enabled("pawsh.mosh"));
         assert!(!state.is_plugin_enabled("pawsh.serial"));
         assert!(!state.is_plugin_enabled("pawsh.telnet"));
+        assert!(!state.is_plugin_enabled("pawsh.vnc"));
+        assert!(!state.is_plugin_enabled("pawsh.rdp"));
         assert!(!state.is_plugin_enabled("pawsh.mux"));
         assert!(!state.is_plugin_enabled("pawsh.external_runtime"));
 
@@ -1828,10 +1861,10 @@ mod tests {
             .expect("pawsh.ai in catalog");
         assert!(!ai_opt.default_enabled);
 
-        // FullSuite enables all 32
+        // FullSuite enables all 35
         state.apply_preset(OobePresetBundle::FullSuite);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
-        assert_eq!(state.enabled_plugin_count(), 32);
+        assert_eq!(state.enabled_plugin_count(), 35);
 
         // Minimal keeps terminal ultra-clean (only pawsh.themes so Step 2 palette applies)
         state.apply_preset(OobePresetBundle::Minimal);
@@ -1847,7 +1880,7 @@ mod tests {
 
         // enable_all_plugins restores FullSuite
         state.enable_all_plugins();
-        assert_eq!(state.enabled_plugin_count(), 32);
+        assert_eq!(state.enabled_plugin_count(), 35);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
     }
 

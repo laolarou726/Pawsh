@@ -1,5 +1,5 @@
-//! Single source of truth for localized metadata (names and descriptions) of all 32 built-in
-//! and runtime Pawsh plugins (31 built-in plugins + `pawsh.external_runtime`).
+//! Single source of truth for localized metadata (names and descriptions) of all 33 built-in
+//! and runtime Pawsh plugins (32 built-in plugins + `pawsh.external_runtime`).
 //!
 //! Generates BOTH the Preferences Plugins tab (`core.plugins.meta.pawsh.<slug>.{name,desc}`)
 //! and OOBE Step 3 (`oobe.plugin.<slug>.{name,desc}`) translation bundles from one canonical
@@ -63,7 +63,7 @@ macro_rules! define_builtin_plugins_meta {
             }
         ),* $(,)?
     ) => {
-        /// All 32 canonical built-in & runtime Pawsh plugin metadata entries.
+        /// All 33 canonical built-in & runtime Pawsh plugin metadata entries.
         pub const BUILTIN_PLUGINS_META: &[PluginMetaEntry] = &[
             $(
                 PluginMetaEntry {
@@ -176,7 +176,7 @@ define_builtin_plugins_meta! {
         desc_en: "Scrollback minimap with search markers",
         desc_zh: "带搜索标记的回滚小地图",
     },
-    // Productivity (12)
+    // Productivity (13)
     "pawsh.command_palette" => "command_palette" {
         name_en: "Command Palette",
         name_zh: "命令面板",
@@ -212,6 +212,12 @@ define_builtin_plugins_meta! {
         name_zh: "命令完成通知",
         desc_en: "Desktop alerts when commands finish",
         desc_zh: "命令结束时发送桌面通知",
+    },
+    "pawsh.quick_launch" => "quick_launch" {
+        name_en: "Taskbar & Dock Quick Launch",
+        name_zh: "任务栏与程序坞快捷历史",
+        desc_en: "Right-click taskbar or dock icon to reopen recent & pinned sessions",
+        desc_zh: "右键任务栏或程序坞图标快速打开最近与固定的会话",
     },
     "pawsh.shortcuts_hud" => "shortcuts_hud" {
         name_en: "Shortcuts Cheat Sheet HUD",
@@ -297,6 +303,18 @@ define_builtin_plugins_meta! {
         name_zh: "Telnet 与原始 TCP",
         desc_en: "Telnet and raw TCP socket sessions",
         desc_zh: "Telnet 与原始 TCP 会话",
+    },
+    "pawsh.vnc" => "vnc" {
+        name_en: "VNC Remote Desktop",
+        name_zh: "VNC 远程桌面",
+        desc_en: "High-performance pure-Rust VNC (RFB 3.8) graphical sessions",
+        desc_zh: "高性能纯 Rust VNC (RFB 3.8) 图形远程桌面会话",
+    },
+    "pawsh.rdp" => "rdp" {
+        name_en: "RDP Remote Desktop",
+        name_zh: "RDP 远程桌面",
+        desc_en: "High-performance pure-Rust RDP (NLA / GFX / HiDPI) graphical sessions",
+        desc_zh: "高性能纯 Rust RDP (NLA / GFX / HiDPI) 图形远程桌面会话",
     },
     // Workspace (7)
     "pawsh.tabs" => "tabs" {
@@ -388,8 +406,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn builtin_plugins_meta_has_32_unique_non_empty_entries() {
-        assert_eq!(BUILTIN_PLUGINS_META.len(), 32);
+    fn builtin_plugins_meta_has_35_unique_non_empty_entries() {
+        assert_eq!(BUILTIN_PLUGINS_META.len(), 35);
         let mut ids = BTreeSet::new();
         let mut slugs = BTreeSet::new();
         for entry in BUILTIN_PLUGINS_META {

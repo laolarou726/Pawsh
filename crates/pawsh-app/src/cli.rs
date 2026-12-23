@@ -126,6 +126,24 @@ impl CliLaunchOptions {
         }
     }
 
+    /// Returns a cloned [`CliLaunchOptions`] suitable for secondary windows (such as New Window,
+    /// restored secondary windows, or torn-off tab windows), stripping one-shot launch parameters.
+    #[must_use]
+    pub fn for_secondary_window(&self) -> Self {
+        let mut opts = self.clone();
+        opts.initial_command = None;
+        opts.initial_cwd = None;
+        opts.open_settings = false;
+        opts.settings_tab = None;
+        opts.plugin_flags.retain(|(flag, _)| {
+            !matches!(
+                flag.as_str(),
+                "--open-history" | "open-history" | "--open-quick-connect" | "open-quick-connect"
+            )
+        });
+        opts
+    }
+
     /// Returns `true` when this launch should attempt to forward opening a tab to an already
     /// running Pawsh instance over local IPC before spawning a new GUI process.
     #[inline]

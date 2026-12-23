@@ -28,6 +28,8 @@ use crate::core_settings::{
     SettingsModalMotion, TAB_ABOUT, TerminalAdvancedActionHandler, ordered_settings_tabs,
     render_core_settings_modal, resolve_active_settings_tab,
 };
+use crate::desktop_pane::toolbar::{DesktopToolbarProps, render_live_settings_drawer};
+use crate::desktop_pane::{DesktopOverlaySyncCallback, DesktopPaneView};
 use crate::i18n::{AppSettingsKey, WorkbenchKey, init_app_i18n};
 use crate::logging_init::LogRuntime;
 use crate::oobe::{
@@ -61,18 +63,18 @@ use gpui_kit::{
     AnimationExt, AnyElement, AnyWindowHandle, AppContext, BorrowAppContext, Bounds, ClipboardItem,
     Context, DispatchPhase, DisplayId, DragMoveEvent, ElementId, ElementInputHandler, Entity,
     FocusHandle, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Size, Styled, Subscription,
-    Task, Window, canvas, div, point, px, size,
+    MouseDownEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, Size,
+    Styled, Subscription, Task, Window, canvas, div, point, px, size,
 };
 use observer_bridge::{ObserverLineQueue, SessionObserverBridge};
 use parking_lot::RwLock;
 use pawsh_components::{Card, EmptyState, TextEditState, Toast, Tone};
 use pawsh_config::{
     AppConfig, ConfigStore, KeybindingConflict, KeybindingPlatform, KeybindingsConfig,
-    PersistedWindowState, WindowCloseBehavior,
+    PersistedWindowState, WindowCloseBehavior, normalize_workspace_folder_path,
 };
 use pawsh_core::{
-    BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState,
+    BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState, DesktopSize,
     EnvironmentVisualStyle, HighlightSpan, I18nSnapshot, LayoutNode, Locale, MinimapSnapshot,
     NoticeLevel, NotificationProtocol, Osc133Marker, PaneId, PluginId, RgbColor, RowHighlighter,
     SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionNotice,
@@ -113,7 +115,7 @@ use rustc_hash::FxHasher;
 use state::{ActiveSessionNotice, CoreSessionMeta, CoreState, WorkspaceTab, layout_leaves};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -255,6 +257,8 @@ impl KeybindingsSnapshotProvider for WorkbenchKeybindingsSnapshotProvider {
 pub enum WorkbenchStartupMode {
     /// Standard fresh window (honoring CLI `--cwd` / `--cmd`).
     Default,
+    /// Fresh window directly initialized with a specific [`SessionTarget`] (e.g. OS quick-launch).
+    InitialTarget(SessionTarget),
     /// Restores persisted tabs, split layouts, CWDs, SSH targets, and closed-tab history (`P0.6`).
     RestoreWindow(PersistedWindowState),
     /// Adopts a live detached tab torn off from another open window without terminating its PTY/SSH (`P0.6`).
@@ -748,6 +752,7 @@ pub struct PawshWorkbench {
     pub plugin_host: PluginHost,
     pub ui_extensions: UiExtensionRegistry,
     pub pane_views: HashMap<PaneId, Entity<TerminalPaneView>>,
+    pub desktop_pane_views: HashMap<PaneId, Entity<DesktopPaneView>>,
     pub theme: Arc<ResolvedTheme>,
     pub motion: MotionPolicy,
     pub os_reduce_motion: bool,
@@ -812,11 +817,14 @@ pub struct PawshWorkbench {
     last_seen_appearance_rev: u64,
     last_seen_config_watch_rev: u64,
     last_seen_tab_transfer_rev: u64,
+    last_seen_recent_workspaces_rev: u64,
     #[cfg(feature = "external-plugins")]
     last_seen_external_plugins_rev: u64,
     pub(super) fg_cmd_poll_notify: Arc<Notify>,
     save_debounce_task: Option<Task<()>>,
     workspace_save_task: Option<Task<()>>,
+    recent_workspaces_save_task: Option<Task<()>>,
+    recent_workspaces_dirty: bool,
     notice_dismiss_task: Option<Task<()>>,
     profile_refresh_task: Option<Task<()>>,
     focus_probe_task: Option<Task<()>>,
@@ -838,6 +846,7 @@ pub struct PawshWorkbench {
 
 impl Drop for PawshWorkbench {
     fn drop(&mut self) {
+        self.flush_recent_workspaces_sync();
         self.observer_bridge.detach_all();
         self.workspace_hub.unregister_window(self.state.window_id);
         self.session_workers_map.write().clear();
@@ -905,6 +914,7 @@ impl PawshWorkbench {
             initial_appearance_rev,
             initial_config_watch_rev,
             initial_tab_transfer_rev,
+            initial_recent_workspaces_rev,
         ) = if cx.has_global::<AppSharedContext>() {
             let shared = cx.global::<AppSharedContext>();
             let (mgr, rx) = SessionManager::with_runtime_and_hub(
@@ -922,6 +932,7 @@ impl PawshWorkbench {
                 shared.appearance_revision,
                 shared.config_watch_revision,
                 shared.tab_transfer_revision,
+                shared.recent_workspaces_revision,
             )
         } else {
             let (mgr, rx) =
@@ -939,6 +950,7 @@ impl PawshWorkbench {
                 Arc::new(WorkspaceHubState::new()),
                 LogRuntime::noop(log_dir, config.logging.enabled),
                 fallback_updater,
+                0,
                 0,
                 0,
                 0,
@@ -1100,7 +1112,7 @@ impl PawshWorkbench {
 
         let resolved_cli_cwd = resolve_cli_initial_cwd(cli_opts.initial_cwd.as_ref());
 
-        let (state, prepared_startup) = match startup_mode {
+        let (mut state, prepared_startup) = match startup_mode {
             WorkbenchStartupMode::AdoptedTab(transfer) => {
                 let active_tab_id = transfer.active_tab_id;
                 let mut sessions_map = HashMap::new();
@@ -1202,14 +1214,62 @@ impl PawshWorkbench {
                     },
                 )
             }
-            _ => {
-                let (state, pane_id, session_id) = CoreState::new_with_cwd(
+            WorkbenchStartupMode::InitialTarget(initial_target) => {
+                let (state, pane_id, session_id) = CoreState::new_with_target(
                     config_store,
                     config,
                     cli_opts.open_settings,
                     cli_opts.settings_tab.clone(),
-                    resolved_cli_cwd.as_deref(),
+                    initial_target,
                 );
+                (
+                    state,
+                    PreparedStartup::Fresh {
+                        pane_id,
+                        session_id,
+                    },
+                )
+            }
+            _ => {
+                // If a plugin CLI flag (e.g. `--open-history <id>`) requested an immediate tab on
+                // a fresh launch with no explicit `--cwd`/`--cmd`, launch directly into that target
+                // instead of spawning an unused throwaway default shell tab alongside it.
+                let startup_target =
+                    if resolved_cli_cwd.is_none() && cli_opts.initial_command.is_none() {
+                        startup_actions
+                            .iter()
+                            .position(|act| {
+                                matches!(
+                                    act,
+                                    HostAction::OpenTab(_) | HostAction::OpenNewWindowWithTarget(_)
+                                )
+                            })
+                            .and_then(|idx| match startup_actions.remove(idx) {
+                                HostAction::OpenTab(target)
+                                | HostAction::OpenNewWindowWithTarget(target) => Some(target),
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
+
+                let (state, pane_id, session_id) = if let Some(target) = startup_target {
+                    CoreState::new_with_target(
+                        config_store,
+                        config,
+                        cli_opts.open_settings,
+                        cli_opts.settings_tab.clone(),
+                        target,
+                    )
+                } else {
+                    CoreState::new_with_cwd(
+                        config_store,
+                        config,
+                        cli_opts.open_settings,
+                        cli_opts.settings_tab.clone(),
+                        resolved_cli_cwd.as_deref(),
+                    )
+                };
                 (
                     state,
                     PreparedStartup::Fresh {
@@ -1220,6 +1280,12 @@ impl PawshWorkbench {
             }
         };
         sync_local_profile_commands(plugin_host.commands_mut(), &state.local_profiles.profiles);
+
+        if let Some(shared_recent) = workspace_hub.recent_workspaces() {
+            state.recent_workspaces = shared_recent;
+        } else {
+            workspace_hub.set_recent_workspaces(state.recent_workspaces.clone());
+        }
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -1298,6 +1364,9 @@ impl PawshWorkbench {
             for pane in this.pane_views.values() {
                 pane.update(cx, |p, cx| p.set_window_active(active, cx));
             }
+            for pane in this.desktop_pane_views.values() {
+                pane.update(cx, |p, cx| p.set_window_active(active, cx));
+            }
             if !active {
                 if !cx.has_active_drag() && this.active_tab_drag.is_some() {
                     this.cancel_active_tab_drag(cx);
@@ -1367,6 +1436,7 @@ impl PawshWorkbench {
                     config_watch_rev,
                     config_watch_event,
                     tab_transfer_rev,
+                    recent_workspaces_rev,
                     shared_motion,
                     shared_ui_reduce,
                     shared_system_accent,
@@ -1395,6 +1465,7 @@ impl PawshWorkbench {
                         shared.config_watch_revision,
                         watch_ev,
                         shared.tab_transfer_revision,
+                        shared.recent_workspaces_revision,
                         shared.shared_motion_policy,
                         shared.ui_reduce_motion,
                         shared.shared_system_accent,
@@ -1455,6 +1526,13 @@ impl PawshWorkbench {
                             });
                         });
                     });
+                    should_notify = true;
+                }
+                if recent_workspaces_rev != this.last_seen_recent_workspaces_rev {
+                    this.last_seen_recent_workspaces_rev = recent_workspaces_rev;
+                    if let Some(shared_recent) = this.workspace_hub.recent_workspaces() {
+                        this.state.recent_workspaces = shared_recent;
+                    }
                     should_notify = true;
                 }
                 #[cfg(feature = "external-plugins")]
@@ -1745,6 +1823,7 @@ impl PawshWorkbench {
             plugin_host,
             ui_extensions,
             pane_views: HashMap::new(),
+            desktop_pane_views: HashMap::new(),
             theme,
             motion,
             os_reduce_motion,
@@ -1809,11 +1888,14 @@ impl PawshWorkbench {
             last_seen_appearance_rev: initial_appearance_rev,
             last_seen_config_watch_rev: initial_config_watch_rev,
             last_seen_tab_transfer_rev: initial_tab_transfer_rev,
+            last_seen_recent_workspaces_rev: initial_recent_workspaces_rev,
             #[cfg(feature = "external-plugins")]
             last_seen_external_plugins_rev: initial_external_plugins_rev,
             fg_cmd_poll_notify,
             save_debounce_task: None,
             workspace_save_task: None,
+            recent_workspaces_save_task: None,
+            recent_workspaces_dirty: false,
             notice_dismiss_task: None,
             profile_refresh_task: None,
             focus_probe_task: None,
@@ -1841,6 +1923,10 @@ impl PawshWorkbench {
         if let pawsh_config::AudioBellMode::Custom(ref path) = wb.state.config.terminal.audio_bell {
             wb.state.terminal_ui.audio_bell_path_input =
                 TextEditState::new(path.to_string_lossy().into_owned());
+        }
+
+        if let Some(ref cli_dir) = resolved_cli_cwd {
+            wb.record_recent_workspace_folder(cli_dir, cx);
         }
 
         // Mount startup panes according to launch mode (Fresh, Restored Workspace, or Adopted Live Tab).
@@ -3406,10 +3492,29 @@ impl PawshWorkbench {
         self.open_new_workbench_window_with_cwd(None, source_window, cx);
     }
 
+    /// Restores the window if it is currently minimized to the OS system tray.
+    pub fn restore_from_tray_if_needed(&mut self, window: &Window) {
+        if self.system_tray.in_tray {
+            self.system_tray.restore_from_tray(window);
+        }
+    }
+
     /// Opens an additional independent `PawshWorkbench` window optionally rooted in `initial_cwd`,
     /// cascaded relative to `source_window` when available.
     pub fn open_new_workbench_window_with_cwd(
         &mut self,
+        initial_cwd: Option<PathBuf>,
+        source_window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_workbench_window_with_target(None, initial_cwd, source_window, cx);
+    }
+
+    /// Opens an additional independent `PawshWorkbench` window initialized either with an explicit
+    /// `initial_target` (SSH, container, local directory, etc.) or optional `initial_cwd`.
+    pub fn open_new_workbench_window_with_target(
+        &mut self,
+        initial_target: Option<SessionTarget>,
         initial_cwd: Option<PathBuf>,
         source_window: Option<&Window>,
         cx: &mut Context<Self>,
@@ -3421,11 +3526,9 @@ impl PawshWorkbench {
             .try_global::<AppSharedContext>()
             .and_then(|s| s.external_plugin_host.clone());
         let mut cli_opts = if cx.has_global::<AppSharedContext>() {
-            let mut opts = cx.global::<AppSharedContext>().cli_opts.clone();
-            opts.initial_command = None;
-            opts.initial_cwd = None;
-            opts.open_settings = false;
-            opts
+            cx.global::<AppSharedContext>()
+                .cli_opts
+                .for_secondary_window()
         } else {
             CliLaunchOptions::default()
         };
@@ -3454,15 +3557,20 @@ impl PawshWorkbench {
             window_drag::resolve_cascaded_window_placement(source_window, cx);
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
         let options = pawsh_window_options_on_display(bounds, display_id, bg_appearance);
+        let startup_mode = initial_target.map_or(
+            WorkbenchStartupMode::Default,
+            WorkbenchStartupMode::InitialTarget,
+        );
 
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                PawshWorkbench::new(
+                PawshWorkbench::new_with_startup(
                     config_store,
                     config,
                     plugin_host,
                     ui_extensions,
                     cli_opts,
+                    startup_mode,
                     window,
                     cx,
                 )
@@ -3572,6 +3680,11 @@ impl PawshWorkbench {
                 pane.set_visual_effects(visual_effects.clone(), cx);
             });
         }
+        for pane in self.desktop_pane_views.values() {
+            pane.update(cx, |pane, cx| {
+                pane.set_appearance(Arc::clone(&theme), motion, cx);
+            });
+        }
     }
 
     pub fn adjust_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
@@ -3662,6 +3775,16 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .plugin_host
+            .desktop_provider(&target.transport_id)
+            .is_some()
+        {
+            self.create_and_start_desktop_pane(
+                pane_id, session_id, target, focused, visible, window, cx,
+            );
+            return;
+        }
         let sink = Self::make_action_sink(cx);
         let on_size_changed = Some(Self::make_size_changed_callback(cx));
 
@@ -3741,6 +3864,145 @@ impl PawshWorkbench {
 
         self.pane_views.insert(pane_id, pane_entity);
         self.start_session_worker(pane_id, session_id, target, initial_size, window, cx);
+    }
+
+    fn initial_desktop_viewport(window: &Window) -> DesktopSize {
+        let vp = window.viewport_size();
+        let scale = window.scale_factor();
+        let safe_scale = if scale.is_finite() && scale > 0.5 {
+            scale
+        } else {
+            1.0
+        };
+        let logical_w = f32::from(vp.width);
+        let logical_h = (f32::from(vp.height) - 72.0).max(0.0);
+        if !logical_w.is_finite()
+            || !logical_h.is_finite()
+            || logical_w < 320.0
+            || logical_h < 240.0
+        {
+            return DesktopSize::default();
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "viewport dimensions are finite and clamped strictly within valid u32 desktop bounds"
+        )]
+        let raw_w = (logical_w * safe_scale).round().clamp(320.0, 8192.0) as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "viewport dimensions are finite and clamped strictly within valid u32 desktop bounds"
+        )]
+        let raw_h = (logical_h * safe_scale).round().clamp(240.0, 4320.0) as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "DPI scale percent is clamped into [100, 500]"
+        )]
+        let scale_pct = (safe_scale * 100.0).round().clamp(100.0, 500.0) as u16;
+        DesktopSize::new((raw_w & !1).max(320), (raw_h & !1).max(240), scale_pct)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "desktop pane factory threads pane/session IDs, target, visibility flags, and GPUI context"
+    )]
+    fn create_and_start_desktop_pane(
+        &mut self,
+        pane_id: PaneId,
+        session_id: SessionId,
+        target: &SessionTarget,
+        focused: bool,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sink = Self::make_action_sink(cx);
+        let theme = Arc::clone(&self.theme);
+        let motion = self.motion;
+        let window_active = window.is_window_active();
+        let target_clone = target.clone();
+        let weak_wb = cx.weak_entity();
+        let on_overlay_sync: DesktopOverlaySyncCallback = Rc::new(move |cx| {
+            let _ = weak_wb.update(cx, |_, cx| cx.notify());
+        });
+
+        let desktop_entity = cx.new(|cx| {
+            let mut pane = DesktopPaneView::new(
+                pane_id,
+                session_id,
+                target_clone,
+                theme,
+                motion,
+                focused,
+                visible,
+                sink,
+            );
+            pane.set_on_overlay_sync(Some(on_overlay_sync));
+            if !window_active {
+                pane.set_window_active(false, cx);
+            }
+            pane
+        });
+
+        self.desktop_pane_views.insert(pane_id, desktop_entity);
+        self.start_desktop_session(pane_id, session_id, target, window, cx);
+    }
+
+    fn start_desktop_session(
+        &mut self,
+        pane_id: PaneId,
+        session_id: SessionId,
+        target: &SessionTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let frame_notify = Arc::new(Notify::new());
+        let initial_viewport = Self::initial_desktop_viewport(window);
+        match self.sessions.spawn_desktop_session(
+            session_id,
+            target,
+            initial_viewport,
+            &self.plugin_host,
+            Arc::clone(&frame_notify),
+        ) {
+            Ok((session, framebuffer)) => {
+                if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                    desktop.update(cx, |pane, cx| {
+                        pane.set_connection_state(ConnectionState::Connecting, cx);
+                        pane.bind_session(session, framebuffer, frame_notify, cx);
+                    });
+                }
+                self.sync_workspace_hub();
+                self.bump_shared_ui_revision(cx);
+                let mut follow = VecDeque::new();
+                self.broadcast_host_event(
+                    &HostEvent::SessionOpened {
+                        session_id,
+                        target: target.clone(),
+                    },
+                    &mut follow,
+                    window,
+                    cx,
+                );
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+            }
+            Err(err) => {
+                let failed = ConnectionState::Failed {
+                    error: err.to_string(),
+                };
+                if let Some(meta) = self.state.sessions.get_mut(&session_id) {
+                    meta.connection_state = failed.clone();
+                }
+                if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                    desktop.update(cx, |pane, cx| pane.set_connection_state(failed, cx));
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn start_session_worker(
@@ -4137,6 +4399,9 @@ impl PawshWorkbench {
         }
 
         self.pane_views.remove(&pane_id);
+        if let Some(desktop) = self.desktop_pane_views.remove(&pane_id) {
+            desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
+        }
         a11y::remove_pane_a11y_node(&mut self.a11y, pane_id);
         if self.state.zoomed_pane == Some(pane_id) {
             self.state.zoomed_pane = None;
@@ -4191,6 +4456,9 @@ impl PawshWorkbench {
         for (pid, sid) in removed.terminal_leaves() {
             self.observer_bridge.cleanup_session(sid);
             self.pane_views.remove(&pid);
+            if let Some(desktop) = self.desktop_pane_views.remove(&pid) {
+                desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
+            }
             a11y::remove_pane_a11y_node(&mut self.a11y, pid);
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
@@ -4378,8 +4646,12 @@ impl PawshWorkbench {
             };
         }
 
-        // Seamless hot-swap preserves 100% of terminal scrollback, grid, CWD, and OSC 133 blocks!
-        if self
+        if self.desktop_pane_views.contains_key(&pane_id)
+            || self.sessions.is_desktop_session(session_id)
+        {
+            self.sessions.close_session(session_id);
+            self.start_desktop_session(pane_id, session_id, &target, window, cx);
+        } else if self
             .sessions
             .replace_transport(session_id, &target, &self.plugin_host)
             .is_err()
@@ -4407,6 +4679,10 @@ impl PawshWorkbench {
                     pane.update(cx, |pane, cx| {
                         pane.set_focus_and_visibility(is_focused, is_visible, cx);
                     });
+                } else if let Some(desktop) = self.desktop_pane_views.get(&pid) {
+                    desktop.update(cx, |pane, cx| {
+                        pane.set_focus_and_visibility(is_focused, is_visible, cx);
+                    });
                 }
             }
         }
@@ -4425,6 +4701,11 @@ impl PawshWorkbench {
         for pane in self.pane_views.values() {
             pane.update(cx, |pane, _cx| {
                 pane.set_suppress_scroll(suppress);
+            });
+        }
+        for pane in self.desktop_pane_views.values() {
+            pane.update(cx, |pane, _cx| {
+                pane.set_suppress_input(suppress);
             });
         }
     }
@@ -5007,6 +5288,9 @@ impl PawshWorkbench {
             for (pid, sid) in tab.terminal_leaves() {
                 self.observer_bridge.detach_session(sid);
                 self.pane_views.remove(&pid);
+                if let Some(desktop) = self.desktop_pane_views.remove(&pid) {
+                    desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
+                }
                 self.session_workers_map.write().remove(&sid);
                 self.search_overlay_store.remove(sid);
                 self.command_line_tracker.remove_session(sid);
@@ -5128,11 +5412,9 @@ impl PawshWorkbench {
         let config_store = self.state.config_store.clone();
         let config = self.state.config.clone();
         let cli_opts = if cx.has_global::<AppSharedContext>() {
-            let mut opts = cx.global::<AppSharedContext>().cli_opts.clone();
-            opts.initial_command = None;
-            opts.initial_cwd = None;
-            opts.open_settings = false;
-            opts
+            cx.global::<AppSharedContext>()
+                .cli_opts
+                .for_secondary_window()
         } else {
             CliLaunchOptions::default()
         };
@@ -5516,7 +5798,8 @@ impl PawshWorkbench {
         }));
     }
 
-    fn flush_workspace_state_sync(&self, window: &Window) {
+    fn flush_workspace_state_sync(&mut self, window: &Window) {
+        self.flush_recent_workspaces_sync();
         if !self.state.config.workspace.restore_workspace {
             return;
         }
@@ -5542,7 +5825,174 @@ impl PawshWorkbench {
         }
     }
 
-    fn flush_workspace_state_sync_excluding(&self, excluded_window_id: WindowId, _window: &Window) {
+    /// Records a local workspace folder as opened with Pawsh, keeping pinned folders anchored
+    /// and retaining the last 6 unpinned workspace folders, synced across all open windows.
+    pub fn record_recent_workspace_folder(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let raw = resolved.to_string_lossy();
+        if self
+            .state
+            .recent_workspaces
+            .record_opened(&raw, unix_epoch_ms())
+        {
+            self.publish_and_save_recent_workspaces(cx);
+        }
+    }
+
+    /// Toggles the starred (pinned) state for a saved workspace folder without closing the menu.
+    pub fn toggle_workspace_folder_pin(&mut self, raw_path: &str, cx: &mut Context<Self>) {
+        if self
+            .state
+            .recent_workspaces
+            .toggle_pin(raw_path, unix_epoch_ms())
+            .is_some()
+        {
+            self.publish_and_save_recent_workspaces(cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens a saved or picked local workspace folder in a new tab (or horizontal split pane),
+    /// refreshing its recency timestamp and showing a warning toast if the folder no longer exists.
+    pub fn open_workspace_folder(
+        &mut self,
+        path: &Path,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .state
+            .active_popover
+            .as_ref()
+            .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES)
+        {
+            self.set_active_popover(None, cx);
+        }
+
+        if !path.is_dir() {
+            let i18n = self.i18n_snapshot();
+            let display = path.to_string_lossy();
+            let msg = i18n.fmt(WorkbenchKey::workspace_folders_missing(display.as_ref()));
+            let notice_sid = self
+                .state
+                .active_pane_and_session()
+                .map_or_else(SessionId::new, |(_, sid)| sid);
+            self.show_session_notice(notice_sid, SessionNotice::warning(msg, 5000), cx);
+            return;
+        }
+
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let clean_dir = normalize_workspace_folder_path(&canonical.to_string_lossy())
+            .map_or(canonical, PathBuf::from);
+        self.record_recent_workspace_folder(&clean_dir, cx);
+
+        let base = self.state.default_local_target();
+        let target = workspace_persistence::apply_cwd_to_local_target(&base, &clean_dir, true);
+        if split && let Some((pane_id, _)) = self.state.active_pane_and_session() {
+            self.split_pane_with_target(pane_id, SplitDirection::Horizontal, &target, window, cx);
+        } else {
+            self.open_new_tab(&target, window, cx);
+        }
+    }
+
+    /// Launches the native OS directory picker so users can open any local folder directly in Pawsh.
+    pub fn open_workspace_folder_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .state
+            .active_popover
+            .as_ref()
+            .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES)
+        {
+            self.set_active_popover(None, cx);
+        }
+        let prompt = self
+            .i18n_snapshot()
+            .msg_shared(WorkbenchKey::WorkspaceFoldersOpenPicker);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().find(|p| p.is_dir())
+            {
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |wb, cx| {
+                        wb.open_workspace_folder(&dir, false, window, cx);
+                        window.activate_window();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn publish_and_save_recent_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.workspace_hub
+            .set_recent_workspaces(self.state.recent_workspaces.clone());
+        if cx.has_global::<AppSharedContext>() {
+            let mut next_rev = self.last_seen_recent_workspaces_rev;
+            cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                shared.bump_recent_workspaces_revision();
+                next_rev = shared.recent_workspaces_revision;
+            });
+            self.last_seen_recent_workspaces_rev = next_rev;
+        }
+        self.schedule_recent_workspaces_save(cx);
+    }
+
+    fn schedule_recent_workspaces_save(&mut self, cx: &mut Context<Self>) {
+        self.recent_workspaces_dirty = true;
+        let store = self.state.config_store.clone();
+        let snapshot = self.state.recent_workspaces.clone();
+        self.recent_workspaces_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let saved = cx
+                .background_executor()
+                .spawn(async move { store.save_recent_workspaces(&snapshot) })
+                .await;
+            match saved {
+                Ok(()) => {
+                    let _ = this.update(cx, |wb, _| {
+                        wb.recent_workspaces_dirty = false;
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "failed to save Pawsh recent_workspaces.json");
+                }
+            }
+        }));
+    }
+
+    /// Synchronously flushes any pending recent/pinned workspace folders to disk before exit.
+    pub fn flush_recent_workspaces_sync(&mut self) {
+        if !self.recent_workspaces_dirty {
+            return;
+        }
+        self.recent_workspaces_save_task = None;
+        if let Err(err) = self
+            .state
+            .config_store
+            .save_recent_workspaces(&self.state.recent_workspaces)
+        {
+            tracing::warn!(%err, "failed to flush recent_workspaces.json before close");
+        } else {
+            self.recent_workspaces_dirty = false;
+        }
+    }
+
+    fn flush_workspace_state_sync_excluding(
+        &mut self,
+        excluded_window_id: WindowId,
+        _window: &Window,
+    ) {
+        self.flush_recent_workspaces_sync();
         if !self.state.config.workspace.restore_workspace {
             return;
         }
@@ -6459,6 +6909,13 @@ impl PawshWorkbench {
                         needs_notify = true;
                         hub_dirty = true;
                     }
+                    for desktop in self.desktop_pane_views.values() {
+                        if desktop.read(cx).session_id == session_id {
+                            desktop
+                                .update(cx, |p, cx| p.set_connection_state(new_state.clone(), cx));
+                            break;
+                        }
+                    }
                     self.broadcast_host_event(
                         &HostEvent::SessionStateChanged {
                             session_id,
@@ -6649,7 +7106,20 @@ impl PawshWorkbench {
                     }
                 }
                 SessionControlEvent::ClipboardStore(text) => {
-                    if self.state.config.terminal.osc52_clipboard && !text.is_empty() {
+                    let allow_clipboard = if let Some(desktop) = self
+                        .desktop_pane_views
+                        .values()
+                        .find(|p| p.read(cx).session_id == session_id)
+                    {
+                        desktop
+                            .read(cx)
+                            .live_settings()
+                            .clipboard_mode
+                            .allows_receive()
+                    } else {
+                        self.state.config.terminal.osc52_clipboard
+                    };
+                    if allow_clipboard && !text.is_empty() {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
@@ -6790,6 +7260,12 @@ impl PawshWorkbench {
                         needs_notify = true;
                         hub_dirty = true;
                     }
+                    for desktop in self.desktop_pane_views.values() {
+                        if desktop.read(cx).session_id == session_id {
+                            desktop.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
+                            break;
+                        }
+                    }
                     self.broadcast_host_event(
                         &HostEvent::SessionStateChanged {
                             session_id,
@@ -6811,6 +7287,12 @@ impl PawshWorkbench {
                         }
                         needs_notify = true;
                         hub_dirty = true;
+                    }
+                    for desktop in self.desktop_pane_views.values() {
+                        if desktop.read(cx).session_id == session_id {
+                            desktop.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
+                            break;
+                        }
                     }
                     self.broadcast_host_event(
                         &HostEvent::SessionStateChanged {
@@ -7025,6 +7507,62 @@ impl Render for PawshWorkbench {
         {
             let focused_pane = active_tab.focused_pane;
             for (pane_id, session_id) in active_tab.terminal_leaves() {
+                if let Some(desktop_entity) = self.desktop_pane_views.get(&pane_id) {
+                    let drawer_open = desktop_entity.read(cx).is_settings_drawer_open();
+                    if !drawer_open {
+                        prebuilt_leaves.insert(pane_id, desktop_entity.clone().into_any_element());
+                        continue;
+                    }
+                    let (target, conn_state, live, caps, telemetry, fb_dims, tb_collapsed) = {
+                        let d = desktop_entity.read(cx);
+                        (
+                            d.target().clone(),
+                            d.connection_state().clone(),
+                            d.live_settings().clone(),
+                            d.capabilities(),
+                            d.telemetry(),
+                            d.framebuffer_dimensions(),
+                            d.is_toolbar_collapsed(),
+                        )
+                    };
+                    let protocol_controls = self.ui_extensions.render_desktop_session_controls(
+                        session_id, &target, &live, &telemetry, &view, &sink,
+                    );
+                    let drawer_props = DesktopToolbarProps {
+                        session_id,
+                        target: &target,
+                        state: &conn_state,
+                        live: &live,
+                        caps,
+                        telemetry: &telemetry,
+                        fb_dims,
+                        toolbar_collapsed: tb_collapsed,
+                        settings_open: true,
+                        special_keys_open: false,
+                        theme: &self.theme,
+                        motion: self.motion,
+                        i18n: &self.cached_i18n,
+                    };
+                    let weak_desktop = desktop_entity.downgrade();
+                    let drawer_el = render_live_settings_drawer(
+                        &drawer_props,
+                        protocol_controls,
+                        &sink,
+                        move |_, cx| {
+                            let _ = weak_desktop
+                                .update(cx, |p, cx| p.set_settings_drawer_open(false, cx));
+                        },
+                    );
+                    let wrapped = div()
+                        .size_full()
+                        .relative()
+                        .overflow_hidden()
+                        .child(desktop_entity.clone())
+                        .child(drawer_el)
+                        .into_any_element();
+                    prebuilt_leaves.insert(pane_id, wrapped);
+                    continue;
+                }
                 let Some(pane_entity) = self.pane_views.get(&pane_id) else {
                     continue;
                 };
@@ -7300,6 +7838,7 @@ impl Render for PawshWorkbench {
                 Some(titlebar::render_local_profiles_popover(
                     &self.state.local_profiles,
                     self.state.effective_default_profile_id(),
+                    &self.state.recent_workspaces,
                     (popover_phase, popover_progress),
                     &view,
                     &sink,
@@ -7724,13 +8263,22 @@ impl Render for PawshWorkbench {
             .child(titlebar)
             .child(workspace_row);
 
-        if self.ui_extensions.has_modifier_observers() {
-            root = root
-                .on_modifiers_changed(cx.listener(
-                    |this, ev: &ModifiersChangedEvent, window, cx| {
-                        if this.close_confirm_open {
-                            return;
-                        }
+        let has_modifier_observers = self.ui_extensions.has_modifier_observers();
+        if has_modifier_observers || !self.desktop_pane_views.is_empty() {
+            root = root.on_modifiers_changed(cx.listener(
+                move |this, ev: &ModifiersChangedEvent, window, cx| {
+                    if this.close_confirm_open {
+                        return;
+                    }
+                    if !this.state.settings_open
+                        && this.state.active_overlay.is_none()
+                        && this.state.active_popover.is_none()
+                        && let Some((pane_id, _)) = this.state.active_pane_and_session()
+                        && let Some(desktop) = this.desktop_pane_views.get(&pane_id).cloned()
+                    {
+                        desktop.update(cx, |p, _| p.send_modifiers_changed(ev));
+                    }
+                    if has_modifier_observers {
                         let sink = Self::make_action_sink(cx);
                         let actions =
                             this.with_render_view(window, cx, |ui_ext, view, window, cx| {
@@ -7745,9 +8293,13 @@ impl Render for PawshWorkbench {
                         if !actions.is_empty() {
                             this.dispatch_host_actions(actions, window, cx);
                         }
-                    },
-                ))
-                .capture_any_mouse_down(cx.listener(|this, _ev: &MouseDownEvent, window, cx| {
+                    }
+                },
+            ));
+        }
+        if has_modifier_observers {
+            root = root.capture_any_mouse_down(cx.listener(
+                |this, _ev: &MouseDownEvent, window, cx| {
                     let actions = this.ui_extensions.dispatch_modifier_gesture_cancel(
                         ModifierCancelReason::MouseDown,
                         window,
@@ -7756,7 +8308,8 @@ impl Render for PawshWorkbench {
                     if !actions.is_empty() {
                         this.dispatch_host_actions(actions, window, cx);
                     }
-                }));
+                },
+            ));
         }
 
         if let Some(bar) = bottom_bar {
@@ -8359,7 +8912,7 @@ mod motion_policy_tests {
                     &win_cfg,
                     &ui_settings,
                     &log_config,
-                    std::path::Path::new("."),
+                    Path::new("."),
                     &catalog,
                     &update_snap,
                     &update_settings,
@@ -8374,9 +8927,11 @@ mod motion_policy_tests {
             }
 
             if self.popover_slot.rendered().is_some() {
+                let recent_ws = pawsh_config::RecentWorkspacesState::default();
                 root = root.child(titlebar::render_local_profiles_popover(
                     &catalog,
                     None,
+                    &recent_ws,
                     (self.popover_slot.phase(), popover_progress),
                     &view,
                     &sink,
@@ -8638,6 +9193,7 @@ mod motion_policy_tests {
                 plugin_host,
                 ui_extensions,
                 pane_views: HashMap::new(),
+                desktop_pane_views: HashMap::new(),
                 theme: Arc::clone(&theme),
                 motion,
                 os_reduce_motion: true,
@@ -8707,11 +9263,14 @@ mod motion_policy_tests {
                 last_seen_appearance_rev: 0,
                 last_seen_config_watch_rev: 0,
                 last_seen_tab_transfer_rev: 0,
+                last_seen_recent_workspaces_rev: 0,
                 #[cfg(feature = "external-plugins")]
                 last_seen_external_plugins_rev: 0,
                 fg_cmd_poll_notify: Arc::new(Notify::new()),
                 save_debounce_task: None,
                 workspace_save_task: None,
+                recent_workspaces_save_task: None,
+                recent_workspaces_dirty: false,
                 notice_dismiss_task: None,
                 profile_refresh_task: None,
                 focus_probe_task: None,
@@ -9209,6 +9768,7 @@ mod motion_policy_tests {
                     config_watch_revision: 0,
                     last_config_watch_event: None,
                     tab_transfer_revision: 0,
+                    recent_workspaces_revision: 0,
                     #[cfg(feature = "external-plugins")]
                     external_plugins_revision: 0,
                     shared_motion_policy: None,
@@ -9288,6 +9848,7 @@ mod motion_policy_tests {
                 plugin_host,
                 ui_extensions,
                 pane_views: HashMap::new(),
+                desktop_pane_views: HashMap::new(),
                 theme: Arc::clone(&theme),
                 motion,
                 os_reduce_motion: true,
@@ -9357,11 +9918,14 @@ mod motion_policy_tests {
                 last_seen_appearance_rev: 0,
                 last_seen_config_watch_rev: 0,
                 last_seen_tab_transfer_rev: 0,
+                last_seen_recent_workspaces_rev: 0,
                 #[cfg(feature = "external-plugins")]
                 last_seen_external_plugins_rev: 0,
                 fg_cmd_poll_notify: Arc::new(Notify::new()),
                 save_debounce_task: None,
                 workspace_save_task: None,
+                recent_workspaces_save_task: None,
+                recent_workspaces_dirty: false,
                 notice_dismiss_task: None,
                 profile_refresh_task: None,
                 focus_probe_task: None,
@@ -9922,5 +10486,192 @@ mod motion_policy_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn recent_workspace_folders_record_pin_open_split_and_persist(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let base_dir = std::env::temp_dir().join(format!(
+            "pawsh-recent-workspaces-wb-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg_dir = base_dir.join("cfg");
+        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+
+        let mut folders = Vec::new();
+        for idx in 1..=8 {
+            let folder = base_dir.join(format!("workspace-{idx}"));
+            std::fs::create_dir_all(&folder).expect("create workspace folder");
+            folders.push(folder);
+        }
+
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("tokio runtime"),
+        );
+        let hub = Arc::new(WorkspaceHubState::new());
+        let win = cx.open_window(size(px(1024.0), px(680.0)), {
+            let cfg_dir = cfg_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+            }
+        });
+        cx.run_until_parked();
+
+        // 1. Record 8 opened workspace folders -> only the last 6 unpinned remain, newest first.
+        win.update(cx, |wb, _, cx| {
+            for (idx, folder) in folders.iter().enumerate() {
+                let raw = folder.to_string_lossy();
+                wb.state
+                    .recent_workspaces
+                    .record_opened(&raw, (idx as u64 + 1) * 1000);
+            }
+            wb.publish_and_save_recent_workspaces(cx);
+            assert_eq!(wb.state.recent_workspaces.folders.len(), 6);
+            assert_eq!(
+                wb.state.recent_workspaces.folders[0].display_name(),
+                "workspace-8"
+            );
+            assert_eq!(
+                wb.state.recent_workspaces.folders[5].display_name(),
+                "workspace-3"
+            );
+        })
+        .expect("record 8 folders");
+
+        // 2. Open the local profiles popover, star workspace-4 via command -> popover stays open
+        //    and workspace-4 moves to the pinned top slot!
+        let target_pin_path = win
+            .update(cx, |wb, window, cx| {
+                wb.set_active_popover(
+                    Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                    cx,
+                );
+                let path = wb.state.recent_workspaces.folders[4].path.clone();
+                assert_eq!(
+                    wb.state.recent_workspaces.folders[4].display_name(),
+                    "workspace-4"
+                );
+                wb.dispatch_host_action(
+                    HostAction::InvokeCommand(CommandId::new(format!(
+                        "{}{path}",
+                        titlebar::CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX
+                    ))),
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    wb.state.active_popover.as_ref().map(OverlayId::as_str),
+                    Some(titlebar::CORE_POPOVER_LOCAL_PROFILES),
+                    "pinning a workspace folder must keep the dropdown open"
+                );
+                assert!(wb.state.recent_workspaces.folders[0].pinned);
+                assert_eq!(wb.state.recent_workspaces.folders[0].path, path);
+                path
+            })
+            .expect("pin workspace-4");
+
+        // 3. Flush and verify atomic persistence in recent_workspaces.json.
+        win.update(cx, |wb, _, _| {
+            wb.flush_recent_workspaces_sync();
+        })
+        .expect("flush recent workspaces");
+        let loaded = ConfigStore::at_dir(&cfg_dir)
+            .load_recent_workspaces()
+            .expect("load recent_workspaces.json")
+            .expect("file should exist");
+        assert!(loaded.is_pinned(&target_pin_path));
+        assert_eq!(loaded.folders.len(), 6);
+
+        // 4. Open workspace-5 via dropdown command -> closes popover, opens new local tab rooted at workspace-5.
+        let open_folder = folders[4].clone();
+        let expected_norm = normalize_workspace_folder_path(
+            &open_folder
+                .canonicalize()
+                .unwrap_or_else(|_| open_folder.clone())
+                .to_string_lossy(),
+        )
+        .expect("normalized open folder");
+        win.update(cx, |wb, window, cx| {
+            let tabs_before = wb.state.tabs.len();
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}{}",
+                    titlebar::CORE_CMD_WORKSPACE_OPEN_PREFIX,
+                    open_folder.display()
+                ))),
+                window,
+                cx,
+            );
+            assert!(
+                wb.state.active_popover.is_none(),
+                "opening a workspace folder must close the dropdown"
+            );
+            assert_eq!(wb.state.tabs.len(), tabs_before + 1);
+            let active_cwd = wb
+                .state
+                .active_session_meta()
+                .and_then(|m| m.target.as_local_config())
+                .and_then(|c| c.working_dir)
+                .map(|p| normalize_workspace_folder_path(&p.to_string_lossy()).unwrap_or_default());
+            assert_eq!(active_cwd.as_deref(), Some(expected_norm.as_str()));
+        })
+        .expect("open workspace folder tab");
+
+        // 5. Open workspace-6 in split pane via dropdown split command -> splits active tab.
+        let split_folder = folders[5].clone();
+        win.update(cx, |wb, window, cx| {
+            let panes_before = wb
+                .state
+                .active_tab_ref()
+                .map_or(0, |t| t.layout.pane_count());
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}{}",
+                    titlebar::CORE_CMD_WORKSPACE_SPLIT_PREFIX,
+                    split_folder.display()
+                ))),
+                window,
+                cx,
+            );
+            let panes_after = wb
+                .state
+                .active_tab_ref()
+                .map_or(0, |t| t.layout.pane_count());
+            assert_eq!(panes_after, panes_before + 1);
+        })
+        .expect("split workspace folder pane");
+
+        // 6. Attempting to open a deleted/missing folder shows a warning notice without opening a tab.
+        let missing_dir = base_dir.join("does-not-exist-anywhere");
+        win.update(cx, |wb, window, cx| {
+            let tabs_before = wb.state.tabs.len();
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}{}",
+                    titlebar::CORE_CMD_WORKSPACE_OPEN_PREFIX,
+                    missing_dir.display()
+                ))),
+                window,
+                cx,
+            );
+            assert_eq!(wb.state.tabs.len(), tabs_before);
+            let notice = wb
+                .state
+                .active_notice
+                .as_ref()
+                .expect("missing folder should display warning notice");
+            assert_eq!(notice.notice.level, NoticeLevel::Warning);
+            wb.sessions.close_all();
+        })
+        .expect("missing folder notice");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

@@ -42,6 +42,14 @@ pawsh_core::define_catalog! {
             en: "Re-scan Windows Terminal settings, Visual Studio, and WSL distributions",
             zh_cn: "重新扫描 Windows Terminal 设置、Visual Studio 与 WSL 发行版",
         },
+        CoreOpenFolderTitle => "core.open_folder.title" {
+            en: "Open Folder in New Tab…",
+            zh_cn: "在新标签页中打开文件夹…",
+        },
+        CoreOpenFolderDesc => "core.open_folder.desc" {
+            en: "Choose a local workspace folder to open in a new terminal tab",
+            zh_cn: "选择一个本地工作区文件夹并在新终端标签页中打开",
+        },
         CoreNewWindowTitle => "core.new_window.title" {
             en: "New Window",
             zh_cn: "新建窗口",

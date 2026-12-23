@@ -47,6 +47,9 @@ default = [
     "plugin-containers",
     "plugin-mosh",
     "plugin-mux",
+    "plugin-quick-launch",
+    "plugin-vnc",
+    "plugin-rdp",
     "external-plugins",
 ]
 plugin-ssh = ["dep:pawsh-plugin-ssh"]
@@ -80,6 +83,9 @@ plugin-telnet = ["dep:pawsh-plugin-telnet"]
 plugin-containers = ["dep:pawsh-plugin-containers"]
 plugin-mosh = ["dep:pawsh-plugin-mosh"]
 plugin-mux = ["dep:pawsh-plugin-mux"]
+plugin-quick-launch = ["dep:pawsh-plugin-quick-launch"]
+plugin-vnc = ["dep:pawsh-plugin-vnc"]
+plugin-rdp = ["dep:pawsh-plugin-rdp"]
 external-plugins = ["dep:pawsh-plugin-runtime"]
 
 [dependencies]
@@ -151,6 +157,9 @@ pawsh-plugin-telnet = { workspace = true, optional = true }
 pawsh-plugin-containers = { workspace = true, optional = true }
 pawsh-plugin-mosh = { workspace = true, optional = true }
 pawsh-plugin-mux = { workspace = true, optional = true }
+pawsh-plugin-quick-launch = { workspace = true, optional = true }
+pawsh-plugin-vnc = { workspace = true, optional = true }
+pawsh-plugin-rdp = { workspace = true, optional = true }
 pawsh-plugin-runtime = { workspace = true, optional = true }
 
 [dev-dependencies]

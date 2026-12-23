@@ -303,7 +303,7 @@ fn validate_optional_cwd(cwd: Option<&str>) -> Result<Option<PathBuf>, IpcError>
             path.display()
         )));
     }
-    Ok(Some(path))
+    Ok(Some(path.canonicalize().unwrap_or(path)))
 }
 
 /// Dispatches an authenticated [`IpcRequest`] on GPUI's main application thread against all live
@@ -391,6 +391,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                     };
                     if let Some(ref dir) = validated_cwd {
                         target = apply_cwd_to_local_target(&target, dir, true);
+                        wb.record_recent_workspace_folder(dir, cx);
                     }
 
                     let (tab_id, pane_id, session_id) =
@@ -452,6 +453,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                     let mut target = wb.state.default_local_target();
                     if let Some(ref dir) = validated_cwd {
                         target = apply_cwd_to_local_target(&target, dir, true);
+                        wb.record_recent_workspace_folder(dir, cx);
                     } else if let Some(ref existing_cwd) = located.summary.cwd {
                         let existing_path = Path::new(existing_cwd);
                         if existing_path.is_dir() {
@@ -697,6 +699,44 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 Err(err) => {
                     IpcResponse::err(IpcError::internal(format!("failed to switch theme: {err}")))
                 }
+            }
+        }
+        IpcRequest::DispatchCliFlags { flags } => {
+            if flags.is_empty() {
+                return IpcResponse::ok(IpcResponseData::CliFlagsDispatched { handled: false });
+            }
+            let Some((target_handle, target_wb)) = active_window else {
+                return IpcResponse::err(IpcError::unavailable(
+                    "no active Pawsh workbench window available",
+                ));
+            };
+            cx.activate(true);
+            let update_res = target_handle.update(cx, |_, window, cx| {
+                target_wb.update(cx, |wb, cx| {
+                    if wb.system_tray.in_tray {
+                        wb.system_tray.restore_from_tray(window);
+                    }
+                    window.activate_window();
+                    let mut follow = VecDeque::new();
+                    for (flag, value) in &flags {
+                        let ev = HostEvent::CliFlag {
+                            flag: flag.clone(),
+                            value: value.clone(),
+                        };
+                        wb.broadcast_host_event(&ev, &mut follow, window, cx);
+                    }
+                    let handled = !follow.is_empty();
+                    if handled {
+                        wb.dispatch_host_actions(follow.into(), window, cx);
+                    }
+                    handled
+                })
+            });
+            match update_res {
+                Ok(handled) => IpcResponse::ok(IpcResponseData::CliFlagsDispatched { handled }),
+                Err(err) => IpcResponse::err(IpcError::internal(format!(
+                    "failed to dispatch CLI flags to Pawsh window: {err}"
+                ))),
             }
         }
     }

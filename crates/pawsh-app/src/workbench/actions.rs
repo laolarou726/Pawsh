@@ -11,7 +11,10 @@ use crate::i18n::WorkbenchKey;
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::close_confirm::CloseConfirmIntent;
-use crate::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES;
+use crate::workbench::titlebar::{
+    CORE_CMD_OPEN_FOLDER, CORE_CMD_WORKSPACE_OPEN_PREFIX, CORE_CMD_WORKSPACE_SPLIT_PREFIX,
+    CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX, CORE_POPOVER_LOCAL_PROFILES,
+};
 use crate::workbench::workspace_persistence::unix_epoch_ms;
 use crate::workspace_hub::AppSharedContext;
 use gpui_kit::{
@@ -118,6 +121,14 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         .with_description("Re-scan Windows Terminal settings, Visual Studio, and WSL distributions")
         .with_category("Terminal")
         .with_icon(IconName::RefreshCw.asset_path()),
+        CommandSpec::new(
+            CORE_CMD_OPEN_FOLDER,
+            owner.clone(),
+            "Open Folder in New Tab…",
+        )
+        .with_description("Choose a local workspace folder to open in a new terminal tab")
+        .with_category("Terminal")
+        .with_icon(IconName::FolderOpen.asset_path()),
         CommandSpec::new("core.new_window", owner.clone(), "New Window")
             .with_description("Open a fresh Pawsh terminal window")
             .with_category("Window")
@@ -1233,6 +1244,26 @@ impl PawshWorkbench {
                     tracing::debug!(%session_id, %err, "transport control dispatch failed");
                 }
             }
+            HostAction::UpdateDesktopLiveSettings {
+                session_id,
+                settings,
+            } => {
+                let mut updated_pane = false;
+                for desktop in self.desktop_pane_views.values() {
+                    if desktop.read(cx).session_id == session_id {
+                        desktop.update(cx, |p, cx| p.apply_live_settings(settings.clone(), cx));
+                        updated_pane = true;
+                        break;
+                    }
+                }
+                if !updated_pane
+                    && let Err(err) = self
+                        .sessions
+                        .update_desktop_live_settings(session_id, settings)
+                {
+                    tracing::debug!(%session_id, %err, "desktop live settings update failed");
+                }
+            }
             HostAction::SplitPane {
                 pane_id,
                 direction,
@@ -1532,6 +1563,9 @@ impl PawshWorkbench {
             HostAction::OpenNewWindow => {
                 self.open_new_workbench_window(Some(window), cx);
             }
+            HostAction::OpenNewWindowWithTarget(target) => {
+                self.open_new_workbench_window_with_target(Some(target), None, Some(window), cx);
+            }
             HostAction::OpenPluginTab {
                 plugin_id,
                 view_id,
@@ -1764,6 +1798,25 @@ impl PawshWorkbench {
             }
             "core.refresh_local_profiles" => {
                 self.refresh_local_profiles_async(cx);
+                return;
+            }
+            CORE_CMD_OPEN_FOLDER => {
+                self.open_workspace_folder_picker(window, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_WORKSPACE_OPEN_PREFIX) => {
+                let raw_path = &other[CORE_CMD_WORKSPACE_OPEN_PREFIX.len()..];
+                self.open_workspace_folder(std::path::Path::new(raw_path), false, window, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_WORKSPACE_SPLIT_PREFIX) => {
+                let raw_path = &other[CORE_CMD_WORKSPACE_SPLIT_PREFIX.len()..];
+                self.open_workspace_folder(std::path::Path::new(raw_path), true, window, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX) => {
+                let raw_path = &other[CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX.len()..];
+                self.toggle_workspace_folder_pin(raw_path, cx);
                 return;
             }
             other if other.starts_with("core.profile.") => {
@@ -2102,7 +2155,17 @@ impl PawshWorkbench {
             _ => {}
         }
 
-        let Some(owner) = self.plugin_host.commands().owner_of(cmd_id).cloned() else {
+        let Some(owner) = self
+            .plugin_host
+            .commands()
+            .owner_of(cmd_id)
+            .cloned()
+            .or_else(|| {
+                let (prefix, _) = cmd_id.as_str().split_once(':')?;
+                let pid = PluginId::new(prefix);
+                self.plugin_host.is_active(&pid).then_some(pid)
+            })
+        else {
             return;
         };
 
@@ -3226,16 +3289,22 @@ impl PawshWorkbench {
             return;
         }
 
-        // 4. Focused terminal pane selection
-        if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
-            && let Some(text) = pane.update(
-                cx,
-                super::super::terminal_pane::TerminalPaneView::copy_selection_and_clear,
-            )
-            && !text.is_empty()
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        // 4. Focused terminal or graphical desktop pane
+        if let Some((pane_id, _)) = self.state.active_pane_and_session() {
+            if let Some(pane) = self.pane_views.get(&pane_id).cloned()
+                && let Some(text) = pane.update(
+                    cx,
+                    super::super::terminal_pane::TerminalPaneView::copy_selection_and_clear,
+                )
+                && !text.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            } else if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                desktop.update(
+                    cx,
+                    crate::desktop_pane::DesktopPaneView::flush_remote_clipboard_now,
+                );
+            }
         }
     }
 
@@ -3307,32 +3376,36 @@ impl PawshWorkbench {
             return;
         }
 
-        // 4. Focused terminal pane
-        if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
-        {
-            pane.update(cx, |pane, cx| {
-                pane.paste_text(text.clone(), cx);
-            });
-            self.command_line_tracker.push_paste(session_id, &text);
-            if self
-                .plugin_host
-                .hook_mask()
-                .is_active(HookFlags::ON_INTELLISENSE)
-            {
-                let mut follow = VecDeque::new();
-                self.broadcast_host_event(
-                    &HostEvent::TerminalInputActivity {
-                        session_id,
-                        pane_id,
-                        kind: TerminalInputKind::ControlOrPaste,
-                    },
-                    &mut follow,
-                    window,
-                    cx,
-                );
-                if !follow.is_empty() {
-                    self.dispatch_host_actions(follow.into(), window, cx);
+        // 4. Focused terminal or graphical desktop pane
+        if let Some((pane_id, session_id)) = self.state.active_pane_and_session() {
+            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                desktop.update(cx, |p, _| p.handle_host_paste(text));
+                return;
+            }
+            if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+                pane.update(cx, |pane, cx| {
+                    pane.paste_text(text.clone(), cx);
+                });
+                self.command_line_tracker.push_paste(session_id, &text);
+                if self
+                    .plugin_host
+                    .hook_mask()
+                    .is_active(HookFlags::ON_INTELLISENSE)
+                {
+                    let mut follow = VecDeque::new();
+                    self.broadcast_host_event(
+                        &HostEvent::TerminalInputActivity {
+                            session_id,
+                            pane_id,
+                            kind: TerminalInputKind::ControlOrPaste,
+                        },
+                        &mut follow,
+                        window,
+                        cx,
+                    );
+                    if !follow.is_empty() {
+                        self.dispatch_host_actions(follow.into(), window, cx);
+                    }
                 }
             }
         }
@@ -3816,6 +3889,21 @@ mod tests {
                 "pawsh.mosh.open_connect",
                 "pawsh.mosh",
                 &[("cmd-alt-m", "ctrl-alt-m")],
+            ),
+            (
+                "pawsh.mux.open_panel",
+                "pawsh.mux",
+                &[("cmd-alt-x", "ctrl-alt-x")],
+            ),
+            (
+                "pawsh.vnc.open_connect",
+                "pawsh.vnc",
+                &[("cmd-alt-v", "ctrl-alt-v")],
+            ),
+            (
+                "pawsh.rdp.open_connect",
+                "pawsh.rdp",
+                &[("cmd-alt-y", "ctrl-alt-y")],
             ),
         ];
         for (id, owner, chords) in plugin_bindings {

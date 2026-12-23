@@ -12,11 +12,13 @@
 //!   descriptions shared by Core Preferences and OOBE.
 
 pub mod commands;
+pub mod desktop;
 pub mod plugins_meta;
 pub mod settings;
 pub mod workbench;
 
 pub use commands::AppCmdKey;
+pub use desktop::DesktopKey;
 pub use plugins_meta::{
     BUILTIN_PLUGINS_META, PLUGINS_META_CORE_BUNDLES, PLUGINS_META_CORE_EN, PLUGINS_META_CORE_ZH_CN,
     PLUGINS_META_OOBE_BUNDLES, PLUGINS_META_OOBE_EN, PLUGINS_META_OOBE_ZH_CN, PluginMetaEntry,
@@ -52,6 +54,8 @@ pub const APP_BUNDLES: &[TranslationBundle] = &[
     WorkbenchKey::BUNDLE_ZH_CN,
     AppCmdKey::BUNDLE_EN,
     AppCmdKey::BUNDLE_ZH_CN,
+    DesktopKey::BUNDLE_EN,
+    DesktopKey::BUNDLE_ZH_CN,
     PLUGINS_META_CORE_EN,
     PLUGINS_META_CORE_ZH_CN,
 ];

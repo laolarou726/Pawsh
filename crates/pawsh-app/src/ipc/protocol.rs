@@ -134,6 +134,10 @@ pub enum IpcRequest {
     FocusSession { session_id: String },
     /// Switch the active Pawsh color theme live across open windows.
     SetTheme { name: String },
+    /// Forward plugin-owned CLI flags (e.g. `--open-history <id>`) to the active Pawsh window.
+    DispatchCliFlags {
+        flags: Vec<(String, Option<String>)>,
+    },
 }
 
 const fn default_true() -> bool {
@@ -252,6 +256,9 @@ pub enum IpcResponseData {
     },
     ThemeUpdated {
         theme: String,
+    },
+    CliFlagsDispatched {
+        handled: bool,
     },
 }
 

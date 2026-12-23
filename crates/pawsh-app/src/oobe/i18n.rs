@@ -439,7 +439,7 @@ pawsh_core::define_catalog! {
             zh_cn: "需要 {dep}",
         },
 
-        // Feature tags (all 32 plugins)
+        // Feature tags (all 33 plugins)
         TagThemes => "tag.themes" {
             en: "10 Palettes",
             zh_cn: "10 款主题",
@@ -516,6 +516,10 @@ pawsh_core::define_catalog! {
             en: "OS Alerts",
             zh_cn: "系统通知",
         },
+        TagQuickLaunch => "tag.quick_launch" {
+            en: "Jump List & Dock",
+            zh_cn: "任务栏 / 程序坞",
+        },
         TagTabGroups => "tag.tab_groups" {
             en: "Tab Groups",
             zh_cn: "标签分组",
@@ -551,6 +555,14 @@ pawsh_core::define_catalog! {
         TagTelnet => "tag.telnet" {
             en: "TCP / Hex",
             zh_cn: "TCP 调试",
+        },
+        TagVnc => "tag.vnc" {
+            en: "VNC / RFB",
+            zh_cn: "VNC 远程桌面",
+        },
+        TagRdp => "tag.rdp" {
+            en: "RDP / GFX",
+            zh_cn: "RDP 远程桌面",
         },
         TagContainers => "tag.containers" {
             en: "Containers",

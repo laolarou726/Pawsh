@@ -1,7 +1,7 @@
 //! Plugin, external runtime, and local IPC bootstrap composition root.
 //!
 //! Core `pawsh-app` has zero compile-time coupling to any plugin crate or external plugin
-//! runtime when built with `--no-default-features`. Each of the 31 built-in workspace plugins
+//! runtime when built with `--no-default-features`. Each of the 32 built-in workspace plugins
 //! and the optional sandboxed WASM/Lua external plugin runtime is wired behind its own Cargo
 //! feature flag so plugins can be excluded at compile time OR toggled live at runtime via
 //! Preferences -> Plugins or `--no-plugins`.
@@ -252,6 +252,27 @@ pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
     #[cfg(feature = "plugin-mux")]
     {
         let (p, u) = pawsh_plugin_mux::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-quick-launch")]
+    {
+        let (p, u) = pawsh_plugin_quick_launch::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-vnc")]
+    {
+        let (p, u) = pawsh_plugin_vnc::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-rdp")]
+    {
+        let (p, u) = pawsh_plugin_rdp::create_plugin();
         domain.push(p);
         ui.push(u);
     }

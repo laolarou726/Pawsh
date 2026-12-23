@@ -280,6 +280,11 @@ mod tests {
                         IpcResponse::ok(IpcResponseData::ThemeUpdated { theme: name })
                     }
                 }
+                IpcRequest::DispatchCliFlags { flags } => {
+                    IpcResponse::ok(IpcResponseData::CliFlagsDispatched {
+                        handled: !flags.is_empty(),
+                    })
+                }
             };
             Box::pin(async move { resp })
         }

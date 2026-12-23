@@ -11,6 +11,7 @@ use gpui_kit::{
 use pawsh_components::{
     ButtonVariant, Divider, Icon, IconButton, IconSource, Popover, TabPill, Tone, TooltipView,
 };
+use pawsh_config::RecentWorkspacesState;
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, PluginId, SplitDirection, TabId};
 use pawsh_motion::{
     MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SmoothScrollExt, SpringPreset,
@@ -56,6 +57,18 @@ pub const fn local_profile_icon(kind: LocalProfileKind) -> IconName {
 
 /// Popover ID for Core's local terminal profile switcher dropdown.
 pub const CORE_POPOVER_LOCAL_PROFILES: &str = "pawsh.core.local_profiles";
+
+/// Core command ID opening the native OS folder picker to launch a local workspace tab.
+pub const CORE_CMD_OPEN_FOLDER: &str = "core.open_folder";
+
+/// Command prefix opening a saved workspace folder in a new local tab (`core.workspace.open_folder:<path>`).
+pub const CORE_CMD_WORKSPACE_OPEN_PREFIX: &str = "core.workspace.open_folder:";
+
+/// Command prefix opening a saved workspace folder in a horizontal split pane (`core.workspace.split_folder:<path>`).
+pub const CORE_CMD_WORKSPACE_SPLIT_PREFIX: &str = "core.workspace.split_folder:";
+
+/// Command prefix toggling the pinned/starred state of a saved workspace folder (`core.workspace.toggle_pin:<path>`).
+pub const CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX: &str = "core.workspace.toggle_pin:";
 
 /// Optional compact update status pill rendered in the titlebar right toolbar.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -519,6 +532,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
 pub fn render_local_profiles_popover(
     catalog: &LocalProfileCatalog,
     effective_default_id: Option<&str>,
+    recent_workspaces: &RecentWorkspacesState,
     presence: (PresencePhase, f32),
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -543,11 +557,21 @@ pub fn render_local_profiles_popover(
 
     let vp_w: f32 = view.viewport_size.width.into();
     let vp_h: f32 = view.viewport_size.height.into();
-    let popover_w = (vp_w - 24.0).clamp(240.0, 336.0);
-    let list_max_h = (vp_h - TITLEBAR_HEIGHT - 140.0).clamp(120.0, 360.0);
+    let popover_w = (vp_w - 24.0).clamp(240.0, 352.0);
+    let popover_max_h = (vp_h - TITLEBAR_HEIGHT - 20.0).max(200.0);
+    let lists_budget = (popover_max_h - 180.0).max(112.0);
+    let (list_max_h, workspaces_max_h) = if recent_workspaces.is_empty() {
+        ((lists_budget - 34.0).clamp(80.0, 280.0), 44.0)
+    } else {
+        (
+            (lists_budget * 0.44).clamp(72.0, 220.0),
+            (lists_budget * 0.56).clamp(88.0, 264.0),
+        )
+    };
 
     let header = div()
         .w_full()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
@@ -798,6 +822,329 @@ pub fn render_local_profiles_popover(
         }
     }
 
+    let open_picker_sink = sink.clone();
+    let workspaces_header = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(render_icon(IconName::Folder, ICON_SM, theme.text_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(view.msg(WorkbenchKey::WorkspaceFoldersTitle)),
+                ),
+        )
+        .child(
+            IconButton::new("workspaces-popover-open-folder", IconName::FolderOpen, comp)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .disabled(exiting)
+                .tooltip(view.msg(WorkbenchKey::WorkspaceFoldersOpenPicker))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    open_picker_sink(
+                        HostAction::InvokeCommand(CommandId::new(CORE_CMD_OPEN_FOLDER)),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+
+    let mut workspaces_list = div()
+        .id("local-workspaces-popover-list")
+        .w_full()
+        .max_h(px(workspaces_max_h))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .smooth_scroll();
+
+    if recent_workspaces.is_empty() {
+        let empty_open_sink = sink.clone();
+        let empty_hint = view.msg(WorkbenchKey::WorkspaceFoldersEmpty);
+        let open_label = view.msg(WorkbenchKey::WorkspaceFoldersOpenPicker);
+        let text_muted = theme.text_muted;
+        let accent = theme.accent;
+        workspaces_list = workspaces_list.child(with_hover_motion(
+            "local-workspaces-empty-hover",
+            !exiting,
+            &motion,
+            move |hover_t| {
+                let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                let mut row = div()
+                    .id("local-workspaces-empty-open")
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(11.5))
+                            .text_color(text_muted)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(empty_hint),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent)
+                            .whitespace_nowrap()
+                            .child(open_label),
+                    );
+                if !exiting {
+                    row = row.cursor_pointer().on_click(move |_, window, cx| {
+                        empty_open_sink(
+                            HostAction::InvokeCommand(CommandId::new(CORE_CMD_OPEN_FOLDER)),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                row
+            },
+        ));
+    } else {
+        let home_dir = dirs::home_dir();
+        let star_gold = comp.warning;
+        let star_pinned_bg = comp.warning.alpha(0.14);
+        let star_pinned_hover_bg = comp.warning.alpha(0.24);
+        let text_muted = theme.text_muted;
+        let text_fg = theme.text;
+        let comp_copy = *comp;
+
+        for (idx, entry) in recent_workspaces.folders.iter().enumerate() {
+            let is_pinned = entry.pinned;
+            let folder_name = entry.display_name().to_string();
+            let parent_label = entry.parent_display(home_dir.as_deref());
+            let full_path = entry.path.clone();
+            let open_cmd =
+                CommandId::new(format!("{CORE_CMD_WORKSPACE_OPEN_PREFIX}{}", entry.path));
+            let split_cmd =
+                CommandId::new(format!("{CORE_CMD_WORKSPACE_SPLIT_PREFIX}{}", entry.path));
+            let pin_cmd = CommandId::new(format!(
+                "{CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX}{}",
+                entry.path
+            ));
+            let open_sink = sink.clone();
+            let split_sink = sink.clone();
+            let pin_sink = sink.clone();
+            let split_tip = view.msg(WorkbenchKey::TooltipOpenInSplit);
+            let pin_tip = if is_pinned {
+                view.msg(WorkbenchKey::WorkspaceFoldersUnpin)
+            } else {
+                view.msg(WorkbenchKey::WorkspaceFoldersPin)
+            };
+            let folder_icon_fg = if is_pinned { star_gold } else { text_muted };
+
+            let row_el = with_hover_motion(
+                ("local-workspace-item-hover", idx),
+                !exiting,
+                &motion,
+                move |row_hover_t| {
+                    let cur_bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, row_hover_t);
+                    let mut item_el = div()
+                        .id(("local-workspace-item", idx))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(cur_bg)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0));
+
+                    if !exiting {
+                        item_el = item_el.cursor_pointer().on_click(move |_, window, cx| {
+                            open_sink(HostAction::InvokeCommand(open_cmd.clone()), window, cx);
+                        });
+                    }
+
+                    let split_btn = with_hover_motion(
+                        ("local-workspace-split-hover", idx),
+                        !exiting,
+                        &motion,
+                        move |btn_hover_t| {
+                            let sbg =
+                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t);
+                            let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
+                            let mut btn = div()
+                                .id(("local-workspace-split", idx))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .flex_shrink_0()
+                                .rounded(px(4.0))
+                                .bg(sbg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(TooltipView::for_text(split_tip, &comp_copy, motion))
+                                .opacity(row_hover_t)
+                                .child(render_icon(IconName::SplitHorizontal, 12.0, sfg));
+
+                            if !exiting {
+                                btn = btn
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        split_sink(
+                                            HostAction::InvokeCommand(split_cmd.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                            }
+                            btn
+                        },
+                    );
+
+                    let star_btn = with_hover_motion(
+                        ("local-workspace-pin-hover", idx),
+                        !exiting,
+                        &motion,
+                        move |btn_hover_t| {
+                            let sbg = if is_pinned {
+                                lerp_hsla(star_pinned_bg, star_pinned_hover_bg, btn_hover_t)
+                            } else {
+                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t)
+                            };
+                            let sfg = if is_pinned {
+                                star_gold
+                            } else {
+                                let rest = text_muted.alpha(0.55 + 0.30 * row_hover_t);
+                                lerp_hsla(rest, star_gold, btn_hover_t)
+                            };
+                            let mut btn = div()
+                                .id(("local-workspace-pin", idx))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .flex_shrink_0()
+                                .rounded(px(4.0))
+                                .bg(sbg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(TooltipView::for_text(pin_tip, &comp_copy, motion))
+                                .child(render_icon(IconName::Star, 12.5, sfg));
+
+                            if !exiting {
+                                btn = btn
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        pin_sink(
+                                            HostAction::InvokeCommand(pin_cmd.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                            }
+                            btn
+                        },
+                    );
+
+                    let mut text_col = div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(12.0))
+                                .font_weight(if is_pinned {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(text_fg)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(folder_name),
+                        );
+
+                    if let Some(parent) = parent_label {
+                        text_col = text_col.child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(10.0))
+                                .text_color(text_muted)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(parent),
+                        );
+                    }
+
+                    item_el
+                        .child(
+                            div()
+                                .id(("local-workspace-label", idx))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .tooltip(TooltipView::for_text(full_path, &comp_copy, motion))
+                                .child(
+                                    render_icon(IconName::Folder, ICON_INLINE, folder_icon_fg)
+                                        .flex_shrink_0(),
+                                )
+                                .child(text_col),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .flex_shrink_0()
+                                .child(split_btn)
+                                .child(star_btn),
+                        )
+                },
+            );
+
+            workspaces_list = workspaces_list.child(row_el);
+        }
+    }
+
     let new_win_sink = sink.clone();
     let new_win_label = view.msg(WorkbenchKey::ProfilesNewWindow);
     let new_win_text = theme.text;
@@ -811,6 +1158,7 @@ pub fn render_local_profiles_popover(
             let mut row = div()
                 .id("local-profiles-new-window")
                 .w_full()
+                .flex_shrink_0()
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
@@ -874,6 +1222,7 @@ pub fn render_local_profiles_popover(
             let mut row = div()
                 .id("local-profiles-open-settings")
                 .w_full()
+                .flex_shrink_0()
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
@@ -910,11 +1259,15 @@ pub fn render_local_profiles_popover(
     let popover = Popover::new("local-profiles-popover", comp)
         .edge(PopoverEdge::Top)
         .width(popover_w)
+        .max_height(popover_max_h)
         .padding(10.0)
         .presence(phase, progress)
         .motion(motion)
         .child(header)
         .child(list)
+        .child(Divider::horizontal(comp))
+        .child(workspaces_header)
+        .child(workspaces_list)
         .child(Divider::horizontal(comp))
         .child(new_win_row)
         .child(manage_row);

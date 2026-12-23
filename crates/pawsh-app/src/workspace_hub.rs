@@ -13,7 +13,7 @@ use gpui_kit::Global;
 use parking_lot::RwLock;
 use pawsh_config::{
     AppConfig, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle, PersistedWindowState,
-    WORKSPACE_STATE_VERSION, WorkspaceState,
+    RecentWorkspacesState, WORKSPACE_STATE_VERSION, WorkspaceState,
 };
 use pawsh_core::{PaneId, RgbColor, SessionControlEvent, SessionId, TabId, WindowId};
 use pawsh_motion::MotionPolicy;
@@ -162,6 +162,7 @@ struct HubInner {
     adopt_requests: HashMap<WindowId, Vec<PendingWindowAdoptRequest>>,
     incoming_tabs: HashMap<WindowId, Vec<DetachedTabTransfer>>,
     window_snapshots: HashMap<WindowId, PersistedWindowState>,
+    recent_workspaces: Option<RecentWorkspacesState>,
     cross_window_drag_preview: Option<CrossWindowDragPreview>,
 }
 
@@ -442,6 +443,16 @@ impl WorkspaceHubState {
         self.inner.write().window_snapshots.remove(&window_id);
     }
 
+    /// Returns the shared process-wide recent/pinned workspace folders state, if initialized.
+    pub fn recent_workspaces(&self) -> Option<RecentWorkspacesState> {
+        self.inner.read().recent_workspaces.clone()
+    }
+
+    /// Updates the shared process-wide recent/pinned workspace folders state.
+    pub fn set_recent_workspaces(&self, state: RecentWorkspacesState) {
+        self.inner.write().recent_workspaces = Some(state);
+    }
+
     /// Collects a complete multi-window [`WorkspaceState`] ordered by `window_order`.
     pub fn collect_workspace_state(
         &self,
@@ -586,6 +597,7 @@ pub struct AppSharedContext {
     pub config_watch_revision: u64,
     pub last_config_watch_event: Option<Arc<SharedConfigWatchEvent>>,
     pub tab_transfer_revision: u64,
+    pub recent_workspaces_revision: u64,
     #[cfg(feature = "external-plugins")]
     pub external_plugins_revision: u64,
     pub shared_motion_policy: Option<MotionPolicy>,
@@ -632,6 +644,11 @@ impl AppSharedContext {
 
     pub fn bump_tab_transfer_revision(&mut self) {
         self.tab_transfer_revision = self.tab_transfer_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn bump_recent_workspaces_revision(&mut self) {
+        self.recent_workspaces_revision = self.recent_workspaces_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
 
@@ -1015,6 +1032,7 @@ mod tests {
             config_watch_revision: 0,
             last_config_watch_event: None,
             tab_transfer_revision: 0,
+            recent_workspaces_revision: 0,
             #[cfg(feature = "external-plugins")]
             external_plugins_revision: 0,
             shared_motion_policy: None,

@@ -489,6 +489,36 @@ impl PawshWorkbench {
             return;
         }
 
+        // Hardware key fast-path for focused graphical remote desktop panes (VNC/RDP):
+        // preserves exact XT scancode + X11 keysym press/release symmetry for ASCII keys
+        // while keeping CJK IME composition (`prefer_character_input` / non-ASCII / preedit)
+        // and active plugin sidebar inputs working cleanly.
+        if !self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.active_popover.is_none()
+            && self.ime_marked_text.is_empty()
+            && !event.prefer_character_input
+            && should_delegate_key_down_to_input_handler(event)
+            && let Some((pane_id, _)) = self.state.active_pane_and_session()
+            && let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned()
+            && let Some(key_char) = event.keystroke.key_char.as_deref()
+            && key_char.is_ascii()
+        {
+            let plugin_consumed =
+                self.with_input_view(false, window, cx, |ui_ext, view, _window, _cx| {
+                    ui_ext.handle_text_input(key_char, view)
+                });
+            if let Some(actions) = plugin_consumed {
+                cx.stop_propagation();
+                self.dispatch_host_actions(actions, window, cx);
+                return;
+            }
+            if desktop.update(cx, |p, cx| p.send_key_down(event, cx)) {
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         // Delegate printable character typing and IME/dead-key compositions to GPUI's
         // EntityInputHandler WITHOUT stopping propagation so each character commits once.
         if should_delegate_key_down_to_input_handler(event) {
@@ -571,12 +601,19 @@ impl PawshWorkbench {
             && !ks.modifiers.alt
             && !ks.modifiers.platform
         {
-            if let Some((pane_id, _)) = self.state.active_pane_and_session()
-                && let Some(pane) = self.pane_views.get(&pane_id).cloned()
-                && pane.update(cx, super::TerminalPaneView::dismiss_context_menu)
-            {
-                cx.stop_propagation();
-                return;
+            if let Some((pane_id, _)) = self.state.active_pane_and_session() {
+                if let Some(pane) = self.pane_views.get(&pane_id).cloned()
+                    && pane.update(cx, super::TerminalPaneView::dismiss_context_menu)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned()
+                    && desktop.update(cx, crate::desktop_pane::DesktopPaneView::dismiss_popups)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
             }
             if self.state.active_popover.is_some() {
                 cx.stop_propagation();
@@ -731,111 +768,118 @@ impl PawshWorkbench {
             }
         }
 
-        // 4. Direct passthrough to focused terminal pane via `send_key_down` (preserves Kitty
-        //    `is_held` repeat events and macOS `Cmd+Shift+Space` / `Cmd+Shift+O` Vi/Hints toggles,
-        //    and does NOT call workbench `cx.notify()` unless IntelliSense or Command Guard triggers!).
-        if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
-        {
-            let input_ev = key_down_to_terminal_input(event);
-            let (pane_in_mode, in_alt_screen) = {
-                let p = pane.read(cx);
-                (
-                    p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode(),
-                    p.in_alt_screen(),
-                )
-            };
+        // 4. Direct passthrough to focused graphical remote desktop pane OR terminal pane
+        //    (preserves Kitty `is_held` repeat events and macOS `Cmd+Shift+Space` / `Cmd+Shift+O`
+        //    Vi/Hints toggles, and does NOT call workbench `cx.notify()` unless IntelliSense or
+        //    Command Guard triggers!).
+        if let Some((pane_id, session_id)) = self.state.active_pane_and_session() {
+            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                if desktop.update(cx, |p, cx| p.send_key_down(event, cx)) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+                let input_ev = key_down_to_terminal_input(event);
+                let (pane_in_mode, in_alt_screen) = {
+                    let p = pane.read(cx);
+                    (
+                        p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode(),
+                        p.in_alt_screen(),
+                    )
+                };
 
-            // P0.5 Production Dangerous-Command Protection: intercept Enter on primary screen
-            // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT` and no
-            // in-pane interactive modal/mode owns the Enter key.
-            if !pane_in_mode
-                && !in_alt_screen
-                && let Some(ref ev) = input_ev
-                && is_plain_enter_input(ev)
-                && self
-                    .plugin_host
-                    .hook_mask()
-                    .is_active(HookFlags::ON_COMMAND_INTERCEPT)
-            {
-                let prompt_line = pane
-                    .read(cx)
-                    .active_prompt_snapshot()
-                    .map(|snap| snap.input.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        self.command_line_tracker
-                            .current_line(session_id)
-                            .map(ToString::to_string)
-                    });
-                if let Some(command) = prompt_line
-                    && let Some(meta) = self.state.sessions.get(&session_id).cloned()
+                // P0.5 Production Dangerous-Command Protection: intercept Enter on primary screen
+                // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT` and no
+                // in-pane interactive modal/mode owns the Enter key.
+                if !pane_in_mode
+                    && !in_alt_screen
+                    && let Some(ref ev) = input_ev
+                    && is_plain_enter_input(ev)
+                    && self
+                        .plugin_host
+                        .hook_mask()
+                        .is_active(HookFlags::ON_COMMAND_INTERCEPT)
                 {
-                    let env_style = self.resolve_env_style_for_target(&meta.target);
-                    let env_tag = env_style
-                        .as_ref()
-                        .map(|s| s.id.clone())
-                        .or_else(|| meta.target.env_tag.clone());
-                    let ctx = CommandExecutionContext {
-                        session_id,
-                        pane_id: Some(pane_id),
-                        command: command.clone(),
-                        cwd: meta.cwd.clone(),
-                        transport_id: meta.target.transport_id.clone(),
-                        session_label: meta.title.clone(),
-                        env_tag,
-                        from_paste: false,
+                    let prompt_line = pane
+                        .read(cx)
+                        .active_prompt_snapshot()
+                        .map(|snap| snap.input.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            self.command_line_tracker
+                                .current_line(session_id)
+                                .map(ToString::to_string)
+                        });
+                    if let Some(command) = prompt_line
+                        && let Some(meta) = self.state.sessions.get(&session_id).cloned()
+                    {
+                        let env_style = self.resolve_env_style_for_target(&meta.target);
+                        let env_tag = env_style
+                            .as_ref()
+                            .map(|s| s.id.clone())
+                            .or_else(|| meta.target.env_tag.clone());
+                        let ctx = CommandExecutionContext {
+                            session_id,
+                            pane_id: Some(pane_id),
+                            command: command.clone(),
+                            cwd: meta.cwd.clone(),
+                            transport_id: meta.target.transport_id.clone(),
+                            session_label: meta.title.clone(),
+                            env_tag,
+                            from_paste: false,
+                        };
+                        let decision = self.plugin_host.evaluate_command_intercept(&ctx);
+                        if !matches!(decision, CommandInterceptDecision::Allow) {
+                            cx.stop_propagation();
+                            self.open_command_guard_modal(
+                                session_id,
+                                pane_id,
+                                command,
+                                env_style.as_ref(),
+                                meta.target.env_tag,
+                                decision,
+                                ev.clone(),
+                                window,
+                                cx,
+                            );
+                            return;
+                        }
+                    }
+                }
+
+                let handled = pane.update(cx, |pane, cx| pane.send_key_down(event, cx));
+                if handled {
+                    cx.stop_propagation();
+                    let pane_still_in_mode = {
+                        let p = pane.read(cx);
+                        p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode()
                     };
-                    let decision = self.plugin_host.evaluate_command_intercept(&ctx);
-                    if !matches!(decision, CommandInterceptDecision::Allow) {
-                        cx.stop_propagation();
-                        self.open_command_guard_modal(
+                    if !pane_in_mode
+                        && !pane_still_in_mode
+                        && let Some(ref ev) = input_ev
+                    {
+                        // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
+                        sync_command_line_tracker_for_input(
+                            &mut self.command_line_tracker,
+                            session_id,
+                            ev,
+                        );
+                        self.notify_intellisense_input(
                             session_id,
                             pane_id,
-                            command,
-                            env_style.as_ref(),
-                            meta.target.env_tag,
-                            decision,
-                            ev.clone(),
+                            classify_terminal_input(ev),
                             window,
                             cx,
                         );
-                        return;
                     }
-                }
-            }
-
-            let handled = pane.update(cx, |pane, cx| pane.send_key_down(event, cx));
-            if handled {
-                cx.stop_propagation();
-                let pane_still_in_mode = {
-                    let p = pane.read(cx);
-                    p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode()
-                };
-                if !pane_in_mode
-                    && !pane_still_in_mode
-                    && let Some(ref ev) = input_ev
-                {
-                    // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
-                    sync_command_line_tracker_for_input(
-                        &mut self.command_line_tracker,
-                        session_id,
-                        ev,
-                    );
-                    self.notify_intellisense_input(
-                        session_id,
-                        pane_id,
-                        classify_terminal_input(ev),
-                        window,
-                        cx,
-                    );
                 }
             }
         }
     }
 
-    /// Routes root-level [`KeyUpEvent`]s to the active terminal pane so Kitty keyboard protocol
-    /// `REPORT_EVENT_TYPES` receives release events cleanly (zero overhead when disabled).
+    /// Routes root-level [`KeyUpEvent`]s to the active terminal or graphical desktop pane so
+    /// Kitty keyboard protocol `REPORT_EVENT_TYPES` and VNC/RDP sessions receive key releases cleanly.
     pub fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.command_guard_pending.is_some()
             || self.close_confirm_open
@@ -845,11 +889,16 @@ impl PawshWorkbench {
         {
             return;
         }
-        if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
-            && pane.update(cx, |p, cx| p.send_key_up(event, cx))
-        {
-            cx.stop_propagation();
+        if let Some((pane_id, _)) = self.state.active_pane_and_session() {
+            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                if desktop.update(cx, |p, cx| p.send_key_up(event, cx)) {
+                    cx.stop_propagation();
+                }
+            } else if let Some(pane) = self.pane_views.get(&pane_id).cloned()
+                && pane.update(cx, |p, cx| p.send_key_up(event, cx))
+            {
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -982,35 +1031,40 @@ impl PawshWorkbench {
             return;
         }
 
-        // 4. Direct passthrough to the focused terminal pane.
-        if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
-        {
-            self.command_line_tracker.push_text(session_id, text);
-            let input_ev = TerminalInputEvent::Text(text.to_string());
-            pane.update(cx, |pane, cx| {
-                pane.send_input(&input_ev, cx);
-            });
-            window.invalidate_character_coordinates();
+        // 4. Direct passthrough to the focused graphical desktop pane OR terminal pane.
+        if let Some((pane_id, session_id)) = self.state.active_pane_and_session() {
+            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                desktop.read(cx).send_committed_text(text);
+                window.invalidate_character_coordinates();
+                return;
+            }
+            if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+                self.command_line_tracker.push_text(session_id, text);
+                let input_ev = TerminalInputEvent::Text(text.to_string());
+                pane.update(cx, |pane, cx| {
+                    pane.send_input(&input_ev, cx);
+                });
+                window.invalidate_character_coordinates();
 
-            if self
-                .plugin_host
-                .hook_mask()
-                .is_active(HookFlags::ON_INTELLISENSE)
-            {
-                let mut follow = VecDeque::new();
-                self.broadcast_host_event(
-                    &HostEvent::TerminalInputActivity {
-                        session_id,
-                        pane_id,
-                        kind: TerminalInputKind::Text,
-                    },
-                    &mut follow,
-                    window,
-                    cx,
-                );
-                if !follow.is_empty() {
-                    self.dispatch_host_actions(follow.into(), window, cx);
+                if self
+                    .plugin_host
+                    .hook_mask()
+                    .is_active(HookFlags::ON_INTELLISENSE)
+                {
+                    let mut follow = VecDeque::new();
+                    self.broadcast_host_event(
+                        &HostEvent::TerminalInputActivity {
+                            session_id,
+                            pane_id,
+                            kind: TerminalInputKind::Text,
+                        },
+                        &mut follow,
+                        window,
+                        cx,
+                    );
+                    if !follow.is_empty() {
+                        self.dispatch_host_actions(follow.into(), window, cx);
+                    }
                 }
             }
         }

@@ -352,14 +352,23 @@ pub fn try_forward_single_instance_launch(config_root: &Path, cli_opts: &CliLaun
         return false;
     };
 
-    let cwd = cli_opts
-        .initial_cwd
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned());
-    let req = IpcRequest::NewTab {
-        cwd,
-        profile: None,
-        command: cli_opts.initial_command.clone(),
+    let req = if cli_opts.initial_cwd.is_none()
+        && cli_opts.initial_command.is_none()
+        && !cli_opts.plugin_flags.is_empty()
+    {
+        IpcRequest::DispatchCliFlags {
+            flags: cli_opts.plugin_flags.clone(),
+        }
+    } else {
+        let cwd = cli_opts
+            .initial_cwd
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        IpcRequest::NewTab {
+            cwd,
+            profile: None,
+            command: cli_opts.initial_command.clone(),
+        }
     };
     rt.block_on(client.request(req)).is_ok()
 }

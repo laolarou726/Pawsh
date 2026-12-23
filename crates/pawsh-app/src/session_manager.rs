@@ -13,8 +13,9 @@
 use crate::workspace_hub::WorkspaceHubState;
 use parking_lot::RwLock;
 use pawsh_core::{
-    LOCAL_TRANSPORT_ID, SessionControlEvent, SessionId, SessionTarget, SessionTransport,
-    TerminalSize, TransportControl, TransportError,
+    DesktopFramebuffer, DesktopLiveSettings, DesktopSession, DesktopSize, LOCAL_TRANSPORT_ID,
+    SessionControlEvent, SessionId, SessionTarget, SessionTransport, TerminalSize,
+    TransportControl, TransportError,
 };
 use pawsh_plugin_api::PluginHost;
 use pawsh_term::LocalPtyTransport;
@@ -39,11 +40,18 @@ struct SessionEntry {
     dirty_slot: Arc<RwLock<Arc<Notify>>>,
 }
 
-/// Manages the dedicated Tokio I/O runtime and all active [`SessionWorkerHandle`]s.
+struct DesktopSessionEntry {
+    session: Arc<dyn DesktopSession>,
+    control_pump: tokio::task::JoinHandle<()>,
+}
+
+/// Manages the dedicated Tokio I/O runtime, all active terminal [`SessionWorkerHandle`]s,
+/// and all active graphical remote desktop [`DesktopSession`]s.
 pub struct SessionManager {
     runtime: Arc<Runtime>,
     hub: Option<Arc<WorkspaceHubState>>,
     sessions: HashMap<SessionId, SessionEntry>,
+    desktop_sessions: HashMap<SessionId, DesktopSessionEntry>,
     control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
 }
 
@@ -72,6 +80,7 @@ impl SessionManager {
                 runtime,
                 hub: None,
                 sessions: HashMap::new(),
+                desktop_sessions: HashMap::new(),
                 control_tx,
             },
             control_rx,
@@ -93,6 +102,7 @@ impl SessionManager {
                 runtime,
                 hub: Some(hub),
                 sessions: HashMap::new(),
+                desktop_sessions: HashMap::new(),
                 control_tx,
             },
             control_rx,
@@ -110,6 +120,90 @@ impl SessionManager {
     /// Iterates over all live `(SessionId, &SessionWorkerHandle)` pairs owned by this window.
     pub fn handles(&self) -> impl Iterator<Item = (&SessionId, &SessionWorkerHandle)> {
         self.sessions.iter().map(|(id, e)| (id, &e.worker))
+    }
+
+    /// Returns `true` when `session_id` is backed by a graphical remote [`DesktopSession`].
+    #[must_use]
+    pub fn is_desktop_session(&self, session_id: SessionId) -> bool {
+        self.desktop_sessions.contains_key(&session_id)
+    }
+
+    /// Returns the live graphical remote [`DesktopSession`] handle for `session_id`, if any.
+    #[must_use]
+    pub fn get_desktop(&self, session_id: SessionId) -> Option<&Arc<dyn DesktopSession>> {
+        self.desktop_sessions.get(&session_id).map(|e| &e.session)
+    }
+
+    /// Spawns a plugin-provided graphical remote desktop session (`"vnc"`, `"vncs"`, `"rdp"`, ...)
+    /// and wires its low-frequency [`SessionControlEvent`] stream into this window's control pump.
+    #[tracing::instrument(
+        skip_all,
+        fields(session_id = %session_id, transport = %target.transport_id)
+    )]
+    pub fn spawn_desktop_session(
+        &mut self,
+        session_id: SessionId,
+        target: &SessionTarget,
+        initial_viewport: DesktopSize,
+        plugin_host: &PluginHost,
+        frame_notify: Arc<Notify>,
+    ) -> Result<(Arc<dyn DesktopSession>, Arc<DesktopFramebuffer>), TransportError> {
+        let provider = plugin_host
+            .desktop_provider(&target.transport_id)
+            .ok_or_else(|| {
+                TransportError::Other(format!(
+                    "desktop transport '{}' is not available (enable its plugin in Preferences -> Plugins)",
+                    target.transport_id
+                ))
+            })?;
+
+        let mut boxed_session = provider.create_desktop_session(session_id, target)?;
+        let streams = boxed_session.start(self.runtime.handle(), initial_viewport)?;
+        streams.framebuffer.swap_notifier(frame_notify);
+
+        let worker_control_tx = if let Some(ref hub) = self.hub {
+            let hub_tx = hub.ensure_control_router(&self.runtime);
+            hub.set_session_control_route(session_id, self.control_tx.clone());
+            hub_tx
+        } else {
+            self.control_tx.clone()
+        };
+
+        let mut control_rx = streams.control_rx;
+        let control_pump = self.runtime.spawn(async move {
+            while let Some(ev) = control_rx.recv().await {
+                if worker_control_tx.send((session_id, ev)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let session: Arc<dyn DesktopSession> = Arc::from(boxed_session);
+        let framebuffer = streams.framebuffer;
+        if let Some(prev) = self.desktop_sessions.insert(
+            session_id,
+            DesktopSessionEntry {
+                session: Arc::clone(&session),
+                control_pump,
+            },
+        ) {
+            prev.session.close();
+            prev.control_pump.abort();
+        }
+        Ok((session, framebuffer))
+    }
+
+    /// Applies updated live runtime settings to an active graphical remote desktop session.
+    pub fn update_desktop_live_settings(
+        &self,
+        session_id: SessionId,
+        settings: DesktopLiveSettings,
+    ) -> Result<(), TransportError> {
+        let entry = self
+            .desktop_sessions
+            .get(&session_id)
+            .ok_or(TransportError::Closed)?;
+        entry.session.update_live_settings(settings.clamped())
     }
 
     fn build_transport(
@@ -243,10 +337,13 @@ impl SessionManager {
     }
 
     /// Broadcasts a [`TransportControl`] signal (e.g. `CONTROL_SYSTEM_WAKE` or
-    /// `CONTROL_NETWORK_CHANGED`) to every active session transport.
+    /// `CONTROL_NETWORK_CHANGED`) to every active session transport (terminal and desktop).
     pub fn broadcast_control_all(&self, control: &TransportControl) {
         for entry in self.sessions.values() {
             let _ = entry.worker.send_control(control.clone());
+        }
+        for entry in self.desktop_sessions.values() {
+            let _ = entry.session.send_control(control.clone());
         }
     }
 
@@ -260,17 +357,20 @@ impl SessionManager {
         }
     }
 
-    /// Forwards an opaque plugin control message (e.g. auth/host-key response) to a transport.
+    /// Forwards an opaque plugin control message (e.g. auth/host-key/TLS cert response) to a
+    /// terminal transport or graphical remote desktop session.
     pub fn send_control(
         &self,
         session_id: SessionId,
         control: TransportControl,
     ) -> Result<(), TransportError> {
-        let entry = self
-            .sessions
-            .get(&session_id)
-            .ok_or(TransportError::Closed)?;
-        entry.worker.send_control(control)
+        if let Some(entry) = self.sessions.get(&session_id) {
+            return entry.worker.send_control(control);
+        }
+        if let Some(entry) = self.desktop_sessions.get(&session_id) {
+            return entry.session.send_control(control);
+        }
+        Err(TransportError::Closed)
     }
 
     /// Updates scrollback capacity across all live session engines.
@@ -282,13 +382,17 @@ impl SessionManager {
         }
     }
 
-    /// Closes a single session and stops its background worker/transport cleanly.
+    /// Closes a single session (terminal or graphical remote desktop) and stops its worker cleanly.
     pub fn close_session(&mut self, session_id: SessionId) {
         if let Some(ref hub) = self.hub {
             hub.remove_session_control_route(session_id);
         }
         if let Some(entry) = self.sessions.remove(&session_id) {
             entry.worker.close();
+        }
+        if let Some(entry) = self.desktop_sessions.remove(&session_id) {
+            entry.session.close();
+            entry.control_pump.abort();
         }
     }
 
@@ -300,6 +404,15 @@ impl SessionManager {
                 hub.remove_session_control_route(sid);
             }
             entry.worker.close();
+        }
+        let drained_desktop: Vec<(SessionId, DesktopSessionEntry)> =
+            self.desktop_sessions.drain().collect();
+        for (sid, entry) in drained_desktop {
+            if let Some(ref hub) = self.hub {
+                hub.remove_session_control_route(sid);
+            }
+            entry.session.close();
+            entry.control_pump.abort();
         }
     }
 }

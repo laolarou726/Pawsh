@@ -4,7 +4,7 @@
 use crate::core_settings::{CoreKeybindingsUiState, CoreTerminalUiState, TAB_TERMINAL};
 use crate::workbench::close_confirm::CloseConfirmSessionItem;
 use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
-use pawsh_config::{AppConfig, ClosedTabEntry, ConfigStore};
+use pawsh_config::{AppConfig, ClosedTabEntry, ConfigStore, RecentWorkspacesState};
 use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, PluginId, SessionId, SessionNotice,
     SessionTarget, TabId, TerminalSize, WindowId,
@@ -315,6 +315,8 @@ pub struct CoreState {
     pub keybindings_ui: CoreKeybindingsUiState,
     pub active_notice: Option<ActiveSessionNotice>,
     pub local_profiles: LocalProfileCatalog,
+    /// Persisted recent & pinned local workspace folders shown in the New Local Session dropdown.
+    pub recent_workspaces: RecentWorkspacesState,
     /// LIFO stack of recently closed tabs for `Reopen Closed Tab` (`P0.6`).
     pub closed_tabs: Vec<ClosedTabEntry>,
     /// Per-window Always on Top state (`P2.6`).
@@ -342,7 +344,6 @@ impl CoreState {
         settings_tab: Option<String>,
         initial_cwd: Option<&Path>,
     ) -> (Self, PaneId, SessionId) {
-        let initial_size = TerminalSize::default();
         let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
         let mut target = local_profiles.resolve_default(
             config.terminal.default_profile.as_deref(),
@@ -351,6 +352,44 @@ impl CoreState {
         if let Some(dir) = initial_cwd {
             target = apply_cwd_to_local_target(&target, dir, true);
         }
+        Self::new_with_target_and_profiles(
+            config_store,
+            config,
+            open_settings,
+            settings_tab,
+            target,
+            local_profiles,
+        )
+    }
+
+    /// Initializes Core workspace state with one tab directly opening `initial_target`.
+    pub fn new_with_target(
+        config_store: ConfigStore,
+        config: AppConfig,
+        open_settings: bool,
+        settings_tab: Option<String>,
+        initial_target: SessionTarget,
+    ) -> (Self, PaneId, SessionId) {
+        let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        Self::new_with_target_and_profiles(
+            config_store,
+            config,
+            open_settings,
+            settings_tab,
+            initial_target,
+            local_profiles,
+        )
+    }
+
+    fn new_with_target_and_profiles(
+        config_store: ConfigStore,
+        config: AppConfig,
+        open_settings: bool,
+        settings_tab: Option<String>,
+        target: SessionTarget,
+        local_profiles: LocalProfileCatalog,
+    ) -> (Self, PaneId, SessionId) {
+        let initial_size = TerminalSize::default();
         let session_id = SessionId::new();
         let pane_id = PaneId::new();
         let meta = CoreSessionMeta::new(session_id, target, initial_size);
@@ -359,6 +398,7 @@ impl CoreState {
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;
+        let recent_workspaces = config_store.load_recent_workspaces_or_default();
 
         let mut sessions = HashMap::new();
         sessions.insert(session_id, meta);
@@ -383,6 +423,7 @@ impl CoreState {
             keybindings_ui: CoreKeybindingsUiState::default(),
             active_notice: None,
             local_profiles,
+            recent_workspaces,
             closed_tabs: Vec::new(),
             always_on_top,
             tab_progress: HashMap::new(),
@@ -411,6 +452,7 @@ impl CoreState {
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;
+        let recent_workspaces = config_store.load_recent_workspaces_or_default();
         Self {
             window_id: WindowId::new(),
             config_store,
@@ -431,6 +473,7 @@ impl CoreState {
             keybindings_ui: CoreKeybindingsUiState::default(),
             active_notice: None,
             local_profiles,
+            recent_workspaces,
             closed_tabs,
             always_on_top,
             tab_progress: HashMap::new(),

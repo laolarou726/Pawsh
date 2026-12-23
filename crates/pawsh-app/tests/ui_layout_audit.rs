@@ -1190,4 +1190,191 @@ mod tests {
         host.shutdown_all();
         let _ = std::fs::remove_dir_all(&cfg_dir);
     }
+
+    #[gpui_kit::test]
+    fn local_profiles_popover_with_workspace_folders_fits_viewport_across_locales_and_themes(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::workbench::titlebar::render_local_profiles_popover;
+        use pawsh_config::RecentWorkspacesState;
+        use pawsh_core::LocalShellConfig;
+        use pawsh_term::{LocalProfileKind, LocalProfileSource, LocalTerminalProfile};
+
+        struct PopoverAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            catalog: LocalProfileCatalog,
+            recent_workspaces: RecentWorkspacesState,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for PopoverAuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let term_cfg = TerminalSettings::default();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: Some(&pawsh_plugin_api::OverlayId::new(
+                        pawsh_app::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES,
+                    )),
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: true,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+                let popover_el = render_local_profiles_popover(
+                    &self.catalog,
+                    Some("pwsh-7"),
+                    &self.recent_workspaces,
+                    (PresencePhase::Entered, 1.0),
+                    &view,
+                    &sink,
+                );
+                let b = Rc::clone(&self.bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(popover_el)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        let catalog = LocalProfileCatalog {
+            profiles: vec![
+                LocalTerminalProfile {
+                    id: "pwsh-7".to_string(),
+                    name: "PowerShell 7".to_string(),
+                    tab_title: None,
+                    shell: LocalShellConfig::default(),
+                    icon_hint: None,
+                    kind: LocalProfileKind::PowerShell,
+                    source: LocalProfileSource::SystemDetected,
+                    wt_source: None,
+                    is_default: true,
+                },
+                LocalTerminalProfile {
+                    id: "git-bash".to_string(),
+                    name: "Git Bash".to_string(),
+                    tab_title: None,
+                    shell: LocalShellConfig::default(),
+                    icon_hint: None,
+                    kind: LocalProfileKind::GitBash,
+                    source: LocalProfileSource::SystemDetected,
+                    wt_source: None,
+                    is_default: false,
+                },
+                LocalTerminalProfile {
+                    id: "wsl-ubuntu".to_string(),
+                    name: "Ubuntu (WSL)".to_string(),
+                    tab_title: None,
+                    shell: LocalShellConfig::default(),
+                    icon_hint: None,
+                    kind: LocalProfileKind::Wsl,
+                    source: LocalProfileSource::SystemDetected,
+                    wt_source: None,
+                    is_default: false,
+                },
+            ],
+            settings_path: None,
+        };
+
+        let mut populated_ws = RecentWorkspacesState::default();
+        for idx in 1..=7u64 {
+            populated_ws.record_opened(
+                &format!(
+                    r"E:\GitHub\Organization\Very-Long-Workspace-Folder-Name-{idx}\subproject"
+                ),
+                idx * 1000,
+            );
+        }
+        populated_ws.toggle_pin(
+            r"E:\GitHub\Organization\Very-Long-Workspace-Folder-Name-3\subproject",
+            9_000,
+        );
+
+        for (state_name, recent_ws) in [
+            ("empty", RecentWorkspacesState::default()),
+            ("populated", populated_ws),
+        ] {
+            for (theme_name, theme) in make_all_themes() {
+                for locale in [Locale::En, Locale::ZhCn] {
+                    for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                        let bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let catalog = catalog.clone();
+                            let recent_workspaces = recent_ws.clone();
+                            let b = Rc::clone(&bounds);
+                            move |_, _| PopoverAuditHarness {
+                                locale,
+                                theme,
+                                vp_w,
+                                vp_h,
+                                catalog,
+                                recent_workspaces,
+                                commands: CommandRegistry::new(),
+                                services: ServiceRegistry::new(),
+                                bounds: b,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+
+                        let b = bounds.borrow().expect("popover wrapper should prepaint");
+                        assert!(
+                            f32::from(b.size.width) <= vp_w + 1.0
+                                && f32::from(b.size.height) <= vp_h + 1.0,
+                            "[local_profiles_popover {state_name} {theme_name} {locale:?} {vp_w}x{vp_h}] overflowed viewport: {:?}",
+                            b.size
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1,5 +1,5 @@
 //! Cross-platform window modes (`P2.6`) and OS shell integration helpers (`P0.3`):
-//! - **Always on Top** (`HWND_TOPMOST` / `HWND_NOTOPMOST` on Windows; safe fallback elsewhere)
+//! - **Always on Top** (`HWND_TOPMOST` / `HWND_NOTOPMOST` on Windows; AppKit `NSWindow` `NSFloatingWindowLevel` / `NSNormalWindowLevel` on macOS; safe fallback elsewhere)
 //! - **Audio Bell** (`AudioBellMode::{Off, System, Custom}` with non-blocking OS playback)
 //! - **Taskbar Progress** (Windows COM `ITaskbarList3` for `OSC 9;4`; safe fallback elsewhere)
 //! - **Quake / Drop-Down Visor Window** (configurable screen edge, height %, hide-on-blur)
@@ -94,12 +94,80 @@ fn active_pawsh_hwnd() -> Option<isize> {
     }
 }
 
+/// macOS `NSWindowLevel` constants matching Apple's `CGWindowLevel.h` / `NSWindow.h`
+/// (`kCGNormalWindowLevel = 0`, `kCGFloatingWindowLevel = 3`).
+#[cfg(any(target_os = "macos", test))]
+const MACOS_NORMAL_WINDOW_LEVEL: isize = 0;
+#[cfg(any(target_os = "macos", test))]
+const MACOS_FLOATING_WINDOW_LEVEL: isize = 3;
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+const fn macos_window_level(enabled: bool) -> isize {
+    if enabled {
+        MACOS_FLOATING_WINDOW_LEVEL
+    } else {
+        MACOS_NORMAL_WINDOW_LEVEL
+    }
+}
+
+/// Applies macOS native Always-on-Top via AppKit `-[NSWindow setLevel:]`.
+#[cfg(target_os = "macos")]
+fn apply_macos_always_on_top(window: &Window, enabled: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::{c_char, c_void};
+
+    type ObjcId = *mut c_void;
+    type ObjcSel = *mut c_void;
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn sel_registerName(name: *const c_char) -> ObjcSel;
+        fn objc_msgSend();
+    }
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return false;
+    };
+    let ns_view: ObjcId = appkit.ns_view.as_ptr();
+    let level = macos_window_level(enabled);
+
+    // SAFETY: `ns_view` is a live `NSView*` borrowed from `window`'s `AppKitWindowHandle` on the
+    // AppKit main thread. `-[NSView window]` takes no arguments and returns `NSWindow*` (or nil),
+    // and `-[NSWindow setLevel:]` takes a single `NSInteger` (`isize`) and returns `void`.
+    // Casting `objc_msgSend` to each method's exact non-variadic `extern "C"` signature satisfies
+    // both x86_64 and aarch64 Apple ABI rules.
+    unsafe {
+        let raw_send: unsafe extern "C" fn() = objc_msgSend;
+        let get_window = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId,
+        >(raw_send);
+        let win_sel = sel_registerName(c"window".as_ptr());
+        let ns_window = get_window(ns_view, win_sel);
+        if ns_window.is_null() {
+            return false;
+        }
+
+        let set_level = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel, isize),
+        >(raw_send);
+        let level_sel = sel_registerName(c"setLevel:".as_ptr());
+        set_level(ns_window, level_sel, level);
+    }
+
+    true
+}
+
 /// Applies the native OS Always-on-Top (topmost Z-order) flag to `window`.
 ///
 /// Returns `true` when the OS flag was applied natively, or `false` on platforms using
 /// graceful fallback.
 pub fn apply_always_on_top(window: &Window, enabled: bool) -> bool {
-    let _ = window;
     #[cfg(target_os = "windows")]
     {
         const HWND_TOPMOST: isize = -1;
@@ -146,8 +214,14 @@ pub fn apply_always_on_top(window: &Window, enabled: bool) -> bool {
         false
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
+        apply_macos_always_on_top(window, enabled)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = window;
         tracing::debug!(
             enabled,
             "always-on-top native toggle requested (graceful platform fallback)"
@@ -663,6 +737,14 @@ mod tests {
     #[test]
     fn audio_bell_off_is_zero_cost_noop() {
         play_audio_bell(&AudioBellMode::Off);
+    }
+
+    #[test]
+    fn macos_window_level_maps_always_on_top_to_appkit_levels() {
+        assert_eq!(macos_window_level(false), MACOS_NORMAL_WINDOW_LEVEL);
+        assert_eq!(macos_window_level(false), 0);
+        assert_eq!(macos_window_level(true), MACOS_FLOATING_WINDOW_LEVEL);
+        assert_eq!(macos_window_level(true), 3);
     }
 
     #[cfg(target_os = "windows")]

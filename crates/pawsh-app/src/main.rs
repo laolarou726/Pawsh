@@ -28,9 +28,11 @@ use pawsh_config::{AppConfig, ConfigStore, ConfigWatchOptions, PersistedWindowSt
 use pawsh_core::{BackdropMode, ThemeTone};
 use pawsh_motion::MotionPolicy;
 use pawsh_motion::system::detect_os_reduce_motion_cached;
-use pawsh_plugin_api::{AsyncRuntimeService, HostAction, PluginHost, WorkspaceHub};
+use pawsh_plugin_api::{
+    AsyncRuntimeService, CommandId, HostAction, PluginHost, SessionCwdUpdate, WorkspaceHub,
+};
 use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options};
-use pawsh_ui::{PawshAssets, UiExtensionRegistry};
+use pawsh_ui::{DispatchPluginCommand, PawshAssets, UiExtensionRegistry};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -149,6 +151,102 @@ fn handle_system_notification_response(tag: &str, cx: &mut App) {
             }
         }
     }
+}
+
+fn handle_global_plugin_command(action: &DispatchPluginCommand, cx: &mut App) {
+    cx.activate(true);
+    let windows = all_workbench_windows(cx);
+    let target_window = cx
+        .active_window()
+        .and_then(|active| {
+            windows
+                .iter()
+                .find(|(handle, _)| *handle == active)
+                .cloned()
+        })
+        .or_else(|| windows.first().cloned());
+
+    if let Some((handle, wb_entity)) = target_window {
+        let cmd_id = CommandId::new(action.command_id.clone());
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            wb_entity.update(cx, |wb, cx| {
+                wb.restore_from_tray_if_needed(window);
+                wb.dispatch_host_action(HostAction::InvokeCommand(cmd_id), window, cx);
+            });
+        });
+    }
+}
+
+fn parse_file_url_directory(raw_url: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw_url.trim();
+    if !trimmed.starts_with("file://") && !trimmed.starts_with("FILE://") {
+        return None;
+    }
+    let parsed = SessionCwdUpdate::parse_osc7(pawsh_core::SessionId::new(), None, trimmed)?;
+    let path = std::path::PathBuf::from(parsed.cwd);
+    if path.is_dir() {
+        Some(path)
+    } else if path.is_file() {
+        path.parent().map(std::path::Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+fn dispatch_platform_open_dirs(dirs: &[std::path::PathBuf], cx: &mut App) -> bool {
+    let windows = all_workbench_windows(cx);
+    let target_window = cx
+        .active_window()
+        .and_then(|active| {
+            windows
+                .iter()
+                .find(|(handle, _)| *handle == active)
+                .cloned()
+        })
+        .or_else(|| windows.first().cloned());
+
+    let Some((handle, wb_entity)) = target_window else {
+        return false;
+    };
+    cx.activate(true);
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        wb_entity.update(cx, |wb, cx| {
+            wb.restore_from_tray_if_needed(window);
+            for dir in dirs {
+                wb.open_workspace_folder(dir, false, window, cx);
+            }
+        });
+    });
+    true
+}
+
+fn handle_platform_open_urls(urls: &[String], cx: &mut App) {
+    let dirs: Vec<std::path::PathBuf> = urls
+        .iter()
+        .filter_map(|u| parse_file_url_directory(u))
+        .collect();
+    if dirs.is_empty() {
+        return;
+    }
+    if dispatch_platform_open_dirs(&dirs, cx) {
+        return;
+    }
+    // Cold-launch handoff (e.g. macOS Dock Recent Document click): wait briefly for the initial
+    // workbench window to finish opening before dispatching.
+    cx.spawn(async move |cx| {
+        for _ in 0..20 {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            let delivered = cx.update(|cx| dispatch_platform_open_dirs(&dirs, cx));
+            if delivered {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// Determines the initial OS window background appearance before the window is created
@@ -324,10 +422,7 @@ fn spawn_main_workbench_window(
         let extra_options = pawsh_window_options(extra_bounds, window_background);
         let store_clone = config_store_extra.clone();
         let cfg_clone = config_extra.clone();
-        let mut opts_clone = cli_extra.clone();
-        opts_clone.initial_command = None;
-        opts_clone.initial_cwd = None;
-        opts_clone.open_settings = false;
+        let opts_clone = cli_extra.for_secondary_window();
 
         let mut extra_host = PluginHost::with_global_i18n();
         let mut extra_ui = UiExtensionRegistry::new();
@@ -596,161 +691,164 @@ fn main() {
     let shared_cli_opts = cli_opts.clone();
     let log_runtime_for_exit = Arc::clone(&log_runtime);
 
-    gpui_kit::application()
+    let (open_urls_tx, mut open_urls_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
+
+    let application = gpui_kit::application()
         .with_assets(assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx: &mut App| {
-            // Initialize gpui-kit layers FIRST (registers component notification handler),
-            // then register Pawsh's own system notification click handler so it takes precedence.
-            gpui_kit::init(cx);
-            pawsh_app::workbench::actions::capture_kit_baseline_keybindings(cx);
-            cx.set_app_identity(PAWSH_APP_IDENTIFIER, PAWSH_APP_NAME);
-            cx.on_system_notification_response(|response, cx| {
-                handle_system_notification_response(&response.tag, cx);
-            });
-            pawsh_ui::sync_gpui_kit_theme(
-                &pawsh_ui::ResolvedTheme::core_default(),
-                Some(MotionPolicy::instant()),
-                cx,
-            );
-            gpui_kit::component::set_locale(pawsh_core::global_i18n().snapshot().locale().code());
+        .with_quit_mode(QuitMode::LastWindowClosed);
+    application.on_open_urls(move |urls| {
+        if !urls.is_empty() {
+            let _ = open_urls_tx.send(urls);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        // Initialize gpui-kit layers FIRST (registers component notification handler),
+        // then register Pawsh's own system notification click handler so it takes precedence.
+        gpui_kit::init(cx);
+        pawsh_app::workbench::actions::capture_kit_baseline_keybindings(cx);
+        cx.set_app_identity(PAWSH_APP_IDENTIFIER, PAWSH_APP_NAME);
+        cx.on_action::<DispatchPluginCommand>(|action, cx| {
+            handle_global_plugin_command(action, cx);
+        });
+        cx.on_system_notification_response(|response, cx| {
+            handle_system_notification_response(&response.tag, cx);
+        });
 
-            let startup_os_reduce = detect_os_reduce_motion_cached();
-            let startup_reduce = config.ui.reduce_motion.unwrap_or(startup_os_reduce);
-            cx.set_global(MotionPolicy::instant());
-            cx.set_reduce_motion(startup_reduce);
-
-            #[cfg(feature = "external-plugins")]
-            let ext_host_for_watch = external_plugin_host.clone();
-
-            cx.set_global(AppSharedContext {
-                revision: 1,
-                locale_revision: 1,
-                appearance_revision: 1,
-                config_watch_revision: 0,
-                last_config_watch_event: None,
-                tab_transfer_revision: 0,
-                #[cfg(feature = "external-plugins")]
-                external_plugins_revision: 0,
-                shared_motion_policy: None,
-                ui_reduce_motion: config.ui.reduce_motion,
-                shared_system_accent: None,
-                shared_plugin_configs: HashMap::new(),
-                runtime: shared_runtime,
-                workspace_hub,
-                log_runtime,
-                updater,
-                config_store: shared_config_store,
-                cli_opts: shared_cli_opts,
-                config_watcher: config_watcher_handle,
-                ipc_server: ipc_server_handle,
-                #[cfg(feature = "external-plugins")]
-                external_plugin_host,
-                #[cfg(feature = "external-plugins")]
-                external_plugin_watcher,
-            });
-
-            // Pump authenticated local IPC commands (`pawsh cli` & single-instance reuse) onto
-            // GPUI's main thread so remote-control commands manipulate live windows safely (`P2.2`).
-            if let Some(mut ipc_rx) = ipc_cmd_rx {
-                cx.spawn(async move |cx| {
-                    loop {
-                        let next = std::future::poll_fn(|wcx| ipc_rx.poll_recv(wcx)).await;
-                        let Some((req, reply_tx)) = next else {
-                            break;
-                        };
-                        cx.update(|cx| {
-                            let resp = handle_ipc_request_in_app(req, cx);
-                            let _ = reply_tx.send(resp);
-                        });
-                    }
-                })
-                .detach();
+        // Handle OS file/folder open URLs (e.g. macOS Dock Recent Documents or folder drag).
+        cx.spawn(async move |cx| {
+            loop {
+                let next = std::future::poll_fn(|wcx| open_urls_rx.poll_recv(wcx)).await;
+                let Some(urls) = next else {
+                    break;
+                };
+                cx.update(|cx| {
+                    handle_platform_open_urls(&urls, cx);
+                });
             }
+        })
+        .detach();
+        pawsh_ui::sync_gpui_kit_theme(
+            &pawsh_ui::ResolvedTheme::core_default(),
+            Some(MotionPolicy::instant()),
+            cx,
+        );
+        gpui_kit::component::set_locale(pawsh_core::global_i18n().snapshot().locale().code());
 
-            // Pump debounced external WASM/Lua plugin hot-reload events onto GPUI's main loop (`P3.1`).
+        let startup_os_reduce = detect_os_reduce_motion_cached();
+        let startup_reduce = config.ui.reduce_motion.unwrap_or(startup_os_reduce);
+        cx.set_global(MotionPolicy::instant());
+        cx.set_reduce_motion(startup_reduce);
+
+        #[cfg(feature = "external-plugins")]
+        let ext_host_for_watch = external_plugin_host.clone();
+
+        cx.set_global(AppSharedContext {
+            revision: 1,
+            locale_revision: 1,
+            appearance_revision: 1,
+            config_watch_revision: 0,
+            last_config_watch_event: None,
+            tab_transfer_revision: 0,
+            recent_workspaces_revision: 0,
             #[cfg(feature = "external-plugins")]
-            if let (Some(ext_host), Some(mut ext_rx)) = (ext_host_for_watch, external_watch_rx) {
-                cx.spawn(async move |cx| {
-                    loop {
-                        let next = std::future::poll_fn(|wcx| ext_rx.poll_recv(wcx)).await;
-                        let Some(events) = next else {
-                            break;
-                        };
-                        let outcomes = ext_host.apply_watch_events(&events);
-                        if !outcomes.is_empty() {
-                            cx.update(|cx| {
-                                cx.update_global::<AppSharedContext, _>(|shared, _cx| {
-                                    shared.bump_external_plugins_revision();
-                                });
-                            });
-                        }
-                    }
-                })
-                .detach();
-            }
+            external_plugins_revision: 0,
+            shared_motion_policy: None,
+            ui_reduce_motion: config.ui.reduce_motion,
+            shared_system_accent: None,
+            shared_plugin_configs: HashMap::new(),
+            runtime: shared_runtime,
+            workspace_hub,
+            log_runtime,
+            updater,
+            config_store: shared_config_store,
+            cli_opts: shared_cli_opts,
+            config_watcher: config_watcher_handle,
+            ipc_server: ipc_server_handle,
+            #[cfg(feature = "external-plugins")]
+            external_plugin_host,
+            #[cfg(feature = "external-plugins")]
+            external_plugin_watcher,
+        });
 
-            // Pump external config hot-reload events onto GPUI's main loop so ALL open windows
-            // update live (`P0.7`).
-            if let Some(mut watch_rx) = config_watch_rx {
-                cx.spawn(async move |cx| {
-                    loop {
-                        let next = std::future::poll_fn(|wcx| watch_rx.poll_recv(wcx)).await;
-                        let Some(ev) = next else {
-                            break;
-                        };
+        // Pump authenticated local IPC commands (`pawsh cli` & single-instance reuse) onto
+        // GPUI's main thread so remote-control commands manipulate live windows safely (`P2.2`).
+        if let Some(mut ipc_rx) = ipc_cmd_rx {
+            cx.spawn(async move |cx| {
+                loop {
+                    let next = std::future::poll_fn(|wcx| ipc_rx.poll_recv(wcx)).await;
+                    let Some((req, reply_tx)) = next else {
+                        break;
+                    };
+                    cx.update(|cx| {
+                        let resp = handle_ipc_request_in_app(req, cx);
+                        let _ = reply_tx.send(resp);
+                    });
+                }
+            })
+            .detach();
+        }
+
+        // Pump debounced external WASM/Lua plugin hot-reload events onto GPUI's main loop (`P3.1`).
+        #[cfg(feature = "external-plugins")]
+        if let (Some(ext_host), Some(mut ext_rx)) = (ext_host_for_watch, external_watch_rx) {
+            cx.spawn(async move |cx| {
+                loop {
+                    let next = std::future::poll_fn(|wcx| ext_rx.poll_recv(wcx)).await;
+                    let Some(events) = next else {
+                        break;
+                    };
+                    let outcomes = ext_host.apply_watch_events(&events);
+                    if !outcomes.is_empty() {
                         cx.update(|cx| {
                             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
-                                shared.publish_config_watch_event(ev);
+                                shared.bump_external_plugins_revision();
                             });
                         });
                     }
-                })
-                .detach();
-            }
+                }
+            })
+            .detach();
+        }
 
-            if cli_opts.should_show_oobe(config.is_first_run()) {
-                let launch = OobeLaunchConfig::from_app_config(&config, ThemeTone::Dark);
-                let available_themes = launch.themes.clone();
-                let mut pending =
-                    Some((config_store, config, plugin_host, ui_extensions, cli_opts));
-
-                let on_finish: OobeFinishCallback = Box::new(move |result, oobe_window, cx| {
-                    let Some((config_store, mut config, plugin_host, ui_extensions, cli_opts)) =
-                        pending.take()
-                    else {
-                        return;
+        // Pump external config hot-reload events onto GPUI's main loop so ALL open windows
+        // update live (`P0.7`).
+        if let Some(mut watch_rx) = config_watch_rx {
+            cx.spawn(async move |cx| {
+                loop {
+                    let next = std::future::poll_fn(|wcx| watch_rx.poll_recv(wcx)).await;
+                    let Some(ev) = next else {
+                        break;
                     };
+                    cx.update(|cx| {
+                        cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                            shared.publish_config_watch_event(ev);
+                        });
+                    });
+                }
+            })
+            .detach();
+        }
 
-                    result.persist_color_overrides(config_store.root_dir(), &available_themes);
-                    result.apply_to_app_config(&mut config);
-                    init_app_i18n(config.ui.locale);
-                    if let Err(err) = config_store.save_config(&config) {
-                        tracing::warn!(?err, "failed to save OOBE configuration");
-                    }
+        if cli_opts.should_show_oobe(config.is_first_run()) {
+            let launch = OobeLaunchConfig::from_app_config(&config, ThemeTone::Dark);
+            let available_themes = launch.themes.clone();
+            let mut pending = Some((config_store, config, plugin_host, ui_extensions, cli_opts));
 
-                    let oobe_handle = oobe_window.window_handle();
-                    spawn_main_workbench_window(
-                        config_store,
-                        config,
-                        plugin_host,
-                        ui_extensions,
-                        cli_opts,
-                        has_window_effects,
-                        Some(oobe_handle),
-                        cx,
-                    );
-                });
+            let on_finish: OobeFinishCallback = Box::new(move |result, oobe_window, cx| {
+                let Some((config_store, mut config, plugin_host, ui_extensions, cli_opts)) =
+                    pending.take()
+                else {
+                    return;
+                };
 
-                let opening = open_oobe_window_async(launch, on_finish, cx);
-                cx.spawn(async move |cx| {
-                    if let Err(err) = opening.await {
-                        tracing::error!(?err, "failed to open Pawsh OOBE setup window");
-                        cx.update(|cx| cx.quit());
-                    }
-                })
-                .detach();
-            } else {
+                result.persist_color_overrides(config_store.root_dir(), &available_themes);
+                result.apply_to_app_config(&mut config);
+                init_app_i18n(config.ui.locale);
+                if let Err(err) = config_store.save_config(&config) {
+                    tracing::warn!(?err, "failed to save OOBE configuration");
+                }
+
+                let oobe_handle = oobe_window.window_handle();
                 spawn_main_workbench_window(
                     config_store,
                     config,
@@ -758,11 +856,32 @@ fn main() {
                     ui_extensions,
                     cli_opts,
                     has_window_effects,
-                    None,
+                    Some(oobe_handle),
                     cx,
                 );
-            }
-        });
+            });
+
+            let opening = open_oobe_window_async(launch, on_finish, cx);
+            cx.spawn(async move |cx| {
+                if let Err(err) = opening.await {
+                    tracing::error!(?err, "failed to open Pawsh OOBE setup window");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        } else {
+            spawn_main_workbench_window(
+                config_store,
+                config,
+                plugin_host,
+                ui_extensions,
+                cli_opts,
+                has_window_effects,
+                None,
+                cx,
+            );
+        }
+    });
 
     // Shut down local IPC server and clean up endpoint/token/socket files on exit.
     if let Some(ipc) = ipc_server_for_exit {
