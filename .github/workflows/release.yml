@@ -980,6 +980,7 @@ jobs:
               throw "winget validate returned unexpected warnings (exit code $validateRc)"
             }
             Write-Host "::warning::winget CLI on this runner is older than schema 1.28.0 (schema header pattern warning only); continuing."
+            $global:LASTEXITCODE = 0
           } elseif ($validateRc -ne 0) {
             throw "winget validate failed with exit code $validateRc"
           }
@@ -1004,6 +1005,7 @@ jobs:
               throw "Installer URL is not reachable: $url"
             }
           }
+          exit 0
 
       - name: Submit Winget manifests via Komac
         shell: pwsh
@@ -1050,6 +1052,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $existingVersionsRaw = & $komacExe list-versions $env:WINGET_PACKAGE_ID --json 2>$null
           $listRc = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = $prevEap
           if ($listRc -eq 0 -and -not [string]::IsNullOrWhiteSpace(($existingVersionsRaw -join ''))) {
             $existingVersions = ($existingVersionsRaw -join "`n") | ConvertFrom-Json -NoEnumerate
@@ -1069,6 +1072,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $openPrsRaw = gh pr list --repo microsoft/winget-pkgs --state open --search "$($env:WINGET_PACKAGE_ID) $($env:VERSION) in:title" --json url,title 2>$null
           $prListRc = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = $prevEap
           if ($prListRc -eq 0 -and -not [string]::IsNullOrWhiteSpace(($openPrsRaw -join ''))) {
             $openPrs = ($openPrsRaw -join "`n") | ConvertFrom-Json -NoEnumerate
@@ -1125,6 +1129,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           & $komacExe cleanup --only-merged --all
           $cleanupRc = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = $prevEap
           if ($cleanupRc -ne 0) {
             Write-Warning "komac cleanup exited with code $cleanupRc (non-fatal)"
@@ -1140,3 +1145,4 @@ jobs:
           }
           $summary += '- Install (once merged): `winget install --id Pawsh.Pawsh --exact`'
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          exit 0
