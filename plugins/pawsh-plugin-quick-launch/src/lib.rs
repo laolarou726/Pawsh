@@ -45,7 +45,9 @@ pub use state::{
 pub use store::{QUICK_LAUNCH_HISTORY_FILENAME, QuickLaunchStore, atomic_write_bytes};
 
 use gpui_kit::{AnyElement, App, Window};
-use parking_lot::{Mutex, RwLock};
+#[cfg(not(target_os = "macos"))]
+use parking_lot::Mutex;
+use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionTarget, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
@@ -57,6 +59,7 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Stable plugin identifier registered with `PluginHost`.
@@ -89,16 +92,11 @@ const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
 
 /// Serializes OS taskbar/desktop background synchronization (COM STA Jump List & XDG `.desktop`
 /// writes) so concurrent events never overlap on the same AUMID or file.
-#[cfg_attr(
-    target_os = "macos",
-    allow(
-        dead_code,
-        reason = "background sync lock is used on Windows and Linux"
-    )
-)]
+#[cfg(not(target_os = "macos"))]
 static OS_MENU_SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Monotonic generation counter allowing superseded queued background syncs to skip cleanly.
+#[cfg(not(target_os = "macos"))]
 static OS_MENU_SYNC_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Constructs the paired zero-UI (`PawshPlugin`) and GPUI (`UiPlugin`) instances for
@@ -796,7 +794,7 @@ mod tests {
     use pawsh_core::{LocalShellConfig, SessionId};
     use pawsh_plugin_api::{PluginHost, SessionCwdUpdate};
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(1);
 
