@@ -2,15 +2,15 @@
 
 Pawsh is a high-performance, cross-platform (macOS, Windows, Linux) GPU terminal emulator and multi-protocol workstation built in **Rust + GPUI Kit 1.1 (GPUI 0.3)** around three foundational invariants:
 
-1. **Strict Microkernel Core + Universal Plugin Platform:** Every non-core capability (all **31 built-in Layer-3 plugins** plus the optional Layer-2 **WASM / Lua external plugin runtime**) is cleanly decoupled behind explicit contracts and feature flags. Disabling all plugins—either live at runtime (`Preferences -> Plugins` / `--no-plugins`) or at compile time (`--no-default-features`)—reduces Pawsh to a minimal, opaque native GPU terminal with **zero** plugin overhead and **zero** compile-time coupling to non-core crates. Opt-in plugins (`pawsh.ai`, `enabled_by_default: false`) stay completely dormant with zero background tasks, observers, or network I/O until explicitly enabled.
+1. **Strict Microkernel Core + Universal Plugin Platform:** Every non-core capability (all **32 built-in Layer-3 plugins** plus the optional Layer-2 **WASM / Lua external plugin runtime**) is cleanly decoupled behind explicit contracts and feature flags. Disabling all plugins—either live at runtime (`Preferences -> Plugins` / `--no-plugins`) or at compile time (`--no-default-features`)—reduces Pawsh to a minimal, opaque native GPU terminal with **zero** plugin overhead and **zero** compile-time coupling to non-core crates. Opt-in plugins (`pawsh.ai`, `enabled_by_default: false`) stay completely dormant with zero background tasks, observers, or network I/O until explicitly enabled.
 2. **Zero-Stall Terminal Hot Path:** VTE parsing, PTY/SSH/multi-protocol I/O, inline graphics decoding, output observer fan-out, and bounded flow-control backpressure run strictly off the GPUI thread (`SessionWorkerHandle`), publishing incremental copy-on-write snapshots (`ArcSwap<TerminalSnapshot>`) to isolated per-pane GPUI entities (`Entity<TerminalPaneView>`) painted via a two-tier GPU renderer (zero-shaping Tier 1 ASCII direct glyph atlas + cached Tier 2 CJK/emoji/icon/ligature shaper + cell-aligned vector geometry + bounded `RenderImage` inline graphics compositing).
-3. **100% Pure-Rust Supply Chain:** Zero OpenSSL, libssh2, CMake, libudev, or native C VM (`wasmtime` / `mlua`) dependencies across the entire **41-crate workspace**—powered by `russh 0.66` + `ring`, `rustls` + `ring`, self-contained pure-Rust PNG/Sixel/Kitty/iTerm2 decoders, pure-Rust fuel-metered WASM 1.0 MVP & Lua VMs, pure-Rust Argon2id + HKDF-SHA256 + AEAD vault cryptography, and direct pure-Rust OS FFI bridges (Win32 UIA/Tray/Taskbar/Serial, macOS NSAccessibility, Linux AT-SPI/XDG).
+3. **100% Pure-Rust Supply Chain:** Zero OpenSSL, libssh2, CMake, libudev, or native C VM (`wasmtime` / `mlua`) dependencies across the entire **42-crate workspace**—powered by `russh 0.66` + `ring`, `rustls` + `ring`, self-contained pure-Rust PNG/Sixel/Kitty/iTerm2 decoders, pure-Rust fuel-metered WASM 1.0 MVP & Lua VMs, pure-Rust Argon2id + HKDF-SHA256 + AEAD vault cryptography, and direct pure-Rust OS FFI bridges (Win32 UIA/Tray/Taskbar/Jump List/Serial, macOS NSAccessibility/Dock, Linux AT-SPI/XDG).
 
 ---
 
-## 1. Strict 5-Layer Acyclic Workspace DAG (41 Crates)
+## 1. Strict 5-Layer Acyclic Workspace DAG (42 Crates)
 
-The workspace contains **10 `crates/*` crates** (Layers 0, 1, 2, and 4) plus **31 Layer-3 built-in plugin crates** (`plugins/pawsh-plugin-*`):
+The workspace contains **10 `crates/*` crates** (Layers 0, 1, 2, and 4) plus **32 Layer-3 built-in plugin crates** (`plugins/pawsh-plugin-*`):
 
 ```text
 Layer 0 (Zero-UI Domain Kernel — 1 crate)
@@ -79,14 +79,14 @@ Layer 2 (Reusable GPUI Kit 1.1 / GPUI 0.3 Libraries, UI Facade & External Plugin
         call-depth caps, PluginCapabilities enforcement, fault isolation, pure-std mtime+SHA-256
         hot-reload watcher, and PluginHost / RowHighlighter / QuickConnectProvider bridges
 
-Layer 3 (Independently Toggleable Built-in Plugins — 31 crates, Zero Cross-Plugin Coupling)
+Layer 3 (Independently Toggleable Built-in Plugins — 32 crates, Zero Cross-Plugin Coupling)
   ├── Transports (9):
   │     pawsh-plugin-ssh, pawsh-plugin-sftp, pawsh-plugin-scp, pawsh-plugin-ssh-tunnels,
   │     pawsh-plugin-serial, pawsh-plugin-containers, pawsh-plugin-mosh, pawsh-plugin-telnet,
   │     pawsh-plugin-mux
-  ├── Layout & Navigation (4):
+  ├── Layout & Navigation (5):
   │     pawsh-plugin-split-panes, pawsh-plugin-command-palette, pawsh-plugin-tabs,
-  │     pawsh-plugin-shortcuts-hud
+  │     pawsh-plugin-shortcuts-hud, pawsh-plugin-quick-launch
   ├── Productivity, Automation & Security (11):
   │     pawsh-plugin-snippets, pawsh-plugin-triggers, pawsh-plugin-recorder,
   │     pawsh-plugin-search, pawsh-plugin-broadcast, pawsh-plugin-command-blocks,
@@ -101,7 +101,7 @@ Layer 4 (Thin Composition Root & Core Application Shell — 1 crate)
   └── crates/pawsh-app            ──► pawsh-core, pawsh-config, pawsh-term, pawsh-plugin-api,
                                       pawsh-motion, pawsh-components, pawsh-ui
                                       [+ optional `external-plugins` -> pawsh-plugin-runtime
-                                       + 31 optional feature-gated plugins in bootstrap.rs ONLY]
+                                       + 32 optional feature-gated plugins in bootstrap.rs ONLY]
 ```
 
 ### Workspace Crate Summary
@@ -111,8 +111,8 @@ Layer 4 (Thin Composition Root & Core Application Shell — 1 crate)
 | **Layer 0** | `pawsh-core` (1) | Zero UI, zero async runtime, zero plugin or transport implementation deps. |
 | **Layer 1** | `pawsh-config`, `pawsh-plugin-api`, `pawsh-term`, `pawsh-ssh` (4) | Zero `gpui-kit` / `gpui` deps; `pawsh-ssh` is never depended on by Core. |
 | **Layer 2** | `pawsh-motion`, `pawsh-components`, `pawsh-ui`, `pawsh-plugin-runtime` (4) | `pawsh-motion` has zero `pawsh-*` deps; `pawsh-components` depends only on `pawsh-motion`; `pawsh-plugin-runtime` has zero UI deps. |
-| **Layer 3** | `plugins/pawsh-plugin-*` (31) | Zero cross-plugin dependencies; peer integration happens solely through `ServiceRegistry`, `HostEvent`, and `HostAction`. |
-| **Layer 4** | `crates/pawsh-app` (1) | Thin composition root; `--no-default-features` excludes all 31 plugins, `pawsh-ssh`, and `pawsh-plugin-runtime`. |
+| **Layer 3** | `plugins/pawsh-plugin-*` (32) | Zero cross-plugin dependencies; peer integration happens solely through `ServiceRegistry`, `HostEvent`, and `HostAction`. |
+| **Layer 4** | `crates/pawsh-app` (1) | Thin composition root; `--no-default-features` excludes all 32 plugins, `pawsh-ssh`, and `pawsh-plugin-runtime`. |
 
 > **Compile-Time Isolation Proofs:**
 > - `cargo tree -p pawsh-motion` has **zero** `pawsh-*` dependencies.
@@ -134,7 +134,7 @@ When all plugins are disabled (`Preferences -> Plugins -> Disable All`, `--no-pl
 - **Opaque Static Theme & Zero-Animation Motion:** `ResolvedTheme::core_default()` (`WindowBackgroundAppearance::Opaque`, 100% solid surfaces) and `MotionPolicy::instant()` (0ms transitions, 530ms low-power binary cursor blink).
 - **Core Preferences Modal:** Centered responsive Preferences modal hosting built-in **`Terminal`**, **`Keybindings`** (`[keybindings]` overrides + conflict checks), **`Workspace`**, **`Plugins`** (live per-plugin switches, Enable All / Disable All, fault diagnostics), and **`About`** (version, embedded bilingual release notes, GitHub Releases auto-updater) tabs.
 
-### Built-in Optional Plugins (`plugins/pawsh-plugin-*`, 31 Crates)
+### Built-in Optional Plugins (`plugins/pawsh-plugin-*`, 32 Crates)
 
 | Plugin Crate | Plugin ID | Cargo Feature | Default | Key Capabilities & Contracts |
 | :--- | :--- | :--- | :---: | :--- |
@@ -151,6 +151,7 @@ When all plugins are disabled (`Preferences -> Plugins -> Disable All`, `--no-pl
 | `pawsh-plugin-command-palette` | `pawsh.command_palette` | `plugin-command-palette` | ON | `560px` fuzzy Command Palette searching active commands, all `QuickConnectProvider`s & `SnippetProvider`. |
 | `pawsh-plugin-tabs` | `pawsh.tabs` | `plugin-tabs` | ON | Colored collapsible tab groups, pinned tabs, FLIP spring drag-and-drop, context menus, watermarks, unread hints, left tab-tree sidebar & `TabOrganizationProvider`. |
 | `pawsh-plugin-shortcuts-hud` | `pawsh.shortcuts_hud` | `plugin-shortcuts-hud` | ON | Modifier-hold / toggleable frosted Shortcuts Cheat Sheet overlay reflecting active bindings and `[keybindings]` overrides. |
+| `pawsh-plugin-quick-launch` | `pawsh.quick_launch` | `plugin-quick-launch` | ON | Cross-platform OS taskbar & dock right-click quick-launch history (Windows `ICustomDestinationList` Jump Lists, macOS Dock Menu & Recent Documents, Linux XDG `.desktop` quicklists), `--open-history` CLI flag & Settings tab. |
 | `pawsh-plugin-snippets` | `pawsh.snippets` | `plugin-snippets` | ON | Folder-organized command templates (`{{var}}`), Insert/Execute/Broadcast, `SnippetProvider` & `SyncContributor("snippets")`. |
 | `pawsh-plugin-triggers` | `pawsh.triggers` | `plugin-triggers` | ON | Lock-free Aho-Corasick + `RegexSet` output triggers (`TerminalOutputObserver` + `ON_LINE_OUTPUT`), anti-loop guardrails & `SyncContributor("triggers")`. |
 | `pawsh-plugin-recorder` | `pawsh.recorder` | `plugin-recorder` | ON | `.txt`/`.ans`/`.html` transcript export, per-host streaming auto-log with pre-write secret redaction, Asciinema v2 `.cast` recording/replay, `RecorderService` & `TerminalOutputObserver`. |

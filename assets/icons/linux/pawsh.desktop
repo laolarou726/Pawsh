@@ -11,3 +11,9 @@ Categories=System;TerminalEmulator;Utility;Development;
 Keywords=shell;prompt;command;commandline;cmd;ssh;terminal;
 StartupNotify=true
 StartupWMClass=pawsh
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[zh_CN]=新建窗口
+Exec=pawsh --new-instance

@@ -83,8 +83,8 @@ Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\README_CN.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Pawsh"; Filename: "{app}\pawsh.exe"; Comment: "Pawsh GPU Terminal Emulator"
-Name: "{autodesktop}\Pawsh"; Filename: "{app}\pawsh.exe"; Tasks: desktopicon; Comment: "Pawsh GPU Terminal Emulator"
+Name: "{autoprograms}\Pawsh"; Filename: "{app}\pawsh.exe"; Comment: "Pawsh GPU Terminal Emulator"; AppUserModelID: "dev.pawsh.terminal"
+Name: "{autodesktop}\Pawsh"; Filename: "{app}\pawsh.exe"; Tasks: desktopicon; Comment: "Pawsh GPU Terminal Emulator"; AppUserModelID: "dev.pawsh.terminal"
 
 [Registry]
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\pawsh.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\pawsh.exe"; Flags: uninsdeletekey

@@ -20,4 +20,4 @@ Actions=new-window;
 [Desktop Action new-window]
 Name=New Window
 Name[zh_CN]=新建窗口
-Exec=pawsh
+Exec=pawsh --new-instance
