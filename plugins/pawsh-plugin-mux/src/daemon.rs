@@ -447,6 +447,15 @@ impl MuxSessionFactory for PortablePtyFactory {
         for (key, value) in locale_plan.set {
             cmd.env(key, value);
         }
+        #[cfg(target_os = "windows")]
+        {
+            let existing_wslenv = cmd.get_env("WSLENV").and_then(std::ffi::OsStr::to_str);
+            let merged_wslenv = pawsh_core::merge_wslenv_entries(
+                existing_wslenv,
+                &["LESSCHARSET/u", "COLORTERM/u"],
+            );
+            cmd.env("WSLENV", merged_wslenv);
+        }
 
         let child = pair
             .slave

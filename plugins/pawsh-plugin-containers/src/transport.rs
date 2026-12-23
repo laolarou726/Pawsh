@@ -92,6 +92,13 @@ fn build_pty_command_for_program(program: &Path, args: &[String]) -> CommandBuil
     for (key, value) in locale_plan.set {
         cmd.env(key, value);
     }
+    #[cfg(target_os = "windows")]
+    {
+        let existing_wslenv = cmd.get_env("WSLENV").and_then(std::ffi::OsStr::to_str);
+        let merged_wslenv =
+            pawsh_core::merge_wslenv_entries(existing_wslenv, &["LESSCHARSET/u", "COLORTERM/u"]);
+        cmd.env("WSLENV", merged_wslenv);
+    }
     cmd
 }
 
@@ -687,7 +694,9 @@ mod tests {
         let (seen_host, seen_cmd, seen_pty) = recorded.lock().take().expect("command recorded");
         assert_eq!(seen_host, host_sid);
         assert!(seen_pty);
-        assert!(seen_cmd.contains("docker exec -it web-42 /bin/sh"));
+        assert!(seen_cmd.contains("docker exec -it"));
+        assert!(seen_cmd.contains("LESSCHARSET=utf-8"));
+        assert!(seen_cmd.contains("web-42 /bin/sh"));
     }
 
     #[test]

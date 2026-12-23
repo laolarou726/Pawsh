@@ -159,19 +159,30 @@ impl TmuxCcTarget {
         target
     }
 
-    /// Builds safe argv `(program, args)` for spawning `tmux -CC` locally or over SSH.
+    /// Builds safe argv `(program, args)` for spawning `tmux -u -CC` locally or over SSH.
     pub fn build_command(&self, cfg: &MuxPluginConfig) -> (String, Vec<String>) {
         let session = sanitize_session_name(&self.session_name);
         if let Some(ref host) = self.ssh_host
             && !host.trim().is_empty()
         {
-            let mut args = vec!["-t".to_string()];
+            let mut args = vec![
+                "-t".to_string(),
+                "-o".to_string(),
+                "SendEnv=LANG".to_string(),
+                "-o".to_string(),
+                "SendEnv=LC_*".to_string(),
+                "-o".to_string(),
+                "SendEnv=LESSCHARSET".to_string(),
+                "-o".to_string(),
+                "SendEnv=COLORTERM".to_string(),
+            ];
             if let Some(port) = self.ssh_port {
                 args.push("-p".to_string());
                 args.push(port.to_string());
             }
             args.push(host.trim().to_string());
             args.push(cfg.tmux_binary.clone());
+            args.push("-u".to_string());
             args.push("-CC".to_string());
             if self.create_if_missing {
                 args.push("new-session".to_string());
@@ -184,7 +195,7 @@ impl TmuxCcTarget {
             args.push(session);
             (cfg.ssh_binary.clone(), args)
         } else {
-            let mut args = vec!["-CC".to_string()];
+            let mut args = vec!["-u".to_string(), "-CC".to_string()];
             if self.create_if_missing {
                 args.push("new-session".to_string());
                 args.push("-A".to_string());
@@ -486,6 +497,15 @@ impl SessionTransport for TmuxCcTransport {
         }
         for (key, value) in locale_plan.set {
             cmd.env(key, value);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let existing_wslenv = cmd.get_env("WSLENV").and_then(std::ffi::OsStr::to_str);
+            let merged_wslenv = pawsh_core::merge_wslenv_entries(
+                existing_wslenv,
+                &["LESSCHARSET/u", "COLORTERM/u"],
+            );
+            cmd.env("WSLENV", merged_wslenv);
         }
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| {
@@ -1233,6 +1253,18 @@ mod tests {
         let actions = qc.create_actions();
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].command_id.as_str(), crate::CMD_OPEN_PANEL);
+
+        let cfg = MuxPluginConfig::default();
+        let (local_prog, local_args) = local.build_command(&cfg);
+        assert_eq!(local_prog, "tmux");
+        assert_eq!(local_args[0], "-u");
+        assert_eq!(local_args[1], "-CC");
+
+        let (remote_prog, remote_args) = remote.build_command(&cfg);
+        assert_eq!(remote_prog, "ssh");
+        assert!(remote_args.iter().any(|a| a == "SendEnv=LANG"));
+        assert!(remote_args.iter().any(|a| a == "SendEnv=LESSCHARSET"));
+        assert!(remote_args.windows(2).any(|w| w == ["-u", "-CC"]));
     }
 
     #[tokio::test]

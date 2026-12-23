@@ -82,22 +82,51 @@ pub fn validate_shell_path(value: &str) -> Result<String, TransportError> {
     Ok(trimmed.to_string())
 }
 
+/// POSIX `/bin/sh` preamble executed before `exec`-ing a container shell so `less`,
+/// `git diff`, `git log`, and `vim` render UTF-8 directly instead of escaping bytes as
+/// `<E6><B7><BB>`, even inside minimal container images whose default locale is `C` / `POSIX`.
+const CONTAINER_UTF8_BOOTSTRAP: &str = concat!(
+    "export TERM=\"${TERM:-xterm-256color}\" COLORTERM=\"${COLORTERM:-truecolor}\"; ",
+    "case \"${LESSCHARSET:-}\" in [Uu][Tt][Ff]-8|[Uu][Tt][Ff]8) ;; *) export LESSCHARSET=utf-8 ;; esac; ",
+    "case \"${LC_ALL:-${LC_CTYPE:-${LANG:-}}}\" in ",
+    "?*.[Uu][Tt][Ff]-8*|?*.[Uu][Tt][Ff]8*) ;; ",
+    "*) _l=\"\"; _f=\"\"; ",
+    "if command -v locale >/dev/null 2>&1; then ",
+    "for _c in $(locale -a 2>/dev/null); do case \"$_c\" in ",
+    "[Ee][Nn]_[Uu][Ss].[Uu][Tt][Ff]-8|[Ee][Nn]_[Uu][Ss].[Uu][Tt][Ff]8) _l=\"$_c\"; break ;; ",
+    "[Cc].[Uu][Tt][Ff]-8|[Cc].[Uu][Tt][Ff]8) [ -z \"$_l\" ] && _l=\"$_c\" ;; ",
+    "?*.[Uu][Tt][Ff]-8|?*.[Uu][Tt][Ff]8) [ -z \"$_f\" ] && _f=\"$_c\" ;; ",
+    "esac; done; fi; ",
+    "_l=\"${_l:-$_f}\"; ",
+    "if [ -n \"$_l\" ]; then unset LC_ALL LC_CTYPE; export LANG=\"$_l\"; fi ;; ",
+    "esac; "
+);
+
 /// Builds the inside-container shell argv.
 ///
-/// When `fallback` differs from `primary`, uses POSIX `/bin/sh -c` with strictly **positional**
-/// parameters (`$1`, `$2`) — zero string interpolation — so containers without `bash` (e.g. Alpine)
-/// seamlessly fall back to `/bin/sh`.
+/// Always initializes UTF-8 `LESSCHARSET` and an installed UTF-8 `LANG` (when unset or non-UTF-8)
+/// via POSIX `/bin/sh -c` with strictly **positional** parameters (`$1`, `$2`) — zero string
+/// interpolation — so containers without `bash` (e.g. Alpine) fall back seamlessly and `git diff`
+/// / `git log` / `less` / `vim` render non-ASCII characters directly.
 fn build_shell_argv(primary: &str, fallback: Option<&str>) -> Vec<String> {
     match fallback {
         Some(fb) if !fb.is_empty() && fb != primary => vec![
             "/bin/sh".to_string(),
             "-c".to_string(),
-            "if [ -x \"$1\" ]; then exec \"$1\"; else exec \"$2\"; fi".to_string(),
+            format!(
+                "{CONTAINER_UTF8_BOOTSTRAP}if [ -x \"$1\" ]; then exec \"$1\"; else exec \"$2\"; fi"
+            ),
             "_".to_string(),
             primary.to_string(),
             fb.to_string(),
         ],
-        _ => vec![primary.to_string()],
+        _ => vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!("{CONTAINER_UTF8_BOOTSTRAP}exec \"$1\""),
+            "_".to_string(),
+            primary.to_string(),
+        ],
     }
 }
 
@@ -139,6 +168,12 @@ pub fn build_container_command(
                 ContainerSessionMode::Exec => {
                     args.push("exec".to_string());
                     args.push("-it".to_string());
+                    args.push("-e".to_string());
+                    args.push("TERM=xterm-256color".to_string());
+                    args.push("-e".to_string());
+                    args.push("COLORTERM=truecolor".to_string());
+                    args.push("-e".to_string());
+                    args.push(format!("LESSCHARSET={}", pawsh_core::DEFAULT_LESSCHARSET));
                     if let Some(u) = user.as_deref().filter(|s| !s.trim().is_empty()) {
                         let valid_user = validate_user_spec(u)?;
                         args.push("-u".to_string());
@@ -384,21 +419,26 @@ mod tests {
         let cmd = build_container_command(&exec_spec, &cfg).unwrap();
         assert_eq!(cmd.program, "docker");
         assert_eq!(
-            cmd.args,
-            vec![
+            &cmd.args[..12],
+            &[
                 "exec",
                 "-it",
+                "-e",
+                "TERM=xterm-256color",
+                "-e",
+                "COLORTERM=truecolor",
+                "-e",
+                "LESSCHARSET=utf-8",
                 "-u",
                 "1000:1000",
                 "a1b2c3d4e5f6",
                 "/bin/sh",
-                "-c",
-                "if [ -x \"$1\" ]; then exec \"$1\"; else exec \"$2\"; fi",
-                "_",
-                "/bin/bash",
-                "/bin/sh",
             ]
         );
+        assert_eq!(cmd.args[12], "-c");
+        assert!(cmd.args[13].contains("export LESSCHARSET=utf-8"));
+        assert!(cmd.args[13].ends_with("if [ -x \"$1\" ]; then exec \"$1\"; else exec \"$2\"; fi"));
+        assert_eq!(&cmd.args[14..], &["_", "/bin/bash", "/bin/sh"]);
 
         let direct_sh = ContainerTargetSpec::Container {
             runtime: ContainerRuntime::Podman,
@@ -416,7 +456,25 @@ mod tests {
         };
         let cmd_sh = build_container_command(&direct_sh, &cfg).unwrap();
         assert_eq!(cmd_sh.program, "podman");
-        assert_eq!(cmd_sh.args, vec!["exec", "-it", "alpine-box", "/bin/sh"]);
+        assert_eq!(
+            &cmd_sh.args[..10],
+            &[
+                "exec",
+                "-it",
+                "-e",
+                "TERM=xterm-256color",
+                "-e",
+                "COLORTERM=truecolor",
+                "-e",
+                "LESSCHARSET=utf-8",
+                "alpine-box",
+                "/bin/sh",
+            ]
+        );
+        assert_eq!(cmd_sh.args[10], "-c");
+        assert!(cmd_sh.args[11].contains("export LESSCHARSET=utf-8"));
+        assert!(cmd_sh.args[11].ends_with("exec \"$1\""));
+        assert_eq!(&cmd_sh.args[12..], &["_", "/bin/sh"]);
 
         let logs_spec = ContainerTargetSpec::Container {
             runtime: ContainerRuntime::Docker,
@@ -460,8 +518,8 @@ mod tests {
         let cmd = build_container_command(&k8s_exec, &cfg).unwrap();
         assert_eq!(cmd.program, "kubectl");
         assert_eq!(
-            cmd.args,
-            vec![
+            &cmd.args[..11],
+            &[
                 "--context",
                 "prod-eks",
                 "-n",
@@ -472,9 +530,13 @@ mod tests {
                 "-c",
                 "app",
                 "--",
-                "/bin/sh"
+                "/bin/sh",
             ]
         );
+        assert_eq!(cmd.args[11], "-c");
+        assert!(cmd.args[12].contains("export LESSCHARSET=utf-8"));
+        assert!(cmd.args[12].ends_with("exec \"$1\""));
+        assert_eq!(&cmd.args[13..], &["_", "/bin/sh"]);
 
         let k8s_logs = ContainerTargetSpec::Kubernetes {
             context: None,
@@ -620,7 +682,11 @@ mod tests {
         };
         let remote_cmd = build_remote_shell_command(&spec, &cfg).unwrap();
         assert!(remote_cmd.starts_with("sh -c 'PATH="));
-        assert!(remote_cmd.contains(" _ docker exec -it a1b2c3 /bin/sh -c 'if [ -x \"$1\" ]; then exec \"$1\"; else exec \"$2\"; fi' _ /bin/bash /bin/sh"));
+        assert!(remote_cmd.contains(
+            " _ docker exec -it -e 'TERM=xterm-256color' -e 'COLORTERM=truecolor' -e 'LESSCHARSET=utf-8' a1b2c3 /bin/sh -c "
+        ));
+        assert!(remote_cmd.contains("export LESSCHARSET=utf-8"));
+        assert!(remote_cmd.contains(" _ /bin/bash /bin/sh"));
 
         let bad_spec = ContainerTargetSpec::Container {
             runtime: ContainerRuntime::Docker,
