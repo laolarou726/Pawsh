@@ -107,12 +107,7 @@ fn render_history_row(
                 .child(render_icon(entry_icon(entry), 14.0, ct.text_muted)),
         );
 
-    let mut text_col = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(1.0));
+    let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(1.0));
 
     let mut badge_row = div()
         .flex_shrink_0()
@@ -254,16 +249,11 @@ pub fn render_settings_tab(
         ),
     };
 
-    let mut header_badges = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(6.0))
-        .child(
-            Badge::new(view.msg(platform_label_key), ct)
-                .tone(platform_tone)
-                .size(ControlSize::Xs),
-        );
+    let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
+        Badge::new(view.msg(platform_label_key), ct)
+            .tone(platform_tone)
+            .size(ControlSize::Xs),
+    );
     if state.sync_feedback_ok && state.last_sync_error.is_none() {
         header_badges = header_badges.child(
             Badge::new(view.msg(QuickLaunchKey::SettingsSyncedBadge), ct)
@@ -316,7 +306,10 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(behavior) = QuickLaunchOpenBehavior::from_index(idx) {
             open_sink(
-                HostAction::plugin_message(PLUGIN_ID, QuickLaunchMessage::SetOpenBehavior(behavior)),
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    QuickLaunchMessage::SetOpenBehavior(behavior),
+                ),
                 window,
                 cx,
             );
@@ -338,25 +331,24 @@ pub fn render_settings_tab(
         .map(|&n| SegmentedItem::new(n.to_string()))
         .collect();
     let max_sink = Rc::clone(sink);
-    let max_control = SegmentedControl::new(
-        "ql-max-items-seg",
-        max_items_segments,
-        active_max_idx,
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .pill_style(SegmentedPillStyle::Elevated)
-    .disabled(child_disabled)
-    .motion(motion)
-    .on_change(move |idx, window, cx| {
-        if let Some(&limit) = MAX_ITEMS_PRESETS.get(idx) {
-            max_sink(
-                HostAction::plugin_message(PLUGIN_ID, QuickLaunchMessage::SetMaxItems(limit)),
-                window,
-                cx,
-            );
-        }
-    });
+    let max_control =
+        SegmentedControl::new("ql-max-items-seg", max_items_segments, active_max_idx, ct)
+            .size(ControlSize::Sm)
+            .pill_style(SegmentedPillStyle::Elevated)
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_change(move |idx, window, cx| {
+                if let Some(&limit) = MAX_ITEMS_PRESETS.get(idx) {
+                    max_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            QuickLaunchMessage::SetMaxItems(limit),
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            });
 
     let behavior_card = SettingsGroup::new(ct)
         .motion(motion)
@@ -448,8 +440,9 @@ pub fn render_settings_tab(
 
     // 4. Interactive history list
     let total_entries = state.history.entries.len();
-    let mut history_header = SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionHistory), ct)
-        .icon(IconName::Bookmark);
+    let mut history_header =
+        SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionHistory), ct)
+            .icon(IconName::Bookmark);
     if total_entries > 0 {
         history_header = history_header.trailing_element(
             div()
@@ -520,17 +513,13 @@ pub fn render_settings_tab(
         .justify_between()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "ql-sync-now",
-                view.msg(QuickLaunchKey::SettingsSyncNow),
-                ct,
-            )
-            .variant(ButtonVariant::Subtle)
-            .size(ControlSize::Sm)
-            .icon(IconName::RefreshCw)
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, QuickLaunchMessage::SyncNow)),
+            Button::new("ql-sync-now", view.msg(QuickLaunchKey::SettingsSyncNow), ct)
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(IconName::RefreshCw)
+                .disabled(child_disabled)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, QuickLaunchMessage::SyncNow)),
         )
         .child(
             Button::new(

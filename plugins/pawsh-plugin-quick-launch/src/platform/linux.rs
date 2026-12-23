@@ -183,9 +183,10 @@ pub fn render_desktop_entry_with_quick_launch(
     exe_path: &str,
     req: &OsMenuSyncRequest,
 ) -> String {
-    let seed = base_content
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| default_desktop_entry_template(exe_path), ToString::to_string);
+    let seed = base_content.filter(|s| !s.trim().is_empty()).map_or_else(
+        || default_desktop_entry_template(exe_path),
+        ToString::to_string,
+    );
 
     if !req.enabled {
         return strip_quick_launch_actions(&seed);
@@ -266,7 +267,10 @@ pub fn render_desktop_entry_with_quick_launch(
             managed_sections.push(DesktopSection {
                 header: Some(format!("[Desktop Action {MANAGED_NEW_WINDOW_ACTION}]")),
                 lines: vec![
-                    format!("Name={}", sanitize_desktop_value(&req.labels.task_new_window)),
+                    format!(
+                        "Name={}",
+                        sanitize_desktop_value(&req.labels.task_new_window)
+                    ),
                     format!("Exec={escaped_exe} --new-instance"),
                     "Icon=pawsh".to_string(),
                 ],
@@ -284,7 +288,8 @@ pub fn render_desktop_entry_with_quick_launch(
         });
     }
 
-    let mut combined_actions = Vec::with_capacity(managed_action_ids.len() + preserved_actions.len());
+    let mut combined_actions =
+        Vec::with_capacity(managed_action_ids.len() + preserved_actions.len());
     combined_actions.extend(managed_action_ids);
     combined_actions.extend(preserved_actions);
 
@@ -416,7 +421,11 @@ mod native {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
             && !xdg.is_empty()
         {
-            return Some(PathBuf::from(xdg).join("applications").join("pawsh.desktop"));
+            return Some(
+                PathBuf::from(xdg)
+                    .join("applications")
+                    .join("pawsh.desktop"),
+            );
         }
         dirs::data_local_dir().map(|dir| dir.join("applications").join("pawsh.desktop"))
     }

@@ -135,7 +135,8 @@ impl QuickLaunchConfig {
     /// Serializes settings into a TOML value for `HostAction::SavePluginConfig`.
     #[must_use]
     pub fn to_toml(&self) -> toml::Value {
-        toml::Value::try_from(self.clamped()).unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+        toml::Value::try_from(self.clamped())
+            .unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
     }
 
     /// Returns a clamped copy with numeric fields strictly within valid bounds.
@@ -355,9 +356,11 @@ impl QuickLaunchHistoryFile {
                         (Some(a), Some(b)) => Some(a.min(b)),
                         (Some(a), None) => Some(a),
                         (None, Some(b)) => Some(b),
-                        (None, None) => {
-                            Some(existing.last_opened_epoch_ms.max(entry.last_opened_epoch_ms))
-                        }
+                        (None, None) => Some(
+                            existing
+                                .last_opened_epoch_ms
+                                .max(entry.last_opened_epoch_ms),
+                        ),
                     }
                 } else {
                     None
@@ -1108,7 +1111,10 @@ pub fn compute_menu_fingerprint(
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     fnv1a_bytes(&mut hash, &[u8::from(config.enabled)]);
     fnv1a_bytes(&mut hash, &[u8::from(config.show_quick_tasks)]);
-    fnv1a_bytes(&mut hash, &[u8::try_from(config.open_behavior.index()).unwrap_or(0)]);
+    fnv1a_bytes(
+        &mut hash,
+        &[u8::try_from(config.open_behavior.index()).unwrap_or(0)],
+    );
     fnv1a_bytes(&mut hash, &(config.max_items as u64).to_le_bytes());
     fnv1a_bytes(&mut hash, locale_code.as_bytes());
     fnv1a_bytes(&mut hash, b"|");

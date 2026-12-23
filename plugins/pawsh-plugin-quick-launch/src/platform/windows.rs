@@ -273,7 +273,10 @@ mod native {
             if unsafe { link.GetArguments(&mut arg_buf) }.is_err() {
                 continue;
             }
-            let nul_pos = arg_buf.iter().position(|&c| c == 0).unwrap_or(arg_buf.len());
+            let nul_pos = arg_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(arg_buf.len());
             let decoded = String::from_utf16_lossy(&arg_buf[..nul_pos]);
             if let Some(id) = parse_open_history_id_from_args(&decoded)
                 && !ids.iter().any(|existing| existing == &id)

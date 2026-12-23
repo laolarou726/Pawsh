@@ -22,7 +22,10 @@ pub use platform::{
         render_desktop_entry_with_quick_launch, sanitize_desktop_value, strip_quick_launch_actions,
         sync_desktop_file_at,
     },
-    macos::{CMD_CLEAR_HISTORY, CMD_CORE_NEW_TAB, CMD_CORE_NEW_WINDOW, CMD_OPEN_PREFIX, build_dock_menu_items},
+    macos::{
+        CMD_CLEAR_HISTORY, CMD_CORE_NEW_TAB, CMD_CORE_NEW_WINDOW, CMD_OPEN_PREFIX,
+        build_dock_menu_items,
+    },
     windows::{
         CLI_FLAG_OPEN_HISTORY, DEFAULT_WINDOWS_AUMID, WindowsJumpListCategory, WindowsJumpListIcon,
         WindowsJumpListLink, WindowsJumpListPlan, build_windows_jump_list_plan,
@@ -86,7 +89,13 @@ const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
 
 /// Serializes OS taskbar/desktop background synchronization (COM STA Jump List & XDG `.desktop`
 /// writes) so concurrent events never overlap on the same AUMID or file.
-#[cfg_attr(target_os = "macos", allow(dead_code, reason = "background sync lock is used on Windows and Linux"))]
+#[cfg_attr(
+    target_os = "macos",
+    allow(
+        dead_code,
+        reason = "background sync lock is used on Windows and Linux"
+    )
+)]
 static OS_MENU_SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Monotonic generation counter allowing superseded queued background syncs to skip cleanly.
@@ -905,7 +914,11 @@ mod tests {
 
         let blank_local = SessionTarget::local(&LocalShellConfig::default());
         let sid = SessionId::new();
-        assert!(state.record_session_opened(sid, &blank_local, 100).is_none());
+        assert!(
+            state
+                .record_session_opened(sid, &blank_local, 100)
+                .is_none()
+        );
         assert_eq!(state.history.entries.len(), 0);
 
         let cwd_path = if cfg!(windows) {
@@ -1037,7 +1050,10 @@ mod tests {
         assert_eq!(plan.categories.len(), 2);
         assert_eq!(plan.categories[0].name, "Pinned");
         assert_eq!(plan.categories[0].items.len(), 1);
-        assert_eq!(plan.categories[0].items[0].icon, WindowsJumpListIcon::Folder);
+        assert_eq!(
+            plan.categories[0].items[0].icon,
+            WindowsJumpListIcon::Folder
+        );
         // Duplicate folder name "app" is disambiguated with its path.
         assert!(plan.categories[0].items[0].title.contains("Frontend"));
         assert!(plan.categories[1].items[0].title.contains("Backend"));
@@ -1059,9 +1075,8 @@ mod tests {
             build_entry_from_target(&make_ssh_target("Prod", "prod.io", "ops", 22), 200)
                 .expect("pin");
         e_pin.pinned = true;
-        let e_rec =
-            build_entry_from_target(&make_ssh_target("Staging", "stg.io", "dev", 22), 300)
-                .expect("rec");
+        let e_rec = build_entry_from_target(&make_ssh_target("Staging", "stg.io", "dev", 22), 300)
+            .expect("rec");
 
         let req = OsMenuSyncRequest {
             enabled: true,
@@ -1170,9 +1185,21 @@ Exec=/usr/bin/pawsh --cwd /tmp
         );
         host.activate_plugin(&id, &PluginsConfig::default(), &dir)
             .expect("activate");
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_SETTINGS)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_SYNC_NOW)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_CLEAR_HISTORY)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_SETTINGS))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_SYNC_NOW))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CLEAR_HISTORY))
+                .is_some()
+        );
 
         // Record an entry via shared state and verify `--open-history <id>` emits OpenTab.
         let ssh = make_ssh_target("Prod API", "api.prod.internal", "deploy", 22);
@@ -1183,7 +1210,11 @@ Exec=/usr/bin/pawsh --cwd /tmp
             .expect("record");
 
         let actions = ui.process_cli_flag(CLI_FLAG_OPEN_HISTORY, Some(&entry.id));
-        assert!(actions.iter().any(|a| matches!(a, HostAction::OpenTab(t) if t.label == "Prod API")));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::OpenTab(t) if t.label == "Prod API"))
+        );
 
         // Switch open_behavior to NewWindow and verify `--open-history <id>` emits OpenNewWindowWithTarget.
         let _ = ui.process_message(
@@ -1191,16 +1222,22 @@ Exec=/usr/bin/pawsh --cwd /tmp
             None,
         );
         let actions_nw = ui.process_cli_flag(CLI_FLAG_OPEN_HISTORY, Some(&entry.id));
-        assert!(actions_nw.iter().any(
-            |a| matches!(a, HostAction::OpenNewWindowWithTarget(t) if t.label == "Prod API")
-        ));
+        assert!(
+            actions_nw.iter().any(
+                |a| matches!(a, HostAction::OpenNewWindowWithTarget(t) if t.label == "Prod API")
+            )
+        );
 
         // Verify SessionCwdUpdate struct is usable without panicking.
         let cwd_ev = SessionCwdUpdate::parse_osc7(SessionId::new(), None, "file:///tmp/demo");
         assert!(cwd_ev.is_some());
 
         host.deactivate_plugin(&id).expect("deactivate");
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_SETTINGS)).is_none());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_SETTINGS))
+                .is_none()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1276,10 +1313,7 @@ Exec=/usr/bin/pawsh --cwd /tmp
             );
 
             // Render settings tab in both Dark/Light and En/ZhCn with populated history.
-            for (theme, locale) in [
-                (&dark_theme, Locale::En),
-                (&light_theme, Locale::ZhCn),
-            ] {
+            for (theme, locale) in [(&dark_theme, Locale::En), (&light_theme, Locale::ZhCn)] {
                 i18n_reg.set_locale(locale);
                 let i18n_snap = i18n_reg.snapshot();
                 let view = WorkspaceRenderView {
@@ -1312,7 +1346,10 @@ Exec=/usr/bin/pawsh --cwd /tmp
                     plugin_descriptors: &[],
                     services: &services,
                 };
-                assert!(ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink).is_some());
+                assert!(
+                    ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink)
+                        .is_some()
+                );
                 assert!(ui.render_settings_tab("other_tab", &view, &sink).is_none());
 
                 // Dynamic macOS Dock Menu command routes cleanly to OpenTab.
@@ -1376,9 +1413,15 @@ Exec=/usr/bin/pawsh --cwd /tmp
                 services: &services,
             };
             let _ = ui.handle_command(&CommandId::from(CMD_CLEAR_HISTORY), &view, window, cx);
-            assert!(ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink).is_some());
+            assert!(
+                ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink)
+                    .is_some()
+            );
             let _ = ui.on_deactivate(window, cx);
-            assert!(ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink).is_none());
+            assert!(
+                ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink)
+                    .is_none()
+            );
         })
         .expect("gpui window update");
 
