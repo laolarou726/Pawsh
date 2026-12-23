@@ -1,0 +1,553 @@
+//! Complete English (`en`) and Simplified Chinese (`zh-CN`) translation catalogs for `"pawsh.rdp"`.
+
+use pawsh_core::TranslationBundle;
+
+pawsh_core::define_catalog! {
+    /// Compile-time checked translation keys for the `"rdp"` namespace.
+    pub catalog RdpKey (namespace = "rdp") {
+        // --- Sidebar & Quick Connect ---
+        SidebarSectionTitle => "sidebar.section_title" {
+            en: "RDP",
+            zh_cn: "RDP 远程桌面",
+        },
+        SidebarShortName => "sidebar.short_name" {
+            en: "RDP",
+            zh_cn: "RDP",
+        },
+        MenuNewRdp => "menu.new_rdp" {
+            en: "RDP Remote Desktop",
+            zh_cn: "RDP 远程桌面连接",
+        },
+        MenuNewRdpDesc => "menu.new_rdp_desc" {
+            en: "High-performance pure-Rust RDP (NLA / EGFX / DISP / Clipboard)",
+            zh_cn: "高性能纯 Rust RDP 会话（NLA / EGFX / 动态缩放 / 剪贴板）",
+        },
+        QcBadgeRdp => "qc.badge_rdp" {
+            en: "RDP",
+            zh_cn: "RDP",
+        },
+        QcConnectRdp => "qc.connect_rdp" (fn qc_connect_rdp(endpoint)) {
+            en: "RDP {endpoint}",
+            zh_cn: "RDP {endpoint}",
+        },
+
+        // --- Connect / Profile Modal ---
+        DialogTitle => "dialog.title" {
+            en: "RDP Remote Desktop Connection",
+            zh_cn: "RDP 远程桌面连接",
+        },
+        DialogSecTarget => "dialog.sec_target" {
+            en: "TARGET & CREDENTIALS",
+            zh_cn: "目标主机与凭据",
+        },
+        DialogSecSecurity => "dialog.sec_security" {
+            en: "SECURITY & TLS VERIFICATION",
+            zh_cn: "安全协议与 TLS 证书校验",
+        },
+        DialogSecDisplay => "dialog.sec_display" {
+            en: "DISPLAY & SCALING",
+            zh_cn: "显示与缩放",
+        },
+        DialogSecPerf => "dialog.sec_perf" {
+            en: "PERFORMANCE & EXPERIENCE",
+            zh_cn: "性能与视觉体验",
+        },
+        DialogSecInput => "dialog.sec_input" {
+            en: "INPUT & REDIRECTION",
+            zh_cn: "输入与重定向",
+        },
+        DialogSecSaved => "dialog.sec_saved" {
+            en: "SAVED RDP PROFILES",
+            zh_cn: "已保存的 RDP 主机",
+        },
+        DialogNoSaved => "dialog.no_saved" {
+            en: "No saved RDP profiles yet.",
+            zh_cn: "暂无已保存的 RDP 主机配置。",
+        },
+        DialogFieldName => "dialog.field_name" {
+            en: "Profile Name (optional)",
+            zh_cn: "配置名称（可选）",
+        },
+        DialogPlaceholderName => "dialog.placeholder_name" {
+            en: "e.g. Prod Windows Server",
+            zh_cn: "例如 生产环境 Windows 服务器",
+        },
+        DialogFieldHost => "dialog.field_host" {
+            en: "Hostname / IP *",
+            zh_cn: "主机名 / IP *",
+        },
+        DialogPlaceholderHost => "dialog.placeholder_host" {
+            en: "10.0.0.10 or win-srv.corp.local",
+            zh_cn: "10.0.0.10 或 win-srv.corp.local",
+        },
+        DialogFieldPort => "dialog.field_port" {
+            en: "Port *",
+            zh_cn: "端口 *",
+        },
+        DialogFieldUsername => "dialog.field_username" {
+            en: "Username",
+            zh_cn: "用户名",
+        },
+        DialogPlaceholderUsername => "dialog.placeholder_username" {
+            en: "Administrator",
+            zh_cn: "Administrator",
+        },
+        DialogFieldDomain => "dialog.field_domain" {
+            en: "Domain (optional)",
+            zh_cn: "域（可选）",
+        },
+        DialogPlaceholderDomain => "dialog.placeholder_domain" {
+            en: "CORP",
+            zh_cn: "CORP",
+        },
+        DialogFieldPassword => "dialog.field_password" {
+            en: "Password (session-only, never saved to config)",
+            zh_cn: "密码（仅本次会话内存使用，绝不写入配置文件）",
+        },
+        DialogPlaceholderPassword => "dialog.placeholder_password" {
+            en: "Leave blank to prompt when connecting",
+            zh_cn: "留空则在连接时弹出输入",
+        },
+        DialogFieldSecurity => "dialog.field_security" {
+            en: "Security Protocol",
+            zh_cn: "安全协议",
+        },
+        DialogFieldCertPolicy => "dialog.field_cert_policy" {
+            en: "TLS Certificate Policy",
+            zh_cn: "TLS 证书校验策略",
+        },
+        DialogWarnAcceptInvalid => "dialog.warn_accept_invalid" {
+            en: "Warning: Skipping TLS certificate validation allows man-in-the-middle attacks. Use only in trusted lab environments.",
+            zh_cn: "风险警告：跳过 TLS 证书校验易遭受中间人攻击，仅建议在受信任的测试环境中使用。",
+        },
+        DialogWarnStandardRdp => "dialog.warn_standard_rdp" {
+            en: "Warning: Legacy Standard RDP Security (RC4) lacks TLS/NLA protection.",
+            zh_cn: "风险警告：传统 Standard RDP (RC4) 缺乏 TLS/NLA 保护，建议仅用于老旧主机。",
+        },
+        DialogFieldResolution => "dialog.field_resolution" {
+            en: "Resolution Mode",
+            zh_cn: "分辨率模式",
+        },
+        DialogFieldWidth => "dialog.field_width" {
+            en: "Width (px)",
+            zh_cn: "宽度 (px)",
+        },
+        DialogFieldHeight => "dialog.field_height" {
+            en: "Height (px)",
+            zh_cn: "高度 (px)",
+        },
+        DialogFieldDpiScale => "dialog.field_dpi_scale" {
+            en: "DPI Scale",
+            zh_cn: "DPI 缩放",
+        },
+        DialogFieldColorDepth => "dialog.field_color_depth" {
+            en: "Color Depth",
+            zh_cn: "色彩深度",
+        },
+        DialogFieldNetworkPreset => "dialog.field_network_preset" {
+            en: "Network Preset",
+            zh_cn: "网络预设",
+        },
+        DialogFieldGraphics => "dialog.field_graphics" {
+            en: "Graphics Pipeline",
+            zh_cn: "图形管线与编解码",
+        },
+        DialogFieldCompression => "dialog.field_compression" {
+            en: "Bulk Compression",
+            zh_cn: "批量压缩算法",
+        },
+        DialogFieldTargetFps => "dialog.field_target_fps" {
+            en: "Target FPS",
+            zh_cn: "目标帧率",
+        },
+        DialogFieldClipboard => "dialog.field_clipboard" {
+            en: "Clipboard Sync",
+            zh_cn: "剪贴板同步",
+        },
+        DialogFieldAudio => "dialog.field_audio" {
+            en: "Audio Mode",
+            zh_cn: "音频模式",
+        },
+        DialogFieldKeyboard => "dialog.field_keyboard" {
+            en: "Keyboard Input",
+            zh_cn: "键盘输入模式",
+        },
+        DialogToggleViewOnly => "dialog.toggle_view_only" {
+            en: "View-Only Mode",
+            zh_cn: "只读观察模式",
+        },
+        DialogToggleBitmapCache => "dialog.toggle_bitmap_cache" {
+            en: "Bitmap Caching & Drawing Orders",
+            zh_cn: "启用位图缓存与绘制指令",
+        },
+        DialogToggleFontSmoothing => "dialog.toggle_font_smoothing" {
+            en: "Font Smoothing (ClearType)",
+            zh_cn: "字体平滑 (ClearType)",
+        },
+        DialogToggleWallpaper => "dialog.toggle_wallpaper" {
+            en: "Desktop Wallpaper",
+            zh_cn: "显示桌面壁纸",
+        },
+        DialogToggleFullWindowDrag => "dialog.toggle_full_window_drag" {
+            en: "Full-Window Drag",
+            zh_cn: "拖动时显示窗口内容",
+        },
+        DialogToggleMenuAnim => "dialog.toggle_menu_anim" {
+            en: "Menu & Window Animations",
+            zh_cn: "菜单与窗口动画",
+        },
+        DialogToggleThemes => "dialog.toggle_themes" {
+            en: "Visual Themes",
+            zh_cn: "视觉主题",
+        },
+        DialogToggleComposition => "dialog.toggle_composition" {
+            en: "Desktop Composition",
+            zh_cn: "桌面组合效果",
+        },
+        DialogBtnSave => "dialog.btn_save" {
+            en: "Save Profile",
+            zh_cn: "保存配置",
+        },
+        DialogBtnConnect => "dialog.btn_connect" {
+            en: "Connect",
+            zh_cn: "连接",
+        },
+        DialogFooterHint => "dialog.footer_hint" {
+            en: "Tab next field · ↵ Connect · Esc Close",
+            zh_cn: "Tab 切换字段 · ↵ 连接 · Esc 关闭",
+        },
+
+        // --- Validation Errors ---
+        ErrHostRequired => "err.host_required" {
+            en: "Hostname or IP address is required.",
+            zh_cn: "请输入主机名或 IP 地址。",
+        },
+        ErrHostInvalid => "err.host_invalid" {
+            en: "Hostname must not contain whitespace or control characters.",
+            zh_cn: "主机名不能包含空白或控制字符。",
+        },
+        ErrPortInvalid => "err.port_invalid" {
+            en: "Port must be between 1 and 65535.",
+            zh_cn: "端口必须在 1 至 65535 之间。",
+        },
+        ErrDimensionsInvalid => "err.dimensions_invalid" {
+            en: "Custom resolution must be between 200×200 and 8192×4320.",
+            zh_cn: "自定义分辨率必须在 200×200 至 8192×4320 之间。",
+        },
+
+        // --- Enum Labels ---
+        SecAuto => "sec.auto" {
+            en: "Auto (NLA / TLS)",
+            zh_cn: "自动 (NLA / TLS)",
+        },
+        SecNla => "sec.nla" {
+            en: "NLA (CredSSP)",
+            zh_cn: "NLA (CredSSP)",
+        },
+        SecTls => "sec.tls" {
+            en: "TLS",
+            zh_cn: "TLS",
+        },
+        SecStandard => "sec.standard" {
+            en: "Legacy RDP",
+            zh_cn: "传统 RDP",
+        },
+        CertTofu => "cert.tofu" {
+            en: "TOFU (Pin SHA-256)",
+            zh_cn: "首次信任 (SHA-256 指纹固定)",
+        },
+        CertStrict => "cert.strict" {
+            en: "Strict (OS CA)",
+            zh_cn: "严格校验 (系统 CA)",
+        },
+        CertAcceptInvalid => "cert.accept_invalid" {
+            en: "Accept Invalid (Risky)",
+            zh_cn: "忽略校验（高风险）",
+        },
+        ResDynamic => "res.dynamic" {
+            en: "Dynamic Resize (DISP)",
+            zh_cn: "自适应窗口 (DISP)",
+        },
+        ResCustom => "res.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        PresetAuto => "preset.auto" {
+            en: "Auto",
+            zh_cn: "自动",
+        },
+        PresetLan => "preset.lan" {
+            en: "LAN",
+            zh_cn: "局域网",
+        },
+        PresetBroadband => "preset.broadband" {
+            en: "Broadband",
+            zh_cn: "宽带",
+        },
+        PresetLowBandwidth => "preset.low_bandwidth" {
+            en: "Low Bandwidth",
+            zh_cn: "低带宽",
+        },
+        PresetCustom => "preset.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        GfxAutoEgfx => "gfx.auto_egfx" {
+            en: "EGFX (ClearCodec + RFX Prog)",
+            zh_cn: "EGFX（ClearCodec + 渐进 RemoteFX）",
+        },
+        GfxFastPathRfx => "gfx.fastpath_rfx" {
+            en: "FastPath RemoteFX",
+            zh_cn: "FastPath RemoteFX",
+        },
+        GfxFastPathLegacy => "gfx.fastpath_legacy" {
+            en: "FastPath RLE / Bitmap",
+            zh_cn: "FastPath RLE / 位图",
+        },
+        AudioDisabled => "audio.disabled" {
+            en: "Disabled",
+            zh_cn: "禁用音频",
+        },
+        AudioPlayOnServer => "audio.play_on_server" {
+            en: "Play on Server",
+            zh_cn: "在远程主机播放",
+        },
+        KbAuto => "kb.auto" {
+            en: "Auto (Scancode + IME)",
+            zh_cn: "自动（扫描码 + 输入法）",
+        },
+        KbScancode => "kb.scancode" {
+            en: "Scancode",
+            zh_cn: "硬件扫描码",
+        },
+        KbUnicode => "kb.unicode" {
+            en: "Unicode",
+            zh_cn: "Unicode 字符",
+        },
+        ReconnectAuto => "reconnect.auto" {
+            en: "Auto",
+            zh_cn: "自动重连",
+        },
+        ReconnectManual => "reconnect.manual" {
+            en: "Manual",
+            zh_cn: "手动重连",
+        },
+        ReconnectOff => "reconnect.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+
+        // --- Interactive Prompts (Credentials & TLS TOFU) ---
+        PromptCredTitle => "prompt.cred_title" {
+            en: "RDP Authentication Required",
+            zh_cn: "RDP 身份验证",
+        },
+        PromptCredSubtitle => "prompt.cred_subtitle" (fn prompt_cred_subtitle(endpoint)) {
+            en: "Enter credentials for {endpoint}. Passwords are kept only in zeroized memory for this session.",
+            zh_cn: "请输入 {endpoint} 的登录凭据。密码仅保留在本次会话的清零内存中，绝不落盘。",
+        },
+        PromptTlsTitle => "prompt.tls_title" {
+            en: "Verify RDP Server Certificate",
+            zh_cn: "验证 RDP 服务器证书",
+        },
+        PromptTlsMismatchTitle => "prompt.tls_mismatch_title" {
+            en: "RDP Server Certificate Changed!",
+            zh_cn: "警告：RDP 服务器证书已变更！",
+        },
+        PromptTlsFirstSeen => "prompt.tls_first_seen" (fn prompt_tls_first_seen(endpoint)) {
+            en: "First connection to {endpoint}. The server certificate is not signed by a system root CA.",
+            zh_cn: "首次连接至 {endpoint}，服务器证书未经系统受信任 CA 签发。",
+        },
+        PromptTlsMismatchWarning => "prompt.tls_mismatch_warning" (fn prompt_tls_mismatch_warning(endpoint)) {
+            en: "The TLS certificate presented by {endpoint} differs from the previously trusted fingerprint! This may indicate a man-in-the-middle attack or certificate rotation.",
+            zh_cn: "{endpoint} 提供的 TLS 证书与此前信任的指纹不一致！这可能是中间人攻击或服务器重新签发了证书。",
+        },
+        PromptTlsFingerprint => "prompt.tls_fingerprint" {
+            en: "SHA-256 Fingerprint",
+            zh_cn: "SHA-256 指纹",
+        },
+        PromptTlsExpectedFingerprint => "prompt.tls_expected_fingerprint" {
+            en: "Previously Trusted",
+            zh_cn: "此前信任的指纹",
+        },
+        PromptTlsReason => "prompt.tls_reason" {
+            en: "Validation Detail",
+            zh_cn: "校验详情",
+        },
+        PromptBtnTrustOnce => "prompt.btn_trust_once" {
+            en: "Trust Once",
+            zh_cn: "仅本次信任",
+        },
+        PromptBtnTrustSave => "prompt.btn_trust_save" {
+            en: "Trust & Save",
+            zh_cn: "信任并保存",
+        },
+        PromptBtnReject => "prompt.btn_reject" {
+            en: "Reject",
+            zh_cn: "拒绝连接",
+        },
+
+        // --- Live Session Controls (Drawer) ---
+        LiveSecRdp => "live.sec_rdp" {
+            en: "RDP PROTOCOL CONTROLS",
+            zh_cn: "RDP 实时控制",
+        },
+        LiveBadge => "live.badge_live" {
+            en: "LIVE",
+            zh_cn: "实时生效",
+        },
+        ReconnectBadge => "live.badge_reconnect" {
+            en: "RECONNECT",
+            zh_cn: "重连生效",
+        },
+        LiveDpiScale => "live.dpi_scale" {
+            en: "Remote DPI Scale (DISP)",
+            zh_cn: "远程 DPI 缩放 (DISP)",
+        },
+        LiveDpiUnavailable => "live.dpi_unavailable" {
+            en: "Server has not negotiated MS-RDPEDISP yet; applies on reconnect.",
+            zh_cn: "服务器尚未协商 MS-RDPEDISP 动态通道，修改将在重连后生效。",
+        },
+        LiveSuperPassthrough => "live.super_passthrough" {
+            en: "Super / Windows Key Passthrough",
+            zh_cn: "透传 Super / Windows 键",
+        },
+        LiveServerCursor => "live.server_cursor" {
+            en: "Server Pointer Shapes",
+            zh_cn: "使用远程指针形状",
+        },
+        LiveSuppressHidden => "live.suppress_hidden" {
+            en: "Pause Decoding When Tab Hidden",
+            zh_cn: "后台标签暂停传输与解码",
+        },
+        LiveReconnectPolicy => "live.reconnect_policy" {
+            en: "Auto-Reconnect Policy",
+            zh_cn: "断线重连策略",
+        },
+        LiveQuickActions => "live.quick_actions" {
+            en: "RDP QUICK KEYS",
+            zh_cn: "RDP 快捷组合键",
+        },
+        LiveReconnectNotice => "live.reconnect_notice" {
+            en: "Security protocol, color depth, codecs, and experience flags require reconnecting.",
+            zh_cn: "安全协议、色深、图形编解码与桌面体验标志需重新连接后生效。",
+        },
+        LiveSessionDiag => "live.session_diag" {
+            en: "SESSION DIAGNOSTICS",
+            zh_cn: "会话诊断信息",
+        },
+        LiveDispReady => "live.disp_ready" {
+            en: "DISP Ready",
+            zh_cn: "DISP 就绪",
+        },
+        LiveClipReady => "live.clip_ready" {
+            en: "CLIPRDR Ready",
+            zh_cn: "剪贴板通道就绪",
+        },
+        LiveEgfxActive => "live.egfx_active" {
+            en: "EGFX Active",
+            zh_cn: "EGFX 已启用",
+        },
+
+        // --- Global Settings Tab ---
+        SettingsTabLabel => "settings.tab_label" {
+            en: "RDP",
+            zh_cn: "RDP 远程桌面",
+        },
+        SettingsSecDefaults => "settings.sec_defaults" {
+            en: "DEFAULT RDP CONNECTION SETTINGS",
+            zh_cn: "默认 RDP 连接设置",
+        },
+        SettingsSecExperience => "settings.sec_experience" {
+            en: "DEFAULT EXPERIENCE FLAGS",
+            zh_cn: "默认视觉体验选项",
+        },
+        SettingsSecTrustedCerts => "settings.sec_trusted_certs" {
+            en: "TRUSTED TLS CERTIFICATE FINGERPRINTS (TOFU)",
+            zh_cn: "受信任的 TLS 证书指纹 (TOFU)",
+        },
+        SettingsNoTrustedCerts => "settings.no_trusted_certs" {
+            en: "No pinned RDP server certificates yet.",
+            zh_cn: "暂无已固定的 RDP 服务器证书指纹。",
+        },
+        SettingsSavedCount => "settings.saved_count" (fn settings_saved_count(count)) {
+            en: "{count, plural, one {# saved RDP profile} other {# saved RDP profiles}}",
+            zh_cn: "已保存 {count} 个 RDP 主机配置",
+        },
+        SettingsOpenConnect => "settings.open_connect" {
+            en: "New RDP Connection",
+            zh_cn: "新建 RDP 连接",
+        },
+        SettingsClearCerts => "settings.clear_certs" {
+            en: "Clear All",
+            zh_cn: "全部清除",
+        },
+        SettingsRevokeCert => "settings.revoke_cert" {
+            en: "Revoke",
+            zh_cn: "撤销信任",
+        },
+    }
+}
+
+pawsh_core::define_catalog! {
+    /// Compile-time checked command palette translation keys contributed by `"pawsh.rdp"`.
+    pub catalog RdpCmdKey (namespace = "cmd") {
+        CategoryRdp => "category.rdp" {
+            en: "RDP",
+            zh_cn: "RDP 远程桌面",
+        },
+        OpenConnectTitle => "pawsh.rdp.open_connect.title" {
+            en: "RDP: New Connection / Profiles",
+            zh_cn: "RDP：新建连接与主机管理",
+        },
+        OpenConnectDesc => "pawsh.rdp.open_connect.desc" {
+            en: "Open the RDP remote desktop quick-connect and profile manager modal",
+            zh_cn: "打开 RDP 远程桌面连接与已保存主机管理弹窗",
+        },
+        SettingsTitle => "pawsh.rdp.settings.title" {
+            en: "RDP: Preferences & Trusted Certificates",
+            zh_cn: "RDP：默认设置与受信任证书",
+        },
+        SettingsDesc => "pawsh.rdp.settings.desc" {
+            en: "Configure default RDP security, display, codec, experience flags, and TOFU certificates",
+            zh_cn: "配置默认 RDP 安全策略、显示缩放、图形编解码、视觉体验及 TOFU 证书",
+        },
+    }
+}
+
+pub const BUNDLE_EN: TranslationBundle = RdpKey::BUNDLE_EN;
+pub const BUNDLE_ZH_CN: TranslationBundle = RdpKey::BUNDLE_ZH_CN;
+pub const CMD_BUNDLE_EN: TranslationBundle = RdpCmdKey::BUNDLE_EN;
+pub const CMD_BUNDLE_ZH_CN: TranslationBundle = RdpCmdKey::BUNDLE_ZH_CN;
+
+pub const BUNDLES: &[TranslationBundle] = &[
+    RdpKey::BUNDLE_EN,
+    RdpKey::BUNDLE_ZH_CN,
+    RdpCmdKey::BUNDLE_EN,
+    RdpCmdKey::BUNDLE_ZH_CN,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::Locale;
+
+    #[test]
+    fn rdp_catalogs_are_valid_and_support_cldr_plurals() {
+        pawsh_core::assert_catalog_valid!(RdpKey);
+        pawsh_core::assert_catalog_valid!(RdpCmdKey);
+
+        assert_eq!(
+            RdpKey::settings_saved_count(1usize).format_static(Locale::En),
+            "1 saved RDP profile"
+        );
+        assert_eq!(
+            RdpKey::settings_saved_count(4usize).format_static(Locale::En),
+            "4 saved RDP profiles"
+        );
+        assert_eq!(
+            RdpKey::settings_saved_count(4usize).format_static(Locale::ZhCn),
+            "已保存 4 个 RDP 主机配置"
+        );
+    }
+}

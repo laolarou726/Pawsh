@@ -1,0 +1,52 @@
+[package]
+name = "pawsh-plugin-rdp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "High-performance pure-Rust RDP (MS-RDPBCGR / NLA CredSSP / MS-RDPEGFX / MS-RDPEDISP / MS-RDPECLIP) remote desktop plugin for Pawsh"
+
+[dependencies]
+async-trait.workspace = true
+bitflags.workspace = true
+bytes.workspace = true
+gpui-kit.workspace = true
+hex.workspace = true
+ironrdp-cliprdr.workspace = true
+ironrdp-connector.workspace = true
+ironrdp-core.workspace = true
+ironrdp-displaycontrol.workspace = true
+ironrdp-dvc.workspace = true
+ironrdp-egfx.workspace = true
+ironrdp-graphics.workspace = true
+ironrdp-input.workspace = true
+ironrdp-pdu.workspace = true
+ironrdp-session.workspace = true
+ironrdp-svc.workspace = true
+ironrdp-tls.workspace = true
+ironrdp-tokio.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+pawsh-config.workspace = true
+
+[[bench]]
+name = "rdp_decode_bench"
+harness = false
+
+[lints]
+workspace = true
