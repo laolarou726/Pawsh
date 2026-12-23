@@ -13,7 +13,9 @@ Cross-platform application icon assets featuring Pawsh's **2.5D cartoon tilted p
 | `macos/Assets.car` | macOS 26+ | Pre-compiled Xcode Asset Catalog generated via `actool` (`NSAppearanceNameAqua`, `NSAppearanceNameDarkAqua`, `ISAppearanceTintable`). |
 | `macos/AppIcon.icns` | macOS 11–15+ | Standard multi-size `.icns` fallback (Light) for Finder and pre-Tahoe macOS. |
 | `macos/AppIcon-dark.icns` | macOS | Standalone Dark `.icns` variant. |
-| `macos/Info.plist` | macOS | App bundle manifest wiring both `CFBundleIconName` (`Assets.car`) and `CFBundleIconFile` (`AppIcon.icns`). |
+| `macos/Info.plist` | macOS | App bundle manifest wiring `CFBundleIconName` (`Assets.car`), `CFBundleIconFile` (`AppIcon.icns`), localizations, and TCC `NS*UsageDescription` declarations for child processes. |
+| `macos/entitlements.plist` | macOS | Hardened Runtime resource-access entitlements (`camera`, `audio-input`, `apple-events`, `location`, `addressbook`, `calendars`, `photos-library`) applied when signing with Hardened Runtime / Developer ID. |
+| `macos/{en,zh-Hans}.lproj/InfoPlist.strings` | macOS | Localized English & Simplified Chinese TCC permission prompt descriptions bundled into `Pawsh.app/Contents/Resources/`. |
 | `windows/pawsh.ico` | Windows | Full-bleed Windows 11 multi-resolution ICO (`16, 20, 24, 30, 32, 36, 40, 48, 64, 96, 128, 256` px) automatically embedded into `pawsh.exe` by `crates/pawsh-app/build.rs`. |
 | `windows/pawsh.rc` | Windows | Win32 resource script referencing `pawsh.ico`. |
 | `windows/pawsh-256.png` | Windows | Full-bleed `256×256` Windows PNG preview / Store tile asset. |

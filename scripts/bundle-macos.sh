@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Assemble a native macOS Pawsh.app bundle with adaptive Light/Dark Liquid Glass Assets.car
-# and backwards-compatible AppIcon.icns, with optional code signing and DMG packaging.
+# Assemble a native macOS Pawsh.app bundle with adaptive Light/Dark Liquid Glass Assets.car,
+# backwards-compatible AppIcon.icns, localized TCC permission descriptions (*.lproj),
+# optional Hardened Runtime entitlements, code signing, and DMG packaging.
 #
 # Usage:
 #   ./scripts/bundle-macos.sh                          # builds release binary & bundles target/bundle/Pawsh.app
 #   ./scripts/bundle-macos.sh --debug                  # bundles debug binary instead
 #   ./scripts/bundle-macos.sh --no-build               # reuses existing compiled binary
+#   ./scripts/bundle-macos.sh --sign "Developer ID Application: ..."  # signs with Hardened Runtime + entitlements
 #   ./scripts/bundle-macos.sh --no-build \
 #     --target aarch64-apple-darwin \
 #     --version 0.1.0 \
 #     --dmg dist/Pawsh-0.1.0-macos-arm64.dmg
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEFAULT_ENTITLEMENTS="$REPO_ROOT/assets/icons/macos/entitlements.plist"
 PROFILE="release"
 BUILD=1
 TARGET=""
@@ -21,6 +24,8 @@ VERSION=""
 OUT_DIR="$REPO_ROOT/target/bundle"
 SIGN_IDENTITY="-"
 DO_SIGN=1
+ENTITLEMENTS_PATH=""
+HARDENED_RUNTIME="auto"
 DMG_PATH=""
 
 while [[ $# -gt 0 ]]; do
@@ -58,13 +63,26 @@ while [[ $# -gt 0 ]]; do
       DO_SIGN=0
       shift
       ;;
+    --entitlements)
+      ENTITLEMENTS_PATH="${2:-}"
+      [[ -n "$ENTITLEMENTS_PATH" ]] || { echo "Missing value for --entitlements" >&2; exit 1; }
+      shift 2
+      ;;
+    --hardened-runtime)
+      HARDENED_RUNTIME="on"
+      shift
+      ;;
+    --no-hardened-runtime)
+      HARDENED_RUNTIME="off"
+      shift
+      ;;
     --dmg)
       DMG_PATH="${2:-}"
       [[ -n "$DMG_PATH" ]] || { echo "Missing value for --dmg" >&2; exit 1; }
       shift 2
       ;;
     -h|--help)
-      sed -n '4,14p' "${BASH_SOURCE[0]}"
+      sed -n '4,16p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -124,6 +142,14 @@ cp "$REPO_ROOT/assets/icons/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$REPO_ROOT/assets/icons/macos/Assets.car" "$APP_BUNDLE/Contents/Resources/Assets.car"
 cp "$REPO_ROOT/assets/icons/macos/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
+# Copy macOS localization bundles (e.g. en.lproj, zh-Hans.lproj) so TCC prompts display
+# localized NS*UsageDescription strings matching the user's macOS system language.
+for lproj_dir in "$REPO_ROOT/assets/icons/macos/"*.lproj; do
+  if [[ -d "$lproj_dir" ]]; then
+    cp -R "$lproj_dir" "$APP_BUNDLE/Contents/Resources/"
+  fi
+done
+
 # Stamp bundle version metadata into the copied Info.plist only (never mutate source assets)
 if [[ -n "$VERSION" ]]; then
   PLIST_PATH="$APP_BUNDLE/Contents/Info.plist"
@@ -137,13 +163,50 @@ if [[ -n "$VERSION" ]]; then
   fi
 fi
 
+# Validate bundled Info.plist and localized InfoPlist.strings when running on macOS
+if command -v plutil >/dev/null 2>&1; then
+  plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
+  for strings_file in "$APP_BUNDLE/Contents/Resources/"*.lproj/InfoPlist.strings; do
+    if [[ -f "$strings_file" ]]; then
+      plutil -lint "$strings_file" >/dev/null
+    fi
+  done
+fi
+
 # Touch bundle root so macOS LaunchServices / Finder immediately refreshes icon caches
 touch "$APP_BUNDLE"
 
-# Sign bundle (ad-hoc by default; required for execution on Apple Silicon)
+# Sign bundle (ad-hoc by default; required for execution on Apple Silicon).
+# Non-ad-hoc signing (e.g. Developer ID) automatically enables Hardened Runtime together with
+# resource-access entitlements so TCC prompts work for child processes spawned inside Pawsh.
 if [[ "$DO_SIGN" -eq 1 ]]; then
+  USE_HARDENED_RUNTIME=0
+  if [[ "$HARDENED_RUNTIME" == "on" ]]; then
+    USE_HARDENED_RUNTIME=1
+  elif [[ "$HARDENED_RUNTIME" == "auto" && "$SIGN_IDENTITY" != "-" ]]; then
+    USE_HARDENED_RUNTIME=1
+  fi
+
+  CODESIGN_ARGS=(--force --deep --sign "$SIGN_IDENTITY")
+  if [[ "$USE_HARDENED_RUNTIME" -eq 1 ]]; then
+    CODESIGN_ARGS+=(--options runtime)
+    if [[ -z "$ENTITLEMENTS_PATH" && -f "$DEFAULT_ENTITLEMENTS" ]]; then
+      ENTITLEMENTS_PATH="$DEFAULT_ENTITLEMENTS"
+    fi
+  fi
+  if [[ -n "$ENTITLEMENTS_PATH" ]]; then
+    if [[ ! -f "$ENTITLEMENTS_PATH" ]]; then
+      echo "Entitlements file not found at $ENTITLEMENTS_PATH" >&2
+      exit 1
+    fi
+    if command -v plutil >/dev/null 2>&1; then
+      plutil -lint "$ENTITLEMENTS_PATH" >/dev/null
+    fi
+    CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_PATH")
+  fi
+
   echo "Signing $APP_BUNDLE with identity '$SIGN_IDENTITY'..."
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+  codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
   codesign --verify --deep --strict "$APP_BUNDLE"
   echo "Code signature verified."
 fi

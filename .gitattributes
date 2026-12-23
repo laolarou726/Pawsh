@@ -10,6 +10,7 @@
 *.md text eol=lf
 *.desktop text eol=lf
 *.plist text eol=lf
+*.strings text eol=lf
 *.svg text eol=lf
 *.json text eol=lf
 

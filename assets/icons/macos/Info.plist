@@ -4,11 +4,6 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
-	<key>CFBundleLocalizations</key>
-	<array>
-		<string>en</string>
-		<string>zh-Hans</string>
-	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Pawsh</string>
 	<key>CFBundleDocumentTypes</key>
@@ -36,6 +31,11 @@
 	<string>dev.pawsh.Pawsh</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>Pawsh</string>
 	<key>CFBundlePackageType</key>
@@ -48,11 +48,75 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in Pawsh wants to send Apple events to control other applications.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>A program running in Pawsh wants to access your media and Apple Music library.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>A program running in Pawsh wants to capture system audio.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A program running in Pawsh wants to use Bluetooth.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>A program running in Pawsh wants to connect to Bluetooth peripherals.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>A program running in Pawsh wants full access to your calendars.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>A program running in Pawsh wants to access your calendars.</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>A program running in Pawsh wants to add events to your calendars.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A program running in Pawsh wants to access the camera.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A program running in Pawsh wants to access your contacts.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>A program running in Pawsh wants to access files in your Desktop folder.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>A program running in Pawsh wants to access files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>A program running in Pawsh wants to access files in your Downloads folder.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>A program running in Pawsh wants to access files managed by a file provider.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>A program running in Pawsh wants to access your Focus status.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSHomeKitUsageDescription</key>
+	<string>A program running in Pawsh wants to access your HomeKit data.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in Pawsh wants to find and communicate with devices on your local network.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>A program running in Pawsh wants to access your location.</string>
+	<key>NSLocationAlwaysUsageDescription</key>
+	<string>A program running in Pawsh wants to access your location.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>A program running in Pawsh wants to access your location.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>A program running in Pawsh wants to access your location.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in Pawsh wants to access the microphone.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>A program running in Pawsh wants to access motion and fitness data.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>A program running in Pawsh wants to access files on a network volume.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>A program running in Pawsh wants to save items to your Photos library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A program running in Pawsh wants to access your Photos library.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>A program running in Pawsh wants full access to your reminders.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>A program running in Pawsh wants to access your reminders.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>A program running in Pawsh wants to access files on a removable volume.</string>
+	<key>NSSiriUsageDescription</key>
+	<string>A program running in Pawsh wants to use Siri.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>A program running in Pawsh wants to use speech recognition.</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>NSSystemAdministrationUsageDescription</key>
+	<string>A program running in Pawsh requires administrator privileges to complete this operation.</string>
 </dict>
 </plist>
