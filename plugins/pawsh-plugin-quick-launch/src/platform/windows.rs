@@ -169,23 +169,19 @@ mod native {
     };
     use crate::platform::{OsMenuSyncOutcome, OsMenuSyncRequest};
     use std::collections::HashSet;
-    use std::mem::ManuallyDrop;
     use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
-    use windows::Win32::System::Com::StructuredStorage::{
-        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
-    };
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoTaskMemFree, CoUninitialize,
     };
-    use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
         DestinationList, EnumerableObjectCollection, GetCurrentProcessExplicitAppUserModelID,
         ICustomDestinationList, IShellLinkW, ShellLink,
     };
-    use windows::core::{GUID, HSTRING, Interface, PWSTR};
+    use windows::core::{GUID, HSTRING, Interface};
 
     /// Win32 `PKEY_Title` (`{F29F85E0-4FF9-1068-AB91-08002B27B3D9}`, pid 2).
     const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
@@ -287,12 +283,31 @@ mod native {
         ids
     }
 
+    /// Executes Win32 COM STA work on a dedicated short-lived OS thread rather than GPUI's shared
+    /// Windows system threadpool, guaranteeing every COM interface is released before
+    /// `CoUninitialize` without polluting threadpool COM apartment state.
+    fn run_in_dedicated_sta_thread<T: Send + 'static>(
+        f: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let handle = std::thread::Builder::new()
+            .name("pawsh-win-jumplist".to_string())
+            .spawn(move || {
+                let _com = ComApartmentGuard::enter_sta()?;
+                f()
+            })
+            .map_err(|err| format!("failed to spawn Windows Jump List STA thread: {err}"))?;
+        handle
+            .join()
+            .map_err(|_| "Windows Jump List STA thread panicked".to_string())?
+    }
+
     fn create_shell_link(
         exe_path: &HSTRING,
         spec: &WindowsJumpListLink,
     ) -> windows::core::Result<IShellLinkW> {
-        // SAFETY: COM is initialized on the current thread; every COM interface pointer and
-        // stack-allocated `PROPVARIANT` stays valid across its respective Win32 call.
+        // SAFETY: COM is initialized on the current dedicated STA thread; `PROPVARIANT::from(&str)`
+        // allocates an OLE-owned `VT_BSTR` whose `Drop` cleanly invokes `PropVariantClear` without
+        // aliasing Rust heap memory.
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             link.SetPath(exe_path)?;
@@ -308,45 +323,23 @@ mod native {
             }
 
             let store: IPropertyStore = link.cast()?;
-            let mut wide_title: Vec<u16> = spec
-                .title
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            // `windows 0.101.0`'s raw `PROPVARIANT` does not implement `Drop`; `SetValue` borrows
-            // `pwszVal` synchronously and copies the string inside the shell link property store.
-            let propvar = PROPVARIANT {
-                Anonymous: PROPVARIANT_0 {
-                    Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
-                        vt: VT_LPWSTR,
-                        wReserved1: 0,
-                        wReserved2: 0,
-                        wReserved3: 0,
-                        Anonymous: PROPVARIANT_0_0_0 {
-                            pwszVal: PWSTR(wide_title.as_mut_ptr()),
-                        },
-                    }),
-                },
-            };
+            let propvar = PROPVARIANT::from(spec.title.as_str());
             let pkey = PKEY_TITLE;
             store.SetValue(&raw const pkey, &raw const propvar)?;
             store.Commit()?;
-            // Keep `wide_title` alive explicitly until after `SetValue` + `Commit` finish.
-            drop(wide_title);
             Ok(link)
         }
     }
 
-    fn apply_plan(plan: &WindowsJumpListPlan) -> Result<Vec<String>, String> {
-        let _com = ComApartmentGuard::enter_sta()?;
+    fn apply_plan_on_sta(plan: &WindowsJumpListPlan) -> Result<Vec<String>, String> {
         let exe_path_os = std::env::current_exe()
             .map_err(|err| format!("failed to resolve current_exe: {err}"))?;
         let exe_hstr = HSTRING::from(exe_path_os.as_os_str());
         let aumid = resolve_current_process_aumid();
         let aumid_hstr = HSTRING::from(aumid.as_str());
 
-        // SAFETY: COM STA apartment is active on this thread; `BeginList` / `CommitList` /
-        // `AbortList` strictly follow Win32 `ICustomDestinationList` transaction rules.
+        // SAFETY: Dedicated COM STA apartment is active on this thread; `BeginList` / `CommitList`
+        // / `AbortList` strictly follow Win32 `ICustomDestinationList` transaction rules.
         unsafe {
             let list: ICustomDestinationList =
                 CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)
@@ -441,6 +434,11 @@ mod native {
         }
     }
 
+    fn apply_plan(plan: &WindowsJumpListPlan) -> Result<Vec<String>, String> {
+        let plan_owned = plan.clone();
+        run_in_dedicated_sta_thread(move || apply_plan_on_sta(&plan_owned))
+    }
+
     pub fn sync_jump_list(req: &OsMenuSyncRequest) -> OsMenuSyncOutcome {
         if !req.enabled {
             return clear_jump_list();
@@ -465,25 +463,83 @@ mod native {
     }
 
     pub fn clear_jump_list() -> OsMenuSyncOutcome {
-        let Ok(_com) = ComApartmentGuard::enter_sta() else {
-            return OsMenuSyncOutcome::default();
-        };
-        let aumid = resolve_current_process_aumid();
-        let aumid_hstr = HSTRING::from(aumid.as_str());
+        let res = run_in_dedicated_sta_thread(|| {
+            let aumid = resolve_current_process_aumid();
+            let aumid_hstr = HSTRING::from(aumid.as_str());
 
-        // SAFETY: COM STA apartment is active on this thread.
-        let res = unsafe {
-            CoCreateInstance::<_, ICustomDestinationList>(
-                &DestinationList,
-                None,
-                CLSCTX_INPROC_SERVER,
-            )
-            .and_then(|list| list.DeleteList(&aumid_hstr))
-        };
+            // SAFETY: Dedicated COM STA apartment is active on this thread.
+            unsafe {
+                CoCreateInstance::<_, ICustomDestinationList>(
+                    &DestinationList,
+                    None,
+                    CLSCTX_INPROC_SERVER,
+                )
+                .and_then(|list| list.DeleteList(&aumid_hstr))
+                .map_err(|err| err.to_string())
+            }
+        });
         if let Err(err) = res {
             tracing::debug!(%err, "ICustomDestinationList::DeleteList returned error (list may already be empty)");
         }
         OsMenuSyncOutcome::default()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn create_shell_link_sets_title_via_ole_propvariant_without_heap_corruption() {
+            let exe_path_os = std::env::current_exe().expect("current_exe");
+            let specs = vec![
+                WindowsJumpListLink {
+                    title: "New Window".to_string(),
+                    description: "Open a new Pawsh terminal window".to_string(),
+                    arguments: "--new-instance".to_string(),
+                    icon: WindowsJumpListIcon::App,
+                    entry_id: None,
+                },
+                WindowsJumpListLink {
+                    title: "Pawsh — 工作区 🚀".to_string(),
+                    description: "Local workspace folder".to_string(),
+                    arguments: "--reuse-instance --open-history 0123456789abcdef".to_string(),
+                    icon: WindowsJumpListIcon::Folder,
+                    entry_id: Some("0123456789abcdef".to_string()),
+                },
+            ];
+
+            run_in_dedicated_sta_thread(move || {
+                let exe_hstr = HSTRING::from(exe_path_os.as_os_str());
+                // Exercise repeated creation & drop cycles to catch any PROPVARIANT allocator
+                // mismatch or double-free immediately.
+                for _ in 0..16 {
+                    for spec in &specs {
+                        let link = create_shell_link(&exe_hstr, spec)
+                            .map_err(|err| format!("create_shell_link failed: {err}"))?;
+                        // SAFETY: `link` is a live COM `IShellLinkW` on this STA thread; `GetValue`
+                        // returns an owned `PROPVARIANT` cleared cleanly on drop.
+                        let stored_title = unsafe {
+                            let store: IPropertyStore = link
+                                .cast()
+                                .map_err(|err| format!("cast IPropertyStore failed: {err}"))?;
+                            let pkey = PKEY_TITLE;
+                            let val = store
+                                .GetValue(&raw const pkey)
+                                .map_err(|err| format!("GetValue(PKEY_TITLE) failed: {err}"))?;
+                            val.to_string()
+                        };
+                        if stored_title != spec.title {
+                            return Err(format!(
+                                "PKEY_TITLE mismatch: expected {:?}, got {:?}",
+                                spec.title, stored_title
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .expect("Windows IShellLinkW PROPVARIANT roundtrip must succeed cleanly");
+        }
     }
 }
 
