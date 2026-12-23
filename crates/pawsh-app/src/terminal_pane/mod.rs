@@ -40,6 +40,7 @@ use pawsh_core::{
     TerminalProtocolEvent, TerminalSize, TerminalSnapshot, global_i18n,
 };
 use pawsh_motion::{
+    MotionTokens, PopoverEdge, PrepaintMotionElement, PresencePhase, PresenceSlot,
     SmoothScrollAxis, SmoothScrollExt, SpringPreset, SpringValue, lerp_hsla, schedule_frame_wake,
     with_hover_motion_cx,
 };
@@ -289,6 +290,25 @@ fn compute_cursor_signature(
     ))
 }
 
+/// Snapshot of an open or exiting terminal right-click context menu.
+#[derive(Clone, Debug, PartialEq)]
+struct PaneContextMenuState {
+    open_seq: u64,
+    local_pos: Point<Pixels>,
+    link: Option<DetectedLink>,
+}
+
+/// Determines whether the context menu unfolds downward from the cursor (`Top`) or upward
+/// when clamped against the bottom edge of the pane (`Bottom`).
+#[inline]
+fn context_menu_anchor_edge(local_y: f32, clamped_y: f32, menu_h: f32) -> PopoverEdge {
+    if local_y > clamped_y + menu_h * 0.5 {
+        PopoverEdge::Bottom
+    } else {
+        PopoverEdge::Top
+    }
+}
+
 /// Returns `true` when an open pane context menu needs the workbench's downsampled
 /// [`pawsh_ui::WindowBackdropBlurMap`] refreshed for live acrylic blur behind the menu.
 #[inline]
@@ -425,7 +445,9 @@ pub struct TerminalPaneView {
     drag_autoscroll_task: Option<Task<()>>,
     reported_mouse_button: Option<TermMouseButton>,
     last_reported_mouse_cell: Option<(u16, u16)>,
-    pane_context_menu: Option<Point<Pixels>>,
+    pane_context_menu: PresenceSlot<PaneContextMenuState>,
+    pane_context_menu_seq: u64,
+    host_renders_context_menu: bool,
     scrollbar_hovered: bool,
     scrollbar_dragging: bool,
     scrollbar_active: bool,
@@ -463,7 +485,6 @@ pub struct TerminalPaneView {
     hovered_link: Option<HoveredLink>,
     last_hover_cell: Option<(u16, u16)>,
     last_hover_mod: bool,
-    context_menu_link: Option<DetectedLink>,
     pending_clipboard_loads: VecDeque<ClipboardLoadRequest>,
     pending_paste: Option<PendingPastePrompt>,
     explicit_protected_env: bool,
@@ -590,7 +611,9 @@ impl TerminalPaneView {
             drag_autoscroll_task: None,
             reported_mouse_button: None,
             last_reported_mouse_cell: None,
-            pane_context_menu: None,
+            pane_context_menu: PresenceSlot::for_popover(&motion),
+            pane_context_menu_seq: 0,
+            host_renders_context_menu: false,
             scrollbar_hovered: false,
             scrollbar_dragging: false,
             scrollbar_active: false,
@@ -622,7 +645,6 @@ impl TerminalPaneView {
             hovered_link: None,
             last_hover_cell: None,
             last_hover_mod: false,
-            context_menu_link: None,
             pending_clipboard_loads: VecDeque::new(),
             pending_paste: None,
             explicit_protected_env: false,
@@ -661,7 +683,77 @@ impl TerminalPaneView {
 
     #[inline]
     pub fn has_context_menu(&self) -> bool {
-        self.pane_context_menu.is_some()
+        self.pane_context_menu.target().is_some()
+    }
+
+    #[inline]
+    pub fn has_visible_context_menu(&self) -> bool {
+        self.pane_context_menu.is_visible()
+    }
+
+    /// Configures whether the parent workbench hosts and paints the pane context menu above
+    /// per-pane overlays (command blocks, search, intellisense) and custom scrollbars (minimap).
+    #[inline]
+    pub fn set_host_renders_context_menu(&mut self, hosted: bool) {
+        self.host_renders_context_menu = hosted;
+    }
+
+    /// Ticks and renders the right-click context menu for host-level mounting above pane
+    /// overlays and custom scrollbars (minimap).
+    pub fn render_hosted_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if self.pane_context_menu.rendered().is_none() {
+            return None;
+        }
+        let progress = self
+            .pane_context_menu
+            .tick_with_cx(window, cx, &self.motion)
+            .clamp(0.0, 1.0);
+        let menu = self.pane_context_menu.rendered().cloned()?;
+        let phase = self.pane_context_menu.phase();
+        Some(self.render_context_menu(&menu, phase, progress, cx))
+    }
+
+    fn open_context_menu(
+        &mut self,
+        local_pos: Point<Pixels>,
+        link: Option<DetectedLink>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane_context_menu_seq = self.pane_context_menu_seq.wrapping_add(1);
+        let next = PaneContextMenuState {
+            open_seq: self.pane_context_menu_seq,
+            local_pos,
+            link,
+        };
+        let now = cx.background_executor().now();
+        self.pane_context_menu
+            .set_target(Some(next), now, &self.motion);
+        if (self.host_renders_context_menu
+            || should_sync_context_menu_backdrop_blur(true, self.theme.components.acrylic_blur))
+            && let Some(cb) = &self.on_overlay_sync
+        {
+            cb(cx);
+        }
+        cx.notify();
+    }
+
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pane_context_menu.target().is_none() {
+            return false;
+        }
+        let now = cx.background_executor().now();
+        self.pane_context_menu.set_target(None, now, &self.motion);
+        if self.host_renders_context_menu
+            && let Some(cb) = &self.on_overlay_sync
+        {
+            cb(cx);
+        }
+        cx.notify();
+        true
     }
 
     #[inline]
@@ -995,7 +1087,7 @@ impl TerminalPaneView {
         };
 
         let context_menu_blur_active = should_sync_context_menu_backdrop_blur(
-            self.pane_context_menu.is_some(),
+            self.pane_context_menu.is_visible(),
             self.theme.components.acrylic_blur,
         ) && self.snapshot.generation != self.last_blur_sync_gen;
         if context_menu_blur_active {
@@ -1258,7 +1350,14 @@ impl TerminalPaneView {
         self.last_synced_cell_px = None;
         self.hovered_link = None;
         self.last_hover_cell = None;
-        self.context_menu_link = None;
+        let had_menu = self.pane_context_menu.is_visible();
+        self.pane_context_menu.clear_immediate();
+        if had_menu
+            && self.host_renders_context_menu
+            && let Some(cb) = &self.on_overlay_sync
+        {
+            cb(cx);
+        }
         self.pending_clipboard_loads.clear();
         let had_pending_paste = self.pending_paste.take().is_some();
         self.vi_state = None;
@@ -1372,6 +1471,17 @@ impl TerminalPaneView {
             self.scrollbar_width.snap(width);
         }
 
+        if (!self.motion.should_animate_overlay() || self.reduce_motion)
+            && self.pane_context_menu.is_exiting()
+        {
+            self.pane_context_menu.clear_immediate();
+            if self.host_renders_context_menu
+                && let Some(cb) = &self.on_overlay_sync
+            {
+                cb(cx);
+            }
+        }
+
         if blink_changed {
             self.cursor_phase_start = Instant::now();
             self.sync_blink_timer(cx);
@@ -1415,8 +1525,8 @@ impl TerminalPaneView {
 
         if focused {
             self.cursor_phase_start = Instant::now();
-        } else if self.pane_context_menu.take().is_some() {
-            cx.notify();
+        } else {
+            let _ = self.close_context_menu(cx);
         }
         if changed {
             if focused && visible {
@@ -1735,7 +1845,7 @@ impl TerminalPaneView {
             return;
         };
         self.hint_session = None;
-        self.pane_context_menu = None;
+        let _ = self.close_context_menu(cx);
         worker.enter_vi_mode();
         self.snapshot = worker.latest_snapshot();
         self.vi_state = Some(worker.vi_state());
@@ -1785,7 +1895,7 @@ impl TerminalPaneView {
         if self.is_vi_mode() {
             self.exit_vi_mode(cx);
         }
-        self.pane_context_menu = None;
+        let _ = self.close_context_menu(cx);
         let hints =
             scan_viewport_hints(&self.snapshot, &HintScanConfig::default()).unwrap_or_default();
         if hints.is_empty() {
@@ -2335,9 +2445,7 @@ impl TerminalPaneView {
     /// Dismisses the active inline pane overlay (context menu -> paste confirmation ->
     /// OSC 52 clipboard read banner -> Quick Select Hints -> Vi / Copy Mode `Escape`).
     pub fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.pane_context_menu.take().is_some() {
-            self.context_menu_link = None;
-            cx.notify();
+        if self.close_context_menu(cx) {
             return true;
         }
         if self.cancel_pending_paste(cx) {
@@ -2920,8 +3028,7 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_context_menu = None;
-        self.context_menu_link = None;
+        let _ = self.close_context_menu(cx);
         (self.action_sink)(HostAction::FocusPane(self.pane_id), window, cx);
         (self.action_sink)(HostAction::ClosePopover, window, cx);
 
@@ -3033,7 +3140,7 @@ impl TerminalPaneView {
         ) && !event.modifiers.shift;
 
         if mouse_reporting {
-            self.pane_context_menu = None;
+            let _ = self.close_context_menu(cx);
             self.reported_mouse_button = Some(TermMouseButton::Right);
             self.last_reported_mouse_cell = Some((col, row));
             let input = TerminalInputEvent::Mouse {
@@ -3054,17 +3161,11 @@ impl TerminalPaneView {
                     event.position.x - bounds.origin.x,
                     event.position.y - bounds.origin.y,
                 );
-                self.context_menu_link = link_at_cell(&self.snapshot, col as usize, row as usize);
-                self.pane_context_menu = Some(local);
-                if should_sync_context_menu_backdrop_blur(true, self.theme.components.acrylic_blur)
-                    && let Some(cb) = &self.on_overlay_sync
-                {
-                    cb(cx);
-                }
-                cx.notify();
+                let link = link_at_cell(&self.snapshot, col as usize, row as usize);
+                self.open_context_menu(local, link, cx);
             }
             RightClickAction::QuickCopyPaste => {
-                self.pane_context_menu = None;
+                let _ = self.close_context_menu(cx);
                 if let Some(text) = self.copy_selection_and_clear(cx) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 } else if let Some(item) = cx.read_from_clipboard()
@@ -3075,7 +3176,7 @@ impl TerminalPaneView {
                 }
             }
             RightClickAction::Paste => {
-                self.pane_context_menu = None;
+                let _ = self.close_context_menu(cx);
                 if let Some(item) = cx.read_from_clipboard()
                     && let Some(text) = item.text()
                     && !text.is_empty()
@@ -3092,7 +3193,7 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_context_menu = None;
+        let _ = self.close_context_menu(cx);
         (self.action_sink)(HostAction::FocusPane(self.pane_id), window, cx);
         (self.action_sink)(HostAction::ClosePopover, window, cx);
 
@@ -3391,7 +3492,9 @@ impl TerminalPaneView {
 
     fn render_context_menu(
         &self,
-        local_pos: Point<Pixels>,
+        menu: &PaneContextMenuState,
+        phase: PresencePhase,
+        progress: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
@@ -3399,12 +3502,13 @@ impl TerminalPaneView {
         let bounds = self.bounds_cell.get();
         let pane_w = f32::from(bounds.size.width).max(220.0);
         let pane_h = f32::from(bounds.size.height).max(200.0);
-        let has_link = self.context_menu_link.is_some();
+        let has_link = menu.link.is_some();
         let menu_w = 212.0f32;
         let menu_h = if has_link { 286.0f32 } else { 232.0f32 };
 
-        let x = f32::from(local_pos.x).clamp(6.0, (pane_w - menu_w - 6.0).max(6.0));
-        let y = f32::from(local_pos.y).clamp(6.0, (pane_h - menu_h - 6.0).max(6.0));
+        let x = f32::from(menu.local_pos.x).clamp(6.0, (pane_w - menu_w - 6.0).max(6.0));
+        let y = f32::from(menu.local_pos.y).clamp(6.0, (pane_h - menu_h - 6.0).max(6.0));
+        let interactive = !phase.is_exiting();
 
         let has_sel = self.has_selection();
         let (copy_hint, paste_hint, find_hint, vi_hint, hints_hint) = if cfg!(target_os = "macos") {
@@ -3425,9 +3529,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::ContextMenuCopy),
             Some(copy_hint),
             has_sel,
+            interactive,
             theme,
             cx.listener(|this, _, _, cx| {
-                this.pane_context_menu = None;
+                let _ = this.close_context_menu(cx);
                 if let Some(text) = this.copy_selection_and_clear(cx) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
@@ -3441,9 +3546,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::ContextMenuPaste),
             Some(paste_hint),
             true,
+            interactive,
             theme,
             cx.listener(|this, _, _, cx| {
-                this.pane_context_menu = None;
+                let _ = this.close_context_menu(cx);
                 if let Some(item) = cx.read_from_clipboard()
                     && let Some(text) = item.text()
                     && !text.is_empty()
@@ -3460,9 +3566,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::ContextMenuSelectAll),
             None,
             true,
+            interactive,
             theme,
             cx.listener(|this, _, _, cx| {
-                this.pane_context_menu = None;
+                let _ = this.close_context_menu(cx);
                 this.select_all(cx);
             }),
         );
@@ -3473,9 +3580,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::ContextMenuFind),
             Some(find_hint),
             true,
+            interactive,
             theme,
             cx.listener(|this, _, window, cx| {
-                this.pane_context_menu = None;
+                let _ = this.close_context_menu(cx);
                 (this.action_sink)(
                     HostAction::InvokeCommand(CommandId::new("search.open")),
                     window,
@@ -3491,10 +3599,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::PaneViMenuLabel),
             Some(vi_hint),
             true,
+            interactive,
             theme,
             cx.listener(|this, _, _, cx| {
-                this.pane_context_menu = None;
-                this.context_menu_link = None;
+                let _ = this.close_context_menu(cx);
                 this.toggle_vi_mode(cx);
             }),
         );
@@ -3505,10 +3613,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::PaneHintsMenuLabel),
             Some(hints_hint),
             true,
+            interactive,
             theme,
             cx.listener(|this, _, _, cx| {
-                this.pane_context_menu = None;
-                this.context_menu_link = None;
+                let _ = this.close_context_menu(cx);
                 this.toggle_hints_mode(cx);
             }),
         );
@@ -3519,10 +3627,10 @@ impl TerminalPaneView {
             i18n.msg_shared(WorkbenchKey::ContextMenuClearScrollback),
             None,
             true,
+            interactive,
             theme,
             cx.listener(|this, _, _, cx| {
-                this.pane_context_menu = None;
-                this.context_menu_link = None;
+                let _ = this.close_context_menu(cx);
                 this.clear_scrollback(cx);
             }),
         );
@@ -3542,11 +3650,13 @@ impl TerminalPaneView {
             .flex()
             .flex_col()
             .gap(px(1.0))
-            .cursor_default()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(interactive, |d| {
+                d.cursor_default()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+            })
             .child(
                 AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, ct.popover_bg, ct)
                     .radius(ct.radius_md),
@@ -3563,7 +3673,7 @@ impl TerminalPaneView {
                 )
             });
 
-        if let Some(link) = self.context_menu_link.clone() {
+        if let Some(link) = menu.link.clone() {
             let link_open = link.clone();
             let link_copy = format_link_target(&link.target);
             let open_row = context_menu_item(
@@ -3572,10 +3682,10 @@ impl TerminalPaneView {
                 i18n.msg_shared(WorkbenchKey::PaneLinkOpen),
                 None,
                 true,
+                interactive,
                 theme,
                 cx.listener(move |this, _, _, cx| {
-                    this.pane_context_menu = None;
-                    this.context_menu_link = None;
+                    let _ = this.close_context_menu(cx);
                     let cwd = this.active_cwd();
                     if let Err(err) = open_link_target(&link_open.target, cwd.as_deref()) {
                         let err_str = err.to_string();
@@ -3593,10 +3703,10 @@ impl TerminalPaneView {
                 i18n.msg_shared(WorkbenchKey::PaneLinkCopy),
                 None,
                 true,
+                interactive,
                 theme,
                 cx.listener(move |this, _, _, cx| {
-                    this.pane_context_menu = None;
-                    this.context_menu_link = None;
+                    let _ = this.close_context_menu(cx);
                     cx.write_to_clipboard(ClipboardItem::new_string(link_copy.clone()));
                     cx.notify();
                 }),
@@ -3617,12 +3727,27 @@ impl TerminalPaneView {
             .child(hints_row)
             .child(clear_row);
 
+        let p = progress.clamp(0.0, 1.0);
+        let travel = if self.motion.should_animate_overlay() && self.motion.page_slide_motion {
+            MotionTokens::DEFAULT.slide_sm
+        } else {
+            0.0
+        };
+        let edge = context_menu_anchor_edge(f32::from(menu.local_pos.y), y, menu_h);
+        let (dx, dy) = edge.enter_offset(travel);
+        let inv = 1.0 - p;
+        let animated_surface = PrepaintMotionElement::new(
+            surface.opacity(p),
+            point(px(dx * inv), px(dy * inv)),
+            false,
+        );
+
         div()
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(menu_w))
-            .child(surface)
+            .child(animated_surface)
             .into_any_element()
     }
 
@@ -3776,16 +3901,7 @@ impl TerminalPaneView {
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(title_row)
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(i18n.msg_shared(WorkbenchKey::PaneOsc52Subtitle)),
-                            ),
+                            .child(title_row),
                     )
                     .child(
                         div()
@@ -4935,8 +5051,29 @@ impl Render for TerminalPaneView {
             root = root.child(self.render_paste_guard_modal(prompt, cx));
         }
 
-        if let Some(menu_pos) = self.pane_context_menu {
-            root = root.child(self.render_context_menu(menu_pos, cx));
+        if !self.host_renders_context_menu {
+            let menu_was_visible = self.pane_context_menu.is_visible();
+            let context_menu_progress = if self.pane_context_menu.rendered().is_some() {
+                self.pane_context_menu
+                    .tick_with_cx(window, cx, &self.motion)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if menu_was_visible
+                && !self.pane_context_menu.is_visible()
+                && self.theme.components.acrylic_blur
+                && let Some(cb) = self.on_overlay_sync.clone()
+            {
+                window.defer(cx, move |_, cx| {
+                    cb(cx);
+                });
+            }
+            if let Some(menu) = self.pane_context_menu.rendered().cloned() {
+                let phase = self.pane_context_menu.phase();
+                root =
+                    root.child(self.render_context_menu(&menu, phase, context_menu_progress, cx));
+            }
         }
 
         // Non-layout 2px perimeter drop highlight overlay (avoids shrinking canvas & triggering SIGWINCH).
@@ -4985,12 +5122,17 @@ impl Render for TerminalPaneView {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "context menu item builder pairs identity, visuals, enabled/interactive flags, and click handler"
+)]
 fn context_menu_item(
     id: (&'static str, u64),
     icon: IconName,
     label: impl Into<SharedString>,
     shortcut: Option<&'static str>,
     enabled: bool,
+    interactive: bool,
     theme: &ResolvedTheme,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
@@ -5008,7 +5150,7 @@ fn context_menu_item(
     let hover_bg = theme.control_hover_bg;
     let text_muted = theme.text_muted;
 
-    with_hover_motion_cx(id, enabled, move |hover_t| {
+    with_hover_motion_cx(id, enabled && interactive, move |hover_t| {
         let mut row = div()
             .id("ctx-item-body")
             .w_full()
@@ -5039,9 +5181,9 @@ fn context_menu_item(
             row = row.child(div().text_size(px(10.5)).text_color(text_muted).child(hint));
         }
 
-        if enabled {
+        if enabled && interactive {
             row = row.cursor_pointer().on_click(on_click);
-        } else {
+        } else if !enabled {
             row = row.opacity(0.5);
         }
         row
@@ -5981,5 +6123,361 @@ mod overlay_sync_tests {
             .update(cx, |pane, win, _cx| pane.ensure_font_bundle(win))
             .unwrap();
         assert!(Arc::ptr_eq(&bundle1, &bundle2));
+    }
+
+    #[test]
+    fn context_menu_anchor_edge_flips_upward_when_clamped_near_bottom() {
+        // Click near top/middle: menu unfolds downward from cursor.
+        assert_eq!(
+            context_menu_anchor_edge(80.0, 80.0, 232.0),
+            PopoverEdge::Top
+        );
+        // Click near bottom edge so menu is clamped upward: unfolds upward from cursor.
+        assert_eq!(
+            context_menu_anchor_edge(380.0, 162.0, 232.0),
+            PopoverEdge::Bottom
+        );
+    }
+
+    #[gpui_kit::test]
+    fn context_menu_animates_enter_exit_reposition_and_snaps_when_motion_off(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::size;
+
+        let make_pane = |motion: MotionPolicy, cx: &mut Context<TerminalPaneView>| {
+            let sink: HostActionSink = Rc::new(|_, _, _| {});
+            TerminalPaneView::new(
+                PaneId::new(),
+                SessionId::new(),
+                TerminalSize::new(80, 24),
+                ResolvedTheme::core_default(),
+                TerminalSettings::default(),
+                true,
+                motion,
+                true,
+                true,
+                sink,
+                None,
+                cx,
+            )
+        };
+
+        // 1. Balanced preset: spring-driven enter and click-through exit.
+        let win = cx.open_window(size(px(800.0), px(400.0)), move |_, cx| {
+            make_pane(MotionPolicy::balanced(), cx)
+        });
+        cx.run_until_parked();
+
+        win.update(cx, |pane, _, cx| {
+            assert!(!pane.has_context_menu());
+            assert!(!pane.has_visible_context_menu());
+            pane.open_context_menu(point(px(120.0), px(90.0)), None, cx);
+            assert!(pane.has_context_menu());
+            assert!(pane.has_visible_context_menu());
+            assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Entering);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // Advance mid-flight enter and verify smooth intermediate progress.
+        cx.executor().advance_clock(Duration::from_millis(32));
+        let enter_ran = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(enter_ran > 0, "expected context menu enter animation frame");
+        cx.run_until_parked();
+
+        let mid_enter = win
+            .update(cx, |pane, _, _| pane.pane_context_menu.progress())
+            .unwrap();
+        assert!(
+            mid_enter > 0.05 && mid_enter < 0.99,
+            "expected mid-flight enter progress, got {mid_enter}"
+        );
+
+        // Settle open.
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let ran = win
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            if ran == 0 {
+                break;
+            }
+        }
+        win.update(cx, |pane, _, _| {
+            assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Entered);
+            assert_eq!(pane.pane_context_menu.progress(), 1.0);
+        })
+        .unwrap();
+
+        // Right-clicking at a new position restarts the entrance cleanly.
+        win.update(cx, |pane, _, cx| {
+            pane.open_context_menu(point(px(260.0), px(150.0)), None, cx);
+            assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Entering);
+            assert_eq!(pane.pane_context_menu.progress(), 0.0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let ran = win
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            if ran == 0 {
+                break;
+            }
+        }
+
+        // Dismiss transitions to click-through Exiting while staying mounted until settled.
+        win.update(cx, |pane, _, cx| {
+            assert!(pane.dismiss_context_menu(cx));
+            assert!(!pane.has_context_menu());
+            assert!(pane.has_visible_context_menu());
+            assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Exiting);
+            // Second dismiss returns false because target is already cleared.
+            assert!(!pane.dismiss_context_menu(cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.executor().advance_clock(Duration::from_millis(32));
+        let exit_ran = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(exit_ran > 0, "expected context menu exit animation frame");
+        cx.run_until_parked();
+
+        let mid_exit = win
+            .update(cx, |pane, _, _| pane.pane_context_menu.progress())
+            .unwrap();
+        assert!(
+            mid_exit > 0.01 && mid_exit < 0.99,
+            "expected mid-flight exit progress, got {mid_exit}"
+        );
+
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let ran = win
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            if ran == 0 {
+                break;
+            }
+        }
+        win.update(cx, |pane, _, _| {
+            assert!(!pane.has_visible_context_menu());
+            assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Hidden);
+            assert!(pane.pane_context_menu.rendered().is_none());
+        })
+        .unwrap();
+
+        // 2. Low-End preset: opacity-only transition using 30fps timer cap (zero vsync RAFs).
+        let low_win = cx.open_window(size(px(800.0), px(400.0)), move |_, cx| {
+            make_pane(MotionPolicy::low_end(), cx)
+        });
+        cx.run_until_parked();
+        // Drain initial TerminalCanvas IME cursor-coordinate sync callback from first paint.
+        let _ = low_win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+
+        low_win
+            .update(cx, |pane, _, cx| {
+                pane.open_context_menu(point(px(120.0), px(90.0)), None, cx);
+                assert!(pane.has_context_menu());
+                assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Entering);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let low_vsync_raf = low_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(
+            low_vsync_raf, 0,
+            "Low-End max_fps cap should schedule timer wakeups instead of vsync RAF"
+        );
+        cx.executor().advance_clock(Duration::from_millis(45));
+        cx.run_until_parked();
+        let low_mid = low_win
+            .update(cx, |pane, _, _| pane.pane_context_menu.progress())
+            .unwrap();
+        assert!(
+            low_mid > 0.1 && low_mid < 1.0,
+            "expected mid-flight Low-End fade progress, got {low_mid}"
+        );
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        low_win
+            .update(cx, |pane, _, _| {
+                assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Entered);
+                assert_eq!(pane.pane_context_menu.progress(), 1.0);
+            })
+            .unwrap();
+
+        // 3. Instant / Off policy snaps immediately with zero animation frames.
+        let off_win = cx.open_window(size(px(800.0), px(400.0)), move |_, cx| {
+            make_pane(MotionPolicy::instant(), cx)
+        });
+        cx.run_until_parked();
+        // Drain initial TerminalCanvas IME cursor-coordinate sync callback from first paint.
+        let _ = off_win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+
+        off_win
+            .update(cx, |pane, _, cx| {
+                pane.open_context_menu(point(px(100.0), px(80.0)), None, cx);
+                assert!(pane.has_context_menu());
+                assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Entered);
+                assert_eq!(pane.pane_context_menu.progress(), 1.0);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let off_enter_raf = off_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(off_enter_raf, 0);
+
+        off_win
+            .update(cx, |pane, _, cx| {
+                assert!(pane.dismiss_context_menu(cx));
+                assert!(!pane.has_context_menu());
+                assert!(!pane.has_visible_context_menu());
+                assert_eq!(pane.pane_context_menu.phase(), PresencePhase::Hidden);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let off_exit_raf = off_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(off_exit_raf, 0);
+    }
+
+    #[gpui_kit::test]
+    fn hosted_context_menu_notifies_overlay_sync_and_ticks_in_host_layer(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext as _, Entity, size};
+        use std::sync::atomic::AtomicUsize;
+
+        struct HostWrapperView {
+            pane: Entity<TerminalPaneView>,
+            rendered_menu_count: Rc<Cell<usize>>,
+        }
+
+        impl Render for HostWrapperView {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let ctx_menu = if self.pane.read(cx).has_visible_context_menu() {
+                    self.pane
+                        .update(cx, |pane, cx| pane.render_hosted_context_menu(window, cx))
+                } else {
+                    None
+                };
+                if ctx_menu.is_some() {
+                    self.rendered_menu_count
+                        .set(self.rendered_menu_count.get() + 1);
+                }
+                let mut wrapper = div()
+                    .size_full()
+                    .relative()
+                    .overflow_hidden()
+                    .child(self.pane.clone())
+                    .child(div().absolute().top_0().bottom_0().right_0().w(px(64.0)));
+                if let Some(menu) = ctx_menu {
+                    wrapper = wrapper.child(menu);
+                }
+                wrapper
+            }
+        }
+
+        let sync_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&sync_hits);
+        let rendered_menu_count = Rc::new(Cell::new(0usize));
+        let rendered_clone = Rc::clone(&rendered_menu_count);
+
+        let win = cx.open_window(size(px(800.0), px(400.0)), move |_, cx| {
+            let host_weak = cx.weak_entity();
+            let pane = cx.new(|cx| {
+                let sink: HostActionSink = Rc::new(|_, _, _| {});
+                let mut pane = TerminalPaneView::new(
+                    PaneId::new(),
+                    SessionId::new(),
+                    TerminalSize::new(80, 24),
+                    ResolvedTheme::core_default(),
+                    TerminalSettings::default(),
+                    true,
+                    MotionPolicy::low_end(),
+                    true,
+                    true,
+                    sink,
+                    None,
+                    cx,
+                );
+                pane.set_host_renders_context_menu(true);
+                pane.set_on_overlay_sync(Some(Rc::new(move |cx| {
+                    hits_clone.fetch_add(1, Ordering::Relaxed);
+                    let host_weak = host_weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = host_weak.update(cx, |_, cx| cx.notify());
+                    });
+                })));
+                pane
+            });
+            HostWrapperView {
+                pane,
+                rendered_menu_count: rendered_clone,
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(rendered_menu_count.get(), 0);
+
+        // Opening notifies host overlay sync even when acrylic blur is disabled and mounts above minimap.
+        win.update(cx, |host, _, cx| {
+            host.pane.update(cx, |pane, cx| {
+                pane.open_context_menu(point(px(760.0), px(120.0)), None, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(sync_hits.load(Ordering::Relaxed) >= 1);
+        assert!(rendered_menu_count.get() >= 1);
+
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        win.update(cx, |host, _, cx| {
+            assert_eq!(
+                host.pane.read(cx).pane_context_menu.phase(),
+                PresencePhase::Entered
+            );
+        })
+        .unwrap();
+
+        let hits_before_close = sync_hits.load(Ordering::Relaxed);
+        win.update(cx, |host, _, cx| {
+            assert!(host.pane.update(cx, TerminalPaneView::dismiss_context_menu));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(sync_hits.load(Ordering::Relaxed) > hits_before_close);
+        win.update(cx, |host, _, cx| {
+            assert!(!host.pane.read(cx).has_context_menu());
+            assert!(host.pane.read(cx).has_visible_context_menu());
+        })
+        .unwrap();
+
+        // Once the exit completes, the hosted menu unmounts cleanly.
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        win.update(cx, |host, _, cx| {
+            assert!(!host.pane.read(cx).has_visible_context_menu());
+            assert_eq!(
+                host.pane.read(cx).pane_context_menu.phase(),
+                PresencePhase::Hidden
+            );
+        })
+        .unwrap();
     }
 }

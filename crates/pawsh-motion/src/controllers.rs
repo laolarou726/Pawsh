@@ -109,6 +109,15 @@ impl PresenceController {
         ctrl
     }
 
+    /// Creates a presence controller tuned for crisp floating popovers and context menus.
+    #[must_use]
+    pub fn for_popover(initially_open: bool, policy: &MotionPolicy) -> Self {
+        let mut ctrl = Self::new(initially_open, policy);
+        ctrl.spring = SpringPreset::Snappy;
+        ctrl.sync_popover_policy(policy);
+        ctrl
+    }
+
     /// Overrides the [`SpringPreset`] used when springs are active.
     #[inline]
     #[must_use]
@@ -132,6 +141,17 @@ impl PresenceController {
     pub fn sync_overlay_policy(&mut self, policy: &MotionPolicy) {
         self.duration = policy.modal_duration;
         self.easing = policy.modal_easing;
+        self.enabled = policy.should_animate_overlay();
+        self.use_spring = self.enabled && policy.allows_springs();
+        if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
+            self.set_immediate(self.target_open);
+        }
+    }
+
+    /// Synchronizes duration, easing, and spring mode against a popover/context-menu [`MotionPolicy`].
+    pub fn sync_popover_policy(&mut self, policy: &MotionPolicy) {
+        self.duration = policy.popover_duration;
+        self.easing = policy.panel_easing;
         self.enabled = policy.should_animate_overlay();
         self.use_spring = self.enabled && policy.allows_springs();
         if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
@@ -199,7 +219,8 @@ impl PresenceController {
             self.velocity = next.velocity;
             self.last_step_at = Some(now);
 
-            if spec.is_settled(next, target, PRESENCE_EPSILON) {
+            let reached_closed = !self.target_open && next.position <= 0.0;
+            if reached_closed || spec.is_settled(next, target, PRESENCE_EPSILON) {
                 self.progress = target;
                 self.velocity = 0.0;
                 self.started_at = None;
@@ -251,6 +272,22 @@ impl PresenceController {
         } else {
             self.sync_policy(policy);
         }
+        self.step_with_cx(window, cx, policy)
+    }
+
+    /// Popover/context-menu variant of [`Self::tick_with_cx`] using `policy.popover_duration`
+    /// and `policy.panel_easing` when springs are disabled.
+    pub fn tick_popover_with_cx(
+        &mut self,
+        window: &Window,
+        cx: &App,
+        policy: &MotionPolicy,
+    ) -> f32 {
+        self.sync_popover_policy(policy);
+        self.step_with_cx(window, cx, policy)
+    }
+
+    fn step_with_cx(&mut self, window: &Window, cx: &App, policy: &MotionPolicy) -> f32 {
         if !self.enabled || cx.reduce_motion() {
             self.set_immediate(self.target_open);
             return self.progress;
@@ -332,6 +369,7 @@ pub struct PresenceSlot<Id> {
     target: Option<Id>,
     rendered: Option<Id>,
     presence: PresenceController,
+    popover: bool,
     epoch: u64,
 }
 
@@ -343,13 +381,30 @@ impl<Id: Clone + PartialEq> PresenceSlot<Id> {
             target: None,
             rendered: None,
             presence: PresenceController::for_overlay(false, policy),
+            popover: false,
+            epoch: 0,
+        }
+    }
+
+    /// Creates an initially empty [`PresenceSlot`] tuned for crisp floating popovers and context menus.
+    #[must_use]
+    pub fn for_popover(policy: &MotionPolicy) -> Self {
+        Self {
+            target: None,
+            rendered: None,
+            presence: PresenceController::for_popover(false, policy),
+            popover: true,
             epoch: 0,
         }
     }
 
     /// Updates the desired target ID (`Some(id)` to present/switch, `None` to dismiss).
     pub fn set_target(&mut self, next: Option<Id>, now: Instant, policy: &MotionPolicy) {
-        self.presence.sync_overlay_policy(policy);
+        if self.popover {
+            self.presence.sync_popover_policy(policy);
+        } else {
+            self.presence.sync_overlay_policy(policy);
+        }
         if self.target == next {
             return;
         }
@@ -381,9 +436,14 @@ impl<Id: Clone + PartialEq> PresenceSlot<Id> {
 
     /// Advances the presence state and clears `rendered` once an exit finishes.
     pub fn tick_with_cx(&mut self, window: &Window, cx: &App, policy: &MotionPolicy) -> f32 {
-        let p = self.presence.tick_with_cx(window, cx, policy, true);
+        let p = if self.popover {
+            self.presence.tick_popover_with_cx(window, cx, policy)
+        } else {
+            self.presence.tick_with_cx(window, cx, policy, true)
+        };
         if self.target.is_none() && !self.presence.is_visible() {
             self.rendered = None;
+            self.presence.set_immediate(false);
         }
         p
     }
@@ -393,6 +453,7 @@ impl<Id: Clone + PartialEq> PresenceSlot<Id> {
         self.presence.advance_to(now);
         if self.target.is_none() && !self.presence.is_visible() {
             self.rendered = None;
+            self.presence.set_immediate(false);
         }
         self.presence.value()
     }
@@ -1019,6 +1080,27 @@ mod tests {
         assert!(slot.progress() < 1.0 && slot.progress() > 0.0);
 
         slot.advance_to(t1 + Duration::from_secs(1));
+        assert!(!slot.is_visible());
+        assert_eq!(slot.rendered(), None);
+    }
+
+    #[test]
+    fn presence_slot_for_popover_uses_snappy_spring_and_popover_duration() {
+        let t0 = Instant::now();
+        let low = MotionPolicy::low_end();
+        let mut slot = PresenceSlot::<&str>::for_popover(&low);
+        slot.set_target(Some("ctx-menu"), t0, &low);
+        assert_eq!(slot.rendered(), Some(&"ctx-menu"));
+        assert_eq!(slot.phase(), PresencePhase::Entering);
+
+        // Low-End popover_duration is ~91ms (faster than modal_duration ~136ms).
+        slot.advance_to(t0 + Duration::from_millis(100));
+        assert_eq!(slot.phase(), PresencePhase::Entered);
+        assert_eq!(slot.progress(), 1.0);
+
+        slot.set_target(None, t0 + Duration::from_millis(100), &low);
+        assert!(slot.is_exiting());
+        slot.advance_to(t0 + Duration::from_millis(200));
         assert!(!slot.is_visible());
         assert_eq!(slot.rendered(), None);
     }
