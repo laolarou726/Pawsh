@@ -20,7 +20,7 @@ use crate::transport::handler::PawshClientHandler;
 use crate::transport::jump::{JumpHostResolver, resolve_jump_chain};
 use crate::transport::proxy::{SshByteStream, dial_with_proxy};
 use crate::transport::proxy_command::ProxyCommandStream;
-use crate::transport::x11::{X11ForwardingConfig, resolve_process_env_vars};
+use crate::transport::x11::{X11ForwardingConfig, resolve_process_pty_env_vars};
 use crate::types::{AuthPromptKind, AuthResponse, ProxyConfig, SshPluginEvent, SshProfile};
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -561,11 +561,11 @@ async fn open_interactive_shell(
             .await;
     }
 
-    // Transmit OpenSSH `SetEnv` and `SendEnv` variables before starting the remote shell.
-    if !profile.set_env.is_empty() || !profile.send_env.is_empty() {
-        for (name, value) in resolve_process_env_vars(&profile.set_env, &profile.send_env) {
-            let _ = channel.set_env(false, name, value).await;
-        }
+    // Transmit OpenSSH `SetEnv` / `SendEnv` plus safe UTF-8 locale and pager charset defaults
+    // before starting the remote shell (`want_reply = false`, so servers with strict `AcceptEnv`
+    // silently ignore unsupported variables without failing session startup).
+    for (name, value) in resolve_process_pty_env_vars(&profile.set_env, &profile.send_env) {
+        let _ = channel.set_env(false, name, value).await;
     }
 
     channel

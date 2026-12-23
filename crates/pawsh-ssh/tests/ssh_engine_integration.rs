@@ -2200,13 +2200,29 @@ mod tests {
             }
         }
 
-        // Verify SetEnv and X11 forwarding request reached the server.
+        // Verify SetEnv, UTF-8 defaults, and X11 forwarding request reached the server.
         assert!(
             observed_env
                 .lock()
                 .iter()
                 .any(|(k, v)| k == "PAWSH_ROLE" && v == "ops"),
             "expected PAWSH_ROLE SetEnv on server"
+        );
+        assert!(
+            observed_env
+                .lock()
+                .iter()
+                .any(|(k, v)| k == "LANG" && pawsh_core::is_valid_utf8_locale(v)),
+            "expected UTF-8 LANG env on server, got: {:?}",
+            *observed_env.lock()
+        );
+        assert!(
+            observed_env
+                .lock()
+                .iter()
+                .any(|(k, v)| k == "LESSCHARSET" && pawsh_core::is_utf8_lesscharset(v)),
+            "expected UTF-8 LESSCHARSET env on server, got: {:?}",
+            *observed_env.lock()
         );
         assert!(
             !observed_x11.lock().is_empty(),

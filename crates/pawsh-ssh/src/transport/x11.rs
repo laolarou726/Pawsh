@@ -299,9 +299,10 @@ where
     out
 }
 
-/// Drops non-portable bare `"UTF-8"` locale values (such as macOS GUI `LC_CTYPE=UTF-8`)
-/// that came from `SendEnv` rather than explicit `SetEnv`, preventing remote Linux glibc servers
-/// from failing `setlocale()` and falling back to `C` locale (escaped Unicode in Vim/`git log`).
+/// Drops non-UTF-8 or non-portable bare `"UTF-8"` locale values (such as macOS GUI
+/// `LC_CTYPE=UTF-8` or POSIX `LANG=C`) and non-UTF-8 `LESSCHARSET` values that came from
+/// `SendEnv` rather than explicit `SetEnv`, preventing remote servers from falling back to `C`
+/// locale or escaping UTF-8 bytes as `<E6><B7><BB>` in `less` / `git diff` / `git log` / `vim`.
 pub fn sanitize_forwarded_locale_env(
     set_env: &[(String, String)],
     resolved: Vec<(String, String)>,
@@ -313,14 +314,101 @@ pub fn sanitize_forwarded_locale_env(
             if explicit_keys.contains(k.as_str()) {
                 return true;
             }
+            if k == "LESSCHARSET" {
+                return pawsh_core::is_utf8_lesscharset(v);
+            }
             let is_locale_var = k == "LANG" || k.starts_with("LC_");
-            !(is_locale_var && pawsh_core::is_bare_utf8_locale(v))
+            if !is_locale_var {
+                return true;
+            }
+            if pawsh_core::is_bare_utf8_locale(v) {
+                return false;
+            }
+            if matches!(k.as_str(), "LANG" | "LC_ALL" | "LC_CTYPE") {
+                return pawsh_core::is_valid_utf8_locale(v);
+            }
+            true
         })
         .collect()
 }
 
+/// Returns `true` when `send_env` explicitly suppresses `name` via a leading `-pattern`
+/// negation without a subsequent matching positive pattern.
+fn is_env_negated_by_send_env(send_env: &[String], name: &str) -> bool {
+    let mut negated = false;
+    for raw_pat in send_env {
+        let pat = raw_pat.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        if let Some(neg) = pat.strip_prefix('-') {
+            if glob_match_ci(neg, name) {
+                negated = true;
+            }
+        } else if glob_match_ci(pat, name) {
+            negated = false;
+        }
+    }
+    negated
+}
+
+/// Resolves SSH PTY channel environment variables combining explicit `SetEnv`, sanitized
+/// `SendEnv`, and UTF-8 terminal defaults (`LANG`, `LESSCHARSET=utf-8`, `COLORTERM=truecolor`).
+///
+/// Always preserves explicit `SetEnv` overrides verbatim and honors `SendEnv -NAME` negations so
+/// interactive remote shells and PTY exec channels render UTF-8 in `git diff`, `git log`, `less`,
+/// and `vim` even when connecting from Windows or macOS GUI launches whose process environment
+/// lacks `LANG` / `LESSCHARSET`.
+pub fn resolve_ssh_pty_env_vars<'a, I>(
+    set_env: &[(String, String)],
+    send_env: &[String],
+    local_env: I,
+) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let local_pairs: Vec<(&'a str, &'a str)> = local_env.into_iter().collect();
+    let resolved = resolve_channel_env_vars(set_env, send_env, local_pairs.iter().copied());
+    let mut out = sanitize_forwarded_locale_env(set_env, resolved);
+
+    let has_key = |entries: &[(String, String)], key: &str| entries.iter().any(|(k, _)| k == key);
+
+    // Ensure a valid UTF-8 `LANG` unless `LANG` or `LC_ALL` is already provided or negated.
+    if !has_key(&out, "LANG")
+        && !has_key(&out, "LC_ALL")
+        && !is_env_negated_by_send_env(send_env, "LANG")
+    {
+        let lang = local_pairs
+            .iter()
+            .find_map(|(k, v)| {
+                (*k == "LANG" && pawsh_core::is_valid_utf8_locale(v)).then(|| v.trim().to_string())
+            })
+            .unwrap_or_else(|| pawsh_core::DEFAULT_UTF8_LOCALE.to_string());
+        out.push(("LANG".to_string(), lang));
+    }
+
+    // Ensure `LESSCHARSET=utf-8` so `less` / `git diff` / `git log` never fall back to `<XX>`
+    // byte-escaping when the remote server accepts `LESSCHARSET` (or `AcceptEnv *`).
+    if !has_key(&out, "LESSCHARSET") && !is_env_negated_by_send_env(send_env, "LESSCHARSET") {
+        let lesscharset = local_pairs
+            .iter()
+            .find_map(|(k, v)| {
+                (*k == "LESSCHARSET" && pawsh_core::is_utf8_lesscharset(v))
+                    .then(|| v.trim().to_string())
+            })
+            .unwrap_or_else(|| pawsh_core::DEFAULT_LESSCHARSET.to_string());
+        out.push(("LESSCHARSET".to_string(), lesscharset));
+    }
+
+    if !has_key(&out, "COLORTERM") && !is_env_negated_by_send_env(send_env, "COLORTERM") {
+        out.push(("COLORTERM".to_string(), "truecolor".to_string()));
+    }
+
+    out
+}
+
 /// Resolves `SetEnv` and `SendEnv` against the current process environment (`std::env::vars()`),
-/// stripping non-portable bare `"UTF-8"` locale values forwarded via `SendEnv`.
+/// stripping non-portable bare `"UTF-8"` or non-UTF-8 locale values forwarded via `SendEnv`.
 pub fn resolve_process_env_vars(
     set_env: &[(String, String)],
     send_env: &[String],
@@ -332,6 +420,21 @@ pub fn resolve_process_env_vars(
         vars.iter().map(|(k, v)| (k.as_str(), v.as_str())),
     );
     sanitize_forwarded_locale_env(set_env, resolved)
+}
+
+/// Resolves SSH PTY channel environment variables against `std::env::vars()`, injecting safe
+/// UTF-8 defaults (`LANG`, `LESSCHARSET=utf-8`, `COLORTERM=truecolor`) unless overridden or
+/// negated by profile `SetEnv` / `SendEnv`.
+pub fn resolve_process_pty_env_vars(
+    set_env: &[(String, String)],
+    send_env: &[String],
+) -> Vec<(String, String)> {
+    let vars: Vec<(String, String)> = std::env::vars().collect();
+    resolve_ssh_pty_env_vars(
+        set_env,
+        send_env,
+        vars.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    )
 }
 
 #[cfg(test)]
@@ -460,6 +563,71 @@ mod tests {
             explicit_sanitized
                 .iter()
                 .any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8")
+        );
+    }
+
+    #[test]
+    fn resolves_ssh_pty_utf8_defaults_and_honors_overrides_and_negations() {
+        // 1. Default profile on Windows / macOS GUI (no local LANG / LESSCHARSET):
+        //    injects UTF-8 LANG, LESSCHARSET=utf-8, and COLORTERM=truecolor.
+        let empty_env: [(&str, &str); 0] = [];
+        let defaults = resolve_ssh_pty_env_vars(&[], &[], empty_env);
+        assert_eq!(
+            defaults,
+            vec![
+                (
+                    "LANG".to_string(),
+                    pawsh_core::DEFAULT_UTF8_LOCALE.to_string()
+                ),
+                (
+                    "LESSCHARSET".to_string(),
+                    pawsh_core::DEFAULT_LESSCHARSET.to_string()
+                ),
+                ("COLORTERM".to_string(), "truecolor".to_string()),
+            ]
+        );
+
+        // 2. Preserves local valid UTF-8 LANG and strips non-UTF-8 LC_ALL=C / LESSCHARSET=dos.
+        let dirty_local = [
+            ("LANG", "zh_CN.UTF-8"),
+            ("LC_ALL", "C"),
+            ("LC_CTYPE", "UTF-8"),
+            ("LESSCHARSET", "dos"),
+        ];
+        let send_all = vec![
+            "LANG".to_string(),
+            "LC_*".to_string(),
+            "LESSCHARSET".to_string(),
+        ];
+        let cleaned = resolve_ssh_pty_env_vars(&[], &send_all, dirty_local);
+        assert_eq!(
+            cleaned,
+            vec![
+                ("LANG".to_string(), "zh_CN.UTF-8".to_string()),
+                ("LESSCHARSET".to_string(), "utf-8".to_string()),
+                ("COLORTERM".to_string(), "truecolor".to_string()),
+            ]
+        );
+
+        // 3. Explicit SetEnv and SendEnv `-PATTERN` negations are strictly honored.
+        let explicit = vec![("LANG".to_string(), "C.UTF-8".to_string())];
+        let negated = vec!["-LESSCHARSET".to_string(), "-COLORTERM".to_string()];
+        let custom = resolve_ssh_pty_env_vars(&explicit, &negated, dirty_local);
+        assert_eq!(custom, vec![("LANG".to_string(), "C.UTF-8".to_string())]);
+
+        // 4. Explicit SetEnv LC_ALL suppresses redundant LANG injection.
+        let lc_all_only = vec![("LC_ALL".to_string(), "en_US.UTF-8".to_string())];
+        let with_lc_all = resolve_ssh_pty_env_vars(&lc_all_only, &[], empty_env);
+        assert!(
+            with_lc_all
+                .iter()
+                .any(|(k, v)| k == "LC_ALL" && v == "en_US.UTF-8")
+        );
+        assert!(!with_lc_all.iter().any(|(k, _)| k == "LANG"));
+        assert!(
+            with_lc_all
+                .iter()
+                .any(|(k, v)| k == "LESSCHARSET" && v == "utf-8")
         );
     }
 }

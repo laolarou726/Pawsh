@@ -4,6 +4,7 @@
 //! Zero re-authentication and zero impact on the host session's interactive shell.
 
 use crate::session::LiveSshSession;
+use crate::transport::x11::resolve_process_pty_env_vars;
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -103,6 +104,12 @@ impl SessionTransport for SshExecTransport {
         let channel = tokio::time::timeout(EXEC_CHANNEL_OPEN_TIMEOUT, async {
             let ch = self.live_session.open_session_channel().await?;
             if self.allocate_pty {
+                let profile = self.live_session.profile();
+                for (name, value) in
+                    resolve_process_pty_env_vars(&profile.set_env, &profile.send_env)
+                {
+                    let _ = ch.set_env(false, name, value).await;
+                }
                 ch.request_pty(
                     true,
                     "xterm-256color",
@@ -383,6 +390,7 @@ mod tests {
     struct ExecMockServer {
         pty_calls: Arc<AtomicUsize>,
         pty_modes: Arc<Mutex<Vec<Vec<(russh::Pty, u32)>>>>,
+        observed_env: Arc<Mutex<Vec<(String, String)>>>,
         exec_commands: Arc<Mutex<Vec<String>>>,
         resizes: Arc<Mutex<Vec<(u32, u32)>>>,
     }
@@ -425,6 +433,20 @@ mod tests {
         ) -> Result<(), Self::Error> {
             self.channels.insert(channel.id(), channel);
             reply.accept().await;
+            Ok(())
+        }
+
+        async fn env_request(
+            &mut self,
+            _channel: ChannelId,
+            variable_name: &str,
+            variable_value: &str,
+            _session: &mut ServerSession,
+        ) -> Result<(), Self::Error> {
+            self.cfg
+                .observed_env
+                .lock()
+                .push((variable_name.to_string(), variable_value.to_string()));
             Ok(())
         }
 
@@ -637,6 +659,22 @@ mod tests {
                 .iter()
                 .any(|m| m.contains(&(russh::Pty::IUTF8, 1))),
             "expected IUTF8 PTY mode on SSH exec PTY request"
+        );
+        assert!(
+            mock.observed_env
+                .lock()
+                .iter()
+                .any(|(k, v)| k == "LANG" && pawsh_core::is_valid_utf8_locale(v)),
+            "expected valid UTF-8 LANG env on SSH PTY exec channel, got: {:?}",
+            *mock.observed_env.lock()
+        );
+        assert!(
+            mock.observed_env
+                .lock()
+                .iter()
+                .any(|(k, v)| k == "LESSCHARSET" && pawsh_core::is_utf8_lesscharset(v)),
+            "expected UTF-8 LESSCHARSET env on SSH PTY exec channel, got: {:?}",
+            *mock.observed_env.lock()
         );
         assert!(mock.resizes.lock().contains(&(100, 30)));
         assert!(mock.resizes.lock().contains(&(132, 42)));

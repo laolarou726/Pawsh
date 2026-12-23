@@ -96,7 +96,7 @@ pub use transport::{
     x11::{
         X11DisplayTarget, X11ForwardingConfig, X11LocalStream, connect_x11_target,
         generate_x11_cookie_hex, parse_x11_display, resolve_channel_env_vars,
-        resolve_process_env_vars,
+        resolve_process_env_vars, resolve_process_pty_env_vars, resolve_ssh_pty_env_vars,
     },
 };
 pub use tunnels::{
