@@ -799,7 +799,9 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::CwdChanged { .. } | HostEvent::SessionCwdUpdated(_) => {
             Some(HookFlags::ON_CWD_CHANGED)
         }
-        HostEvent::CommandBlockUpdated { .. } => Some(HookFlags::ON_COMMAND_BLOCK),
+        HostEvent::CommandBlockUpdated { .. } | HostEvent::SessionRunningCommandChanged { .. } => {
+            Some(HookFlags::ON_COMMAND_BLOCK)
+        }
         HostEvent::ExternalFilesHover { .. } | HostEvent::ExternalFilesDropped { .. } => {
             Some(HookFlags::ON_FILE_DROP)
         }

@@ -14,9 +14,9 @@ use bitflags::bitflags;
 use parking_lot::{Mutex, RwLock};
 use pawsh_config::{KeybindingConflict, KeybindingsConfig};
 use pawsh_core::{
-    MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery, SessionId,
-    SessionScrollMetrics, SessionTarget, SessionTransport, SessionWatermark, TabId, TerminalSize,
-    TransportError, WindowId,
+    EnvironmentVisualStyle, MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery,
+    SessionId, SessionScrollMetrics, SessionTarget, SessionTransport, SessionWatermark, TabId,
+    TerminalSize, TransportError, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
@@ -981,6 +981,19 @@ pub trait SnippetProvider: Send + Sync {
     fn get_snippet(&self, id: &str) -> Option<SnippetSummary> {
         self.search_snippets("").into_iter().find(|s| s.id == id)
     }
+}
+
+/// Decoupled environment-isolation policy service registered by `pawsh.env_isolation`
+/// in [`ServiceRegistry`] so secondary plugins (e.g. `pawsh.triggers` `OverrideEnvPreset`)
+/// honor master enable toggles, rule switches, visual layer toggles, custom colors, and
+/// explicit per-host opt-out (`target.payload["environment"]["enabled"] == false`).
+pub trait EnvironmentStylePolicy: Send + Sync {
+    /// Resolves a trigger-requested `preset_id` through the active environment isolation policy.
+    fn resolve_override_preset(
+        &self,
+        preset_id: &str,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle>;
 }
 
 #[cfg(test)]

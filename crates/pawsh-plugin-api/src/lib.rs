@@ -45,12 +45,13 @@ pub use pawsh_config::{
 };
 pub use services::{
     AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, BroadcastTargetInfo,
-    CORE_SERVICE_OWNER, CommandExecutionInterceptor, KeybindingsSnapshotProvider, ObserverInterest,
-    RemoteCommandRunner, SearchOverlayStore, ServiceRegistry, SettingsSnapshotProvider,
-    SnippetProvider, SnippetSummary, SyncContributor, SyncContributorRegistry, SyncScopeDescriptor,
-    TabDragPayload, TabDragVisualMode, TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot,
-    TabOrganizationProvider, TabSlotRect, TerminalOutputObserver, TerminalOutputObserverRegistry,
-    TerminalSessionInspector, WorkspaceHub, WorkspaceWindowInfo,
+    CORE_SERVICE_OWNER, CommandExecutionInterceptor, EnvironmentStylePolicy,
+    KeybindingsSnapshotProvider, ObserverInterest, RemoteCommandRunner, SearchOverlayStore,
+    ServiceRegistry, SettingsSnapshotProvider, SnippetProvider, SnippetSummary, SyncContributor,
+    SyncContributorRegistry, SyncScopeDescriptor, TabDragPayload, TabDragVisualMode,
+    TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider, TabSlotRect,
+    TerminalOutputObserver, TerminalOutputObserverRegistry, TerminalSessionInspector, WorkspaceHub,
+    WorkspaceWindowInfo,
 };
 pub use transport::{
     ConnectionCreateAction, ConnectionProviderMeta, DesktopSessionProvider, QuickConnectEntry,

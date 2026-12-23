@@ -195,6 +195,9 @@ pub struct TerminalLineEvent {
     pub truncated: bool,
     /// Optional bounded raw ANSI bytes for the line when needed by recorders/triggers.
     pub raw_ansi: Option<Vec<u8>>,
+    /// `true` when the session was on the alternate screen buffer (e.g. `vim`, `less`, `man`)
+    /// when this line was emitted/dispatched.
+    pub in_alt_screen: bool,
     /// Unix epoch milliseconds when the line was observed.
     pub timestamp_ms: u64,
 }
@@ -224,6 +227,7 @@ impl TerminalLineEvent {
             text: bounded_text,
             truncated,
             raw_ansi: bounded_raw,
+            in_alt_screen: false,
             timestamp_ms,
         }
     }
@@ -589,6 +593,12 @@ pub enum HostEvent {
     },
     /// Bounded completed-line terminal output event (gated by `HookFlags::ON_LINE_OUTPUT`).
     TerminalLineOutput(TerminalLineEvent),
+    /// Emitted when a session's active foreground / OSC 133 running command changes
+    /// (gated by `HookFlags::ON_COMMAND_BLOCK`; carries untruncated command text).
+    SessionRunningCommandChanged {
+        session_id: SessionId,
+        command: Option<String>,
+    },
     /// Structured host + path working directory update parsed from `OSC 7`
     /// (gated by `HookFlags::ON_CWD_CHANGED`).
     SessionCwdUpdated(SessionCwdUpdate),

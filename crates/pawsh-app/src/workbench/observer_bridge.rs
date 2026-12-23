@@ -275,6 +275,7 @@ impl SessionObserverBridge {
                     text: observed.text,
                     truncated: false,
                     raw_ansi,
+                    in_alt_screen: false,
                     timestamp_ms: observed.timestamp_unix_ms,
                 };
                 queue.push_bounded(ObserverLineForward { pane_id, event });

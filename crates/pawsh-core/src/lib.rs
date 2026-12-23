@@ -41,7 +41,10 @@ pub use desktop::{
     key_name_to_xt_scancode, key_to_x11_keysym, rgb24_to_bgra_slice, rgb565_to_bgra_slice,
     rgba_to_bgra_in_place, rgba_to_bgra_slice, validate_desktop_dimensions,
 };
-pub use environment::{EnvironmentVisualStyle, SessionWatermark};
+pub use environment::{
+    EnvironmentVisualStyle, RemoteCommandContext, SessionWatermark,
+    foreground_process_matches_remote_tool, parse_interactive_remote_command,
+};
 pub use glob::{glob_match_bytes, glob_match_ci};
 pub use graphics::{
     DEFAULT_GRAPHICS_MEMORY_BUDGET, ImagePlacement, ImageSourceRect, InlineImageData,

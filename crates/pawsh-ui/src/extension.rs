@@ -774,6 +774,16 @@ pub trait UiPlugin: 'static {
         None
     }
 
+    /// Session-aware visual environment isolation style resolver (requires
+    /// `PluginCapabilities::ENV_ISOLATION`). Defaults to [`Self::resolve_environment_style`].
+    fn resolve_environment_style_for_session(
+        &self,
+        _session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        self.resolve_environment_style(target)
+    }
+
     /// Per-session visual watermark override resolver (queried only on pane creation or
     /// `HostAction::RefreshSessionVisuals`, never per frame).
     fn resolve_session_watermark(
@@ -1684,6 +1694,23 @@ impl UiExtensionRegistry {
             .find_map(|&idx| self.slots[idx].plugin.resolve_environment_style(target))
     }
 
+    /// Resolves the session-scoped [`EnvironmentVisualStyle`] for `(session_id, target)` from
+    /// active `ENV_ISOLATION` plugins.
+    pub fn resolve_environment_style_for_session(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        if self.active_env_isolation.is_empty() {
+            return None;
+        }
+        self.active_env_isolation.iter().find_map(|&idx| {
+            self.slots[idx]
+                .plugin
+                .resolve_environment_style_for_session(session_id, target)
+        })
+    }
+
     /// Resolves a per-session [`SessionWatermark`] override across active UI plugins
     /// (queried only on pane creation or `HostAction::RefreshSessionVisuals`, never per frame).
     pub fn resolve_session_watermark(
@@ -1941,7 +1968,9 @@ const fn ui_event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::CwdChanged { .. } | HostEvent::SessionCwdUpdated(_) => {
             Some(HookFlags::ON_CWD_CHANGED)
         }
-        HostEvent::CommandBlockUpdated { .. } => Some(HookFlags::ON_COMMAND_BLOCK),
+        HostEvent::CommandBlockUpdated { .. } | HostEvent::SessionRunningCommandChanged { .. } => {
+            Some(HookFlags::ON_COMMAND_BLOCK)
+        }
         HostEvent::ExternalFilesHover { .. } | HostEvent::ExternalFilesDropped { .. } => {
             Some(HookFlags::ON_FILE_DROP)
         }
@@ -2136,6 +2165,49 @@ mod tests {
         assert!(!reg.has_env_isolation());
         assert!(reg.provide_row_highlighter().is_none());
         assert!(reg.resolve_environment_style(&prod_target).is_none());
+    }
+
+    #[test]
+    fn resolve_environment_style_for_session_isolates_identical_targets() {
+        struct SessionScopedEnvPlugin {
+            override_session: SessionId,
+        }
+        impl UiPlugin for SessionScopedEnvPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.session_env")
+            }
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::ENV_ISOLATION
+            }
+            fn resolve_environment_style_for_session(
+                &self,
+                session_id: SessionId,
+                _target: &SessionTarget,
+            ) -> Option<EnvironmentVisualStyle> {
+                (session_id == self.override_session).then(EnvironmentVisualStyle::prod)
+            }
+        }
+
+        let sid_a = SessionId::new();
+        let sid_b = SessionId::new();
+        let shared_target = SessionTarget::local(&pawsh_core::LocalShellConfig::default());
+
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(SessionScopedEnvPlugin {
+            override_session: sid_a,
+        }));
+        activate_slot_for_test(&mut reg, "test.session_env");
+
+        assert_eq!(
+            reg.resolve_environment_style_for_session(sid_a, &shared_target)
+                .map(|s| s.id),
+            Some("prod".to_string())
+        );
+        assert!(
+            reg.resolve_environment_style_for_session(sid_b, &shared_target)
+                .is_none()
+        );
+        assert!(reg.resolve_environment_style(&shared_target).is_none());
     }
 
     #[test]
