@@ -111,6 +111,7 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     local_profiles_open: bool,
     window_maximized: bool,
     always_on_top: bool,
+    quake_visor_active: bool,
     tab_progress: &HashMap<TabId, TerminalProgressUpdate, S>,
     update_badge: Option<&TitlebarUpdateBadge>,
     sink: &HostActionSink,
@@ -122,6 +123,7 @@ pub fn render_core_titlebar<S: std::hash::BuildHasher>(
         local_profiles_open,
         window_maximized,
         always_on_top,
+        quake_visor_active,
         tab_progress,
         update_badge,
         None,
@@ -141,6 +143,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     local_profiles_open: bool,
     window_maximized: bool,
     always_on_top: bool,
+    quake_visor_active: bool,
     tab_progress: &HashMap<TabId, TerminalProgressUpdate, S>,
     update_badge: Option<&TitlebarUpdateBadge>,
     core_drag_indicator: Option<TabDropIndicator>,
@@ -502,11 +505,12 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
             }),
     );
 
-    // 5. Right utility toolbar: active plugin right controls + optional update pill + Always on Top + Core Preferences
+    // 5. Right utility toolbar: active plugin right controls + optional update pill + Quake exit + Always on Top + Core Preferences
     let right_items = ui_extensions.render_titlebar_slot(TitlebarSlot::Right, view, sink);
     bar = bar.child(render_right_toolbar(
         right_items,
         always_on_top,
+        quake_visor_active,
         update_badge,
         view,
         &glass,
@@ -1733,6 +1737,7 @@ fn render_tab_pill(
 fn render_right_toolbar(
     plugin_items: Vec<AnyElement>,
     always_on_top: bool,
+    quake_visor_active: bool,
     update_badge: Option<&TitlebarUpdateBadge>,
     view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
@@ -1896,7 +1901,7 @@ fn render_right_toolbar(
         ));
     }
 
-    // Core New Window, Always-on-Top pin button & Preferences button — ALWAYS visible even in pure Core-only mode.
+    // Core New Window, optional Exit Quake Mode, Always-on-Top pin & Preferences buttons.
     let mut settings_theme = theme.components;
     settings_theme.control_hover = hover_bg;
     settings_theme.text_muted = icon_fg;
@@ -1907,6 +1912,36 @@ fn render_right_toolbar(
     } else {
         view.msg(WorkbenchKey::TooltipAlwaysOnTop)
     };
+    if quake_visor_active {
+        let exit_quake_sink = sink.clone();
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    IconButton::new(
+                        "titlebar-exit-quake",
+                        IconName::PanelTopOpen,
+                        &settings_theme,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_SM)
+                    .active(true)
+                    .tooltip(view.msg(WorkbenchKey::TooltipExitQuakeMode))
+                    .motion(*view.motion)
+                    .on_click(move |window, cx| {
+                        exit_quake_sink(
+                            HostAction::InvokeCommand(CommandId::new("core.exit_quake_mode")),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
+        );
+    }
     row.child(
         div()
             .flex_shrink_0()

@@ -134,6 +134,11 @@ pub enum IpcRequest {
     FocusSession { session_id: String },
     /// Switch the active Pawsh color theme live across open windows.
     SetTheme { name: String },
+    /// Toggle the Quake drop-down visor window (useful for Wayland/compositor global shortcuts).
+    ToggleQuake,
+    /// Wake and focus an existing hidden/minimized Quake visor window on app relaunch without
+    /// interfering with normal multi-instance launches when no visor is hidden.
+    WakeHiddenQuake,
     /// Forward plugin-owned CLI flags (e.g. `--open-history <id>`) to the active Pawsh window.
     DispatchCliFlags {
         flags: Vec<(String, Option<String>)>,
@@ -256,6 +261,13 @@ pub enum IpcResponseData {
     },
     ThemeUpdated {
         theme: String,
+    },
+    QuakeToggled {
+        enabled: bool,
+        visible: bool,
+    },
+    QuakeWoken {
+        woken: bool,
     },
     CliFlagsDispatched {
         handled: bool,

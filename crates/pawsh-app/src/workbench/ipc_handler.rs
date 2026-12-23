@@ -7,7 +7,9 @@ use crate::ipc::{
     IpcError, IpcRequest, IpcResponse, IpcResponseData, SessionSummary, SplitPaneDirection,
 };
 use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
-use crate::workbench::{PawshWorkbench, all_workbench_windows, workbench_from_window};
+use crate::workbench::{
+    PawshWorkbench, all_workbench_windows, select_quake_target_window, workbench_from_window,
+};
 use gpui_kit::{AnyWindowHandle, App, Entity};
 use pawsh_core::{
     ConnectionState, LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId, ThemePalette,
@@ -396,6 +398,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
 
                     let (tab_id, pane_id, session_id) =
                         wb.open_new_tab_returning_ids(&target, window, cx);
+                    wb.ensure_quake_visible(window, cx);
                     window.activate_window();
 
                     if let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -474,6 +477,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                             located.pane_id
                         )));
                     };
+                    wb.ensure_quake_visible(window, cx);
                     window.activate_window();
                     Ok(IpcResponseData::PaneSplit {
                         window_id: wb.state.window_id.to_string(),
@@ -582,8 +586,8 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             cx.activate(true);
             let wb_entity = located.workbench.clone();
             let update_res = located.window_handle.update(cx, |_, window, cx| {
-                window.activate_window();
                 wb_entity.update(cx, |wb, cx| {
+                    wb.ensure_quake_visible(window, cx);
                     wb.dispatch_host_action(
                         HostAction::FocusSession {
                             tab_id: located.tab_id,
@@ -593,6 +597,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                         cx,
                     );
                 });
+                window.activate_window();
             });
             match update_res {
                 Ok(()) => IpcResponse::ok(IpcResponseData::SessionFocused {
@@ -701,6 +706,49 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 }
             }
         }
+        IpcRequest::ToggleQuake => {
+            let Some((target_handle, target_wb)) = select_quake_target_window(cx) else {
+                return IpcResponse::err(IpcError::unavailable(
+                    "no active Pawsh workbench window available",
+                ));
+            };
+            let update_res = target_handle.update(cx, |_, window, cx| {
+                target_wb.update(cx, |wb, cx| {
+                    let visible = wb.toggle_quake_window_with_source(true, window, cx);
+                    (wb.state.config.window.quake.enabled, visible)
+                })
+            });
+            match update_res {
+                Ok((enabled, visible)) => {
+                    if visible {
+                        cx.activate(true);
+                    }
+                    IpcResponse::ok(IpcResponseData::QuakeToggled { enabled, visible })
+                }
+                Err(err) => IpcResponse::err(IpcError::internal(format!(
+                    "failed to toggle Quake visor window: {err}"
+                ))),
+            }
+        }
+        IpcRequest::WakeHiddenQuake => {
+            let Some((target_handle, target_wb)) = select_quake_target_window(cx) else {
+                return IpcResponse::ok(IpcResponseData::QuakeWoken { woken: false });
+            };
+            let update_res = target_handle.update(cx, |_, window, cx| {
+                target_wb.update(cx, |wb, cx| wb.wake_hidden_quake_if_needed(window, cx))
+            });
+            match update_res {
+                Ok(woken) => {
+                    if woken {
+                        cx.activate(true);
+                    }
+                    IpcResponse::ok(IpcResponseData::QuakeWoken { woken })
+                }
+                Err(err) => IpcResponse::err(IpcError::internal(format!(
+                    "failed to wake hidden Quake visor window: {err}"
+                ))),
+            }
+        }
         IpcRequest::DispatchCliFlags { flags } => {
             if flags.is_empty() {
                 return IpcResponse::ok(IpcResponseData::CliFlagsDispatched { handled: false });
@@ -716,6 +764,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                     if wb.system_tray.in_tray {
                         wb.system_tray.restore_from_tray(window);
                     }
+                    wb.ensure_quake_visible(window, cx);
                     window.activate_window();
                     let mut follow = VecDeque::new();
                     for (flag, value) in &flags {

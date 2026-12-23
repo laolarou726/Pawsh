@@ -15,14 +15,19 @@ use pawsh_app::cli::{
     CliLaunchOptions, env_single_instance_enabled, format_cli_help, format_help, parse_cli_args,
 };
 use pawsh_app::i18n::init_app_i18n;
-use pawsh_app::ipc::{run_cli_subcommand_blocking, try_forward_single_instance_launch};
+use pawsh_app::ipc::{
+    run_cli_subcommand_blocking, try_forward_single_instance_launch, try_wake_hidden_quake_instance,
+};
 use pawsh_app::logging_init::LogRuntime;
 use pawsh_app::oobe::{OobeFinishCallback, OobeLaunchConfig, open_oobe_window_async};
 use pawsh_app::session_manager::create_shared_io_runtime;
 use pawsh_app::updater::UpdateManager;
 use pawsh_app::workbench::ipc_handler::handle_ipc_request_in_app;
+use pawsh_app::workbench::quake_hotkey::GlobalQuakeHotkeyManager;
 use pawsh_app::workbench::workspace_persistence::gpui_bounds_from_persisted;
-use pawsh_app::workbench::{PawshWorkbench, WorkbenchStartupMode, all_workbench_windows};
+use pawsh_app::workbench::{
+    PawshWorkbench, WorkbenchStartupMode, all_workbench_windows, select_quake_target_window,
+};
 use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
 use pawsh_config::{AppConfig, ConfigStore, ConfigWatchOptions, PersistedWindowState};
 use pawsh_core::{BackdropMode, ThemeTone};
@@ -114,8 +119,8 @@ fn handle_system_notification_response(tag: &str, cx: &mut App) {
                 matched = true;
                 let wb_entity = wb_entity.clone();
                 let _ = handle.update(cx, |_, window, cx| {
-                    window.activate_window();
                     wb_entity.update(cx, |wb, cx| {
+                        wb.ensure_quake_visible(window, cx);
                         if let Some((tab_id, pane_id)) = wb.state.tabs.iter().find_map(|tab| {
                             if tab.id.as_u64() != tab_u64 {
                                 return None;
@@ -134,18 +139,27 @@ fn handle_system_notification_response(tag: &str, cx: &mut App) {
                             );
                         }
                     });
+                    window.activate_window();
                 });
                 break;
             }
-            if !matched && let Some((first, _)) = windows.first() {
-                let _ = first.update(cx, |_, window, _| {
+            if !matched && let Some((first, wb_entity)) = windows.first() {
+                let wb_entity = wb_entity.clone();
+                let _ = first.update(cx, |_, window, cx| {
+                    wb_entity.update(cx, |wb, cx| {
+                        wb.ensure_quake_visible(window, cx);
+                    });
                     window.activate_window();
                 });
             }
         }
         NotificationFocusTarget::ActivateApp => {
-            if let Some((first, _)) = windows.first() {
-                let _ = first.update(cx, |_, window, _| {
+            if let Some((first, wb_entity)) = windows.first() {
+                let wb_entity = wb_entity.clone();
+                let _ = first.update(cx, |_, window, cx| {
+                    wb_entity.update(cx, |wb, cx| {
+                        wb.ensure_quake_visible(window, cx);
+                    });
                     window.activate_window();
                 });
             }
@@ -169,13 +183,44 @@ fn handle_global_plugin_command(action: &DispatchPluginCommand, cx: &mut App) {
     if let Some((handle, wb_entity)) = target_window {
         let cmd_id = CommandId::new(action.command_id.clone());
         let _ = handle.update(cx, |_, window, cx| {
-            window.activate_window();
             wb_entity.update(cx, |wb, cx| {
                 wb.restore_from_tray_if_needed(window);
+                wb.ensure_quake_visible(window, cx);
                 wb.dispatch_host_action(HostAction::InvokeCommand(cmd_id), window, cx);
             });
+            window.activate_window();
         });
     }
+}
+
+fn handle_global_quake_hotkey(cx: &mut App) {
+    let Some((handle, wb_entity)) = select_quake_target_window(cx) else {
+        return;
+    };
+    let visible = handle
+        .update(cx, |_, window, cx| {
+            wb_entity.update(cx, |wb, cx| {
+                wb.toggle_quake_window_with_source(true, window, cx)
+            })
+        })
+        .unwrap_or(false);
+    if visible {
+        cx.activate(true);
+    }
+}
+
+fn handle_app_reopen(cx: &mut App) {
+    let Some((handle, wb_entity)) = select_quake_target_window(cx) else {
+        return;
+    };
+    cx.activate(true);
+    let _ = handle.update(cx, |_, window, cx| {
+        wb_entity.update(cx, |wb, cx| {
+            wb.restore_from_tray_if_needed(window);
+            wb.ensure_quake_visible(window, cx);
+        });
+        window.activate_window();
+    });
 }
 
 fn parse_file_url_directory(raw_url: &str) -> Option<std::path::PathBuf> {
@@ -211,13 +256,14 @@ fn dispatch_platform_open_dirs(dirs: &[std::path::PathBuf], cx: &mut App) -> boo
     };
     cx.activate(true);
     let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
         wb_entity.update(cx, |wb, cx| {
             wb.restore_from_tray_if_needed(window);
+            wb.ensure_quake_visible(window, cx);
             for dir in dirs {
                 wb.open_workspace_folder(dir, false, window, cx);
             }
         });
+        window.activate_window();
     });
     true
 }
@@ -552,6 +598,18 @@ fn main() {
     {
         std::process::exit(0);
     }
+    let is_plain_relaunch = !pre_cli_opts.new_instance
+        && !pre_cli_opts.show_help
+        && !pre_cli_opts.show_version
+        && pre_cli_opts.cli_command.is_none()
+        && pre_cli_opts.initial_cwd.is_none()
+        && pre_cli_opts.initial_command.is_none()
+        && !pre_cli_opts.open_settings
+        && !pre_cli_opts.force_oobe
+        && pre_cli_opts.plugin_flags.is_empty();
+    if is_plain_relaunch && try_wake_hidden_quake_instance(config_store.root_dir()) {
+        std::process::exit(0);
+    }
 
     let config = config_store.load_config_or_default();
 
@@ -692,6 +750,8 @@ fn main() {
     let log_runtime_for_exit = Arc::clone(&log_runtime);
 
     let (open_urls_tx, mut open_urls_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
+    let (quake_hotkey_manager, mut quake_hotkey_rx) = GlobalQuakeHotkeyManager::new();
+    let quake_hotkey_for_exit = Arc::clone(&quake_hotkey_manager);
 
     let application = gpui_kit::application()
         .with_assets(assets)
@@ -700,6 +760,9 @@ fn main() {
         if !urls.is_empty() {
             let _ = open_urls_tx.send(urls);
         }
+    });
+    application.on_reopen(|cx| {
+        handle_app_reopen(cx);
     });
     application.run(move |cx: &mut App| {
         // Initialize gpui-kit layers FIRST (registers component notification handler),
@@ -764,11 +827,26 @@ fn main() {
             cli_opts: shared_cli_opts,
             config_watcher: config_watcher_handle,
             ipc_server: ipc_server_handle,
+            quake_hotkey_manager: Some(quake_hotkey_manager),
             #[cfg(feature = "external-plugins")]
             external_plugin_host,
             #[cfg(feature = "external-plugins")]
             external_plugin_watcher,
         });
+
+        // Pump OS global Quake hotkey triggers onto GPUI's main loop outside any window borrow.
+        cx.spawn(async move |cx| {
+            loop {
+                let next = std::future::poll_fn(|wcx| quake_hotkey_rx.poll_recv(wcx)).await;
+                if next.is_none() {
+                    break;
+                }
+                cx.update(|cx| {
+                    handle_global_quake_hotkey(cx);
+                });
+            }
+        })
+        .detach();
 
         // Pump authenticated local IPC commands (`pawsh cli` & single-instance reuse) onto
         // GPUI's main thread so remote-control commands manipulate live windows safely (`P2.2`).
@@ -882,6 +960,9 @@ fn main() {
             );
         }
     });
+
+    // Unregister any OS global Quake hotkey cleanly before process exit.
+    quake_hotkey_for_exit.shutdown();
 
     // Shut down local IPC server and clean up endpoint/token/socket files on exit.
     if let Some(ipc) = ipc_server_for_exit {

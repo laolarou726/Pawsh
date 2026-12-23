@@ -15,6 +15,7 @@ pub mod input;
 pub mod ipc_handler;
 pub mod observer_bridge;
 pub mod plugin_window;
+pub mod quake_hotkey;
 pub mod state;
 pub mod titlebar;
 pub mod window_drag;
@@ -746,6 +747,41 @@ pub fn other_workbench_windows(
         .collect()
 }
 
+/// Returns `true` when any live workbench window other than `excluded_window` already owns the
+/// active Quake visor role.
+pub fn any_other_workbench_visor_active(
+    excluded_window: AnyWindowHandle,
+    cx: &gpui_kit::App,
+) -> bool {
+    other_workbench_windows(excluded_window, cx)
+        .into_iter()
+        .any(|(_, wb)| wb.read(cx).quake_controller.visor_active)
+}
+
+/// Selects the preferred live workbench window for global Quake hotkey, Dock reopen, or IPC
+/// `toggle-quake` dispatch: an existing active visor window first, otherwise the focused window,
+/// otherwise the first open workbench window.
+pub fn select_quake_target_window(
+    cx: &gpui_kit::App,
+) -> Option<(AnyWindowHandle, Entity<PawshWorkbench>)> {
+    let windows = all_workbench_windows(cx);
+    if let Some(visor) = windows
+        .iter()
+        .find(|(_, wb)| wb.read(cx).quake_controller.visor_active)
+        .cloned()
+    {
+        return Some(visor);
+    }
+    cx.active_window()
+        .and_then(|active| {
+            windows
+                .iter()
+                .find(|(handle, _)| *handle == active)
+                .cloned()
+        })
+        .or_else(|| windows.into_iter().next())
+}
+
 pub struct PawshWorkbench {
     pub state: CoreState,
     pub sessions: SessionManager,
@@ -768,6 +804,7 @@ pub struct PawshWorkbench {
     command_guard_motion: PresenceController,
     pub(super) command_line_tracker: SessionCommandLineTracker,
     pub(super) quake_controller: QuakeWindowController,
+    pub(super) window_alive: Arc<AtomicBool>,
     pub(super) system_tray: SystemTrayController,
     pub(crate) last_window_bounds: Bounds<Pixels>,
     pub(crate) last_viewport_size: Size<Pixels>,
@@ -846,6 +883,7 @@ pub struct PawshWorkbench {
 
 impl Drop for PawshWorkbench {
     fn drop(&mut self) {
+        self.window_alive.store(false, Ordering::Release);
         self.flush_recent_workspaces_sync();
         self.observer_bridge.detach_all();
         self.workspace_hub.unregister_window(self.state.window_id);
@@ -1050,11 +1088,7 @@ impl PawshWorkbench {
             startup_actions.extend(ui_extensions.handle_event(&ev, window, cx));
         }
 
-        let initial_quake_hotkey = config
-            .window
-            .quake
-            .enabled
-            .then_some(config.window.quake.hotkey.as_str());
+        let initial_quake_hotkey = Some(config.window.quake.hotkey.as_str());
         sync_keybindings(
             plugin_host.commands(),
             &config.keybindings,
@@ -1293,7 +1327,10 @@ impl PawshWorkbench {
         let settings_motion = PresenceController::for_overlay(state.settings_open, &motion);
         let close_confirm_motion = PresenceController::for_overlay(false, &motion);
         let command_guard_motion = PresenceController::for_overlay(false, &motion);
-        let quake_controller = QuakeWindowController::new(state.config.window.quake.enabled);
+        let should_own_quake_visor = state.config.window.quake.enabled
+            && !any_other_workbench_visor_active(window.window_handle(), cx);
+        let quake_controller = QuakeWindowController::new(should_own_quake_visor);
+        let window_alive = Arc::new(AtomicBool::new(true));
         let system_tray = SystemTrayController::new();
         let initial_tab_slug =
             resolve_active_settings_tab(&state.active_settings_tab, &ui_extensions).to_string();
@@ -1361,13 +1398,30 @@ impl PawshWorkbench {
         let activation_win_handle = window.window_handle();
         let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
-            for pane in this.pane_views.values() {
-                pane.update(cx, |p, cx| p.set_window_active(active, cx));
-            }
-            for pane in this.desktop_pane_views.values() {
-                pane.update(cx, |p, cx| p.set_window_active(active, cx));
-            }
             if !active {
+                // Hide Quake visor BEFORE notifying panes to repaint unfocused frames so
+                // blur-hide runs in the same main-thread turn before `WM_PAINT` (zero flicker).
+                let should_hide_quake = this.quake_controller.visor_active
+                    && this.state.config.window.quake.enabled
+                    && this.state.config.window.quake.hide_on_blur
+                    && this.quake_controller.visible
+                    && !this.state.settings_open
+                    && this.state.active_overlay.is_none()
+                    && this.state.active_popover.is_none()
+                    && !this.close_confirm_open
+                    && this.command_guard_pending.is_none()
+                    && !this.quake_controller.is_within_show_grace(Instant::now())
+                    && window_modes::is_native_window_blurred_to_external_app(window);
+                if should_hide_quake {
+                    this.quake_controller.visible = false;
+                    this.apply_quake_layout(window, false, cx);
+                }
+                for pane in this.pane_views.values() {
+                    pane.update(cx, |p, cx| p.set_window_active(false, cx));
+                }
+                for pane in this.desktop_pane_views.values() {
+                    pane.update(cx, |p, cx| p.set_window_active(false, cx));
+                }
                 if !cx.has_active_drag() && this.active_tab_drag.is_some() {
                     this.cancel_active_tab_drag(cx);
                 }
@@ -1381,14 +1435,16 @@ impl PawshWorkbench {
                         this.dispatch_host_actions(actions, window, cx);
                     }
                 }
-                if this.state.config.window.quake.enabled
-                    && this.state.config.window.quake.hide_on_blur
-                    && this.quake_controller.visible
-                {
-                    this.quake_controller.visible = false;
-                    this.apply_quake_layout(window, false, cx);
-                }
                 return;
+            }
+            for pane in this.pane_views.values() {
+                pane.update(cx, |p, cx| p.set_window_active(true, cx));
+            }
+            for pane in this.desktop_pane_views.values() {
+                pane.update(cx, |p, cx| p.set_window_active(true, cx));
+            }
+            if this.quake_controller.visor_active && !this.quake_controller.visible {
+                this.quake_controller.mark_shown(Instant::now());
             }
             if this.system_tray.in_tray {
                 this.system_tray.restore_from_tray(window);
@@ -1745,12 +1801,52 @@ impl PawshWorkbench {
                     .update(cx, |_, window, cx| {
                         let _ = this.update(cx, |wb, cx| {
                             let mut changed = false;
+                            let mut cmd_events: Vec<(SessionId, Option<String>)> = Vec::new();
                             for (sid, cmd) in sampled {
                                 if wb
                                     .state
                                     .set_session_running_command(sid, cmd.as_deref(), false)
                                 {
                                     changed = true;
+                                }
+                                if let Some(meta) = wb.state.sessions.get_mut(&sid)
+                                    && !meta.has_osc133
+                                {
+                                    let effective = if let Some(proc_name) = cmd.as_deref()
+                                        && let Some(submitted) =
+                                            meta.last_submitted_remote_command.as_deref()
+                                        && pawsh_core::parse_interactive_remote_command(submitted)
+                                            .is_some_and(|ctx| {
+                                                pawsh_core::foreground_process_matches_remote_tool(
+                                                    proc_name, ctx.tool,
+                                                )
+                                            }) {
+                                        Some(submitted.to_string())
+                                    } else {
+                                        meta.last_submitted_remote_command = None;
+                                        cmd.clone()
+                                    };
+                                    if meta.last_broadcast_running_command != effective {
+                                        meta.last_broadcast_running_command.clone_from(&effective);
+                                        cmd_events.push((sid, effective));
+                                    }
+                                }
+                            }
+                            if !cmd_events.is_empty() {
+                                let mut follow = VecDeque::new();
+                                for (session_id, command) in cmd_events {
+                                    wb.broadcast_host_event(
+                                        &HostEvent::SessionRunningCommandChanged {
+                                            session_id,
+                                            command,
+                                        },
+                                        &mut follow,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                if !follow.is_empty() {
+                                    wb.dispatch_host_actions(follow.into(), window, cx);
                                 }
                             }
                             if changed {
@@ -1839,6 +1935,7 @@ impl PawshWorkbench {
             command_guard_motion,
             command_line_tracker: SessionCommandLineTracker::new(),
             quake_controller,
+            window_alive,
             system_tray,
             last_window_bounds: initial_window_bounds,
             last_viewport_size: initial_viewport_size,
@@ -2089,9 +2186,12 @@ impl PawshWorkbench {
 
         // Apply configured initial window modes (`always_on_top`, Quake visor).
         if wb.state.always_on_top {
-            window_modes::apply_always_on_top(window, true);
+            window_modes::apply_always_on_top(window, true, &wb.window_alive, cx);
         }
-        if wb.state.config.window.quake.enabled {
+        if should_own_quake_visor {
+            wb.quake_controller.saved_normal_bounds = Some(persisted_bounds_from_window(window));
+            wb.sync_quake_global_hotkey(window, cx);
+            wb.quake_controller.mark_shown(Instant::now());
             wb.apply_quake_layout(window, true, cx);
         }
 
@@ -2289,13 +2389,7 @@ impl PawshWorkbench {
     /// Re-synchronizes GPUI keybindings from Core defaults + active plugins + `[keybindings]`
     /// overrides and updates the shared [`KeybindingsSnapshotProvider`] mirror (`P0.2`).
     pub(super) fn resync_keybindings(&mut self, cx: &mut Context<Self>) {
-        let quake_hotkey = self
-            .state
-            .config
-            .window
-            .quake
-            .enabled
-            .then_some(self.state.config.window.quake.hotkey.as_str());
+        let quake_hotkey = Some(self.state.config.window.quake.hotkey.as_str());
         sync_keybindings(
             self.plugin_host.commands(),
             &self.state.config.keybindings,
@@ -2516,15 +2610,16 @@ impl PawshWorkbench {
     /// Resolves the [`EnvironmentVisualStyle`] for the active session (if any).
     fn resolve_active_env_style(&self) -> Option<EnvironmentVisualStyle> {
         let meta = self.state.active_session_meta()?;
-        self.resolve_env_style_for_target(&meta.target)
+        self.resolve_env_style_for_session(meta.id, &meta.target)
     }
 
-    fn resolve_env_style_for_target(
+    fn resolve_env_style_for_session(
         &self,
+        session_id: SessionId,
         target: &SessionTarget,
     ) -> Option<EnvironmentVisualStyle> {
         self.ui_extensions
-            .resolve_environment_style(target)
+            .resolve_environment_style_for_session(session_id, target)
             .map(|s| s.clamped())
     }
 
@@ -2535,6 +2630,7 @@ impl PawshWorkbench {
                 .plugin_host
                 .hook_mask()
                 .is_active(HookFlags::ON_INTELLISENSE)
+            || self.ui_extensions.has_env_isolation()
     }
 
     /// Builds [`ActiveCursorContext`] for the currently focused terminal pane (lock-free).
@@ -3017,7 +3113,12 @@ impl PawshWorkbench {
             return;
         }
         let mut actions = Vec::new();
-        for item in batch {
+        for mut item in batch {
+            item.event.in_alt_screen = item
+                .pane_id
+                .and_then(|pid| self.pane_views.get(&pid).cloned())
+                .or_else(|| self.find_pane_entity_by_session(item.event.session_id))
+                .is_some_and(|pane| pane.read(cx).in_alt_screen());
             actions.extend(self.plugin_host.dispatch_line_output(&item.event));
         }
         if !actions.is_empty() {
@@ -3230,7 +3331,7 @@ impl PawshWorkbench {
                     .state
                     .sessions
                     .get(&sid)
-                    .and_then(|m| self.resolve_env_style_for_target(&m.target));
+                    .and_then(|m| self.resolve_env_style_for_session(sid, &m.target));
                 if let Some(pane) = self.pane_views.get(&pid) {
                     pane.update(cx, |pane, cx| {
                         pane.set_env_style(style, cx);
@@ -3238,6 +3339,7 @@ impl PawshWorkbench {
                 }
             }
         }
+        self.sync_workspace_hub();
         cx.notify();
     }
 
@@ -3276,7 +3378,9 @@ impl PawshWorkbench {
                             session_id,
                             meta.title.clone(),
                             meta.target.transport_id.clone(),
-                            meta.target.env_tag.clone(),
+                            self.resolve_env_style_for_session(session_id, &meta.target)
+                                .map(|s| s.id)
+                                .or_else(|| meta.target.env_tag.clone()),
                             matches!(meta.connection_state, ConnectionState::Connected),
                         ),
                         worker: worker.clone(),
@@ -3794,7 +3898,7 @@ impl PawshWorkbench {
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
         let visual_effects = self.visual_effects.clone();
-        let env_style = self.resolve_env_style_for_target(target);
+        let env_style = self.resolve_env_style_for_session(session_id, target);
         let tab_id = self
             .tab_id_for_pane(pane_id)
             .unwrap_or(self.state.active_tab);
@@ -3840,6 +3944,7 @@ impl PawshWorkbench {
                 pane.set_sidebar_animating(true, cx);
             }
             pane.set_command_blocks_overlay_active(has_pane_overlays);
+            pane.set_host_renders_context_menu(true);
             pane.set_on_file_hover(on_file_hover);
             pane.set_on_overlay_sync(on_overlay_sync);
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
@@ -4096,7 +4201,7 @@ impl PawshWorkbench {
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
         let visual_effects = self.visual_effects.clone();
-        let env_style = self.resolve_env_style_for_target(&bundle.meta.target);
+        let env_style = self.resolve_env_style_for_session(session_id, &bundle.meta.target);
         let session_watermark = self
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
@@ -4139,6 +4244,7 @@ impl PawshWorkbench {
                 pane.set_sidebar_animating(true, cx);
             }
             pane.set_command_blocks_overlay_active(has_pane_overlays);
+            pane.set_host_renders_context_menu(true);
             pane.set_on_file_hover(on_file_hover);
             pane.set_on_overlay_sync(on_overlay_sync);
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
@@ -4488,6 +4594,7 @@ impl PawshWorkbench {
             if self.workspace_hub.window_count() > 1 {
                 self.force_closing = true;
                 self.system_tray.remove_tray_icon();
+                self.window_alive.store(false, Ordering::Release);
                 self.workspace_hub.unregister_window(self.state.window_id);
                 self.workspace_hub
                     .remove_window_snapshot(self.state.window_id);
@@ -5546,6 +5653,8 @@ impl PawshWorkbench {
         // If we handed away our last live tab to another existing window, close this shell cleanly.
         if self.state.tabs.is_empty() {
             self.force_closing = true;
+            self.window_alive.store(false, Ordering::Release);
+            self.window_alive.store(false, Ordering::Release);
             self.system_tray.remove_tray_icon();
             self.workspace_hub.unregister_window(self.state.window_id);
             self.workspace_hub
@@ -5629,6 +5738,7 @@ impl PawshWorkbench {
             // If we handed away our last live tab to another window, close this empty shell window cleanly!
             if self.state.tabs.is_empty() {
                 self.force_closing = true;
+                self.window_alive.store(false, Ordering::Release);
                 self.system_tray.remove_tray_icon();
                 self.workspace_hub.unregister_window(self.state.window_id);
                 self.workspace_hub
@@ -5765,12 +5875,15 @@ impl PawshWorkbench {
         if !self.state.config.workspace.restore_workspace {
             return;
         }
-        let bounds = self
-            .state
-            .config
-            .workspace
-            .restore_window_bounds
-            .then(|| persisted_bounds_from_window(window));
+        let bounds = self.state.config.workspace.restore_window_bounds.then(|| {
+            if self.quake_controller.visor_active
+                && let Some(saved) = self.quake_controller.saved_normal_bounds
+            {
+                saved
+            } else {
+                persisted_bounds_from_window(window)
+            }
+        });
         let tab_org = self
             .plugin_host
             .services()
@@ -5803,12 +5916,15 @@ impl PawshWorkbench {
         if !self.state.config.workspace.restore_workspace {
             return;
         }
-        let bounds = self
-            .state
-            .config
-            .workspace
-            .restore_window_bounds
-            .then(|| persisted_bounds_from_window(window));
+        let bounds = self.state.config.workspace.restore_window_bounds.then(|| {
+            if self.quake_controller.visor_active
+                && let Some(saved) = self.quake_controller.saved_normal_bounds
+            {
+                saved
+            } else {
+                persisted_bounds_from_window(window)
+            }
+        });
         let tab_org = self
             .plugin_host
             .services()
@@ -6180,9 +6296,42 @@ impl PawshWorkbench {
         let next = !self.state.always_on_top;
         self.state.always_on_top = next;
         self.state.config.window.always_on_top = next;
-        window_modes::apply_always_on_top(window, next);
+        window_modes::apply_always_on_top(window, next, &self.window_alive, cx);
         self.schedule_debounced_save(cx);
         cx.notify();
+    }
+
+    /// Synchronizes the process-wide OS global Quake hotkey with the current Quake & keybindings
+    /// configuration. Returns `true` when an OS-level global hotkey is live.
+    pub(crate) fn sync_quake_global_hotkey(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        let Some(mgr) = cx
+            .try_global::<AppSharedContext>()
+            .and_then(|s| s.quake_hotkey_manager.as_ref())
+        else {
+            return false;
+        };
+        let chord = quake_hotkey::effective_quake_hotkey(
+            &self.state.config.window.quake,
+            &self.state.config.keybindings,
+            KeybindingPlatform::current(),
+        );
+        let allow_x11 = window_modes::is_window_x11(window);
+        mgr.sync(
+            self.state.config.window.quake.enabled,
+            chord.as_deref(),
+            allow_x11,
+        )
+    }
+
+    /// Returns `true` when hiding the Quake visor completely off the taskbar/window list is safe
+    /// (because either the OS global hotkey is registered or macOS Dock reopen can summon it).
+    pub(crate) fn quake_can_hide_completely(cx: &gpui_kit::App) -> bool {
+        if cfg!(target_os = "macos") {
+            return true;
+        }
+        cx.try_global::<AppSharedContext>()
+            .and_then(|s| s.quake_hotkey_manager.as_ref())
+            .is_some_and(|mgr| mgr.is_registered())
     }
 
     pub(super) fn apply_quake_layout(
@@ -6191,30 +6340,141 @@ impl PawshWorkbench {
         visible: bool,
         cx: &gpui_kit::App,
     ) {
-        let display_bounds = window.display(cx).map_or_else(
-            || Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))),
-            |d| d.bounds(),
+        let can_hide = Self::quake_can_hide_completely(cx);
+        window_modes::apply_quake_window_geometry(
+            window,
+            &self.state.config.window.quake,
+            visible,
+            can_hide,
+            Some(&self.quake_controller.saved_macos_collection_behavior),
+            &self.window_alive,
+            cx,
         );
-        let quake_bounds =
-            window_modes::compute_quake_bounds(display_bounds, &self.state.config.window.quake);
-        window_modes::apply_quake_window_geometry(window, quake_bounds, visible);
+    }
+
+    /// Enables or disables Quake visor mode on this window, saving/restoring normal window
+    /// bounds, synchronizing the OS global hotkey, and updating window level & geometry.
+    pub(crate) fn set_quake_enabled(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled {
+            if !self.quake_controller.visor_active
+                && self.quake_controller.saved_normal_bounds.is_none()
+            {
+                self.quake_controller.saved_normal_bounds =
+                    Some(persisted_bounds_from_window(window));
+            }
+            self.state.config.window.quake.enabled = true;
+            self.quake_controller.visor_active = true;
+            self.quake_controller.mark_shown(Instant::now());
+            self.sync_quake_global_hotkey(window, cx);
+            self.apply_quake_layout(window, true, cx);
+        } else {
+            let was_visor = self.quake_controller.visor_active;
+            self.state.config.window.quake.enabled = false;
+            self.quake_controller.visor_active = false;
+            self.quake_controller.visible = true;
+            self.sync_quake_global_hotkey(window, cx);
+            if was_visor {
+                let saved = self.quake_controller.saved_normal_bounds.take();
+                window_modes::restore_normal_window_geometry(
+                    window,
+                    saved,
+                    self.state.always_on_top,
+                    Some(&self.quake_controller.saved_macos_collection_behavior),
+                    &self.window_alive,
+                    cx,
+                );
+            } else {
+                // If Quake mode was disabled from a secondary window, also exit visor mode on
+                // whichever sibling window currently owns the Quake visor.
+                let other_visors: Vec<(AnyWindowHandle, Entity<Self>)> =
+                    other_workbench_windows(window.window_handle(), cx)
+                        .into_iter()
+                        .filter(|(_, wb)| wb.read(cx).quake_controller.visor_active)
+                        .collect();
+                if !other_visors.is_empty() {
+                    cx.spawn(async move |_, cx| {
+                        for (handle, wb) in other_visors {
+                            let _ = handle.update(cx, |_, other_win, cx| {
+                                wb.update(cx, |other_wb, cx| {
+                                    other_wb.set_quake_enabled(false, other_win, cx);
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            }
+        }
+        self.resync_keybindings(cx);
+    }
+
+    /// Toggles the Quake visor window, coalescing duplicate global/in-window deliveries and
+    /// reconciling native OS minimized/hidden state. Returns the resulting visibility.
+    pub fn toggle_quake_window_with_source(
+        &mut self,
+        _from_global_hotkey: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now = Instant::now();
+        if self.quake_controller.should_debounce_toggle(now) {
+            return self.quake_controller.visible;
+        }
+        if !self.state.config.window.quake.enabled || !self.quake_controller.visor_active {
+            self.set_quake_enabled(true, window, cx);
+            self.schedule_debounced_save(cx);
+            cx.notify();
+            return true;
+        }
+        let _ = self.sync_quake_global_hotkey(window, cx);
+        let currently_hidden = !self.quake_controller.visible
+            || window_modes::is_native_window_hidden_or_minimized(window);
+        let next_visible = currently_hidden;
+        if next_visible {
+            self.quake_controller.mark_shown(now);
+            self.apply_quake_layout(window, true, cx);
+        } else {
+            self.quake_controller.visible = false;
+            self.apply_quake_layout(window, false, cx);
+        }
+        cx.notify();
+        next_visible
     }
 
     pub(super) fn toggle_quake_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.state.config.window.quake.enabled {
-            self.state.config.window.quake.enabled = true;
-            self.quake_controller.visor_active = true;
-            self.quake_controller.saved_normal_bounds = Some(persisted_bounds_from_window(window));
-            self.quake_controller.visible = true;
+        let _ = self.toggle_quake_window_with_source(false, window, cx);
+    }
+
+    /// Unhides and focuses this window when it is a hidden Quake visor (invoked by macOS Dock
+    /// reopen, notification clicks, URL opens, and IPC commands).
+    pub fn ensure_quake_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.wake_hidden_quake_if_needed(window, cx);
+    }
+
+    /// Unhides and focuses this window if and only if it owns an active Quake visor that is
+    /// currently hidden or minimized. Returns `true` when the visor was woken.
+    pub fn wake_hidden_quake_if_needed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quake_controller.visor_active
+            && (!self.quake_controller.visible
+                || window_modes::is_native_window_hidden_or_minimized(window))
+        {
+            self.quake_controller.mark_shown(Instant::now());
             self.apply_quake_layout(window, true, cx);
-            self.schedule_debounced_save(cx);
             cx.notify();
-            return;
+            true
+        } else {
+            false
         }
-        let next_visible = !self.quake_controller.visible;
-        self.quake_controller.visible = next_visible;
-        self.apply_quake_layout(window, next_visible, cx);
-        cx.notify();
     }
 
     // --- P0.7 External Configuration Hot-Reload ---
@@ -6231,6 +6491,7 @@ impl PawshWorkbench {
                 let prev_locale = self.state.config.ui.locale;
                 let prev_plugins = self.state.config.plugins.clone();
                 let prev_always_on_top = self.state.config.window.always_on_top;
+                let prev_quake = self.state.config.window.quake.clone();
 
                 self.suppress_config_saved_event = true;
                 self.state.config = next_cfg;
@@ -6300,9 +6561,39 @@ impl PawshWorkbench {
                 }
 
                 if self.state.always_on_top != prev_always_on_top {
-                    window_modes::apply_always_on_top(window, self.state.always_on_top);
+                    window_modes::apply_always_on_top(
+                        window,
+                        self.state.always_on_top,
+                        &self.window_alive,
+                        cx,
+                    );
                 }
-                self.quake_controller.visor_active = self.state.config.window.quake.enabled;
+                if self.state.config.window.quake != prev_quake {
+                    let now_enabled = self.state.config.window.quake.enabled;
+                    if now_enabled != prev_quake.enabled {
+                        if now_enabled {
+                            if self.quake_controller.visor_active
+                                || !any_other_workbench_visor_active(window.window_handle(), cx)
+                            {
+                                self.set_quake_enabled(true, window, cx);
+                            }
+                        } else {
+                            self.set_quake_enabled(false, window, cx);
+                        }
+                    } else if self.quake_controller.visor_active {
+                        self.sync_quake_global_hotkey(window, cx);
+                        let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
+                            || self.state.config.window.quake.height_percent
+                                != prev_quake.height_percent
+                            || self.state.config.window.quake.monitor != prev_quake.monitor;
+                        if geom_changed && self.quake_controller.visible {
+                            self.quake_controller.mark_shown(Instant::now());
+                            self.apply_quake_layout(window, true, cx);
+                        }
+                    }
+                } else if self.quake_controller.visor_active {
+                    self.sync_quake_global_hotkey(window, cx);
+                }
                 self.sessions
                     .set_scrollback_all(self.state.config.terminal.scrollback_lines);
                 self.resync_keybindings(cx);
@@ -6520,6 +6811,7 @@ impl PawshWorkbench {
                 self.workspace_hub.unregister_window(self.state.window_id);
             }
             self.force_closing = true;
+            self.window_alive.store(false, Ordering::Release);
             self.system_tray.remove_tray_icon();
             self.bump_shared_ui_revision(cx);
             backdrop_blur::remove_window_backdrop_blur(window, cx);
@@ -6657,6 +6949,7 @@ impl PawshWorkbench {
                     self.flush_workspace_state_sync(window);
                     self.workspace_hub.unregister_window(self.state.window_id);
                 }
+                self.window_alive.store(false, Ordering::Release);
                 self.bump_shared_ui_revision(cx);
                 self.sessions.close_all();
                 window.remove_window();
@@ -6888,15 +7181,21 @@ impl PawshWorkbench {
         for (session_id, ev) in batch {
             match ev {
                 SessionControlEvent::StateChanged(new_state) => {
+                    let mut cleared_running_cmd = false;
                     if let Some(meta) = self.state.sessions.get_mut(&session_id)
                         && meta.connection_state != new_state
                     {
                         if matches!(
                             new_state,
                             ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. }
-                        ) && meta.running_command.take().is_some()
-                        {
-                            title_dirty = true;
+                        ) {
+                            meta.last_submitted_remote_command = None;
+                            if meta.last_broadcast_running_command.take().is_some() {
+                                cleared_running_cmd = true;
+                            }
+                            if meta.running_command.take().is_some() {
+                                title_dirty = true;
+                            }
                         }
                         meta.connection_state = new_state.clone();
                         if matches!(new_state, ConnectionState::Connected)
@@ -6908,6 +7207,17 @@ impl PawshWorkbench {
                         }
                         needs_notify = true;
                         hub_dirty = true;
+                    }
+                    if cleared_running_cmd {
+                        self.broadcast_host_event(
+                            &HostEvent::SessionRunningCommandChanged {
+                                session_id,
+                                command: None,
+                            },
+                            &mut follow,
+                            window,
+                            cx,
+                        );
                     }
                     for desktop in self.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {
@@ -6973,18 +7283,35 @@ impl PawshWorkbench {
                         .get(&session_id)
                         .and_then(|m| m.running_command.clone());
                     // Track live running command in session title via OSC 133 (instant, 0 polling).
+                    let mut broadcast_running_cmd: Option<Option<String>> = None;
                     let running_cmd_changed = match marker {
                         Osc133Marker::CommandExecuted => {
-                            let cmd = self
+                            let raw_cmd = self
                                 .sessions
                                 .get(session_id)
                                 .and_then(SessionWorkerHandle::running_command);
-                            self.state
-                                .set_session_running_command(session_id, cmd.as_deref(), true)
+                            if let Some(meta) = self.state.sessions.get_mut(&session_id)
+                                && meta.last_broadcast_running_command != raw_cmd
+                            {
+                                meta.last_broadcast_running_command.clone_from(&raw_cmd);
+                                broadcast_running_cmd = Some(raw_cmd.clone());
+                            }
+                            self.state.set_session_running_command(
+                                session_id,
+                                raw_cmd.as_deref(),
+                                true,
+                            )
                         }
-                        Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart => self
-                            .state
-                            .set_session_running_command(session_id, None, true),
+                        Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart => {
+                            if let Some(meta) = self.state.sessions.get_mut(&session_id) {
+                                meta.last_submitted_remote_command = None;
+                                if meta.last_broadcast_running_command.take().is_some() {
+                                    broadcast_running_cmd = Some(None);
+                                }
+                            }
+                            self.state
+                                .set_session_running_command(session_id, None, true)
+                        }
                         Osc133Marker::CommandStart => {
                             if let Some(meta) = self.state.sessions.get_mut(&session_id) {
                                 meta.has_osc133 = true;
@@ -6992,6 +7319,17 @@ impl PawshWorkbench {
                             false
                         }
                     };
+                    if let Some(command) = broadcast_running_cmd {
+                        self.broadcast_host_event(
+                            &HostEvent::SessionRunningCommandChanged {
+                                session_id,
+                                command,
+                            },
+                            &mut follow,
+                            window,
+                            cx,
+                        );
+                    }
                     if running_cmd_changed {
                         needs_notify = true;
                         hub_dirty = true;
@@ -7462,6 +7800,7 @@ impl Render for PawshWorkbench {
             local_profiles_open,
             window.is_maximized(),
             self.state.always_on_top,
+            self.quake_controller.visor_active,
             &self.state.tab_progress,
             titlebar_update_badge.as_ref(),
             self.core_tab_drag_indicator,
@@ -7563,11 +7902,16 @@ impl Render for PawshWorkbench {
                     prebuilt_leaves.insert(pane_id, wrapped);
                     continue;
                 }
-                let Some(pane_entity) = self.pane_views.get(&pane_id) else {
+                let Some(pane_entity) = self.pane_views.get(&pane_id).cloned() else {
                     continue;
                 };
-                if !has_pane_overlays && !has_custom_scrollbar {
-                    prebuilt_leaves.insert(pane_id, pane_entity.clone().into_any_element());
+                let pane_context_menu = if pane_entity.read(cx).has_visible_context_menu() {
+                    pane_entity.update(cx, |pane, cx| pane.render_hosted_context_menu(window, cx))
+                } else {
+                    None
+                };
+                if !has_pane_overlays && !has_custom_scrollbar && pane_context_menu.is_none() {
+                    prebuilt_leaves.insert(pane_id, pane_entity.into_any_element());
                     continue;
                 }
 
@@ -7586,7 +7930,7 @@ impl Render for PawshWorkbench {
                 {
                     let pane_env = self
                         .ui_extensions
-                        .resolve_environment_style(&meta.target)
+                        .resolve_environment_style_for_session(session_id, &meta.target)
                         .map(|s| s.clamped());
                     let overlay_ctx = PaneOverlayContext {
                         pane_id,
@@ -7626,17 +7970,23 @@ impl Render for PawshWorkbench {
                     (Vec::new(), None)
                 };
 
-                let el = if overlays.is_empty() && custom_scrollbar.is_none() {
-                    pane_entity.clone().into_any_element()
+                let el = if overlays.is_empty()
+                    && custom_scrollbar.is_none()
+                    && pane_context_menu.is_none()
+                {
+                    pane_entity.into_any_element()
                 } else {
                     let mut wrapper = div()
                         .size_full()
                         .relative()
                         .overflow_hidden()
-                        .child(pane_entity.clone())
+                        .child(pane_entity)
                         .children(overlays);
                     if let Some(sb) = custom_scrollbar {
                         wrapper = wrapper.child(sb);
+                    }
+                    if let Some(ctx_menu) = pane_context_menu {
+                        wrapper = wrapper.child(ctx_menu);
                     }
                     wrapper.into_any_element()
                 };
@@ -7791,6 +8141,10 @@ impl Render for PawshWorkbench {
             .pane_views
             .values()
             .any(|p| p.read(cx).has_context_menu());
+        let has_visible_pane_context_menu = self
+            .pane_views
+            .values()
+            .any(|p| p.read(cx).has_visible_context_menu());
         let has_active_overlay = settings_phase.is_mounted()
             || self.popover_slot.rendered().is_some()
             || self.overlay_slot.rendered().is_some()
@@ -7800,7 +8154,7 @@ impl Render for PawshWorkbench {
             || update_snap
                 .should_show_toast(&self.state.config.update)
                 .is_some()
-            || has_pane_context_menu;
+            || has_visible_pane_context_menu;
         backdrop_blur::sync_window_backdrop_blur(
             &mut self.backdrop_blur_cache,
             &self.theme,
@@ -8889,6 +9243,7 @@ mod motion_policy_tests {
                     self.popover_slot.target().is_some(),
                     false,
                     false,
+                    false,
                     &empty_progress,
                     None,
                     &sink,
@@ -9209,6 +9564,7 @@ mod motion_policy_tests {
                 command_guard_motion: PresenceController::for_overlay(false, &motion),
                 command_line_tracker: SessionCommandLineTracker::new(),
                 quake_controller: QuakeWindowController::new(false),
+                window_alive: Arc::new(AtomicBool::new(true)),
                 system_tray: SystemTrayController::new(),
                 last_window_bounds: window.bounds(),
                 last_viewport_size: window.viewport_size(),
@@ -9783,6 +10139,7 @@ mod motion_policy_tests {
                     cli_opts: CliLaunchOptions::default(),
                     config_watcher: None,
                     ipc_server: None,
+                    quake_hotkey_manager: None,
                     #[cfg(feature = "external-plugins")]
                     external_plugin_host: None,
                     #[cfg(feature = "external-plugins")]
@@ -9864,6 +10221,7 @@ mod motion_policy_tests {
                 command_guard_motion: PresenceController::for_overlay(false, &motion),
                 command_line_tracker: SessionCommandLineTracker::new(),
                 quake_controller: QuakeWindowController::new(false),
+                window_alive: Arc::new(AtomicBool::new(true)),
                 system_tray: SystemTrayController::new(),
                 last_window_bounds: window.bounds(),
                 last_viewport_size: window.viewport_size(),
@@ -10671,6 +11029,127 @@ mod motion_policy_tests {
             wb.sessions.close_all();
         })
         .expect("missing folder notice");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[gpui_kit::test]
+    fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let base_dir = std::env::temp_dir().join(format!(
+            "pawsh-quake-lifecycle-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base_dir).expect("create temp cfg dir");
+
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("tokio runtime"),
+        );
+        let hub = Arc::new(WorkspaceHubState::new());
+        let win1 = cx.open_window(size(px(1100.0), px(720.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+            }
+        });
+        let win2 = cx.open_window(size(px(900.0), px(640.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 2, window, cx).0
+            }
+        });
+        cx.run_until_parked();
+
+        // Trigger #1: enables Quake visor mode, saves normal bounds, and shows visor.
+        win1.update(cx, |wb, window, cx| {
+            assert!(!wb.state.config.window.quake.enabled);
+            assert!(!wb.quake_controller.visor_active);
+            let visible = wb.toggle_quake_window_with_source(false, window, cx);
+            assert!(visible);
+            assert!(wb.state.config.window.quake.enabled);
+            assert!(wb.quake_controller.visor_active);
+            assert!(wb.quake_controller.visible);
+            assert!(wb.quake_controller.saved_normal_bounds.is_some());
+            assert!(wb.quake_controller.last_shown_at.is_some());
+            // Clear toggle debounce timestamp so the next simulated keypress runs immediately.
+            wb.quake_controller.last_toggle_at = None;
+        })
+        .expect("quake trigger #1");
+        cx.run_until_parked();
+
+        // Secondary window remains isolated and is not hijacked as a Quake visor.
+        win2.update(cx, |wb, window, cx| {
+            assert!(!wb.quake_controller.visor_active);
+            assert!(any_other_workbench_visor_active(window.window_handle(), cx));
+        })
+        .expect("secondary window isolation");
+
+        // Trigger #2: hides the Quake visor cleanly without crashing or borrowing App re-entrantly.
+        win1.update(cx, |wb, window, cx| {
+            let visible = wb.toggle_quake_window_with_source(false, window, cx);
+            assert!(!visible);
+            assert!(wb.quake_controller.visor_active);
+            assert!(!wb.quake_controller.visible);
+            wb.quake_controller.last_toggle_at = None;
+        })
+        .expect("quake trigger #2");
+        cx.run_until_parked();
+
+        // Trigger #3: re-shows the Quake visor cleanly via global/IPC path.
+        win1.update(cx, |wb, window, cx| {
+            let visible = wb.toggle_quake_window_with_source(true, window, cx);
+            assert!(visible);
+            assert!(wb.quake_controller.visible);
+            wb.quake_controller.last_toggle_at = None;
+        })
+        .expect("quake trigger #3");
+        cx.run_until_parked();
+
+        // Trigger #4 (hide) followed by `wake_hidden_quake_if_needed` (relaunch / Dock reopen / IPC).
+        win1.update(cx, |wb, window, cx| {
+            assert!(!wb.toggle_quake_window_with_source(true, window, cx));
+            assert!(!wb.quake_controller.visible);
+            assert!(wb.wake_hidden_quake_if_needed(window, cx));
+            assert!(wb.quake_controller.visible);
+            // Already visible -> wake returns false so normal multi-instance launch still works.
+            assert!(!wb.wake_hidden_quake_if_needed(window, cx));
+        })
+        .expect("quake wake_hidden_quake_if_needed recovery");
+        cx.run_until_parked();
+
+        // Exiting Quake mode from a secondary window restores the primary visor cleanly.
+        win2.update(cx, |wb, window, cx| {
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.exit_quake_mode")),
+                window,
+                cx,
+            );
+        })
+        .expect("exit quake mode from secondary window");
+        cx.run_until_parked();
+
+        win1.update(cx, |wb, _, _| {
+            assert!(!wb.state.config.window.quake.enabled);
+            assert!(!wb.quake_controller.visor_active);
+            assert!(wb.quake_controller.visible);
+            assert!(wb.quake_controller.saved_normal_bounds.is_none());
+            wb.sessions.close_all();
+        })
+        .expect("verify primary visor restored");
+        win2.update(cx, |wb, _, _| {
+            wb.sessions.close_all();
+        })
+        .expect("close win2 sessions");
+        cx.run_until_parked();
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

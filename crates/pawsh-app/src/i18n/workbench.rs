@@ -39,7 +39,7 @@ pawsh_core::define_catalog! {
         },
         ContextMenuClearScrollback => "context_menu.clear_scrollback" {
             en: "Clear Scrollback",
-            zh_cn: "清空回滚缓冲区",
+            zh_cn: "清空滚动历史",
         },
 
         // Window close confirmation modal
@@ -60,8 +60,8 @@ pawsh_core::define_catalog! {
             zh_cn: "当前有 {count} 个活动终端会话正在运行",
         },
         CloseConfirmSubtitle => "close_confirm.subtitle" (fn close_confirm_subtitle(count)) {
-            en: "{count, plural, one {# active terminal session is still running} other {# active terminal sessions are still running}}",
-            zh_cn: "当前有 {count} 个活动终端会话正在运行",
+            en: "{count, plural, one {# running session} other {# running sessions}}",
+            zh_cn: "{count} 个会话正在运行",
         },
         CloseConfirmBadgeSsh => "close_confirm.badge_ssh" {
             en: "SSH",
@@ -72,8 +72,8 @@ pawsh_core::define_catalog! {
             zh_cn: "另有 {count} 个活动会话",
         },
         CloseConfirmDontAskAgain => "close_confirm.dont_ask_again" {
-            en: "Always exit immediately (don't ask again)",
-            zh_cn: "总是直接退出（不再询问）",
+            en: "Don't ask again",
+            zh_cn: "不再询问",
         },
         CloseConfirmCancel => "close_confirm.cancel" {
             en: "Cancel",
@@ -130,12 +130,16 @@ pawsh_core::define_catalog! {
             zh_cn: "在分屏中打开",
         },
         TooltipAlwaysOnTop => "tooltip.always_on_top" {
-            en: "Pin Window Always on Top",
+            en: "Always on Top",
             zh_cn: "窗口置顶",
         },
         TooltipUnpinAlwaysOnTop => "tooltip.unpin_always_on_top" {
-            en: "Unpin Window from Top",
-            zh_cn: "取消窗口置顶",
+            en: "Unpin Window",
+            zh_cn: "取消置顶",
+        },
+        TooltipExitQuakeMode => "tooltip.exit_quake_mode" {
+            en: "Exit Quake Visor Mode",
+            zh_cn: "退出 Quake 下拉模式",
         },
         TooltipNewWindow => "tooltip.new_window" {
             en: "New Window",
@@ -214,8 +218,8 @@ pawsh_core::define_catalog! {
             zh_cn: "当前活动的安全规则禁止执行此命令",
         },
         CmdGuardCommandLabel => "cmd_guard.command_label" {
-            en: "COMMAND TO EXECUTE",
-            zh_cn: "待执行命令",
+            en: "COMMAND",
+            zh_cn: "命令",
         },
         CmdGuardSeverityCritical => "cmd_guard.severity.critical" {
             en: "Critical",
@@ -230,8 +234,8 @@ pawsh_core::define_catalog! {
             zh_cn: "警告",
         },
         CmdGuardTypeToConfirm => "cmd_guard.type_to_confirm" (fn cmd_guard_type_to_confirm(phrase)) {
-            en: "Type \"{phrase}\" to enable execution:",
-            zh_cn: "请输入 \"{phrase}\" 以允许执行：",
+            en: "Type \"{phrase}\" to continue:",
+            zh_cn: "输入 \"{phrase}\" 以继续：",
         },
         CmdGuardClearAndCancel => "cmd_guard.clear_and_cancel" {
             en: "Clear Line & Cancel",
@@ -253,7 +257,7 @@ pawsh_core::define_catalog! {
         },
         ConfigReloadFailed => "config_reload.failed" (fn config_reload_failed(file, error)) {
             en: "Config reload failed ({file}): {error}",
-            zh_cn: "配置热重载失败（{file}）：{error}",
+            zh_cn: "配置重新加载失败（{file}）：{error}",
         },
 
         // Session recorder export feedback
@@ -302,8 +306,8 @@ pawsh_core::define_catalog! {
             zh_cn: "Vi / 复制模式",
         },
         PaneViYankedBanner => "pane.vi.yanked_banner" {
-            en: "Yanked selection to clipboard",
-            zh_cn: "已从 Vi 模式复制选区",
+            en: "Copied selection",
+            zh_cn: "已复制选区",
         },
         PaneViSearchMatches => "pane.vi.search_matches" (fn pane_vi_search_matches(query, count)) {
             en: "/{query} ({count, plural, one {# match} other {# matches}})",
@@ -326,8 +330,8 @@ pawsh_core::define_catalog! {
             zh_cn: "快速选择提示",
         },
         PaneHintsNoneInViewport => "pane.hints.none_in_viewport" {
-            en: "No selectable URLs, paths, IPs, SHAs, or UUIDs in viewport",
-            zh_cn: "当前视口未检测到可快速选择的目标",
+            en: "No selectable items in view",
+            zh_cn: "当前视口无可选目标",
         },
         PaneHintsOpened => "pane.hints.opened" (fn pane_hints_opened(target)) {
             en: "Opened: {target}",
@@ -363,11 +367,11 @@ pawsh_core::define_catalog! {
         },
         PanePasteGuardSubtitleNormal => "pane.paste_guard.subtitle_normal" {
             en: "Multiple lines may run immediately.",
-            zh_cn: "包含多行文本，可能立即执行多条命令。",
+            zh_cn: "多行内容可能立即执行。",
         },
         PanePasteGuardSubtitleProtected => "pane.paste_guard.subtitle_protected" {
-            en: "Protected environment (PROD / STAGING). Review before pasting.",
-            zh_cn: "受保护环境（PROD / STAGING），请核对后再粘贴。",
+            en: "Review carefully before pasting.",
+            zh_cn: "粘贴前请仔细核对。",
         },
         PanePasteGuardProtectedBadge => "pane.paste_guard.protected_badge" {
             en: "Protected Env",
@@ -414,11 +418,11 @@ mod tests {
         pawsh_core::assert_catalog_valid!(WorkbenchKey);
         assert_eq!(
             WorkbenchKey::close_confirm_subtitle(1usize).format_static(Locale::En),
-            "1 active terminal session is still running"
+            "1 running session"
         );
         assert_eq!(
             WorkbenchKey::close_confirm_subtitle(4usize).format_static(Locale::En),
-            "4 active terminal sessions are still running"
+            "4 running sessions"
         );
         assert_eq!(
             WorkbenchKey::pane_paste_guard_line_count(1usize).format_static(Locale::En),

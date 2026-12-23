@@ -814,7 +814,8 @@ impl PawshWorkbench {
                     if let Some(command) = prompt_line
                         && let Some(meta) = self.state.sessions.get(&session_id).cloned()
                     {
-                        let env_style = self.resolve_env_style_for_target(&meta.target);
+                        let env_style =
+                            self.resolve_env_style_for_session(session_id, &meta.target);
                         let env_tag = env_style
                             .as_ref()
                             .map(|s| s.id.clone())
@@ -859,6 +860,32 @@ impl PawshWorkbench {
                         && !pane_still_in_mode
                         && let Some(ref ev) = input_ev
                     {
+                        if !in_alt_screen && is_plain_enter_input(ev) {
+                            let submitted_cmd = pane
+                                .read(cx)
+                                .active_prompt_snapshot()
+                                .map(|snap| snap.input.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    self.command_line_tracker
+                                        .current_line(session_id)
+                                        .map(ToString::to_string)
+                                });
+                            if let Some(cmd) = submitted_cmd
+                                && let Some(meta) = self.state.sessions.get_mut(&session_id)
+                                && meta.target.is_local()
+                                && !meta.has_osc133
+                                && pawsh_core::parse_interactive_remote_command(&cmd).is_some_and(
+                                    |ctx| {
+                                        !ctx.target_candidates.is_empty()
+                                            || !ctx.secondary_candidates.is_empty()
+                                    },
+                                )
+                            {
+                                meta.last_submitted_remote_command = Some(cmd);
+                                self.fg_cmd_poll_notify.notify_one();
+                            }
+                        }
                         // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
                         sync_command_line_tracker_for_input(
                             &mut self.command_line_tracker,

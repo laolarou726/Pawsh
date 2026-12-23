@@ -101,7 +101,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
     let owner = PluginId::new(CORE_OWNER_ID);
     let specs = [
         CommandSpec::new("core.new_tab", owner.clone(), "New Local Terminal Tab")
-            .with_description("Open a fresh local shell tab")
+            .with_description("Open a new local terminal tab")
             .with_category("Terminal")
             .with_icon(IconName::Plus.asset_path())
             .with_shortcut_hints("⌘T", "Ctrl+Shift+T"),
@@ -110,7 +110,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             owner.clone(),
             "Choose Terminal Profile…",
         )
-        .with_description("Open the local terminal profile switcher dropdown")
+        .with_description("Open the local profile switcher")
         .with_category("Terminal")
         .with_icon(IconName::Terminal.asset_path()),
         CommandSpec::new(
@@ -118,7 +118,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             owner.clone(),
             "Refresh Local Terminal Profiles",
         )
-        .with_description("Re-scan Windows Terminal settings, Visual Studio, and WSL distributions")
+        .with_description("Re-scan installed shells and profiles")
         .with_category("Terminal")
         .with_icon(IconName::RefreshCw.asset_path()),
         CommandSpec::new(
@@ -130,7 +130,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         .with_category("Terminal")
         .with_icon(IconName::FolderOpen.asset_path()),
         CommandSpec::new("core.new_window", owner.clone(), "New Window")
-            .with_description("Open a fresh Pawsh terminal window")
+            .with_description("Open a new terminal window")
             .with_category("Window")
             .with_icon(IconName::AppWindow.asset_path())
             .with_shortcut_hints("⌘N", "Ctrl+Shift+N"),
@@ -151,25 +151,33 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             owner.clone(),
             "Toggle Always on Top",
         )
-        .with_description("Pin or unpin the current Pawsh window above other windows")
+        .with_description("Pin or unpin the current window above others")
         .with_category("Window")
         .with_icon(IconName::Pin.asset_path())
         .with_shortcut_hints("⌘⌥P", "Ctrl+Alt+P"),
         CommandSpec::new(
             "core.toggle_quake_window",
             owner.clone(),
-            "Toggle Quake Visor Window",
+            "Toggle Quake Drop-Down",
         )
-        .with_description("Show or hide the Quake edge-docked drop-down terminal window")
+        .with_description("Show or hide the drop-down terminal window")
         .with_category("Window")
         .with_icon(IconName::PanelTopOpen.asset_path())
         .with_shortcut_hints("^`", "Ctrl+`"),
+        CommandSpec::new(
+            "core.exit_quake_mode",
+            owner.clone(),
+            "Exit Quake Drop-Down",
+        )
+        .with_description("Disable Quake mode and restore the normal window")
+        .with_category("Window")
+        .with_icon(IconName::PanelTop.asset_path()),
         CommandSpec::new(
             "core.minimize_to_tray",
             owner.clone(),
             "Minimize to System Tray",
         )
-        .with_description("Minimize this window into the OS system tray")
+        .with_description("Minimize this window to the system tray")
         .with_category("Window")
         .with_icon(IconName::Minimize.asset_path()),
         CommandSpec::new("core.open_keybindings", owner.clone(), "Edit Keybindings…")
@@ -192,22 +200,20 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_icon(IconName::LogOut.asset_path())
             .with_shortcut_hints("⌘Q", "Ctrl+Shift+Q"),
         CommandSpec::new("core.toggle_settings", owner.clone(), "Open Preferences")
-            .with_description(
-                "Configure language, typography, cursor, logging, scrollback, and plugins",
-            )
+            .with_description("Open application preferences")
             .with_category("Preferences")
             .with_icon(IconName::Settings.asset_path())
             .with_shortcut_hints("⌘,", "Ctrl+,"),
         CommandSpec::new("core.open_plugins", owner.clone(), "Manage Plugins")
-            .with_description("Enable or disable individual Pawsh plugins live")
+            .with_description("Enable or disable built-in plugins")
             .with_category("Preferences")
             .with_icon(IconName::Puzzle.asset_path()),
         CommandSpec::new("core.open_logs", owner.clone(), "Open Logs Folder")
-            .with_description("Reveal Pawsh rotating application log files in your file manager")
+            .with_description("Reveal log files in your file manager")
             .with_category("Preferences")
             .with_icon(IconName::FolderOpen.asset_path()),
         CommandSpec::new("core.open_oobe", owner.clone(), "Run Setup Wizard…")
-            .with_description("Launch the guided language, theme, color, and plugin setup wizard")
+            .with_description("Run the initial setup wizard again")
             .with_category("Preferences")
             .with_icon(IconName::Wand2.asset_path()),
         CommandSpec::new("core.open_about", owner.clone(), "About Pawsh")
@@ -236,22 +242,22 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_icon(IconName::CheckSquare.asset_path())
             .with_shortcut_hints("⌘⇧A", "Ctrl+Shift+A"),
         CommandSpec::new("core.clear_scrollback", owner.clone(), "Clear Scrollback")
-            .with_description("Clear scrollback history in the focused terminal")
+            .with_description("Clear scrollback history in the active terminal")
             .with_category("Terminal")
             .with_icon(IconName::Trash.asset_path())
             .with_shortcut_hints("⌘⇧L", "Ctrl+Shift+L"),
         CommandSpec::new("core.scroll_page_up", owner.clone(), "Scroll Page Up")
-            .with_description("Scroll terminal scrollback up by one page")
+            .with_description("Scroll up one page")
             .with_category("Terminal")
             .with_icon(IconName::ArrowUp.asset_path())
             .with_shortcut_hints("⇧PgUp", "Shift+PgUp"),
         CommandSpec::new("core.scroll_page_down", owner.clone(), "Scroll Page Down")
-            .with_description("Scroll terminal scrollback down by one page")
+            .with_description("Scroll down one page")
             .with_category("Terminal")
             .with_icon(IconName::ArrowDown.asset_path())
             .with_shortcut_hints("⇧PgDn", "Shift+PgDn"),
         CommandSpec::new("core.scroll_to_bottom", owner.clone(), "Scroll to Bottom")
-            .with_description("Jump immediately to live terminal output at the bottom")
+            .with_description("Jump to the latest output")
             .with_category("Terminal")
             .with_icon(IconName::ArrowDownToLine.asset_path())
             .with_shortcut_hints("⇧End", "Shift+End"),
@@ -266,7 +272,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_icon(IconName::ZoomOut.asset_path())
             .with_shortcut_hints("⌘-", "Ctrl+-"),
         CommandSpec::new("core.font_zoom_reset", owner.clone(), "Reset Font Zoom")
-            .with_description("Restore baseline terminal font size")
+            .with_description("Reset terminal font size to default")
             .with_category("View")
             .with_icon(IconName::RotateCcw.asset_path())
             .with_shortcut_hints("⌘0", "Ctrl+0"),
@@ -1851,6 +1857,12 @@ impl PawshWorkbench {
                 self.toggle_quake_window(window, cx);
                 return;
             }
+            "core.exit_quake_mode" => {
+                self.set_quake_enabled(false, window, cx);
+                self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
             "core.minimize_to_tray" => {
                 self.system_tray.minimize_to_tray(window);
                 return;
@@ -2764,7 +2776,7 @@ impl PawshWorkbench {
     pub fn handle_core_keybindings_action(
         &mut self,
         action: CoreKeybindingsAction,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut persist_and_resync = false;
@@ -2832,6 +2844,7 @@ impl PawshWorkbench {
 
         if persist_and_resync {
             self.resync_keybindings(cx);
+            let _ = self.sync_quake_global_hotkey(window, cx);
             if let Err(err) = self.state.config_store.save_config(&self.state.config) {
                 tracing::warn!(%err, "failed to persist keybindings immediately");
                 self.schedule_debounced_save(cx);
@@ -2879,7 +2892,12 @@ impl PawshWorkbench {
             CoreWorkspaceAction::SetAlwaysOnTop(enabled) => {
                 self.state.config.window.always_on_top = enabled;
                 self.state.always_on_top = enabled;
-                crate::workbench::window_modes::apply_always_on_top(window, enabled);
+                crate::workbench::window_modes::apply_always_on_top(
+                    window,
+                    enabled,
+                    &self.window_alive,
+                    cx,
+                );
             }
             CoreWorkspaceAction::SetMinimizeToTray(enabled) => {
                 self.state.config.window.minimize_to_tray = enabled;
@@ -2888,16 +2906,14 @@ impl PawshWorkbench {
                 }
             }
             CoreWorkspaceAction::SetQuakeEnabled(enabled) => {
-                self.state.config.window.quake.enabled = enabled;
-                self.quake_controller.visor_active = enabled;
-                if enabled {
-                    self.apply_quake_layout(window, true, cx);
-                }
-                self.resync_keybindings(cx);
+                self.set_quake_enabled(enabled, window, cx);
             }
             CoreWorkspaceAction::SetQuakeEdge(edge) => {
                 self.state.config.window.quake.edge = edge;
-                if self.state.config.window.quake.enabled {
+                if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+                    if self.quake_controller.visible {
+                        self.quake_controller.mark_shown(std::time::Instant::now());
+                    }
                     self.apply_quake_layout(window, self.quake_controller.visible, cx);
                 }
             }
@@ -2906,7 +2922,10 @@ impl PawshWorkbench {
                     pawsh_config::QuakeSettings::MIN_HEIGHT_PERCENT,
                     pawsh_config::QuakeSettings::MAX_HEIGHT_PERCENT,
                 );
-                if self.state.config.window.quake.enabled {
+                if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+                    if self.quake_controller.visible {
+                        self.quake_controller.mark_shown(std::time::Instant::now());
+                    }
                     self.apply_quake_layout(window, self.quake_controller.visible, cx);
                 }
             }

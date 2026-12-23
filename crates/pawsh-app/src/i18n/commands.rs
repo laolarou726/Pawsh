@@ -23,24 +23,24 @@ pawsh_core::define_catalog! {
             zh_cn: "新建本地终端标签页",
         },
         CoreNewTabDesc => "core.new_tab.desc" {
-            en: "Open a fresh local shell tab",
-            zh_cn: "打开一个新的本地 Shell 标签页",
+            en: "Open a new local terminal tab",
+            zh_cn: "打开新的本地终端标签页",
         },
         CoreToggleLocalProfilesTitle => "core.toggle_local_profiles.title" {
             en: "Choose Terminal Profile…",
             zh_cn: "选择终端配置文件…",
         },
         CoreToggleLocalProfilesDesc => "core.toggle_local_profiles.desc" {
-            en: "Open the local terminal profile switcher dropdown",
-            zh_cn: "打开本地终端配置文件下拉菜单",
+            en: "Open the local profile switcher",
+            zh_cn: "打开本地配置文件切换菜单",
         },
         CoreRefreshLocalProfilesTitle => "core.refresh_local_profiles.title" {
             en: "Refresh Local Terminal Profiles",
             zh_cn: "刷新本地终端配置文件",
         },
         CoreRefreshLocalProfilesDesc => "core.refresh_local_profiles.desc" {
-            en: "Re-scan Windows Terminal settings, Visual Studio, and WSL distributions",
-            zh_cn: "重新扫描 Windows Terminal 设置、Visual Studio 与 WSL 发行版",
+            en: "Re-scan installed shells and profiles",
+            zh_cn: "重新扫描系统 Shell 与配置文件",
         },
         CoreOpenFolderTitle => "core.open_folder.title" {
             en: "Open Folder in New Tab…",
@@ -55,8 +55,8 @@ pawsh_core::define_catalog! {
             zh_cn: "新建窗口",
         },
         CoreNewWindowDesc => "core.new_window.desc" {
-            en: "Open a fresh Pawsh terminal window",
-            zh_cn: "打开一个新的 Pawsh 终端窗口",
+            en: "Open a new terminal window",
+            zh_cn: "打开新的终端窗口",
         },
         CoreCloseTabTitle => "core.close_tab.title" {
             en: "Close Current Tab",
@@ -71,32 +71,32 @@ pawsh_core::define_catalog! {
             zh_cn: "打开偏好设置",
         },
         CoreToggleSettingsDesc => "core.toggle_settings.desc" {
-            en: "Configure language, typography, cursor, logging, scrollback, and plugins",
-            zh_cn: "配置语言、字体、光标、日志、回滚行数与插件",
+            en: "Open application preferences",
+            zh_cn: "打开应用偏好设置",
         },
         CoreOpenPluginsTitle => "core.open_plugins.title" {
             en: "Manage Plugins",
             zh_cn: "管理插件",
         },
         CoreOpenPluginsDesc => "core.open_plugins.desc" {
-            en: "Enable or disable individual Pawsh plugins live",
-            zh_cn: "实时启用或禁用单个 Pawsh 插件",
+            en: "Enable or disable built-in plugins",
+            zh_cn: "启用或禁用内置插件",
         },
         CoreOpenLogsTitle => "core.open_logs.title" {
             en: "Open Logs Folder",
             zh_cn: "打开日志目录",
         },
         CoreOpenLogsDesc => "core.open_logs.desc" {
-            en: "Reveal Pawsh rotating application log files in your file manager",
-            zh_cn: "在文件管理器中显示 Pawsh 滚动应用日志文件",
+            en: "Reveal log files in your file manager",
+            zh_cn: "在文件管理器中打开日志目录",
         },
         CoreOpenOobeTitle => "core.open_oobe.title" {
             en: "Run Setup Wizard…",
             zh_cn: "运行初始设置向导…",
         },
         CoreOpenOobeDesc => "core.open_oobe.desc" {
-            en: "Launch the guided language, theme, color, and plugin setup wizard",
-            zh_cn: "启动语言、主题配色与插件组合的引导式初始设置向导",
+            en: "Run the initial setup wizard again",
+            zh_cn: "重新打开初始配置向导",
         },
         CoreCheckUpdatesTitle => "core.check_updates.title" {
             en: "Check for Updates…",
@@ -116,11 +116,11 @@ pawsh_core::define_catalog! {
         },
         CoreClearScrollbackTitle => "core.clear_scrollback.title" {
             en: "Clear Scrollback",
-            zh_cn: "清空回滚缓冲区",
+            zh_cn: "清空滚动历史",
         },
         CoreClearScrollbackDesc => "core.clear_scrollback.desc" {
-            en: "Clear scrollback history in the focused terminal",
-            zh_cn: "清空当前焦点终端的历史回滚输出",
+            en: "Clear scrollback history in the active terminal",
+            zh_cn: "清空当前终端的滚动历史",
         },
         CoreCopySelectionTitle => "core.copy_selection.title" {
             en: "Copy Selection",
@@ -167,8 +167,8 @@ pawsh_core::define_catalog! {
             zh_cn: "重置字体缩放",
         },
         CoreFontZoomResetDesc => "core.font_zoom_reset.desc" {
-            en: "Restore baseline terminal font size",
-            zh_cn: "恢复默认基准终端字体大小",
+            en: "Reset terminal font size to default",
+            zh_cn: "恢复默认终端字体大小",
         },
         CoreNextTabTitle => "core.next_tab.title" {
             en: "Next Tab",
@@ -199,24 +199,24 @@ pawsh_core::define_catalog! {
             zh_cn: "向上翻页",
         },
         CoreScrollPageUpDesc => "core.scroll_page_up.desc" {
-            en: "Scroll terminal scrollback up by one page",
-            zh_cn: "将终端回滚缓冲区向上滚动一页",
+            en: "Scroll up one page",
+            zh_cn: "向上翻页",
         },
         CoreScrollPageDownTitle => "core.scroll_page_down.title" {
             en: "Scroll Page Down",
             zh_cn: "向下翻页",
         },
         CoreScrollPageDownDesc => "core.scroll_page_down.desc" {
-            en: "Scroll terminal scrollback down by one page",
-            zh_cn: "将终端回滚缓冲区向下滚动一页",
+            en: "Scroll down one page",
+            zh_cn: "向下翻页",
         },
         CoreScrollToBottomTitle => "core.scroll_to_bottom.title" {
             en: "Scroll to Bottom",
             zh_cn: "滚动到底部",
         },
         CoreScrollToBottomDesc => "core.scroll_to_bottom.desc" {
-            en: "Jump terminal viewport back to the live bottom line",
-            zh_cn: "将终端视口跳转回最新输出底部",
+            en: "Jump to the latest output",
+            zh_cn: "跳回最新输出底部",
         },
         CoreQuitTitle => "core.quit.title" {
             en: "Quit Pawsh",
@@ -247,24 +247,32 @@ pawsh_core::define_catalog! {
             zh_cn: "切换窗口置顶",
         },
         CoreToggleAlwaysOnTopDesc => "core.toggle_always_on_top.desc" {
-            en: "Pin or unpin the current Pawsh window above other windows",
-            zh_cn: "将当前 Pawsh 窗口置顶或取消置顶",
+            en: "Pin or unpin the current window above others",
+            zh_cn: "将当前窗口置顶或取消置顶",
         },
         CoreToggleQuakeWindowTitle => "core.toggle_quake_window.title" {
-            en: "Toggle Quake Visor Window",
-            zh_cn: "切换 Quake 下拉终端",
+            en: "Toggle Quake Drop-Down",
+            zh_cn: "切换 Quake 下拉窗口",
         },
         CoreToggleQuakeWindowDesc => "core.toggle_quake_window.desc" {
-            en: "Show or hide the Quake edge-docked drop-down terminal window",
-            zh_cn: "显示或隐藏停靠在屏幕边缘的 Quake 下拉终端窗口",
+            en: "Show or hide the drop-down terminal window",
+            zh_cn: "显示或隐藏屏幕边缘下拉终端",
+        },
+        CoreExitQuakeModeTitle => "core.exit_quake_mode.title" {
+            en: "Exit Quake Drop-Down",
+            zh_cn: "退出 Quake 下拉模式",
+        },
+        CoreExitQuakeModeDesc => "core.exit_quake_mode.desc" {
+            en: "Disable Quake mode and restore the normal window",
+            zh_cn: "关闭 Quake 下拉模式并恢复为普通窗口",
         },
         CoreMinimizeToTrayTitle => "core.minimize_to_tray.title" {
             en: "Minimize to System Tray",
             zh_cn: "最小化到系统托盘",
         },
         CoreMinimizeToTrayDesc => "core.minimize_to_tray.desc" {
-            en: "Minimize this window into the OS system tray",
-            zh_cn: "将当前窗口最小化至操作系统托盘",
+            en: "Minimize this window to the system tray",
+            zh_cn: "将窗口最小化到系统托盘",
         },
 
         // Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)

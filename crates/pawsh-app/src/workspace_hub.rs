@@ -612,6 +612,7 @@ pub struct AppSharedContext {
     pub cli_opts: CliLaunchOptions,
     pub config_watcher: Option<Arc<ConfigWatcherHandle>>,
     pub ipc_server: Option<Arc<IpcServerHandle>>,
+    pub quake_hotkey_manager: Option<Arc<crate::workbench::quake_hotkey::GlobalQuakeHotkeyManager>>,
     #[cfg(feature = "external-plugins")]
     pub external_plugin_host: Option<pawsh_plugin_runtime::ExternalPluginHost>,
     #[cfg(feature = "external-plugins")]
@@ -1047,6 +1048,7 @@ mod tests {
             cli_opts: CliLaunchOptions::default(),
             config_watcher: None,
             ipc_server: None,
+            quake_hotkey_manager: None,
             #[cfg(feature = "external-plugins")]
             external_plugin_host: None,
             #[cfg(feature = "external-plugins")]

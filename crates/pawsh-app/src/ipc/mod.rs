@@ -16,7 +16,7 @@ pub use client::{
     DEFAULT_IPC_CLIENT_TIMEOUT, IpcClient, IpcClientError, SINGLE_INSTANCE_PROBE_TIMEOUT,
     format_cli_response, format_sessions_table, run_cli_subcommand_blocking,
     run_cli_subcommand_with_client_blocking, subcommand_to_request,
-    try_forward_single_instance_launch,
+    try_forward_single_instance_launch, try_wake_hidden_quake_instance,
 };
 pub use protocol::{
     IPC_PROTOCOL_VERSION, IpcDiscoveryRecord, IpcDispatchFuture, IpcEnvelope, IpcError,
@@ -280,6 +280,13 @@ mod tests {
                         IpcResponse::ok(IpcResponseData::ThemeUpdated { theme: name })
                     }
                 }
+                IpcRequest::ToggleQuake => IpcResponse::ok(IpcResponseData::QuakeToggled {
+                    enabled: true,
+                    visible: true,
+                }),
+                IpcRequest::WakeHiddenQuake => {
+                    IpcResponse::ok(IpcResponseData::QuakeWoken { woken: true })
+                }
                 IpcRequest::DispatchCliFlags { flags } => {
                     IpcResponse::ok(IpcResponseData::CliFlagsDispatched {
                         handled: !flags.is_empty(),
@@ -422,6 +429,25 @@ mod tests {
             }))
             .expect("focus-session");
         assert!(matches!(r7, IpcResponseData::SessionFocused { .. }));
+        // (toggle-quake)
+        let r_quake = rt
+            .block_on(client.request(IpcRequest::ToggleQuake))
+            .expect("toggle-quake");
+        assert_eq!(
+            r_quake,
+            IpcResponseData::QuakeToggled {
+                enabled: true,
+                visible: true,
+            }
+        );
+        assert_eq!(
+            format_cli_response(&CliSubcommand::ToggleQuake, &r_quake),
+            "quake visor shown"
+        );
+        let r_wake = rt
+            .block_on(client.request(IpcRequest::WakeHiddenQuake))
+            .expect("wake-hidden-quake");
+        assert_eq!(r_wake, IpcResponseData::QuakeWoken { woken: true });
         let missing = rt.block_on(client.request(IpcRequest::FocusSession {
             session_id: "missing-id".to_string(),
         }));

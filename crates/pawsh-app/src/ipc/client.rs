@@ -42,6 +42,7 @@ pub struct IpcClient {
     transport: IpcTransportEndpoint,
     token: String,
     timeout: Duration,
+    server_pid: Option<u32>,
 }
 
 impl IpcClient {
@@ -51,6 +52,7 @@ impl IpcClient {
             transport,
             token: token.into(),
             timeout: DEFAULT_IPC_CLIENT_TIMEOUT,
+            server_pid: None,
         }
     }
 
@@ -81,7 +83,27 @@ impl IpcClient {
                 "IPC authentication token file is empty".to_string(),
             ));
         }
-        Ok(Self::new(record.transport, token))
+        let mut client = Self::new(record.transport, token);
+        client.server_pid = Some(record.pid);
+        Ok(client)
+    }
+
+    /// Grants OS foreground-activation permission to the discovered Pawsh server process on
+    /// Windows so waking or focusing an existing window from CLI/launcher never gets blocked.
+    pub fn allow_server_foreground(&self) {
+        #[cfg(windows)]
+        if let Some(pid) = self.server_pid
+            && pid != 0
+        {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+            }
+            // SAFETY: `AllowSetForegroundWindow` accepts a scalar Win32 process ID.
+            unsafe {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
     }
 
     /// Overrides the per-request I/O timeout.
@@ -229,6 +251,7 @@ pub fn subcommand_to_request(subcommand: &CliSubcommand) -> IpcRequest {
             session_id: session.clone(),
         },
         CliSubcommand::SetTheme { name } => IpcRequest::SetTheme { name: name.clone() },
+        CliSubcommand::ToggleQuake => IpcRequest::ToggleQuake,
     }
 }
 
@@ -274,6 +297,13 @@ pub fn format_cli_response(subcommand: &CliSubcommand, data: &IpcResponseData) -
             format!("focused session {session_id}")
         }
         (_, IpcResponseData::ThemeUpdated { theme }) => format!("theme set to {theme}"),
+        (_, IpcResponseData::QuakeToggled { visible, .. }) => {
+            if *visible {
+                "quake visor shown".to_string()
+            } else {
+                "quake visor hidden".to_string()
+            }
+        }
         (_, other) => serde_json::to_string_pretty(other).unwrap_or_default(),
     }
 }
@@ -331,8 +361,43 @@ pub fn run_cli_subcommand_with_client_blocking(
         .build()
         .map_err(IpcClientError::Connect)?;
     let req = subcommand_to_request(subcommand);
+    if matches!(
+        req,
+        IpcRequest::ToggleQuake
+            | IpcRequest::WakeHiddenQuake
+            | IpcRequest::FocusSession { .. }
+            | IpcRequest::NewTab { .. }
+            | IpcRequest::NewWindow { .. }
+    ) {
+        client.allow_server_foreground();
+    }
     let data = rt.block_on(client.request(req))?;
     Ok(format_cli_response(subcommand, &data))
+}
+
+/// Fast probe used on plain GUI relaunch (e.g. clicking the Pawsh Start Menu, Desktop, or
+/// Taskbar icon): if an already-running Pawsh instance owns a hidden/minimized Quake visor,
+/// wakes and focuses that visor and returns `true` so the launcher exits cleanly without
+/// spawning duplicate hidden processes.
+///
+/// Returns `false` when no instance is running or when no Quake visor is hidden, preserving
+/// normal multi-window / multi-instance launching.
+pub fn try_wake_hidden_quake_instance(config_root: &Path) -> bool {
+    let Ok(client) = IpcClient::discover_for_config_dir(config_root) else {
+        return false;
+    };
+    let client = client.with_timeout(Duration::from_millis(250));
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return false;
+    };
+    client.allow_server_foreground();
+    matches!(
+        rt.block_on(client.request(IpcRequest::WakeHiddenQuake)),
+        Ok(IpcResponseData::QuakeWoken { woken: true })
+    )
 }
 
 /// Attempts to forward a normal GUI launch (`pawsh [dir]` / `pawsh --cwd <dir>` with
@@ -351,6 +416,8 @@ pub fn try_forward_single_instance_launch(config_root: &Path, cli_opts: &CliLaun
     else {
         return false;
     };
+
+    client.allow_server_foreground();
 
     let req = if cli_opts.initial_cwd.is_none()
         && cli_opts.initial_command.is_none()

@@ -133,6 +133,11 @@ pub struct CoreSessionMeta {
     pub cwd: Option<String>,
     /// Latest OSC 9;4 progress bar state reported by this session.
     pub progress: Option<TerminalProgressUpdate>,
+    /// Last full remote command submitted via Enter in a non-OSC-133 local session so
+    /// foreground-process polling can preserve target host/args while that tool runs.
+    pub last_submitted_remote_command: Option<String>,
+    /// Last untruncated running command broadcast on `HostEvent::SessionRunningCommandChanged`.
+    pub last_broadcast_running_command: Option<String>,
 }
 
 impl CoreSessionMeta {
@@ -157,6 +162,8 @@ impl CoreSessionMeta {
             has_osc133: false,
             cwd: initial_cwd,
             progress: None,
+            last_submitted_remote_command: None,
+            last_broadcast_running_command: None,
         }
     }
 }

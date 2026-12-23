@@ -62,6 +62,8 @@ pub enum CliSubcommand {
     FocusSession { session: String },
     /// `pawsh cli set-theme <name>`
     SetTheme { name: String },
+    /// `pawsh cli toggle-quake`
+    ToggleQuake,
 }
 
 /// Parsed command-line launch options passed to the Pawsh Core workbench or headless CLI client.
@@ -375,6 +377,7 @@ where
         "list-sessions" => parse_cli_list_sessions(&rest, opts),
         "focus-session" => parse_cli_focus_session(&rest, opts),
         "set-theme" => parse_cli_set_theme(&rest, opts),
+        "toggle-quake" => parse_cli_toggle_quake(&rest, opts),
         unknown => {
             opts.cli_error = Some(format!(
                 "unknown cli subcommand '{unknown}' (run `pawsh cli --help` for usage)"
@@ -842,6 +845,16 @@ fn parse_cli_set_theme(args: &[String], opts: &mut CliLaunchOptions) {
     opts.cli_command = Some(CliSubcommand::SetTheme { name });
 }
 
+fn parse_cli_toggle_quake(args: &[String], opts: &mut CliLaunchOptions) {
+    if let Some(unexpected) = args.first() {
+        opts.cli_error = Some(format!(
+            "unexpected argument '{unexpected}' for `toggle-quake`"
+        ));
+        return;
+    }
+    opts.cli_command = Some(CliSubcommand::ToggleQuake);
+}
+
 /// Formats CLI usage text for `pawsh cli --help`.
 pub fn format_cli_help() -> String {
     String::from(
@@ -864,7 +877,9 @@ pub fn format_cli_help() -> String {
            focus-session <id>\n                            \
            Focus the window, tab, and pane owning <id>\n  \
            set-theme <name>\n                            \
-           Switch the active Pawsh color theme live\n",
+           Switch the active Pawsh color theme live\n  \
+           toggle-quake\n                            \
+           Show or hide the Quake drop-down visor window (ideal for Wayland compositor shortcuts)\n",
     )
 }
 
@@ -1256,6 +1271,7 @@ mod tests {
             "list-sessions",
             "focus-session",
             "set-theme",
+            "toggle-quake",
         ] {
             assert!(
                 cli_help.contains(sub),
@@ -1299,5 +1315,16 @@ mod tests {
         assert!(both.force_oobe);
         assert!(both.skip_oobe);
         assert!(both.should_show_oobe(false));
+    }
+
+    #[test]
+    fn parses_cli_toggle_quake_subcommand() {
+        let ok = parse_cli_args(["cli", "toggle-quake"], &[]);
+        assert_eq!(ok.cli_command, Some(CliSubcommand::ToggleQuake));
+        assert!(ok.cli_error.is_none());
+
+        let extra = parse_cli_args(["cli", "toggle-quake", "--extra"], &[]);
+        assert!(extra.cli_command.is_none());
+        assert!(extra.cli_error.is_some());
     }
 }
