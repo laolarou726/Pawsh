@@ -1,0 +1,582 @@
+//! Preferences tab for `pawsh.quick_launch`: OS taskbar/dock integration status, enable toggle,
+//! launch behavior & menu limits, tracked session source toggles, interactive pinned/recent
+//! history manager, manual OS menu sync, and reset defaults.
+
+use crate::PLUGIN_ID;
+use crate::i18n::QuickLaunchKey;
+use crate::state::{
+    MAX_ITEMS_PRESETS, PlatformMenuBackend, QuickLaunchEntry, QuickLaunchMessage,
+    QuickLaunchOpenBehavior, QuickLaunchState, transport_badge_label,
+};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
+};
+use pawsh_core::LOCAL_TRANSPORT_ID;
+use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
+    IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
+    SettingsGroup, ToggleRow, Tone, TooltipView,
+};
+use pawsh_ui::icons::render_icon;
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use std::path::Path;
+use std::rc::Rc;
+
+fn dispatch_msg(
+    sink: &HostActionSink,
+    msg: QuickLaunchMessage,
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    let sink = Rc::clone(sink);
+    move |window, cx| {
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
+    }
+}
+
+fn entry_icon(entry: &QuickLaunchEntry) -> IconName {
+    if entry.transport_id == LOCAL_TRANSPORT_ID {
+        if entry.local_dir_path().is_some() {
+            IconName::Folder
+        } else {
+            IconName::Terminal
+        }
+    } else {
+        IconName::for_transport(&entry.transport_id)
+    }
+}
+
+fn render_history_row(
+    entry: &QuickLaunchEntry,
+    index: usize,
+    home_dir: Option<&Path>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let entry_id_open = entry.id.clone();
+    let entry_id_pin = entry.id.clone();
+    let entry_id_remove = entry.id.clone();
+
+    let subtitle = entry.compact_subtitle(home_dir);
+    let badge_tone = if entry.transport_id == LOCAL_TRANSPORT_ID {
+        Tone::Neutral
+    } else {
+        Tone::Accent
+    };
+
+    let open_sink = Rc::clone(sink);
+    let mut main_area = div()
+        .id(("ql-history-open", index))
+        .flex_1()
+        .min_w(px(0.0))
+        .px(px(6.0))
+        .py(px(5.0))
+        .rounded(px(ct.radius_sm))
+        .cursor_pointer()
+        .hover(|s| s.bg(ct.control_hover))
+        .tooltip(TooltipView::for_text(
+            view.msg(QuickLaunchKey::SettingsHistoryOpenTooltip),
+            ct,
+            motion,
+        ))
+        .on_click(move |_ev, window, cx| {
+            open_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    QuickLaunchMessage::OpenEntry(entry_id_open.clone()),
+                ),
+                window,
+                cx,
+            );
+        })
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .child(render_icon(entry_icon(entry), 14.0, ct.text_muted)),
+        );
+
+    let mut text_col = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(1.0));
+
+    let mut badge_row = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            Badge::new(transport_badge_label(&entry.transport_id), ct)
+                .tone(badge_tone)
+                .size(ControlSize::Xs),
+        );
+    if entry.pinned {
+        badge_row = badge_row.child(
+            Badge::new(view.msg(QuickLaunchKey::SettingsHistoryPinnedBadge), ct)
+                .tone(Tone::Warning)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    let title_line = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text)
+                .whitespace_nowrap()
+                .truncate()
+                .child(entry.title.clone()),
+        )
+        .child(badge_row);
+
+    text_col = text_col.child(title_line);
+    if let Some(sub) = subtitle {
+        text_col = text_col.child(
+            div()
+                .w_full()
+                .text_size(px(11.0))
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(sub),
+        );
+    }
+
+    main_area = main_area.child(text_col);
+
+    let pin_tooltip = if entry.pinned {
+        view.msg(QuickLaunchKey::SettingsHistoryUnpinTooltip)
+    } else {
+        view.msg(QuickLaunchKey::SettingsHistoryPinTooltip)
+    };
+    let pin_icon = if entry.pinned {
+        IconName::PinOff
+    } else {
+        IconName::Pin
+    };
+
+    let pin_btn = IconButton::new(("ql-history-pin", index), pin_icon, ct)
+        .size(ControlSize::Xs)
+        .active(entry.pinned)
+        .tooltip(pin_tooltip)
+        .motion(motion)
+        .on_click(dispatch_msg(
+            sink,
+            QuickLaunchMessage::TogglePinEntry(entry_id_pin),
+        ));
+
+    let remove_btn = IconButton::new(("ql-history-remove", index), IconName::Trash, ct)
+        .size(ControlSize::Xs)
+        .danger_hover(true)
+        .tooltip(view.msg(QuickLaunchKey::SettingsHistoryRemoveTooltip))
+        .motion(motion)
+        .on_click(dispatch_msg(
+            sink,
+            QuickLaunchMessage::RemoveEntry(entry_id_remove),
+        ));
+
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(main_area)
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(pin_btn)
+                .child(remove_btn),
+        )
+        .into_any_element()
+}
+
+/// Renders the `Quick Launch` Preferences tab.
+pub fn render_settings_tab(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &state.config;
+    let child_disabled = !cfg.enabled;
+    let home_dir = dirs::home_dir();
+
+    // 1. Platform integration header + banner
+    let (platform_label_key, platform_hint_key, platform_tone) = match state.backend {
+        PlatformMenuBackend::WindowsJumpList => (
+            QuickLaunchKey::SettingsPlatformWindows,
+            QuickLaunchKey::SettingsPlatformHintWindows,
+            Tone::Accent,
+        ),
+        PlatformMenuBackend::MacOsDockMenu => (
+            QuickLaunchKey::SettingsPlatformMacos,
+            QuickLaunchKey::SettingsPlatformHintMacos,
+            Tone::Accent,
+        ),
+        PlatformMenuBackend::LinuxDesktopQuicklist => (
+            QuickLaunchKey::SettingsPlatformLinux,
+            QuickLaunchKey::SettingsPlatformHintLinux,
+            Tone::Accent,
+        ),
+        PlatformMenuBackend::LinuxFlatpakReadOnly => (
+            QuickLaunchKey::SettingsPlatformLinux,
+            QuickLaunchKey::SettingsPlatformFlatpakHint,
+            Tone::Warning,
+        ),
+    };
+
+    let mut header_badges = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0))
+        .child(
+            Badge::new(view.msg(platform_label_key), ct)
+                .tone(platform_tone)
+                .size(ControlSize::Xs),
+        );
+    if state.sync_feedback_ok && state.last_sync_error.is_none() {
+        header_badges = header_badges.child(
+            Badge::new(view.msg(QuickLaunchKey::SettingsSyncedBadge), ct)
+                .tone(Tone::Success)
+                .icon(IconName::Check)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    let general_header = SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionGeneral), ct)
+        .icon(IconName::History)
+        .trailing_element(header_badges);
+
+    let general_card = SettingsGroup::new(ct).motion(motion).child(
+        ToggleRow::new(
+            "ql-enabled",
+            view.msg(QuickLaunchKey::SettingsEnabledTitle),
+            cfg.enabled,
+            ct,
+        )
+        .subtitle(view.msg(QuickLaunchKey::SettingsEnabledSubtitle))
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            QuickLaunchMessage::SetEnabled(!cfg.enabled),
+        )),
+    );
+
+    let platform_banner = Banner::new("ql-platform-banner", view.msg(platform_hint_key), ct)
+        .tone(platform_tone)
+        .icon(IconName::AppWindow)
+        .motion(motion);
+
+    // 2. Launch behavior & limits
+    let open_items = vec![
+        SegmentedItem::new(view.msg(QuickLaunchKey::SettingsOpenBehaviorReuse)),
+        SegmentedItem::new(view.msg(QuickLaunchKey::SettingsOpenBehaviorNewWindow)),
+    ];
+    let open_sink = Rc::clone(sink);
+    let open_control = SegmentedControl::new(
+        "ql-open-behavior-seg",
+        open_items,
+        cfg.open_behavior.index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .disabled(child_disabled)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(behavior) = QuickLaunchOpenBehavior::from_index(idx) {
+            open_sink(
+                HostAction::plugin_message(PLUGIN_ID, QuickLaunchMessage::SetOpenBehavior(behavior)),
+                window,
+                cx,
+            );
+        }
+    });
+
+    let active_max_idx = MAX_ITEMS_PRESETS
+        .iter()
+        .position(|&n| n == cfg.max_items)
+        .unwrap_or_else(|| {
+            MAX_ITEMS_PRESETS
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, n)| n.abs_diff(cfg.max_items))
+                .map_or(2, |(i, _)| i)
+        });
+    let max_items_segments: Vec<_> = MAX_ITEMS_PRESETS
+        .iter()
+        .map(|&n| SegmentedItem::new(n.to_string()))
+        .collect();
+    let max_sink = Rc::clone(sink);
+    let max_control = SegmentedControl::new(
+        "ql-max-items-seg",
+        max_items_segments,
+        active_max_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .disabled(child_disabled)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&limit) = MAX_ITEMS_PRESETS.get(idx) {
+            max_sink(
+                HostAction::plugin_message(PLUGIN_ID, QuickLaunchMessage::SetMaxItems(limit)),
+                window,
+                cx,
+            );
+        }
+    });
+
+    let behavior_card = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new(
+                "ql-open-behavior-row",
+                view.msg(QuickLaunchKey::SettingsOpenBehaviorTitle),
+                ct,
+            )
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(open_control)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "ql-max-items-row",
+                view.msg(QuickLaunchKey::SettingsMaxItemsTitle),
+                ct,
+            )
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(max_control)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "ql-show-quick-tasks",
+                view.msg(QuickLaunchKey::SettingsQuickTasksTitle),
+                cfg.show_quick_tasks,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                QuickLaunchMessage::SetShowQuickTasks(!cfg.show_quick_tasks),
+            )),
+        );
+
+    // 3. Tracked session sources
+    let sources_card = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "ql-track-local",
+                view.msg(QuickLaunchKey::SettingsTrackLocalTitle),
+                cfg.track_local_dirs,
+                ct,
+            )
+            .subtitle(view.msg(QuickLaunchKey::SettingsTrackLocalSubtitle))
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                QuickLaunchMessage::SetTrackLocalDirs(!cfg.track_local_dirs),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ql-track-ssh",
+                view.msg(QuickLaunchKey::SettingsTrackSshTitle),
+                cfg.track_ssh_hosts,
+                ct,
+            )
+            .subtitle(view.msg(QuickLaunchKey::SettingsTrackSshSubtitle))
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                QuickLaunchMessage::SetTrackSshHosts(!cfg.track_ssh_hosts),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ql-track-other",
+                view.msg(QuickLaunchKey::SettingsTrackOtherTitle),
+                cfg.track_other_transports,
+                ct,
+            )
+            .subtitle(view.msg(QuickLaunchKey::SettingsTrackOtherSubtitle))
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                QuickLaunchMessage::SetTrackOtherTransports(!cfg.track_other_transports),
+            )),
+        );
+
+    // 4. Interactive history list
+    let total_entries = state.history.entries.len();
+    let mut history_header = SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionHistory), ct)
+        .icon(IconName::Bookmark);
+    if total_entries > 0 {
+        history_header = history_header.trailing_element(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Badge::new(
+                        view.fmt(QuickLaunchKey::settings_history_count(total_entries)),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                )
+                .child(
+                    Button::new(
+                        "ql-history-clear",
+                        view.msg(QuickLaunchKey::SettingsHistoryClear),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Trash)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, QuickLaunchMessage::ClearHistory)),
+                ),
+        );
+    }
+
+    let history_card = if state.history.entries.is_empty() {
+        Card::new(ct)
+            .padding(8.0)
+            .elevation(Elevation::Flat)
+            .motion(motion)
+            .child(
+                EmptyState::new(view.msg(QuickLaunchKey::SettingsHistoryEmptyTitle), ct)
+                    .description(view.msg(QuickLaunchKey::SettingsHistoryEmptyDesc))
+                    .icon(IconName::History)
+                    .motion(motion),
+            )
+    } else {
+        let mut list = div().w_full().flex().flex_col().gap(px(2.0));
+        for (idx, entry) in state.history.entries.iter().take(20).enumerate() {
+            if idx > 0 {
+                list = list.child(Divider::horizontal(ct).margin(1.0));
+            }
+            list = list.child(render_history_row(
+                entry,
+                idx,
+                home_dir.as_deref(),
+                view,
+                sink,
+            ));
+        }
+        Card::new(ct)
+            .padding(6.0)
+            .elevation(Elevation::Flat)
+            .motion(motion)
+            .child(list)
+    };
+
+    // 5. Footer actions
+    let footer_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            Button::new(
+                "ql-sync-now",
+                view.msg(QuickLaunchKey::SettingsSyncNow),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::RefreshCw)
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, QuickLaunchMessage::SyncNow)),
+        )
+        .child(
+            Button::new(
+                "ql-reset-defaults",
+                view.msg(QuickLaunchKey::SettingsReset),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::RotateCcw)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, QuickLaunchMessage::ResetDefaults)),
+        );
+
+    let mut root = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(general_header)
+        .child(general_card)
+        .child(platform_banner);
+
+    if let Some(ref err_msg) = state.last_sync_error {
+        root = root.child(
+            Banner::new("ql-sync-error-banner", err_msg.clone(), ct)
+                .tone(Tone::Danger)
+                .icon(IconName::AlertTriangle)
+                .motion(motion),
+        );
+    }
+
+    root.child(
+        SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionBehavior), ct)
+            .icon(IconName::Sliders),
+    )
+    .child(behavior_card)
+    .child(
+        SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionSources), ct)
+            .icon(IconName::Layers),
+    )
+    .child(sources_card)
+    .child(Divider::horizontal(ct))
+    .child(history_header)
+    .child(history_card)
+    .child(Divider::horizontal(ct))
+    .child(footer_row)
+    .into_any_element()
+}

@@ -1,0 +1,488 @@
+//! Windows Taskbar Jump List backend powered by Win32 `ICustomDestinationList` (`windows` crate).
+//!
+//! Pure link-planning and CLI-argument parsing helpers are compiled on every platform so unit tests
+//! validate Jump List categories, disambiguation, and user-removal parsing across all targets.
+//! The COM STA implementation runs strictly under `#[cfg(target_os = "windows")]` on a background
+//! thread so Windows Shell I/O never blocks GPUI rendering.
+
+use crate::platform::OsMenuSyncRequest;
+use crate::state::{QuickLaunchOpenBehavior, duplicate_title_set, is_valid_entry_id};
+use pawsh_core::LOCAL_TRANSPORT_ID;
+
+/// Fallback AppUserModelID matching `pawsh-app`'s `PAWSH_APP_IDENTIFIER`.
+pub const DEFAULT_WINDOWS_AUMID: &str = "dev.pawsh.terminal";
+
+/// CLI flag passed inside Jump List `IShellLinkW` arguments to reopen a persisted entry.
+pub const CLI_FLAG_OPEN_HISTORY: &str = "--open-history";
+
+/// Icon kind assigned to a Windows Jump List `IShellLinkW` item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsJumpListIcon {
+    /// Native Windows Explorer folder icon (`explorer.exe`, index 0) for local directories.
+    Folder,
+    /// Pawsh executable icon (`<current_exe>`, index 0) for remote sessions and quick tasks.
+    App,
+}
+
+/// Planned Win32 `IShellLinkW` entry inside a Jump List category or Tasks group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsJumpListLink {
+    pub title: String,
+    pub description: String,
+    pub arguments: String,
+    pub icon: WindowsJumpListIcon,
+    pub entry_id: Option<String>,
+}
+
+/// Named Jump List category (e.g. `"Pinned"`, `"Recent Sessions"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsJumpListCategory {
+    pub name: String,
+    pub items: Vec<WindowsJumpListLink>,
+}
+
+/// Complete declarative plan rendered into `ICustomDestinationList`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowsJumpListPlan {
+    pub categories: Vec<WindowsJumpListCategory>,
+    pub tasks: Vec<WindowsJumpListLink>,
+}
+
+impl WindowsJumpListPlan {
+    /// Returns `true` when there are neither category items nor user tasks to publish.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.categories.iter().all(|c| c.items.is_empty()) && self.tasks.is_empty()
+    }
+}
+
+/// Formats `IShellLinkW` command-line arguments to reopen a quick-launch history entry.
+///
+/// Both `ReuseWindow` and `NewWindow` pass `--reuse-instance --open-history <id>`:
+/// - When Pawsh is already running, the IPC server forwards `--open-history <id>` to the active
+///   instance, which opens either a new tab or a new GPUI window according to `open_behavior`.
+/// - When Pawsh is closed, the cold-started process opens directly into the entry's `SessionTarget`.
+#[must_use]
+pub fn format_windows_open_history_args(
+    _open_behavior: QuickLaunchOpenBehavior,
+    entry_id: &str,
+) -> String {
+    format!("--reuse-instance {CLI_FLAG_OPEN_HISTORY} {entry_id}")
+}
+
+/// Extracts a valid 16-char lowercase hex quick-launch entry ID from a Jump List `IShellLinkW`
+/// argument string (used to detect items the user removed via `"Remove from this list"`).
+#[must_use]
+pub fn parse_open_history_id_from_args(args: &str) -> Option<String> {
+    let mut tokens = args.split_whitespace();
+    while let Some(tok) = tokens.next() {
+        let cleaned = tok.trim_matches('"');
+        if cleaned == CLI_FLAG_OPEN_HISTORY {
+            let next = tokens.next()?.trim_matches('"');
+            return is_valid_entry_id(next).then(|| next.to_string());
+        }
+        if let Some(rest) = cleaned.strip_prefix("--open-history=") {
+            let candidate = rest.trim_matches('"');
+            return is_valid_entry_id(candidate).then(|| candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Builds the platform-independent Jump List plan from an [`OsMenuSyncRequest`].
+#[must_use]
+pub fn build_windows_jump_list_plan(req: &OsMenuSyncRequest) -> WindowsJumpListPlan {
+    if !req.enabled {
+        return WindowsJumpListPlan::default();
+    }
+
+    let dup_titles = duplicate_title_set(&req.entries);
+    let home_dir = req.home_dir.as_deref();
+
+    let mut pinned_links = Vec::new();
+    let mut recent_links = Vec::new();
+
+    for entry in &req.entries {
+        let disambiguate = dup_titles.contains(&entry.title.trim().to_ascii_lowercase());
+        let title = entry.os_menu_title(disambiguate, home_dir);
+        let description = entry.os_description();
+        let arguments = format_windows_open_history_args(req.open_behavior, &entry.id);
+        let icon = if entry.transport_id == LOCAL_TRANSPORT_ID && entry.local_dir_path().is_some() {
+            WindowsJumpListIcon::Folder
+        } else {
+            WindowsJumpListIcon::App
+        };
+        let link = WindowsJumpListLink {
+            title,
+            description,
+            arguments,
+            icon,
+            entry_id: Some(entry.id.clone()),
+        };
+        if entry.pinned {
+            pinned_links.push(link);
+        } else {
+            recent_links.push(link);
+        }
+    }
+
+    let mut categories = Vec::new();
+    if !pinned_links.is_empty() {
+        categories.push(WindowsJumpListCategory {
+            name: req.labels.category_pinned.clone(),
+            items: pinned_links,
+        });
+    }
+    if !recent_links.is_empty() {
+        categories.push(WindowsJumpListCategory {
+            name: req.labels.category_recent.clone(),
+            items: recent_links,
+        });
+    }
+
+    let mut tasks = Vec::new();
+    if req.show_quick_tasks {
+        tasks.push(WindowsJumpListLink {
+            title: req.labels.task_new_window.clone(),
+            description: req.labels.task_new_window_desc.clone(),
+            arguments: "--new-instance".to_string(),
+            icon: WindowsJumpListIcon::App,
+            entry_id: None,
+        });
+        tasks.push(WindowsJumpListLink {
+            title: req.labels.task_new_tab.clone(),
+            description: req.labels.task_new_tab_desc.clone(),
+            arguments: "--reuse-instance".to_string(),
+            icon: WindowsJumpListIcon::App,
+            entry_id: None,
+        });
+    }
+
+    WindowsJumpListPlan { categories, tasks }
+}
+
+#[cfg(target_os = "windows")]
+mod native {
+    use super::{
+        DEFAULT_WINDOWS_AUMID, WindowsJumpListIcon, WindowsJumpListLink, WindowsJumpListPlan,
+        build_windows_jump_list_plan, parse_open_history_id_from_args,
+    };
+    use crate::platform::{OsMenuSyncOutcome, OsMenuSyncRequest};
+    use std::collections::HashSet;
+    use std::mem::ManuallyDrop;
+    use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::StructuredStorage::{
+        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{
+        DestinationList, EnumerableObjectCollection, GetCurrentProcessExplicitAppUserModelID,
+        ICustomDestinationList, IShellLinkW, ShellLink,
+    };
+    use windows::core::{GUID, HSTRING, Interface, PWSTR};
+
+    /// Win32 `PKEY_Title` (`{F29F85E0-4FF9-1068-AB91-08002B27B3D9}`, pid 2).
+    const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xf29f_85e0_4ff9_1068_ab91_0800_2b27_b3d9),
+        pid: 2,
+    };
+
+    /// RAII guard ensuring COM STA initialization on background worker threads is paired with
+    /// `CoUninitialize` strictly when `CoInitializeEx` succeeded.
+    struct ComApartmentGuard {
+        should_uninitialize: bool,
+    }
+
+    impl ComApartmentGuard {
+        fn enter_sta() -> Result<Self, String> {
+            // SAFETY: Standard Win32 COM initialization for the current worker thread with null
+            // reserved pointer and `COINIT_APARTMENTTHREADED`.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if hr == S_OK || hr == S_FALSE {
+                Ok(Self {
+                    should_uninitialize: true,
+                })
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Thread already initialized COM in another apartment model; do not call
+                // `CoUninitialize` because this guard did not acquire a COM refcount.
+                Ok(Self {
+                    should_uninitialize: false,
+                })
+            } else {
+                Err(format!("CoInitializeEx failed: {hr:?}"))
+            }
+        }
+    }
+
+    impl Drop for ComApartmentGuard {
+        fn drop(&mut self) {
+            if self.should_uninitialize {
+                // SAFETY: Balanced with the successful `CoInitializeEx` call on the same thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// Queries the current process's explicit AppUserModelID (set by GPUI via `cx.set_app_identity`),
+    /// falling back to `dev.pawsh.terminal`.
+    fn resolve_current_process_aumid() -> String {
+        // SAFETY: `GetCurrentProcessExplicitAppUserModelID` returns a CoTaskMem-allocated UTF-16
+        // string on success, which we decode and immediately free with `CoTaskMemFree`.
+        let result = unsafe { GetCurrentProcessExplicitAppUserModelID() };
+        match result {
+            Ok(pwstr) => {
+                let decoded = if pwstr.is_null() {
+                    String::new()
+                } else {
+                    // SAFETY: `pwstr` is non-null and NUL-terminated per Win32 contract.
+                    unsafe { pwstr.to_string().unwrap_or_default() }
+                };
+                if !pwstr.is_null() {
+                    // SAFETY: `pwstr` was allocated by `GetCurrentProcessExplicitAppUserModelID`.
+                    unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
+                }
+                if decoded.trim().is_empty() {
+                    DEFAULT_WINDOWS_AUMID.to_string()
+                } else {
+                    decoded
+                }
+            }
+            Err(_) => DEFAULT_WINDOWS_AUMID.to_string(),
+        }
+    }
+
+    fn extract_removed_entry_ids(removed: &IObjectArray) -> Vec<String> {
+        // SAFETY: `removed` is a valid COM `IObjectArray` returned by `BeginList`.
+        let count = unsafe { removed.GetCount().unwrap_or(0) };
+        let mut ids = Vec::new();
+        let mut arg_buf = [0u16; 1024];
+
+        for idx in 0..count {
+            // SAFETY: `idx < count` and `IShellLinkW` is queried safely via `QueryInterface`.
+            let Ok(link) = (unsafe { removed.GetAt::<IShellLinkW>(idx) }) else {
+                continue;
+            };
+            arg_buf.fill(0);
+            // SAFETY: `arg_buf` is a writable UTF-16 buffer of length 1024.
+            if unsafe { link.GetArguments(&mut arg_buf) }.is_err() {
+                continue;
+            }
+            let nul_pos = arg_buf.iter().position(|&c| c == 0).unwrap_or(arg_buf.len());
+            let decoded = String::from_utf16_lossy(&arg_buf[..nul_pos]);
+            if let Some(id) = parse_open_history_id_from_args(&decoded)
+                && !ids.iter().any(|existing| existing == &id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    fn create_shell_link(
+        exe_path: &HSTRING,
+        spec: &WindowsJumpListLink,
+    ) -> windows::core::Result<IShellLinkW> {
+        // SAFETY: COM is initialized on the current thread; every COM interface pointer and
+        // stack-allocated `PROPVARIANT` stays valid across its respective Win32 call.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(exe_path)?;
+            link.SetArguments(&HSTRING::from(spec.arguments.as_str()))?;
+            link.SetDescription(&HSTRING::from(spec.description.as_str()))?;
+            match spec.icon {
+                WindowsJumpListIcon::Folder => {
+                    link.SetIconLocation(&HSTRING::from("explorer.exe"), 0)?;
+                }
+                WindowsJumpListIcon::App => {
+                    link.SetIconLocation(exe_path, 0)?;
+                }
+            }
+
+            let store: IPropertyStore = link.cast()?;
+            let mut wide_title: Vec<u16> = spec
+                .title
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            // `windows 0.101.0`'s raw `PROPVARIANT` does not implement `Drop`; `SetValue` borrows
+            // `pwszVal` synchronously and copies the string inside the shell link property store.
+            let propvar = PROPVARIANT {
+                Anonymous: PROPVARIANT_0 {
+                    Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                        vt: VT_LPWSTR,
+                        wReserved1: 0,
+                        wReserved2: 0,
+                        wReserved3: 0,
+                        Anonymous: PROPVARIANT_0_0_0 {
+                            pwszVal: PWSTR(wide_title.as_mut_ptr()),
+                        },
+                    }),
+                },
+            };
+            let pkey = PKEY_TITLE;
+            store.SetValue(&raw const pkey, &raw const propvar)?;
+            store.Commit()?;
+            // Keep `wide_title` alive explicitly until after `SetValue` + `Commit` finish.
+            drop(wide_title);
+            Ok(link)
+        }
+    }
+
+    fn apply_plan(plan: &WindowsJumpListPlan) -> Result<Vec<String>, String> {
+        let _com = ComApartmentGuard::enter_sta()?;
+        let exe_path_os = std::env::current_exe()
+            .map_err(|err| format!("failed to resolve current_exe: {err}"))?;
+        let exe_hstr = HSTRING::from(exe_path_os.as_os_str());
+        let aumid = resolve_current_process_aumid();
+        let aumid_hstr = HSTRING::from(aumid.as_str());
+
+        // SAFETY: COM STA apartment is active on this thread; `BeginList` / `CommitList` /
+        // `AbortList` strictly follow Win32 `ICustomDestinationList` transaction rules.
+        unsafe {
+            let list: ICustomDestinationList =
+                CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|err| format!("CoCreateInstance(DestinationList) failed: {err}"))?;
+            list.SetAppID(&aumid_hstr)
+                .map_err(|err| format!("ICustomDestinationList::SetAppID failed: {err}"))?;
+
+            let mut min_slots: u32 = 0;
+            let removed: IObjectArray = list
+                .BeginList(&raw mut min_slots)
+                .map_err(|err| format!("ICustomDestinationList::BeginList failed: {err}"))?;
+
+            let dismissed_ids = extract_removed_entry_ids(&removed);
+            let dismissed_set: HashSet<&str> = dismissed_ids.iter().map(String::as_str).collect();
+
+            let build_result: Result<(), String> = (|| {
+                if min_slots > 0 {
+                    for category in &plan.categories {
+                        let collection: IObjectCollection = CoCreateInstance(
+                            &EnumerableObjectCollection,
+                            None,
+                            CLSCTX_INPROC_SERVER,
+                        )
+                        .map_err(|err| {
+                            format!("CoCreateInstance(EnumerableObjectCollection) failed: {err}")
+                        })?;
+
+                        let mut added = 0u32;
+                        for item in &category.items {
+                            if let Some(ref id) = item.entry_id
+                                && dismissed_set.contains(id.as_str())
+                            {
+                                continue;
+                            }
+                            let link = create_shell_link(&exe_hstr, item).map_err(|err| {
+                                format!("create_shell_link('{}') failed: {err}", item.title)
+                            })?;
+                            collection.AddObject(&link).map_err(|err| {
+                                format!("IObjectCollection::AddObject failed: {err}")
+                            })?;
+                            added = added.saturating_add(1);
+                        }
+
+                        if added > 0 {
+                            let array: IObjectArray = collection.cast().map_err(|err| {
+                                format!("IObjectCollection->IObjectArray cast failed: {err}")
+                            })?;
+                            list.AppendCategory(&HSTRING::from(category.name.as_str()), &array)
+                                .map_err(|err| {
+                                    format!(
+                                        "ICustomDestinationList::AppendCategory('{}') failed: {err}",
+                                        category.name
+                                    )
+                                })?;
+                        }
+                    }
+                }
+
+                if !plan.tasks.is_empty() {
+                    let tasks: IObjectCollection =
+                        CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
+                            .map_err(|err| {
+                            format!("CoCreateInstance(EnumerableObjectCollection) failed: {err}")
+                        })?;
+                    for task in &plan.tasks {
+                        let link = create_shell_link(&exe_hstr, task).map_err(|err| {
+                            format!("create_shell_link(task '{}') failed: {err}", task.title)
+                        })?;
+                        tasks.AddObject(&link).map_err(|err| {
+                            format!("IObjectCollection::AddObject(task) failed: {err}")
+                        })?;
+                    }
+                    let array: IObjectArray = tasks.cast().map_err(|err| {
+                        format!("IObjectCollection->IObjectArray(tasks) cast failed: {err}")
+                    })?;
+                    list.AddUserTasks(&array).map_err(|err| {
+                        format!("ICustomDestinationList::AddUserTasks failed: {err}")
+                    })?;
+                }
+
+                list.CommitList()
+                    .map_err(|err| format!("ICustomDestinationList::CommitList failed: {err}"))?;
+                Ok(())
+            })();
+
+            if let Err(err) = build_result {
+                let _ = list.AbortList();
+                return Err(err);
+            }
+
+            Ok(dismissed_ids)
+        }
+    }
+
+    pub fn sync_jump_list(req: &OsMenuSyncRequest) -> OsMenuSyncOutcome {
+        if !req.enabled {
+            return clear_jump_list();
+        }
+        let plan = build_windows_jump_list_plan(req);
+        if plan.is_empty() {
+            return clear_jump_list();
+        }
+        match apply_plan(&plan) {
+            Ok(dismissed_ids) => OsMenuSyncOutcome {
+                dismissed_ids,
+                error: None,
+            },
+            Err(err) => {
+                tracing::warn!(%err, "failed to synchronize Windows Taskbar Jump List");
+                OsMenuSyncOutcome {
+                    dismissed_ids: Vec::new(),
+                    error: Some(err),
+                }
+            }
+        }
+    }
+
+    pub fn clear_jump_list() -> OsMenuSyncOutcome {
+        let Ok(_com) = ComApartmentGuard::enter_sta() else {
+            return OsMenuSyncOutcome::default();
+        };
+        let aumid = resolve_current_process_aumid();
+        let aumid_hstr = HSTRING::from(aumid.as_str());
+
+        // SAFETY: COM STA apartment is active on this thread.
+        let res = unsafe {
+            CoCreateInstance::<_, ICustomDestinationList>(
+                &DestinationList,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+            .and_then(|list| list.DeleteList(&aumid_hstr))
+        };
+        if let Err(err) = res {
+            tracing::debug!(%err, "ICustomDestinationList::DeleteList returned error (list may already be empty)");
+        }
+        OsMenuSyncOutcome::default()
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub use native::{clear_jump_list, sync_jump_list};
