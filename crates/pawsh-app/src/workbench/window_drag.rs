@@ -254,8 +254,24 @@ pub fn compute_cascaded_bounds(
     source_maximized: bool,
     work_area: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
+    compute_cascaded_bounds_with_default_size(
+        source_bounds,
+        source_maximized,
+        work_area,
+        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
+    )
+}
+
+/// Variant of [`compute_cascaded_bounds`] using `default_size` when the source window is maximized.
+#[must_use]
+pub fn compute_cascaded_bounds_with_default_size(
+    source_bounds: Bounds<Pixels>,
+    source_maximized: bool,
+    work_area: Bounds<Pixels>,
+    default_size: Size<Pixels>,
+) -> Bounds<Pixels> {
     let desired_size = if source_maximized {
-        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT))
+        default_size
     } else {
         source_bounds.size
     };
@@ -579,8 +595,23 @@ pub fn resolve_tear_off_window_placement(
     source_local_pos: Point<Pixels>,
     cx: &App,
 ) -> (Bounds<Pixels>, Option<DisplayId>) {
+    resolve_tear_off_window_placement_with_default_size(
+        source_window,
+        source_local_pos,
+        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
+        cx,
+    )
+}
+
+/// Variant of [`resolve_tear_off_window_placement`] using `default_size` when the source window is maximized.
+pub fn resolve_tear_off_window_placement_with_default_size(
+    source_window: &Window,
+    source_local_pos: Point<Pixels>,
+    default_size: Size<Pixels>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<DisplayId>) {
     let desired_size = if source_window.is_maximized() {
-        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT))
+        default_size
     } else {
         source_window.bounds().size
     };
@@ -724,21 +755,35 @@ pub fn resolve_cascaded_window_placement(
     source_window: Option<&Window>,
     cx: &App,
 ) -> (Bounds<Pixels>, Option<DisplayId>) {
+    resolve_cascaded_window_placement_with_default_size(
+        source_window,
+        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
+        cx,
+    )
+}
+
+/// Variant of [`resolve_cascaded_window_placement`] using `default_size` as fallback when the
+/// source window is absent or maximized.
+pub fn resolve_cascaded_window_placement_with_default_size(
+    source_window: Option<&Window>,
+    default_size: Size<Pixels>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<DisplayId>) {
     if let Some(win) = source_window {
         let disp = win.display(cx).or_else(|| cx.primary_display());
         if let Some(disp) = disp {
-            let bounds =
-                compute_cascaded_bounds(win.bounds(), win.is_maximized(), disp.visible_bounds());
+            let bounds = compute_cascaded_bounds_with_default_size(
+                win.bounds(),
+                win.is_maximized(),
+                disp.visible_bounds(),
+                default_size,
+            );
             return (bounds, Some(disp.id()));
         }
     }
     let disp = cx.primary_display();
     let display_id = disp.as_ref().map(|d| d.id());
-    let bounds = Bounds::centered(
-        display_id,
-        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
-        cx,
-    );
+    let bounds = Bounds::centered(display_id, default_size, cx);
     (bounds, display_id)
 }
 

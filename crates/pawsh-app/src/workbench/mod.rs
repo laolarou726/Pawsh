@@ -125,9 +125,9 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use window_modes::{QuakeWindowController, SystemTrayController};
 use workspace_persistence::{
-    RestoredPaneSpec, capture_closed_tab_entry, capture_window_snapshot,
-    persisted_bounds_from_window, push_closed_tab_history, resolve_cli_initial_cwd,
-    restore_workspace_tab, unix_epoch_ms,
+    RestoredPaneSpec, capture_closed_tab_entry, capture_normal_window_size,
+    capture_window_snapshot, persisted_bounds_from_window, push_closed_tab_history,
+    resolve_cli_initial_cwd, resolve_startup_window_size, restore_workspace_tab, unix_epoch_ms,
 };
 
 /// Thread-safe Core implementation of [`TerminalSessionInspector`] registered in
@@ -321,7 +321,21 @@ fn sync_relevant_config_hash(table: &toml::Table) -> u64 {
             continue;
         }
         k.hash(&mut hasher);
-        if k == "plugins"
+        if k == "window"
+            && let Some(win_tbl) = v.as_table()
+        {
+            0x7769_6e64_u32.hash(&mut hasher);
+            for (wk, wv) in win_tbl {
+                if matches!(
+                    wk.as_str(),
+                    "remembered_width" | "remembered_height" | "remembered_maximized"
+                ) {
+                    continue;
+                }
+                wk.hash(&mut hasher);
+                hash_toml_value(wv, &mut hasher);
+            }
+        } else if k == "plugins"
             && let Some(plugins_tbl) = v.as_table()
         {
             0x706c_7567_u32.hash(&mut hasher);
@@ -808,6 +822,7 @@ pub struct PawshWorkbench {
     pub(super) system_tray: SystemTrayController,
     pub(crate) last_window_bounds: Bounds<Pixels>,
     pub(crate) last_viewport_size: Size<Pixels>,
+    pub(crate) last_normal_window_size: (u16, u16),
     pub(crate) native_hwnd: Option<isize>,
     pub(super) core_tab_drag_indicator: Option<TabDropIndicator>,
     pub(super) active_tab_drag: Option<window_drag::ActiveTabDragSession>,
@@ -860,6 +875,8 @@ pub struct PawshWorkbench {
     last_seen_external_plugins_rev: u64,
     pub(super) fg_cmd_poll_notify: Arc<Notify>,
     save_debounce_task: Option<Task<()>>,
+    window_size_save_task: Option<Task<()>>,
+    window_size_dirty: bool,
     workspace_save_task: Option<Task<()>>,
     recent_workspaces_save_task: Option<Task<()>>,
     recent_workspaces_dirty: bool,
@@ -885,6 +902,7 @@ pub struct PawshWorkbench {
 impl Drop for PawshWorkbench {
     fn drop(&mut self) {
         self.window_alive.store(false, Ordering::Release);
+        self.flush_remembered_window_size_sync(None);
         self.flush_recent_workspaces_sync();
         self.observer_bridge.detach_all();
         self.workspace_hub.unregister_window(self.state.window_id);
@@ -1475,11 +1493,16 @@ impl PawshWorkbench {
 
         let initial_window_bounds = window.bounds();
         let initial_viewport_size = window.viewport_size();
+        let initial_startup_size = {
+            let (w, h, _) = state.config.window.resolved_startup_size();
+            capture_normal_window_size(window, (w, h)).map_or((w, h), |(cw, ch, _)| (cw, ch))
+        };
         let initial_native_hwnd = window_drag::resolve_window_native_hwnd(window);
-        let bounds_sub = cx.observe_window_bounds(window, |this, window, _cx| {
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
             this.last_window_bounds = window.bounds();
             this.last_viewport_size = window.viewport_size();
             this.native_hwnd = window_drag::resolve_window_native_hwnd(window);
+            this.on_window_bounds_observed(window, cx);
         });
 
         // Observe cross-window global updates (live locale, appearance/motion sync,
@@ -1941,6 +1964,7 @@ impl PawshWorkbench {
             system_tray,
             last_window_bounds: initial_window_bounds,
             last_viewport_size: initial_viewport_size,
+            last_normal_window_size: initial_startup_size,
             native_hwnd: initial_native_hwnd,
             core_tab_drag_indicator: None,
             active_tab_drag: None,
@@ -1993,6 +2017,8 @@ impl PawshWorkbench {
             last_seen_external_plugins_rev: initial_external_plugins_rev,
             fg_cmd_poll_notify,
             save_debounce_task: None,
+            window_size_save_task: None,
+            window_size_dirty: false,
             workspace_save_task: None,
             recent_workspaces_save_task: None,
             recent_workspaces_dirty: false,
@@ -3278,6 +3304,7 @@ impl PawshWorkbench {
         } else {
             self.state.terminal_ui.clear_input_focus();
             self.state.plugins_ui.clear_input_focus();
+            self.state.workspace_ui.clear_input_focus();
             if was_open {
                 a11y::pop_modal_scope_with_nodes(
                     &mut self.a11y,
@@ -3297,6 +3324,7 @@ impl PawshWorkbench {
         self.state.active_settings_tab = slug;
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
+        self.state.workspace_ui.clear_input_focus();
         self.set_active_popover(None, cx);
         self.set_active_overlay(None, cx);
 
@@ -3815,8 +3843,12 @@ impl PawshWorkbench {
         }
         ui_extensions.register_batch(ui_plugins);
 
-        let (bounds, display_id) =
-            window_drag::resolve_cascaded_window_placement(source_window, cx);
+        let default_win_size = resolve_startup_window_size(&self.state.config.window);
+        let (bounds, display_id) = window_drag::resolve_cascaded_window_placement_with_default_size(
+            source_window,
+            default_win_size,
+            cx,
+        );
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
         let options = pawsh_window_options_on_display(bounds, display_id, bg_appearance);
         let startup_mode = initial_target.map_or(
@@ -3968,6 +4000,8 @@ impl PawshWorkbench {
     }
 
     pub fn schedule_debounced_save(&mut self, cx: &mut Context<Self>) {
+        self.window_size_save_task = None;
+        self.window_size_dirty = false;
         let store = self.state.config_store.clone();
         let config = self.state.config.clone();
 
@@ -5489,7 +5523,13 @@ impl PawshWorkbench {
                 src_chrome.titlebar_height(),
             )
         {
-            let placement = window_drag::resolve_tear_off_window_placement(window, release_pos, cx);
+            let default_win_size = resolve_startup_window_size(&self.state.config.window);
+            let placement = window_drag::resolve_tear_off_window_placement_with_default_size(
+                window,
+                release_pos,
+                default_win_size,
+                cx,
+            );
             self.detach_payload_to_new_window(&session.payload, Some(placement), window, cx);
             return;
         }
@@ -5735,8 +5775,14 @@ impl PawshWorkbench {
         }
         ui_extensions.register_batch(ui_plugins);
 
-        let (bounds, display_id) = placement
-            .unwrap_or_else(|| window_drag::resolve_cascaded_window_placement(Some(window), cx));
+        let default_win_size = resolve_startup_window_size(&self.state.config.window);
+        let (bounds, display_id) = placement.unwrap_or_else(|| {
+            window_drag::resolve_cascaded_window_placement_with_default_size(
+                Some(window),
+                default_win_size,
+                cx,
+            )
+        });
         let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
         let options = pawsh_window_options_on_display(bounds, display_id, bg_appearance);
         let token = self.workspace_hub.stage_detached_tab(transfer);
@@ -6102,6 +6148,7 @@ impl PawshWorkbench {
     }
 
     fn flush_workspace_state_sync(&mut self, window: &Window) {
+        self.flush_remembered_window_size_sync(Some(window));
         self.flush_recent_workspaces_sync();
         if !self.state.config.workspace.restore_workspace {
             return;
@@ -6365,6 +6412,116 @@ impl PawshWorkbench {
         }));
     }
 
+    /// Tracks normal window dimensions & maximized state on live bounds changes, persisting
+    /// memorized startup dimensions with a 600ms debounce when `RememberLast` mode is active.
+    pub(crate) fn on_window_bounds_observed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.force_closing || self.quake_controller.visor_active {
+            return;
+        }
+        let Some((w, h, maximized)) =
+            capture_normal_window_size(window, self.last_normal_window_size)
+        else {
+            return;
+        };
+        self.last_normal_window_size = (w, h);
+        if self.state.config.window.startup_size_mode
+            != pawsh_config::WindowStartupSizeMode::RememberLast
+        {
+            return;
+        }
+        if !self
+            .state
+            .config
+            .window
+            .record_remembered_size(w, h, maximized)
+        {
+            return;
+        }
+        self.window_size_dirty = true;
+        self.schedule_remembered_window_size_save(cx);
+        if self.state.settings_open
+            && self.state.active_settings_tab == crate::core_settings::TAB_WORKSPACE
+        {
+            cx.notify();
+        }
+    }
+
+    fn schedule_remembered_window_size_save(&mut self, cx: &mut Context<Self>) {
+        let store = self.state.config_store.clone();
+        let config = self.state.config.clone();
+        self.window_size_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            let save_res = cx
+                .background_executor()
+                .spawn(async move { store.save_config(&config) })
+                .await;
+            match save_res {
+                Ok(()) => {
+                    let _ = this.update(cx, |wb, _| {
+                        wb.window_size_dirty = false;
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "failed to persist memorized window size to config.toml");
+                }
+            }
+        }));
+    }
+
+    /// Synchronously captures and flushes any memorized starting window size to `config.toml`
+    /// before the window closes or drops.
+    pub fn flush_remembered_window_size_sync(&mut self, window: Option<&Window>) {
+        if self.state.config.window.startup_size_mode
+            == pawsh_config::WindowStartupSizeMode::RememberLast
+            && !self.quake_controller.visor_active
+            && let Some(win) = window
+            && let Some((w, h, maximized)) =
+                capture_normal_window_size(win, self.last_normal_window_size)
+        {
+            self.last_normal_window_size = (w, h);
+            if self
+                .state
+                .config
+                .window
+                .record_remembered_size(w, h, maximized)
+            {
+                self.window_size_dirty = true;
+            }
+        }
+
+        if !self.window_size_dirty {
+            return;
+        }
+        self.window_size_save_task = None;
+        if let Err(err) = self.state.config_store.save_config(&self.state.config) {
+            tracing::warn!(%err, "failed to flush memorized window size before close");
+        } else {
+            self.window_size_dirty = false;
+        }
+    }
+
+    /// Applies the configured starting window size immediately to the live window.
+    pub(crate) fn apply_startup_size_to_window(&mut self, window: &mut Window) {
+        if self.quake_controller.visor_active {
+            return;
+        }
+        let (w, h, want_maximized) = self.state.config.window.resolved_startup_size();
+        let target = size(px(f32::from(w)), px(f32::from(h)));
+        if want_maximized {
+            if !window.is_maximized() {
+                pawsh_ui::window_chrome::toggle_window_maximize(window);
+            }
+        } else {
+            if window.is_maximized() {
+                pawsh_ui::window_chrome::toggle_window_maximize(window);
+            }
+            window.resize(target);
+            self.last_normal_window_size = (w, h);
+        }
+    }
+
     /// Synchronously flushes any pending recent/pinned workspace folders to disk before exit.
     pub fn flush_recent_workspaces_sync(&mut self) {
         if !self.recent_workspaces_dirty {
@@ -6385,8 +6542,9 @@ impl PawshWorkbench {
     fn flush_workspace_state_sync_excluding(
         &mut self,
         excluded_window_id: WindowId,
-        _window: &Window,
+        window: &Window,
     ) {
+        self.flush_remembered_window_size_sync(Some(window));
         self.flush_recent_workspaces_sync();
         if !self.state.config.workspace.restore_workspace {
             return;
@@ -6859,6 +7017,9 @@ impl PawshWorkbench {
                     }
                 }
 
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
                 if self.state.always_on_top != prev_always_on_top {
                     window_modes::apply_always_on_top(
                         window,
@@ -8434,6 +8595,8 @@ impl Render for PawshWorkbench {
                 &self.state.terminal_ui,
                 &self.state.keybindings_ui,
                 &self.state.plugins_ui,
+                &self.state.workspace_ui,
+                self.last_normal_window_size,
                 &self.state.config.keybindings,
                 keybinding_conflicts,
                 &self.state.config.workspace,
@@ -9568,6 +9731,7 @@ mod motion_policy_tests {
             let upd_cb: CoreUpdateCallback = Rc::new(|_, _, _| {});
             let kb_ui = crate::core_settings::CoreKeybindingsUiState::default();
             let plugins_ui = crate::core_settings::CorePluginsUiState::default();
+            let ws_ui = crate::core_settings::CoreWorkspaceUiState::default();
             let kb_cfg = KeybindingsConfig::default();
             let ws_cfg = pawsh_config::WorkspaceSettings::default();
             let win_cfg = pawsh_config::WindowSettings::default();
@@ -9600,6 +9764,8 @@ mod motion_policy_tests {
                     &term_ui,
                     &kb_ui,
                     &plugins_ui,
+                    &ws_ui,
+                    (1240, 780),
                     &kb_cfg,
                     &[],
                     &ws_cfg,
@@ -9908,6 +10074,10 @@ mod motion_policy_tests {
                 system_tray: SystemTrayController::new(),
                 last_window_bounds: window.bounds(),
                 last_viewport_size: window.viewport_size(),
+                last_normal_window_size: (
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
+                ),
                 native_hwnd: window_drag::resolve_window_native_hwnd(window),
                 core_tab_drag_indicator: None,
                 active_tab_drag: None,
@@ -9965,6 +10135,8 @@ mod motion_policy_tests {
                 last_seen_external_plugins_rev: 0,
                 fg_cmd_poll_notify: Arc::new(Notify::new()),
                 save_debounce_task: None,
+                window_size_save_task: None,
+                window_size_dirty: false,
                 workspace_save_task: None,
                 recent_workspaces_save_task: None,
                 recent_workspaces_dirty: false,
@@ -10659,6 +10831,10 @@ mod motion_policy_tests {
                 system_tray: SystemTrayController::new(),
                 last_window_bounds: window.bounds(),
                 last_viewport_size: window.viewport_size(),
+                last_normal_window_size: (
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
+                ),
                 native_hwnd: window_drag::resolve_window_native_hwnd(window),
                 core_tab_drag_indicator: None,
                 active_tab_drag: None,
@@ -10716,6 +10892,8 @@ mod motion_policy_tests {
                 last_seen_external_plugins_rev: 0,
                 fg_cmd_poll_notify: Arc::new(Notify::new()),
                 save_debounce_task: None,
+                window_size_save_task: None,
+                window_size_dirty: false,
                 workspace_save_task: None,
                 recent_workspaces_save_task: None,
                 recent_workspaces_dirty: false,
@@ -12209,6 +12387,127 @@ mod motion_policy_tests {
             wb.sessions.close_all();
         })
         .expect("live plugin visibility lifecycle test");
+        cx.run_until_parked();
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[gpui_kit::test]
+    fn startup_window_size_actions_memorization_and_click_cursor_setting_work_end_to_end(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::core_settings::{CoreTerminalAction, CoreWorkspaceAction};
+        use pawsh_config::{ClickToMoveCursorMode, WindowSettings, WindowStartupSizeMode};
+
+        // 1. `sync_relevant_config_hash` ignores machine-local remembered_* fields while tracking custom size.
+        let mut cfg_a = AppConfig::default();
+        let mut cfg_b = AppConfig::default();
+        cfg_b.window.record_remembered_size(1600, 960, true);
+        assert_eq!(
+            sync_relevant_config_hash(&config_to_toml_table(&cfg_a)),
+            sync_relevant_config_hash(&config_to_toml_table(&cfg_b))
+        );
+        cfg_a.window.startup_width = 1440;
+        assert_ne!(
+            sync_relevant_config_hash(&config_to_toml_table(&cfg_a)),
+            sync_relevant_config_hash(&config_to_toml_table(&cfg_b))
+        );
+
+        let base_dir = std::env::temp_dir().join(format!(
+            "pawsh-startup-size-test-{}-{}",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let store = ConfigStore::at_dir(&base_dir);
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("tokio runtime"),
+        );
+        let hub = Arc::new(WorkspaceHubState::new());
+
+        let win = cx.open_window(size(px(1360.0), px(840.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+            }
+        });
+        cx.run_until_parked();
+
+        win.update(cx, |wb, window, cx| {
+            // 2. Observing window bounds in RememberLast mode records and flushes dimensions to config.toml.
+            wb.on_window_bounds_observed(window, cx);
+            wb.flush_remembered_window_size_sync(Some(window));
+            assert_eq!(wb.state.config.window.remembered_width, Some(1360));
+            assert_eq!(wb.state.config.window.remembered_height, Some(840));
+            assert!(!wb.state.config.window.remembered_maximized);
+
+            let reloaded = store.load_config_readonly().expect("saved config.toml");
+            assert_eq!(reloaded.window.remembered_width, Some(1360));
+            assert_eq!(reloaded.window.remembered_height, Some(840));
+
+            // 3. Custom startup size & mode actions clamp and sync workspace UI inputs cleanly.
+            wb.handle_core_workspace_action(
+                CoreWorkspaceAction::SetStartupSizeMode(WindowStartupSizeMode::Custom),
+                window,
+                cx,
+            );
+            wb.handle_core_workspace_action(
+                CoreWorkspaceAction::SetStartupSize {
+                    width: 1520,
+                    height: 920,
+                },
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.config.window.resolved_startup_size(),
+                (1520, 920, false)
+            );
+            assert_eq!(wb.state.workspace_ui.width_input.text(), "1520");
+            assert_eq!(wb.state.workspace_ui.height_input.text(), "920");
+
+            // 4. UseCurrentWindowSize captures live dimensions into custom startup fields.
+            wb.handle_core_workspace_action(CoreWorkspaceAction::UseCurrentWindowSize, window, cx);
+            assert_eq!(wb.state.config.window.startup_width, 1360);
+            assert_eq!(wb.state.config.window.startup_height, 840);
+
+            // 5. ResetStartupSize restores default 1240 x 780 and clears memorized state.
+            wb.handle_core_workspace_action(CoreWorkspaceAction::ResetStartupSize, window, cx);
+            assert_eq!(
+                wb.state.config.window.startup_width,
+                WindowSettings::DEFAULT_STARTUP_WIDTH
+            );
+            assert_eq!(
+                wb.state.config.window.startup_height,
+                WindowSettings::DEFAULT_STARTUP_HEIGHT
+            );
+            assert_eq!(wb.state.config.window.remembered_width, None);
+            assert_eq!(wb.state.config.window.remembered_height, None);
+
+            // 6. Click-to-move-cursor setting updates config live via CoreTerminalAction.
+            assert_eq!(
+                wb.state.config.terminal.click_to_move_cursor,
+                ClickToMoveCursorMode::Click
+            );
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetClickToMoveCursor(ClickToMoveCursorMode::AltClick),
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.config.terminal.click_to_move_cursor,
+                ClickToMoveCursorMode::AltClick
+            );
+
+            wb.sessions.close_all();
+        })
+        .expect("startup window size and click-cursor workbench test");
         cx.run_until_parked();
 
         let _ = std::fs::remove_dir_all(&base_dir);

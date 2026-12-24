@@ -6,10 +6,10 @@
 
 use crate::cli::sanitize_cli_cwd_arg;
 use crate::workbench::state::{CoreSessionMeta, CoreState, WorkspaceTab};
-use gpui_kit::{Bounds, Pixels, Window, point, px, size};
+use gpui_kit::{App, Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
 use pawsh_config::{
     ClosedTabEntry, PersistedLayoutNode, PersistedSessionRef, PersistedTab, PersistedTabGroup,
-    PersistedWindowState, WindowBoundsState, normalize_workspace_folder_path,
+    PersistedWindowState, WindowBoundsState, WindowSettings, normalize_workspace_folder_path,
 };
 use pawsh_core::{
     LayoutNode, LocalShellConfig, PaneId, SessionId, SessionTarget, TabId, TerminalSize,
@@ -28,14 +28,25 @@ pub fn unix_epoch_ms() -> u64 {
 
 /// Captures GPUI window bounds into [`WindowBoundsState`].
 pub fn persisted_bounds_from_window(window: &Window) -> WindowBoundsState {
-    let b = window.bounds();
+    let (normal_bounds, maximized, fullscreen) = match window.window_bounds() {
+        WindowBounds::Windowed(b) => (b, window.is_maximized(), window.is_fullscreen()),
+        WindowBounds::Maximized(b) => (b, true, false),
+        WindowBounds::Fullscreen(b) => (b, false, true),
+    };
+    let b = if f32::from(normal_bounds.size.width) >= f32::from(WindowSettings::MIN_STARTUP_WIDTH)
+        && f32::from(normal_bounds.size.height) >= f32::from(WindowSettings::MIN_STARTUP_HEIGHT)
+    {
+        normal_bounds
+    } else {
+        window.bounds()
+    };
     WindowBoundsState {
         x: f32::from(b.origin.x),
         y: f32::from(b.origin.y),
-        width: f32::from(b.size.width).max(720.0),
-        height: f32::from(b.size.height).max(480.0),
-        maximized: window.is_maximized(),
-        fullscreen: window.is_fullscreen(),
+        width: f32::from(b.size.width).max(f32::from(WindowSettings::MIN_STARTUP_WIDTH)),
+        height: f32::from(b.size.height).max(f32::from(WindowSettings::MIN_STARTUP_HEIGHT)),
+        maximized,
+        fullscreen,
         display_id: None,
     }
 }
@@ -43,14 +54,20 @@ pub fn persisted_bounds_from_window(window: &Window) -> WindowBoundsState {
 /// Converts [`WindowBoundsState`] back into GPUI `Bounds<Pixels>` with safe minimum clamps.
 pub fn gpui_bounds_from_persisted(b: &WindowBoundsState) -> Bounds<Pixels> {
     let w = if b.width.is_finite() {
-        b.width.clamp(720.0, 7680.0)
+        b.width.clamp(
+            f32::from(WindowSettings::MIN_STARTUP_WIDTH),
+            f32::from(WindowSettings::MAX_STARTUP_WIDTH),
+        )
     } else {
-        1240.0
+        f32::from(WindowSettings::DEFAULT_STARTUP_WIDTH)
     };
     let h = if b.height.is_finite() {
-        b.height.clamp(480.0, 4320.0)
+        b.height.clamp(
+            f32::from(WindowSettings::MIN_STARTUP_HEIGHT),
+            f32::from(WindowSettings::MAX_STARTUP_HEIGHT),
+        )
     } else {
-        780.0
+        f32::from(WindowSettings::DEFAULT_STARTUP_HEIGHT)
     };
     let x = if b.x.is_finite() {
         b.x.clamp(-3840.0, 7680.0)
@@ -63,6 +80,162 @@ pub fn gpui_bounds_from_persisted(b: &WindowBoundsState) -> Bounds<Pixels> {
         80.0
     };
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+/// Converts [`WindowBoundsState`] into a GPUI [`WindowBounds`] preserving maximized state.
+#[must_use]
+pub fn gpui_window_bounds_from_persisted(b: &WindowBoundsState) -> WindowBounds {
+    let bounds = gpui_bounds_from_persisted(b);
+    if b.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+/// Converts a logical pixel `f32` dimension into a clamped `u16` (`min..=max`), returning `None`
+/// if non-finite or strictly smaller than `min`.
+#[inline]
+fn f32_dim_to_u16(val: f32, min: u16, max: u16) -> Option<u16> {
+    if !val.is_finite() || val < f32::from(min) {
+        return None;
+    }
+    let clamped = val.round().clamp(f32::from(min), f32::from(max));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "finite rounded dimension is clamped strictly within [min, max] subset of u16"
+    )]
+    {
+        Some(clamped as u16)
+    }
+}
+
+/// Captures `(normal_width, normal_height, is_maximized)` from a live GPUI [`Window`],
+/// returning `None` while the window is fullscreen.
+///
+/// When the window is maximized, prefers the OS restore rectangle from `window.window_bounds()`
+/// and falls back to `fallback_normal` so maximizing never overwrites normal dimensions with
+/// full-screen or zero dimensions.
+#[must_use]
+pub fn capture_normal_window_size(
+    window: &Window,
+    fallback_normal: (u16, u16),
+) -> Option<(u16, u16, bool)> {
+    if window.is_fullscreen() {
+        return None;
+    }
+    let (candidate_bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Fullscreen(_) => return None,
+        WindowBounds::Maximized(restore_b) => (restore_b, true),
+        WindowBounds::Windowed(b) => (b, window.is_maximized()),
+    };
+
+    let w_raw = f32_dim_to_u16(
+        f32::from(candidate_bounds.size.width),
+        WindowSettings::MIN_STARTUP_WIDTH,
+        WindowSettings::MAX_STARTUP_WIDTH,
+    );
+    let h_raw = f32_dim_to_u16(
+        f32::from(candidate_bounds.size.height),
+        WindowSettings::MIN_STARTUP_HEIGHT,
+        WindowSettings::MAX_STARTUP_HEIGHT,
+    );
+
+    if maximized {
+        // Only trust restore bounds when they are valid; otherwise keep the last known normal size.
+        let (w, h) = if let (Some(w), Some(h)) = (w_raw, h_raw) {
+            (w, h)
+        } else {
+            (
+                WindowSettings::clamp_width(fallback_normal.0),
+                WindowSettings::clamp_height(fallback_normal.1),
+            )
+        };
+        return Some((w, h, true));
+    }
+
+    // Windowed state: fall back to `window.bounds()` if `window_bounds()` reported zero/uninitialized.
+    let (w, h) = if let (Some(w), Some(h)) = (w_raw, h_raw) {
+        (w, h)
+    } else {
+        let live = window.bounds();
+        let lw = f32_dim_to_u16(
+            f32::from(live.size.width),
+            WindowSettings::MIN_STARTUP_WIDTH,
+            WindowSettings::MAX_STARTUP_WIDTH,
+        )?;
+        let lh = f32_dim_to_u16(
+            f32::from(live.size.height),
+            WindowSettings::MIN_STARTUP_HEIGHT,
+            WindowSettings::MAX_STARTUP_HEIGHT,
+        )?;
+        (lw, lh)
+    };
+    Some((w, h, false))
+}
+
+/// Computes the startup [`WindowBounds`] from [`WindowSettings`] and an optional display work area.
+///
+/// Clamps the requested dimensions to fit within `work_area` (while honoring minimum window
+/// dimensions), centers the window inside `work_area`, and wraps it in `WindowBounds::Maximized`
+/// when startup maximized mode (or remembered maximized state) is active.
+#[must_use]
+pub fn compute_startup_window_bounds(
+    window_cfg: &WindowSettings,
+    work_area: Option<Bounds<Pixels>>,
+) -> WindowBounds {
+    let (req_w, req_h, start_maximized) = window_cfg.resolved_startup_size();
+    let min_w = f32::from(WindowSettings::MIN_STARTUP_WIDTH);
+    let min_h = f32::from(WindowSettings::MIN_STARTUP_HEIGHT);
+
+    let bounds = if let Some(area) = work_area {
+        let ax = f32::from(area.origin.x);
+        let ay = f32::from(area.origin.y);
+        let aw = f32::from(area.size.width).max(min_w);
+        let ah = f32::from(area.size.height).max(min_h);
+        let w = f32::from(req_w).clamp(min_w.min(aw), aw);
+        let h = f32::from(req_h).clamp(min_h.min(ah), ah);
+        let x = ax + ((aw - w) * 0.5).max(0.0).round();
+        let y = ay + ((ah - h) * 0.5).max(0.0).round();
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    } else {
+        Bounds::new(
+            point(px(100.0), px(80.0)),
+            size(px(f32::from(req_w)), px(f32::from(req_h))),
+        )
+    };
+
+    if start_maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+/// Resolves the initial [`WindowBounds`] for launching a Pawsh window using [`WindowSettings`]
+/// and the live GPUI primary display work area.
+#[must_use]
+pub fn resolve_startup_window_bounds(window_cfg: &WindowSettings, cx: &App) -> WindowBounds {
+    if let Some(display) = cx.primary_display() {
+        return compute_startup_window_bounds(window_cfg, Some(display.visible_bounds()));
+    }
+    let (req_w, req_h, start_maximized) = window_cfg.resolved_startup_size();
+    let bounds = Bounds::centered(None, size(px(f32::from(req_w)), px(f32::from(req_h))), cx);
+    if start_maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+/// Returns the resolved normal starting `Size<Pixels>` from [`WindowSettings`] for secondary
+/// windows (e.g. cascaded new windows or torn-off tabs opened from a maximized window).
+#[inline]
+#[must_use]
+pub fn resolve_startup_window_size(window_cfg: &WindowSettings) -> Size<Pixels> {
+    let (w, h, _) = window_cfg.resolved_startup_size();
+    size(px(f32::from(w)), px(f32::from(h)))
 }
 
 fn shell_program_basename_lower(program: Option<&str>) -> Option<String> {
@@ -762,5 +935,66 @@ mod tests {
         assert_eq!(pwsh_cfg.working_dir.as_deref(), Some(resolved.as_path()));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn compute_startup_window_bounds_centers_clamps_and_honors_maximized() {
+        use pawsh_config::WindowStartupSizeMode;
+
+        let work_area = Bounds::new(point(px(0.0), px(40.0)), size(px(1920.0), px(1040.0)));
+
+        // RememberLast with memorized dimensions centers cleanly inside work area.
+        let mut cfg = WindowSettings::default();
+        cfg.record_remembered_size(1440, 900, false);
+        let remembered = compute_startup_window_bounds(&cfg, Some(work_area));
+        match remembered {
+            WindowBounds::Windowed(b) => {
+                assert_eq!(f32::from(b.size.width), 1440.0);
+                assert_eq!(f32::from(b.size.height), 900.0);
+                assert_eq!(f32::from(b.origin.x), 240.0);
+                assert_eq!(f32::from(b.origin.y), 110.0);
+            }
+            other => panic!("expected Windowed bounds, got {other:?}"),
+        }
+
+        // Moving to a smaller display clamps oversized remembered dimensions into work area.
+        let small_area = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0)));
+        let clamped = compute_startup_window_bounds(&cfg, Some(small_area));
+        match clamped {
+            WindowBounds::Windowed(b) => {
+                assert_eq!(f32::from(b.size.width), 1280.0);
+                assert_eq!(f32::from(b.size.height), 720.0);
+                assert_eq!(f32::from(b.origin.x), 0.0);
+                assert_eq!(f32::from(b.origin.y), 0.0);
+            }
+            other => panic!("expected clamped Windowed bounds, got {other:?}"),
+        }
+
+        // Remembered maximized state or explicit Maximized mode opens maximized with restore size.
+        cfg.startup_size_mode = WindowStartupSizeMode::Maximized;
+        cfg.startup_width = 1360;
+        cfg.startup_height = 820;
+        match compute_startup_window_bounds(&cfg, Some(work_area)) {
+            WindowBounds::Maximized(b) => {
+                assert_eq!(f32::from(b.size.width), 1360.0);
+                assert_eq!(f32::from(b.size.height), 820.0);
+            }
+            other => panic!("expected Maximized bounds, got {other:?}"),
+        }
+
+        // Persisted maximized bounds map to WindowBounds::Maximized.
+        let persisted_max = WindowBoundsState {
+            x: 100.0,
+            y: 80.0,
+            width: 1500.0,
+            height: 880.0,
+            maximized: true,
+            fullscreen: false,
+            display_id: None,
+        };
+        assert!(matches!(
+            gpui_window_bounds_from_persisted(&persisted_max),
+            WindowBounds::Maximized(_)
+        ));
     }
 }

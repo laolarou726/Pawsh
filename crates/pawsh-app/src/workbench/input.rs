@@ -5,8 +5,9 @@
 //! 4. Direct passthrough to the focused `Entity<TerminalPaneView>` (zero workbench re-render!)
 
 use crate::core_settings::{
-    CoreKeybindingsAction, CoreTerminalAction, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
-    TerminalAdvancedAction, keybindings_tab::format_gpui_keystroke_as_chord,
+    CoreKeybindingsAction, CoreTerminalAction, CoreWorkspaceAction, TAB_KEYBINDINGS, TAB_PLUGINS,
+    TAB_TERMINAL, TAB_WORKSPACE, TerminalAdvancedAction,
+    keybindings_tab::format_gpui_keystroke_as_chord,
 };
 use crate::terminal_pane::font_plan::parse_font_features_list;
 use crate::terminal_pane::input::key_down_to_terminal_input;
@@ -585,6 +586,14 @@ impl PawshWorkbench {
             cx.stop_propagation();
             return;
         }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_WORKSPACE
+            && (self.state.workspace_ui.width_focused || self.state.workspace_ui.height_focused)
+            && self.handle_core_workspace_size_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
 
         // 2. Active plugin UI keyboard handlers (modals, command palette, sidebar filter, settings tabs)
         let plugin_handled = self.with_input_view(true, window, cx, |ui_ext, view, window, cx| {
@@ -1084,6 +1093,28 @@ impl PawshWorkbench {
             }
             return;
         }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_WORKSPACE
+            && (self.state.workspace_ui.width_focused || self.state.workspace_ui.height_focused)
+        {
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            if !digits.is_empty() {
+                let input = if self.state.workspace_ui.width_focused {
+                    &mut self.state.workspace_ui.width_input
+                } else {
+                    &mut self.state.workspace_ui.height_input
+                };
+                let selected_len = input.selection_range().map_or(0, |r| r.len());
+                let remaining = 4usize.saturating_sub(input.len().saturating_sub(selected_len));
+                if remaining > 0 {
+                    let capped: String = digits.chars().take(remaining).collect();
+                    if input.insert_str(&capped) {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
 
         // 2. Active plugin UI text input handlers
         let plugin_handled =
@@ -1412,6 +1443,76 @@ impl PawshWorkbench {
             return true;
         }
         false
+    }
+
+    fn handle_core_workspace_size_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let editing_width = self.state.workspace_ui.width_focused;
+        let input = if editing_width {
+            &mut self.state.workspace_ui.width_input
+        } else {
+            &mut self.state.workspace_ui.height_input
+        };
+        match input.handle_keystroke_with_filter(ks, cx, false, |ch| ch.is_ascii_digit()) {
+            TextEditOutcome::TextChanged => {
+                if input.len() > 4 {
+                    let truncated: String = input.text().chars().take(4).collect();
+                    input.set_text(truncated);
+                }
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+                cx.notify();
+                true
+            }
+            "tab" => {
+                if editing_width {
+                    self.state.workspace_ui.width_focused = false;
+                    self.state.workspace_ui.width_input.collapse_selection();
+                    self.state.workspace_ui.height_focused = true;
+                    self.state.workspace_ui.height_input.select_all();
+                } else {
+                    self.state.workspace_ui.height_focused = false;
+                    self.state.workspace_ui.height_input.collapse_selection();
+                    self.state.workspace_ui.width_focused = true;
+                    self.state.workspace_ui.width_input.select_all();
+                }
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let (width, height) = self
+                    .state
+                    .workspace_ui
+                    .parse_dimensions(&self.state.config.window);
+                self.handle_core_workspace_action(
+                    CoreWorkspaceAction::SetStartupSize { width, height },
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
     }
 }
 

@@ -274,14 +274,17 @@ mod tests {
                 let ws = WorkspaceSettings::default();
                 let mut win_cfg = WindowSettings::default();
                 win_cfg.quake.enabled = true;
+                let ws_ui = pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&win_cfg);
                 let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
                 let tb = Rc::clone(&self.tab_bounds);
                 let real_tab = div()
                     .relative()
                     .w(px(self.content_w))
                     .child(render_workspace_tab(
+                        &ws_ui,
                         &ws,
                         &win_cfg,
+                        (1240, 780),
                         pawsh_config::ActiveSessionsDisplay::default(),
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
@@ -487,12 +490,16 @@ mod tests {
                     page_transition: &self.pages,
                 };
                 let ui_ext = self.ui_ext.borrow();
+                let ws_ui =
+                    pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&self.win_cfg);
                 let el = render_core_settings_modal(
                     &self.active_tab,
                     &modal_motion,
                     &self.terminal_ui,
                     &self.kb_ui,
                     &self.plugins_ui,
+                    &ws_ui,
+                    (1240, 780),
                     &self.kb_cfg,
                     &[],
                     &self.ws_cfg,

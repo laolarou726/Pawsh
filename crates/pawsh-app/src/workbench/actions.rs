@@ -2448,6 +2448,11 @@ impl PawshWorkbench {
                 persist = true;
                 update_panes = true;
             }
+            CoreTerminalAction::SetClickToMoveCursor(mode) => {
+                self.state.config.terminal.click_to_move_cursor = mode;
+                persist = true;
+                update_panes = true;
+            }
             CoreTerminalAction::SetOsc52Clipboard(enabled) => {
                 self.state.config.terminal.osc52_clipboard = enabled;
                 persist = true;
@@ -3137,6 +3142,161 @@ impl PawshWorkbench {
                         - self.state.config.workspace.max_closed_tab_history;
                     self.state.closed_tabs.drain(..excess);
                 }
+            }
+            CoreWorkspaceAction::SetStartupSizeMode(mode) => {
+                self.state.config.window.startup_size_mode = mode;
+                if mode == pawsh_config::WindowStartupSizeMode::RememberLast
+                    && !self.quake_controller.visor_active
+                    && let Some((w, h, maximized)) =
+                        crate::workbench::workspace_persistence::capture_normal_window_size(
+                            window,
+                            self.last_normal_window_size,
+                        )
+                {
+                    self.last_normal_window_size = (w, h);
+                    let _ = self
+                        .state
+                        .config
+                        .window
+                        .record_remembered_size(w, h, maximized);
+                }
+            }
+            CoreWorkspaceAction::SetStartupSize { width, height } => {
+                let w = pawsh_config::WindowSettings::clamp_width(width);
+                let h = pawsh_config::WindowSettings::clamp_height(height);
+                self.state.config.window.startup_width = w;
+                self.state.config.window.startup_height = h;
+                if self.state.config.window.startup_size_mode
+                    == pawsh_config::WindowStartupSizeMode::RememberLast
+                {
+                    let _ = self.state.config.window.record_remembered_size(w, h, false);
+                }
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+            }
+            CoreWorkspaceAction::UseCurrentWindowSize => {
+                let (w, h, maximized) =
+                    crate::workbench::workspace_persistence::capture_normal_window_size(
+                        window,
+                        self.last_normal_window_size,
+                    )
+                    .unwrap_or_else(|| {
+                        (
+                            self.last_normal_window_size.0,
+                            self.last_normal_window_size.1,
+                            window.is_maximized(),
+                        )
+                    });
+                self.last_normal_window_size = (w, h);
+                self.state.config.window.startup_width = w;
+                self.state.config.window.startup_height = h;
+                if self.state.config.window.startup_size_mode
+                    == pawsh_config::WindowStartupSizeMode::RememberLast
+                {
+                    let _ = self
+                        .state
+                        .config
+                        .window
+                        .record_remembered_size(w, h, maximized);
+                }
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+            }
+            CoreWorkspaceAction::ApplyStartupSizeNow => {
+                // Commit any typed width/height edits before applying to the live window.
+                if self.state.workspace_ui.width_focused || self.state.workspace_ui.height_focused {
+                    let (w, h) = self
+                        .state
+                        .workspace_ui
+                        .parse_dimensions(&self.state.config.window);
+                    self.state.config.window.startup_width = w;
+                    self.state.config.window.startup_height = h;
+                    if self.state.config.window.startup_size_mode
+                        == pawsh_config::WindowStartupSizeMode::RememberLast
+                    {
+                        let _ = self.state.config.window.record_remembered_size(w, h, false);
+                    }
+                    self.state.workspace_ui.clear_input_focus();
+                    self.state
+                        .workspace_ui
+                        .sync_inputs_from_window(&self.state.config.window);
+                }
+                self.apply_startup_size_to_window(window);
+            }
+            CoreWorkspaceAction::ResetStartupSize => {
+                self.state.config.window.startup_width =
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH;
+                self.state.config.window.startup_height =
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT;
+                let _ = self.state.config.window.clear_remembered_size();
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+            }
+            CoreWorkspaceAction::SetStartupWidthInputFocus(focused) => {
+                self.state.workspace_ui.width_focused = focused;
+                if focused {
+                    self.state.workspace_ui.height_focused = false;
+                    self.state.workspace_ui.height_input.collapse_selection();
+                } else {
+                    self.state.workspace_ui.width_input.collapse_selection();
+                }
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetStartupWidthInputSelection { anchor, cursor } => {
+                self.state.workspace_ui.width_focused = true;
+                self.state.workspace_ui.height_focused = false;
+                self.state.workspace_ui.height_input.collapse_selection();
+                self.state
+                    .workspace_ui
+                    .width_input
+                    .set_selection(anchor, cursor);
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::ClearStartupWidthInput => {
+                self.state.workspace_ui.width_input.clear();
+                self.state.workspace_ui.width_focused = true;
+                self.state.workspace_ui.height_focused = false;
+                self.state.workspace_ui.height_input.collapse_selection();
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetStartupHeightInputFocus(focused) => {
+                self.state.workspace_ui.height_focused = focused;
+                if focused {
+                    self.state.workspace_ui.width_focused = false;
+                    self.state.workspace_ui.width_input.collapse_selection();
+                } else {
+                    self.state.workspace_ui.height_input.collapse_selection();
+                }
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetStartupHeightInputSelection { anchor, cursor } => {
+                self.state.workspace_ui.height_focused = true;
+                self.state.workspace_ui.width_focused = false;
+                self.state.workspace_ui.width_input.collapse_selection();
+                self.state
+                    .workspace_ui
+                    .height_input
+                    .set_selection(anchor, cursor);
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::ClearStartupHeightInput => {
+                self.state.workspace_ui.height_input.clear();
+                self.state.workspace_ui.height_focused = true;
+                self.state.workspace_ui.width_focused = false;
+                self.state.workspace_ui.width_input.collapse_selection();
+                cx.notify();
+                return;
             }
             CoreWorkspaceAction::SetActiveSessionsDisplay(mode) => {
                 let follow = self.apply_active_sessions_display(mode, window, cx);

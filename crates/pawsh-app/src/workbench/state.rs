@@ -2,7 +2,8 @@
 //! or plugin-private UI fields.
 
 use crate::core_settings::{
-    CoreKeybindingsUiState, CorePluginsUiState, CoreTerminalUiState, TAB_TERMINAL,
+    CoreKeybindingsUiState, CorePluginsUiState, CoreTerminalUiState, CoreWorkspaceUiState,
+    TAB_TERMINAL,
 };
 use crate::workbench::close_confirm::CloseConfirmSessionItem;
 use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
@@ -323,6 +324,7 @@ pub struct CoreState {
     pub terminal_ui: CoreTerminalUiState,
     pub keybindings_ui: CoreKeybindingsUiState,
     pub plugins_ui: CorePluginsUiState,
+    pub workspace_ui: CoreWorkspaceUiState,
     pub active_notice: Option<ActiveSessionNotice>,
     pub local_profiles: LocalProfileCatalog,
     /// Persisted recent & pinned local workspace folders shown in the New Local Session dropdown.
@@ -408,6 +410,7 @@ impl CoreState {
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;
+        let workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
         let recent_workspaces = config_store.load_recent_workspaces_or_default();
 
         let mut sessions = HashMap::new();
@@ -432,6 +435,7 @@ impl CoreState {
             },
             keybindings_ui: CoreKeybindingsUiState::default(),
             plugins_ui: CorePluginsUiState::default(),
+            workspace_ui,
             active_notice: None,
             local_profiles,
             recent_workspaces,
@@ -463,6 +467,7 @@ impl CoreState {
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;
+        let workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
         let recent_workspaces = config_store.load_recent_workspaces_or_default();
         Self {
             window_id: WindowId::new(),
@@ -483,6 +488,7 @@ impl CoreState {
             },
             keybindings_ui: CoreKeybindingsUiState::default(),
             plugins_ui: CorePluginsUiState::default(),
+            workspace_ui,
             active_notice: None,
             local_profiles,
             recent_workspaces,

@@ -7,8 +7,8 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, BorrowAppContext, Bounds, Entity, QuitMode,
-    WindowBackgroundAppearance, px, size,
+    AnyWindowHandle, App, AppContext, BorrowAppContext, Entity, QuitMode,
+    WindowBackgroundAppearance,
 };
 use pawsh_app::bootstrap::{create_builtin_plugins, start_app_ipc_server};
 use pawsh_app::cli::{
@@ -24,7 +24,9 @@ use pawsh_app::session_manager::create_shared_io_runtime;
 use pawsh_app::updater::UpdateManager;
 use pawsh_app::workbench::ipc_handler::handle_ipc_request_in_app;
 use pawsh_app::workbench::quake_hotkey::GlobalQuakeHotkeyManager;
-use pawsh_app::workbench::workspace_persistence::gpui_bounds_from_persisted;
+use pawsh_app::workbench::workspace_persistence::{
+    gpui_window_bounds_from_persisted, resolve_startup_window_bounds,
+};
 use pawsh_app::workbench::{
     PawshWorkbench, WorkbenchStartupMode, all_workbench_windows, select_quake_target_window,
 };
@@ -36,7 +38,7 @@ use pawsh_motion::system::detect_os_reduce_motion_cached;
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, HostAction, PluginHost, SessionCwdUpdate, WorkspaceHub,
 };
-use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options};
+use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options_with_bounds};
 use pawsh_ui::{DispatchPluginCommand, PawshAssets, UiExtensionRegistry};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -404,15 +406,15 @@ fn spawn_main_workbench_window(
         Some(restored_windows.remove(0))
     };
 
-    let primary_bounds = primary_restored
+    let primary_window_bounds = primary_restored
         .as_ref()
         .filter(|_| config.workspace.restore_window_bounds)
         .and_then(|w| w.bounds.as_ref())
         .map_or_else(
-            || Bounds::centered(None, size(px(1240.0), px(780.0)), cx),
-            gpui_bounds_from_persisted,
+            || resolve_startup_window_bounds(&config.window, cx),
+            gpui_window_bounds_from_persisted,
         );
-    let options = pawsh_window_options(primary_bounds, window_background);
+    let options = pawsh_window_options_with_bounds(primary_window_bounds, None, window_background);
     let primary_mode = primary_restored.map_or(
         WorkbenchStartupMode::Default,
         WorkbenchStartupMode::RestoreWindow,
@@ -457,15 +459,16 @@ fn spawn_main_workbench_window(
 
     // Open any additional restored workspace windows (multi-window restoration).
     for extra_win in restored_windows {
-        let extra_bounds = if config_extra.workspace.restore_window_bounds {
+        let extra_window_bounds = if config_extra.workspace.restore_window_bounds {
             extra_win.bounds.as_ref().map_or_else(
-                || Bounds::centered(None, size(px(1240.0), px(780.0)), cx),
-                gpui_bounds_from_persisted,
+                || resolve_startup_window_bounds(&config_extra.window, cx),
+                gpui_window_bounds_from_persisted,
             )
         } else {
-            Bounds::centered(None, size(px(1240.0), px(780.0)), cx)
+            resolve_startup_window_bounds(&config_extra.window, cx)
         };
-        let extra_options = pawsh_window_options(extra_bounds, window_background);
+        let extra_options =
+            pawsh_window_options_with_bounds(extra_window_bounds, None, window_background);
         let store_clone = config_store_extra.clone();
         let cfg_clone = config_extra.clone();
         let opts_clone = cli_extra.for_secondary_window();
