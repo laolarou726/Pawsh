@@ -266,6 +266,46 @@ pawsh_core::define_catalog! {
             en: "Disable Quake mode and restore the normal window",
             zh_cn: "关闭 Quake 下拉模式并恢复为普通窗口",
         },
+        CoreQuakeSwapBarsTitle => "core.quake_swap_bars.title" {
+            en: "Quake: Swap Tab Bar & Status Bar",
+            zh_cn: "Quake：互换标签栏与状态栏",
+        },
+        CoreQuakeSwapBarsDesc => "core.quake_swap_bars.desc" {
+            en: "Swap top and bottom chrome bars in Quake mode",
+            zh_cn: "在 Quake 模式下互换顶部与底部栏位置",
+        },
+        CoreQuakeToggleCompactBarsTitle => "core.quake_toggle_compact_bars.title" {
+            en: "Quake: Toggle Compact Bars",
+            zh_cn: "Quake：切换紧凑栏高度",
+        },
+        CoreQuakeToggleCompactBarsDesc => "core.quake_toggle_compact_bars.desc" {
+            en: "Toggle compact tab bar and status bar heights in Quake mode",
+            zh_cn: "切换 Quake 模式下的紧凑标签栏与状态栏高度",
+        },
+        CoreQuakeToggleZenTitle => "core.quake_toggle_zen.title" {
+            en: "Quake: Toggle Zen Layout",
+            zh_cn: "Quake：切换专注布局",
+        },
+        CoreQuakeToggleZenDesc => "core.quake_toggle_zen.desc" {
+            en: "Hide or restore chrome bars and sidebars in Quake mode",
+            zh_cn: "在 Quake 模式下隐藏或恢复所有边框栏与侧栏",
+        },
+        CoreQuakeCycleEdgeTitle => "core.quake_cycle_edge.title" {
+            en: "Quake: Cycle Screen Edge",
+            zh_cn: "Quake：切换停靠边缘",
+        },
+        CoreQuakeCycleEdgeDesc => "core.quake_cycle_edge.desc" {
+            en: "Move the Quake drop-down visor to the next screen edge",
+            zh_cn: "将 Quake 下拉窗口切换到下一个屏幕边缘",
+        },
+        CoreQuakeToggleKeepOpenTitle => "core.quake_toggle_keep_open.title" {
+            en: "Quake: Toggle Keep Visor Open",
+            zh_cn: "Quake：保持下拉窗打开",
+        },
+        CoreQuakeToggleKeepOpenDesc => "core.quake_toggle_keep_open.desc" {
+            en: "Temporarily pause hide-on-blur for the active Quake visor",
+            zh_cn: "临时暂停当前 Quake 下拉窗的失焦自动隐藏",
+        },
         CoreMinimizeToTrayTitle => "core.minimize_to_tray.title" {
             en: "Minimize to System Tray",
             zh_cn: "最小化到系统托盘",

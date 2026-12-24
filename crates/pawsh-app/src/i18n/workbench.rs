@@ -141,6 +141,14 @@ pawsh_core::define_catalog! {
             en: "Exit Quake Visor Mode",
             zh_cn: "退出 Quake 下拉模式",
         },
+        TooltipQuakeKeepOpenPin => "tooltip.quake_keep_open_pin" {
+            en: "Keep Visor Open (Pause Auto-Hide)",
+            zh_cn: "保持下拉窗显示（暂停失焦隐藏）",
+        },
+        TooltipQuakeKeepOpenUnpin => "tooltip.quake_keep_open_unpin" {
+            en: "Resume Auto-Hide on Blur",
+            zh_cn: "恢复失焦自动隐藏",
+        },
         TooltipNewWindow => "tooltip.new_window" {
             en: "New Window",
             zh_cn: "新建窗口",

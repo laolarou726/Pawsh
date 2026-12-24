@@ -21,8 +21,9 @@ pub use commands::AppCmdKey;
 pub use desktop::DesktopKey;
 pub use plugins_meta::{
     BUILTIN_PLUGINS_META, PLUGINS_META_CORE_BUNDLES, PLUGINS_META_CORE_EN, PLUGINS_META_CORE_ZH_CN,
-    PLUGINS_META_OOBE_BUNDLES, PLUGINS_META_OOBE_EN, PLUGINS_META_OOBE_ZH_CN, PluginMetaEntry,
-    localized_plugin_desc, localized_plugin_name, plugin_meta,
+    PLUGINS_META_OOBE_BUNDLES, PLUGINS_META_OOBE_EN, PLUGINS_META_OOBE_ZH_CN,
+    PluginDisplayCategory, PluginMetaEntry, classify_plugin_category, localized_plugin_desc,
+    localized_plugin_name, plugin_meta,
 };
 pub use settings::AppSettingsKey;
 pub use workbench::WorkbenchKey;

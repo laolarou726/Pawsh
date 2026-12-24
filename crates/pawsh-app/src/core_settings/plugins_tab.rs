@@ -1,29 +1,158 @@
 //! Core built-in `Plugins` Manager preferences tab.
 //!
 //! Always available even when 100% of plugins are disabled so users can inspect every
-//! registered plugin, see capability and fault status, toggle individual plugins live
-//! without restarting, or switch between Full and Core-Only modes with one click.
+//! registered plugin, filter by live multi-token search or category, see capability and
+//! fault status, toggle individual plugins live without restarting, or switch between
+//! Full and Core-Only modes with one click.
 
-use crate::i18n::{AppSettingsKey, localized_plugin_desc, localized_plugin_name};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, SectionHeader,
-    Switch, Tone,
+use crate::i18n::{
+    AppSettingsKey, PluginDisplayCategory, classify_plugin_category, localized_plugin_desc,
+    localized_plugin_name, plugin_meta,
 };
-use pawsh_core::{CoreKey, I18nSnapshot};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use pawsh_components::{
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState,
+    SearchInput, SectionHeader, Switch, TextEditState, Tone,
+};
+use pawsh_core::{CoreKey, I18nSnapshot, Locale};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{HostAction, PluginDescriptor, PluginState};
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
 use pawsh_ui::{HostActionSink, I18nUiExt};
+use rustc_hash::FxHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+/// Interactive UI state for Preferences -> Plugins owned by `CoreState`.
+#[derive(Clone, Debug, Default)]
+pub struct CorePluginsUiState {
+    pub search_input: TextEditState,
+    pub search_focused: bool,
+    /// `None` shows all categories; `Some(cat)` filters to a single category.
+    pub selected_category: Option<PluginDisplayCategory>,
+}
+
+impl CorePluginsUiState {
+    /// Clears search input focus and collapses selection; returns `true` if previously focused.
+    pub fn clear_input_focus(&mut self) -> bool {
+        if self.search_focused {
+            self.search_focused = false;
+            self.search_input.collapse_selection();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Actions emitted by Core's `Plugins` preferences tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorePluginsAction {
+    FocusSearch,
+    BlurSearch,
+    SetSearchSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearSearch,
+    SelectCategory(Option<PluginDisplayCategory>),
+    ResetFilters,
+}
+
+/// Callback invoked for interactive search/filter actions inside the `Plugins` tab.
+pub type CorePluginsCallback =
+    Rc<dyn Fn(CorePluginsAction, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
+/// Stable zero-allocation hash for plugin IDs used in GPUI tuple `ElementId`s so filtering
+/// never swaps spring animation state between different plugin cards.
+#[inline]
+fn plugin_element_id_hash(plugin_id: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    plugin_id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Splits a raw search query into lowercase non-empty whitespace-delimited tokens.
+#[must_use]
+pub fn parse_search_tokens(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Returns `true` when `desc` matches every token in `query_tokens` across localized
+/// name/description, bilingual canonical metadata, plugin ID, and category labels.
+#[must_use]
+pub fn plugin_matches_query(
+    desc: &PluginDescriptor,
+    query_tokens: &[String],
+    i18n: &I18nSnapshot,
+) -> bool {
+    if query_tokens.is_empty() {
+        return true;
+    }
+
+    let manifest = &desc.manifest;
+    let id = manifest.id.as_str();
+    let category = classify_plugin_category(id, manifest.category);
+
+    let localized_name = localized_plugin_name(id, manifest.name, i18n).to_lowercase();
+    let localized_desc = localized_plugin_desc(id, manifest.description, i18n).to_lowercase();
+    let id_l = id.to_lowercase();
+    let manifest_name_l = manifest.name.to_lowercase();
+    let manifest_desc_l = manifest.description.to_lowercase();
+    let cat_localized_l = i18n.msg(category.i18n_key()).to_lowercase();
+    let cat_en_l = category.i18n_key().resolve(Locale::En).to_lowercase();
+    let manifest_cat_l = manifest.category.label().to_lowercase();
+
+    let meta = plugin_meta(id);
+    let meta_name_en = meta.map(|m| m.name_en.to_lowercase());
+    let meta_desc_en = meta.map(|m| m.desc_en.to_lowercase());
+    let meta_name_zh = meta.map(|m| m.name_zh_cn.to_lowercase());
+    let meta_desc_zh = meta.map(|m| m.desc_zh_cn.to_lowercase());
+
+    query_tokens.iter().all(|tok| {
+        let t = tok.as_str();
+        localized_name.contains(t)
+            || localized_desc.contains(t)
+            || id_l.contains(t)
+            || manifest_name_l.contains(t)
+            || manifest_desc_l.contains(t)
+            || cat_localized_l.contains(t)
+            || cat_en_l.contains(t)
+            || manifest_cat_l.contains(t)
+            || meta_name_en.as_deref().is_some_and(|s| s.contains(t))
+            || meta_desc_en.as_deref().is_some_and(|s| s.contains(t))
+            || meta_name_zh.as_deref().is_some_and(|s| s.contains(t))
+            || meta_desc_zh.as_deref().is_some_and(|s| s.contains(t))
+    })
+}
+
+const fn category_index(cat: PluginDisplayCategory) -> usize {
+    match cat {
+        PluginDisplayCategory::Appearance => 0,
+        PluginDisplayCategory::Productivity => 1,
+        PluginDisplayCategory::Remote => 2,
+        PluginDisplayCategory::Workspace => 3,
+    }
+}
 
 /// Renders Core's built-in `Plugins` manager tab inside the Preferences drawer.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI plugins tab threads independent state, descriptors, theme, and callbacks"
+)]
 pub fn render_plugins_tab(
+    ui_state: &CorePluginsUiState,
     descriptors: &[PluginDescriptor],
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
     sink: &HostActionSink,
+    on_action: &CorePluginsCallback,
 ) -> AnyElement {
     let comp = &theme.components;
     let total = descriptors.len();
@@ -45,18 +174,219 @@ pub fn render_plugins_tab(
             .into_any_element();
     }
 
+    let query_tokens = parse_search_tokens(ui_state.search_input.text());
+    let mut category_totals = [0usize; 4];
+    let mut category_matches: [Vec<&PluginDescriptor>; 4] = [
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
+
+    for desc in descriptors {
+        let cat = classify_plugin_category(desc.manifest.id.as_str(), desc.manifest.category);
+        let idx = category_index(cat);
+        category_totals[idx] += 1;
+        if plugin_matches_query(desc, &query_tokens, i18n) {
+            category_matches[idx].push(desc);
+        }
+    }
+
+    let effective_category = ui_state
+        .selected_category
+        .filter(|&cat| category_totals[category_index(cat)] > 0);
+    let total_matched: usize = category_matches.iter().map(Vec::len).sum();
+    let visible_count = effective_category.map_or(total_matched, |cat| {
+        category_matches[category_index(cat)].len()
+    });
+    let is_filtered = !query_tokens.is_empty() || effective_category.is_some();
+
     let summary_text = if active_count == 0 {
         i18n.fmt_shared(AppSettingsKey::plugins_summary_core_only(total))
     } else {
         i18n.fmt_shared(AppSettingsKey::plugins_summary_active(active_count, total))
     };
 
+    let result_count = if is_filtered {
+        format!("{visible_count}/{total}")
+    } else {
+        total.to_string()
+    };
+
+    let search = render_search_bar(ui_state, result_count, i18n, comp, *motion, on_action);
+    let category_chips = render_category_filter_bar(
+        effective_category,
+        &category_totals,
+        &category_matches,
+        total_matched,
+        i18n,
+        comp,
+        *motion,
+        on_action,
+    );
+    let quick_actions = render_quick_actions(descriptors, active_count, total, i18n, comp, *motion, sink);
+
+    let body = if visible_count == 0 {
+        let reset_cb = Rc::clone(on_action);
+        Card::new(comp)
+            .padding(12.0)
+            .motion(*motion)
+            .child(
+                EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsNoMatches), comp)
+                    .description(i18n.msg_shared(AppSettingsKey::PluginsNoMatchesDesc))
+                    .icon(IconName::Search)
+                    .action(
+                        i18n.msg_shared(AppSettingsKey::PluginsResetFilters),
+                        move |window, cx| reset_cb(CorePluginsAction::ResetFilters, window, cx),
+                    )
+                    .motion(*motion),
+            )
+            .into_any_element()
+    } else {
+        render_grouped_plugin_list(
+            effective_category,
+            &category_matches,
+            i18n,
+            theme,
+            motion,
+            sink,
+        )
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
+                .trailing(summary_text),
+        )
+        .child(search)
+        .child(category_chips)
+        .child(quick_actions)
+        .child(Divider::horizontal(comp))
+        .child(body)
+        .into_any_element()
+}
+
+fn render_search_bar(
+    ui_state: &CorePluginsUiState,
+    result_count: String,
+    i18n: &I18nSnapshot,
+    comp: &pawsh_components::ComponentTheme,
+    motion: MotionPolicy,
+    on_action: &CorePluginsCallback,
+) -> AnyElement {
+    let focus_cb = Rc::clone(on_action);
+    let sel_cb = Rc::clone(on_action);
+    let clear_cb = Rc::clone(on_action);
+    SearchInput::new(
+        "core-plugins-search",
+        ui_state.search_input.text().to_string(),
+        IconName::Search,
+        comp,
+    )
+    .state(&ui_state.search_input)
+    .placeholder(i18n.msg_shared(AppSettingsKey::PluginsSearchPlaceholder))
+    .focused(ui_state.search_focused)
+    .size(ControlSize::Md)
+    .clear_icon(IconName::Close)
+    .clear_tooltip(i18n.msg_shared(AppSettingsKey::PluginsClearSearch))
+    .result_count(result_count)
+    .motion(motion)
+    .on_focus(move |window, cx| focus_cb(CorePluginsAction::FocusSearch, window, cx))
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_cb(
+            CorePluginsAction::SetSearchSelection { anchor, cursor },
+            window,
+            cx,
+        );
+    })
+    .on_clear(move |window, cx| clear_cb(CorePluginsAction::ClearSearch, window, cx))
+    .into_any_element()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "filter chip bar receives category totals, match buckets, theme, and callback"
+)]
+fn render_category_filter_bar(
+    effective_category: Option<PluginDisplayCategory>,
+    category_totals: &[usize; 4],
+    category_matches: &[Vec<&PluginDescriptor>; 4],
+    total_matched: usize,
+    i18n: &I18nSnapshot,
+    comp: &pawsh_components::ComponentTheme,
+    motion: MotionPolicy,
+    on_action: &CorePluginsCallback,
+) -> AnyElement {
+    let all_cb = Rc::clone(on_action);
+    let mut bar = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(5.0))
+        .child(
+            Chip::new(
+                "plugins-cat-all",
+                format!("{} ({total_matched})", i18n.msg(AppSettingsKey::PluginsFilterAll)),
+                comp,
+            )
+            .active(effective_category.is_none())
+            .bordered(true)
+            .tone(Tone::Accent)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                all_cb(CorePluginsAction::SelectCategory(None), window, cx);
+            }),
+        );
+
+    for cat in PluginDisplayCategory::ALL {
+        let idx = category_index(cat);
+        if category_totals[idx] == 0 {
+            continue;
+        }
+        let cat_cb = Rc::clone(on_action);
+        let match_count = category_matches[idx].len();
+        bar = bar.child(
+            Chip::new(
+                SharedString::from(format!("plugins-cat-{}", cat.slug())),
+                format!("{} ({match_count})", i18n.msg(cat.i18n_key())),
+                comp,
+            )
+            .icon(cat.icon())
+            .active(effective_category == Some(cat))
+            .bordered(true)
+            .tone(Tone::Accent)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                cat_cb(CorePluginsAction::SelectCategory(Some(cat)), window, cx);
+            }),
+        );
+    }
+
+    bar.into_any_element()
+}
+
+fn render_quick_actions(
+    descriptors: &[PluginDescriptor],
+    active_count: usize,
+    total: usize,
+    i18n: &I18nSnapshot,
+    comp: &pawsh_components::ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
     let all_ids_enable: Vec<_> = descriptors.iter().map(|d| d.manifest.id.clone()).collect();
     let all_ids_disable = all_ids_enable.clone();
     let sink_enable_all = sink.clone();
     let sink_disable_all = sink.clone();
 
-    let quick_actions = div()
+    div()
         .w_full()
         .flex()
         .items_center()
@@ -76,7 +406,7 @@ pub fn render_plugins_tab(
             .size(ControlSize::Sm)
             .icon(IconName::CheckSquare)
             .disabled(active_count == total)
-            .motion(*motion)
+            .motion(motion)
             .on_click(move |window, cx| {
                 for id in &all_ids_enable {
                     sink_enable_all(
@@ -100,7 +430,7 @@ pub fn render_plugins_tab(
             .size(ControlSize::Sm)
             .icon(IconName::Close)
             .disabled(active_count == 0)
-            .motion(*motion)
+            .motion(motion)
             .on_click(move |window, cx| {
                 for id in &all_ids_disable {
                     sink_disable_all(
@@ -113,30 +443,65 @@ pub fn render_plugins_tab(
                     );
                 }
             }),
-        );
-
-    let mut list = div().w_full().flex().flex_col().gap(px(8.0));
-    for (idx, desc) in descriptors.iter().enumerate() {
-        list = list.child(render_plugin_card(idx, desc, i18n, theme, motion, sink));
-    }
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
-                .trailing(summary_text),
         )
-        .child(quick_actions)
-        .child(Divider::horizontal(comp))
-        .child(list)
         .into_any_element()
 }
 
+fn render_grouped_plugin_list(
+    effective_category: Option<PluginDisplayCategory>,
+    category_matches: &[Vec<&PluginDescriptor>; 4],
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let comp = &theme.components;
+    let mut groups = div().w_full().flex().flex_col().gap(px(14.0));
+
+    for cat in PluginDisplayCategory::ALL {
+        if let Some(selected) = effective_category
+            && selected != cat
+        {
+            continue;
+        }
+        let items = &category_matches[category_index(cat)];
+        if items.is_empty() {
+            continue;
+        }
+        let cat_active = items
+            .iter()
+            .filter(|d| d.state == PluginState::Active)
+            .count();
+
+        let mut list = div().w_full().flex().flex_col().gap(px(8.0));
+        for desc in items {
+            list = list.child(render_plugin_card(desc, i18n, theme, motion, sink));
+        }
+
+        groups = groups.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    SectionHeader::new(i18n.msg_shared(cat.i18n_key()), comp)
+                        .icon(cat.icon())
+                        .trailing(
+                            i18n.fmt_shared(AppSettingsKey::plugins_group_count(
+                                cat_active,
+                                items.len(),
+                            )),
+                        ),
+                )
+                .child(list),
+        );
+    }
+
+    groups.into_any_element()
+}
+
 fn render_plugin_card(
-    idx: usize,
     desc: &PluginDescriptor,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -145,6 +510,7 @@ fn render_plugin_card(
 ) -> AnyElement {
     let comp = &theme.components;
     let manifest = &desc.manifest;
+    let id_hash = plugin_element_id_hash(manifest.id.as_str());
     let is_active = desc.state == PluginState::Active;
     let is_faulted = desc.state == PluginState::Faulted;
 
@@ -161,7 +527,7 @@ fn render_plugin_card(
     let target_enabled = !desc.enabled;
     let sink_toggle = sink.clone();
 
-    let toggle = Switch::new(("plugin-toggle", idx), desc.enabled, comp)
+    let toggle = Switch::new(("plugin-toggle", id_hash), desc.enabled, comp)
         .size(ControlSize::Sm)
         .motion(*motion)
         .on_toggle(move |window, cx| {
@@ -293,7 +659,7 @@ fn render_plugin_card(
     if let Some(reason) = &desc.fault_reason {
         card_body = card_body.child(
             Banner::new(
-                ("plugin-fault", idx),
+                ("plugin-fault", id_hash),
                 i18n.fmt_shared(AppSettingsKey::plugins_error_prefix(reason)),
                 comp,
             )
@@ -312,4 +678,226 @@ fn render_plugin_card(
         .motion(*motion)
         .child(card_body)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::init_app_i18n;
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext, Window, size};
+    use pawsh_core::{PluginId, SurfaceStyle, ThemePalette, global_i18n};
+    use pawsh_plugin_api::{PluginCapabilities, PluginCategory, PluginManifest};
+    use pawsh_ui::host_action_sink;
+
+    fn sample_descriptor(
+        id: &'static str,
+        name: &'static str,
+        description: &'static str,
+        category: PluginCategory,
+        state: PluginState,
+    ) -> PluginDescriptor {
+        PluginDescriptor {
+            manifest: PluginManifest {
+                id: PluginId::from(id),
+                name,
+                version: "1.0.0",
+                description,
+                author: "Pawsh",
+                category,
+                capabilities: PluginCapabilities::empty(),
+                optional_dependencies: &[],
+                enabled_by_default: true,
+            },
+            state,
+            enabled: state == PluginState::Active,
+            fault_reason: None,
+        }
+    }
+
+    fn sample_catalog() -> Vec<PluginDescriptor> {
+        vec![
+            sample_descriptor(
+                "pawsh.themes",
+                "Themes",
+                "Built-in themes",
+                PluginCategory::Appearance,
+                PluginState::Active,
+            ),
+            sample_descriptor(
+                "pawsh.ai",
+                "AI Assistant",
+                "Command generation",
+                PluginCategory::Utility,
+                PluginState::Inactive,
+            ),
+            sample_descriptor(
+                "pawsh.ssh_tunnels",
+                "SSH Tunnels",
+                "Port forwards",
+                PluginCategory::Transport,
+                PluginState::Active,
+            ),
+            sample_descriptor(
+                "pawsh.rdp",
+                "RDP Remote Desktop",
+                "RDP remote desktop sessions",
+                PluginCategory::Transport,
+                PluginState::Active,
+            ),
+            sample_descriptor(
+                "pawsh.split_panes",
+                "Split Panes",
+                "Splits",
+                PluginCategory::Layout,
+                PluginState::Active,
+            ),
+        ]
+    }
+
+    #[test]
+    fn plugin_matches_query_supports_multi_token_id_bilingual_and_category_search() {
+        init_app_i18n(Some(Locale::ZhCn));
+        let zh = global_i18n().snapshot();
+        init_app_i18n(Some(Locale::En));
+        let en = global_i18n().snapshot();
+
+        let catalog = sample_catalog();
+        let themes = &catalog[0];
+        let tunnels = &catalog[2];
+        let rdp = &catalog[3];
+        let splits = &catalog[4];
+
+        // Empty query matches everything.
+        assert!(plugin_matches_query(themes, &[], &en));
+        // Multi-token match.
+        assert!(plugin_matches_query(
+            rdp,
+            &parse_search_tokens("remote desktop"),
+            &en
+        ));
+        assert!(!plugin_matches_query(
+            tunnels,
+            &parse_search_tokens("remote desktop"),
+            &en
+        ));
+        // Plugin ID match.
+        assert!(plugin_matches_query(
+            tunnels,
+            &parse_search_tokens("pawsh.ssh_tunnels"),
+            &en
+        ));
+        // Bilingual search: English query in ZH-CN locale and Chinese query in EN locale.
+        assert!(plugin_matches_query(
+            tunnels,
+            &parse_search_tokens("ssh tunnel"),
+            &zh
+        ));
+        assert!(plugin_matches_query(
+            themes,
+            &parse_search_tokens("主题"),
+            &en
+        ));
+        // Category-name search (English & Chinese).
+        assert!(plugin_matches_query(
+            splits,
+            &parse_search_tokens("workspace"),
+            &en
+        ));
+        assert!(plugin_matches_query(
+            themes,
+            &parse_search_tokens("外观"),
+            &zh
+        ));
+        // Non-matching query.
+        assert!(!plugin_matches_query(
+            themes,
+            &parse_search_tokens("nonexistent_plugin_xyz"),
+            &en
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn plugins_tab_renders_search_categories_and_empty_state_across_locales_and_widths(
+        cx: &mut TestAppContext,
+    ) {
+        struct PluginsTabHarness {
+            ui: CorePluginsUiState,
+            descriptors: Vec<PluginDescriptor>,
+            locale: Locale,
+            theme: ResolvedTheme,
+            width: f32,
+        }
+
+        impl Render for PluginsTabHarness {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                init_app_i18n(Some(self.locale));
+                let i18n = global_i18n().snapshot();
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let on_action: CorePluginsCallback = Rc::new(|_, _, _| {});
+                div().w(px(self.width)).p(px(12.0)).child(render_plugins_tab(
+                    &self.ui,
+                    &self.descriptors,
+                    &i18n,
+                    &self.theme,
+                    &motion,
+                    &sink,
+                    &on_action,
+                ))
+            }
+        }
+
+        let dark = ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        let light = ResolvedTheme::resolve(
+            &ThemePalette::core_light_default(),
+            &SurfaceStyle::core_opaque(),
+        );
+        let descriptors = sample_catalog();
+
+        let states = [
+            CorePluginsUiState::default(),
+            CorePluginsUiState {
+                selected_category: Some(PluginDisplayCategory::Remote),
+                ..CorePluginsUiState::default()
+            },
+            CorePluginsUiState {
+                search_input: TextEditState::new("ssh"),
+                search_focused: true,
+                selected_category: None,
+            },
+            CorePluginsUiState {
+                search_input: TextEditState::new("no_such_plugin_match"),
+                search_focused: false,
+                selected_category: None,
+            },
+        ];
+
+        for (theme, locale, width) in [
+            (dark, Locale::En, 432.0),
+            (light, Locale::ZhCn, 580.0),
+        ] {
+            let win = cx.open_window(size(px(640.0), px(640.0)), {
+                let descriptors = descriptors.clone();
+                move |_, _| PluginsTabHarness {
+                    ui: CorePluginsUiState::default(),
+                    descriptors,
+                    locale,
+                    theme,
+                    width,
+                }
+            });
+            for state in &states {
+                win.update(cx, |v, _, cx| {
+                    v.ui = state.clone();
+                    cx.notify();
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            }
+        }
+    }
 }

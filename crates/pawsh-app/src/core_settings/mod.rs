@@ -22,6 +22,7 @@ pub use keybindings_tab::{
     CoreKeybindingsAction, CoreKeybindingsCallback, CoreKeybindingsUiState, KeybindingsFilterMode,
     TAB_KEYBINDINGS,
 };
+pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
 use pawsh_components::{ButtonVariant, Icon, IconButton, IconSource, NavGroupHeader, NavRailItem};
 use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
@@ -222,6 +223,7 @@ pub fn render_core_settings_modal(
     modal_motion: &SettingsModalMotion<'_>,
     terminal_ui: &CoreTerminalUiState,
     keybindings_ui: &CoreKeybindingsUiState,
+    plugins_ui: &CorePluginsUiState,
     keybindings_cfg: &KeybindingsConfig,
     keybinding_conflicts: &[KeybindingConflict],
     workspace_settings: &WorkspaceSettings,
@@ -237,6 +239,7 @@ pub fn render_core_settings_modal(
     sink: &HostActionSink,
     on_terminal_action: &CoreTerminalCallback,
     on_keybindings_action: &CoreKeybindingsCallback,
+    on_plugins_action: &CorePluginsCallback,
     on_workspace_action: &CoreWorkspaceCallback,
     on_update_action: &CoreUpdateCallback,
 ) -> AnyElement {
@@ -504,9 +507,15 @@ pub fn render_core_settings_modal(
                 &motion,
                 on_update_action,
             ),
-            TAB_PLUGINS => {
-                plugins_tab::render_plugins_tab(view.plugin_descriptors, i18n, theme, &motion, sink)
-            }
+            TAB_PLUGINS => plugins_tab::render_plugins_tab(
+                plugins_ui,
+                view.plugin_descriptors,
+                i18n,
+                theme,
+                &motion,
+                sink,
+                on_plugins_action,
+            ),
             other => ui_extensions
                 .render_settings_tab(other, view, sink)
                 .unwrap_or_else(|| {
@@ -679,7 +688,9 @@ pub fn render_core_settings_modal(
         let blur_font_features = terminal_ui.font_features_focused;
         let blur_bell_path = terminal_ui.audio_bell_path_focused;
         let blur_log_dir = terminal_ui.log_dir_focused;
+        let blur_plugins_search = plugins_ui.search_focused;
         let cb_blur = on_terminal_action.clone();
+        let cb_plugins_blur = on_plugins_action.clone();
         modal_card = modal_card
             .occlude()
             .cursor_default()
@@ -690,6 +701,9 @@ pub fn render_core_settings_modal(
                 }
                 if blur_log_dir {
                     cb_blur(CoreTerminalAction::SetLogDirInputFocus(false), window, cx);
+                }
+                if blur_plugins_search {
+                    cb_plugins_blur(CorePluginsAction::BlurSearch, window, cx);
                 }
                 if (blur_font_features || blur_bell_path)
                     && let Some(handler) = cx.try_global::<TerminalAdvancedActionHandler>().cloned()
@@ -765,6 +779,7 @@ pub fn render_core_settings_drawer(
     modal_motion: &SettingsModalMotion<'_>,
     terminal_ui: &CoreTerminalUiState,
     keybindings_ui: &CoreKeybindingsUiState,
+    plugins_ui: &CorePluginsUiState,
     keybindings_cfg: &KeybindingsConfig,
     keybinding_conflicts: &[KeybindingConflict],
     workspace_settings: &WorkspaceSettings,
@@ -780,6 +795,7 @@ pub fn render_core_settings_drawer(
     sink: &HostActionSink,
     on_terminal_action: &CoreTerminalCallback,
     on_keybindings_action: &CoreKeybindingsCallback,
+    on_plugins_action: &CorePluginsCallback,
     on_workspace_action: &CoreWorkspaceCallback,
     on_update_action: &CoreUpdateCallback,
 ) -> AnyElement {
@@ -788,6 +804,7 @@ pub fn render_core_settings_drawer(
         modal_motion,
         terminal_ui,
         keybindings_ui,
+        plugins_ui,
         keybindings_cfg,
         keybinding_conflicts,
         workspace_settings,
@@ -803,6 +820,7 @@ pub fn render_core_settings_drawer(
         sink,
         on_terminal_action,
         on_keybindings_action,
+        on_plugins_action,
         on_workspace_action,
         on_update_action,
     )

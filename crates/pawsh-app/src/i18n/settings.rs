@@ -841,6 +841,50 @@ pawsh_core::define_catalog! {
             en: "Utility",
             zh_cn: "实用工具",
         },
+        PluginsSearchPlaceholder => "plugins.search_placeholder" {
+            en: "Search plugins…",
+            zh_cn: "搜索插件…",
+        },
+        PluginsClearSearch => "plugins.clear_search" {
+            en: "Clear Search",
+            zh_cn: "清空搜索",
+        },
+        PluginsFilterAll => "plugins.filter.all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        PluginsGroupAppearance => "plugins.group.appearance" {
+            en: "Appearance",
+            zh_cn: "外观",
+        },
+        PluginsGroupProductivity => "plugins.group.productivity" {
+            en: "Productivity",
+            zh_cn: "效率",
+        },
+        PluginsGroupRemote => "plugins.group.remote" {
+            en: "Remote & Transports",
+            zh_cn: "远程与传输",
+        },
+        PluginsGroupWorkspace => "plugins.group.workspace" {
+            en: "Workspace",
+            zh_cn: "工作区",
+        },
+        PluginsGroupCount => "plugins.group.count" (fn plugins_group_count(active, total)) {
+            en: "{active} / {total}",
+            zh_cn: "{active} / {total}",
+        },
+        PluginsNoMatches => "plugins.no_matches" {
+            en: "No matching plugins",
+            zh_cn: "无匹配的插件",
+        },
+        PluginsNoMatchesDesc => "plugins.no_matches_desc" {
+            en: "Try another search term or switch categories.",
+            zh_cn: "请尝试其他关键词或切换分类。",
+        },
+        PluginsResetFilters => "plugins.reset_filters" {
+            en: "Reset Filters",
+            zh_cn: "重置筛选",
+        },
 
         // Settings icon-button tooltips
         TooltipClose => "tooltip.close" {
@@ -1039,9 +1083,113 @@ pawsh_core::define_catalog! {
             en: "Window Size",
             zh_cn: "窗口占比",
         },
+        WorkspaceQuakeWidthLabel => "workspace.quake.width.label" {
+            en: "Cross Span",
+            zh_cn: "副轴宽度",
+        },
+        WorkspaceQuakeMarginLabel => "workspace.quake.margin.label" {
+            en: "Edge Margin",
+            zh_cn: "边缘间距",
+        },
+        WorkspaceQuakeMonitorLabel => "workspace.quake.monitor.label" {
+            en: "Monitor",
+            zh_cn: "显示器",
+        },
+        WorkspaceQuakeMonitorActive => "workspace.quake.monitor.active" {
+            en: "Active",
+            zh_cn: "当前",
+        },
+        WorkspaceQuakeMonitorPrimary => "workspace.quake.monitor.primary" {
+            en: "Primary",
+            zh_cn: "主屏",
+        },
+        WorkspaceQuakeMonitorCustom => "workspace.quake.monitor.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
         WorkspaceQuakeHideOnBlurTitle => "workspace.quake.hide_on_blur.title" {
             en: "Hide on Focus Loss",
             zh_cn: "失焦自动隐藏",
+        },
+        WorkspaceSectionQuakeLayout => "workspace.section.quake_layout" {
+            en: "QUAKE UI LAYOUT",
+            zh_cn: "QUAKE 界面布局",
+        },
+        WorkspaceQuakePresetLabel => "workspace.quake.preset.label" {
+            en: "Layout Preset",
+            zh_cn: "布局预设",
+        },
+        WorkspaceQuakePresetStandard => "workspace.quake.preset.standard" {
+            en: "Standard",
+            zh_cn: "标准",
+        },
+        WorkspaceQuakePresetBottomTabs => "workspace.quake.preset.bottom_tabs" {
+            en: "Bottom Tabs",
+            zh_cn: "底置标签",
+        },
+        WorkspaceQuakePresetMinimal => "workspace.quake.preset.minimal" {
+            en: "Minimal",
+            zh_cn: "精简",
+        },
+        WorkspaceQuakePresetZen => "workspace.quake.preset.zen" {
+            en: "Zen",
+            zh_cn: "专注",
+        },
+        WorkspaceQuakeSwapBarsTitle => "workspace.quake.swap_bars.title" {
+            en: "Swap Tab Bar & Status Bar",
+            zh_cn: "互换标签栏与状态栏位置",
+        },
+        WorkspaceQuakeCompactBarsTitle => "workspace.quake.compact_bars.title" {
+            en: "Compact Chrome Bars",
+            zh_cn: "紧凑顶栏与底栏",
+        },
+        WorkspaceQuakeTabBarLabel => "workspace.quake.tab_bar.label" {
+            en: "Tab Bar",
+            zh_cn: "标签栏",
+        },
+        WorkspaceQuakeTabBarAlways => "workspace.quake.tab_bar.always" {
+            en: "Always",
+            zh_cn: "始终",
+        },
+        WorkspaceQuakeTabBarMulti => "workspace.quake.tab_bar.multi" {
+            en: "2+ Tabs",
+            zh_cn: "多标签",
+        },
+        WorkspaceQuakeTabBarHidden => "workspace.quake.tab_bar.hidden" {
+            en: "Hidden",
+            zh_cn: "隐藏",
+        },
+        WorkspaceQuakeStatusBarLabel => "workspace.quake.status_bar.label" {
+            en: "Status Bar",
+            zh_cn: "状态栏",
+        },
+        WorkspaceQuakeStatusBarFull => "workspace.quake.status_bar.full" {
+            en: "Full",
+            zh_cn: "完整",
+        },
+        WorkspaceQuakeStatusBarMinimal => "workspace.quake.status_bar.minimal" {
+            en: "Minimal",
+            zh_cn: "精简",
+        },
+        WorkspaceQuakeStatusBarHidden => "workspace.quake.status_bar.hidden" {
+            en: "Hidden",
+            zh_cn: "隐藏",
+        },
+        WorkspaceQuakeHideWinControlsTitle => "workspace.quake.hide_window_controls.title" {
+            en: "Hide Window Controls",
+            zh_cn: "隐藏窗口控制按钮",
+        },
+        WorkspaceQuakeHideToolbarTitle => "workspace.quake.hide_toolbar_actions.title" {
+            en: "Hide Toolbar Actions",
+            zh_cn: "隐藏工具栏操作按钮",
+        },
+        WorkspaceQuakeHideSidebarsTitle => "workspace.quake.hide_sidebars.title" {
+            en: "Hide Sidebars & Drawers",
+            zh_cn: "隐藏侧边栏与抽屉",
+        },
+        WorkspaceQuakeHideAccessoryBarsTitle => "workspace.quake.hide_accessory_bars.title" {
+            en: "Hide Accessory Bars",
+            zh_cn: "隐藏附加信息栏",
         },
     }
 }
