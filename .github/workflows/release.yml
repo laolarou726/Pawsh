@@ -234,7 +234,7 @@ jobs:
       matrix:
         include:
           - name: macos-arm64
-            os: macos-15
+            os: xcode-27
             platform: macos
             arch: arm64
             target: aarch64-apple-darwin
@@ -242,7 +242,7 @@ jobs:
             nfpm_arch: ''
             appimage_arch: ''
           - name: macos-x86_64
-            os: macos-15-intel
+            os: macos-26-intel
             platform: macos
             arch: x86_64
             target: x86_64-apple-darwin
@@ -375,7 +375,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.os }}-${{ matrix.target }}
 
       - name: Build release binary (Unix)
         if: matrix.platform != 'windows'
@@ -385,8 +385,29 @@ jobs:
           PAWSH_RELEASE_NOTES_ZH_FILE: ${{ github.workspace }}/.release-notes/notes-zh-CN.md
           PAWSH_RELEASE_DATE_FILE: ${{ github.workspace }}/.release-notes/release-date.txt
         run: |
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            export MACOSX_DEPLOYMENT_TARGET="14.0"
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            xcodebuild -version
+            echo "macOS SDK: $(xcrun --sdk macosx --show-sdk-version) ($SDKROOT)"
+          fi
           cargo build --release --locked --target "${{ matrix.target }}" -p pawsh-app --bin pawsh
-          "target/${{ matrix.target }}/release/pawsh" --help > /dev/null
+          BIN_PATH="target/${{ matrix.target }}/release/pawsh"
+          "$BIN_PATH" --help > /dev/null
+          if [[ "${{ matrix.platform }}" == "macos" ]] && command -v vtool >/dev/null 2>&1; then
+            BUILD_INFO="$(vtool -show-build "$BIN_PATH")"
+            echo "$BUILD_INFO"
+            LINKED_SDK="$(printf '%s\n' "$BUILD_INFO" | awk '$1 == "sdk" { print $2; exit }')"
+            SDK_MAJOR="${LINKED_SDK%%.*}"
+            MIN_SDK_MAJOR=26
+            if [[ "${{ matrix.arch }}" == "arm64" ]]; then
+              MIN_SDK_MAJOR=27
+            fi
+            if [[ -z "$SDK_MAJOR" || "$SDK_MAJOR" -lt "$MIN_SDK_MAJOR" ]]; then
+              echo "::error::Expected macOS binary linked against SDK >= ${MIN_SDK_MAJOR}.0 for Liquid Glass window chrome, got '${LINKED_SDK:-unknown}'."
+              exit 1
+            fi
+          fi
 
       - name: Build release binary (Windows)
         if: matrix.platform == 'windows'

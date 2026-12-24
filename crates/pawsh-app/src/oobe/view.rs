@@ -100,7 +100,7 @@ pub fn oobe_window_options(cx: &App) -> WindowOptions {
     options.titlebar = Some(TitlebarOptions {
         title: Some(title),
         appears_transparent: true,
-        traffic_light_position: Some(point(px(14.0), px(12.0))),
+        traffic_light_position: Some(point(px(14.0), px(13.0))),
     });
     options.window_min_size = Some(size(px(OOBE_MIN_WIDTH), px(OOBE_MIN_HEIGHT)));
     options

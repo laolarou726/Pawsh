@@ -104,6 +104,8 @@ class MacOsBundleTests(unittest.TestCase):
         self.assertEqual(plist["CFBundleDevelopmentRegion"], "en")
         self.assertEqual(plist["CFBundleLocalizations"], ["en", "zh-Hans"])
         self.assertEqual(plist["LSMinimumSystemVersion"], "14.0")
+        # Never opt out of macOS 26+/27+ Liquid Glass window chrome & traffic-light styling.
+        self.assertNotIn("UIDesignRequiresCompatibility", plist)
 
         present_usage_keys = {
             k for k in plist if k.endswith("UsageDescription")
@@ -182,6 +184,39 @@ class MacOsBundleTests(unittest.TestCase):
         # Ad-hoc default signing (`--sign "-"`) must only opt into Hardened Runtime when
         # explicitly requested or when signing with a non-ad-hoc certificate identity.
         self.assertIn('"$HARDENED_RUNTIME" == "auto" && "$SIGN_IDENTITY" != "-"', text)
+        # Ensure local builds target macOS 14.0+ while linking against the active macOS SDK
+        # and warn if an older SDK (< 26) would force legacy pre-Liquid Glass window chrome.
+        self.assertIn('MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"', text)
+        self.assertIn("xcrun --sdk macosx --show-sdk-path", text)
+        self.assertIn("vtool -show-build", text)
+
+    def test_macos_workflows_link_against_liquid_glass_sdks(self) -> None:
+        for rel_path in (
+            ".github/workflows/ci.yml",
+            ".github/workflows/release.yml",
+        ):
+            workflow_path = REPO_ROOT / rel_path
+            text = workflow_path.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "os: macos-15",
+                text,
+                f"{rel_path} must not build macOS binaries on macos-15 (links against pre-Liquid Glass SDK 15)",
+            )
+            self.assertIn(
+                "os: xcode-27",
+                text,
+                f"{rel_path} must build macos-arm64 on xcode-27 so binaries link against the macOS 27 SDK",
+            )
+            self.assertIn(
+                "os: macos-26-intel",
+                text,
+                f"{rel_path} must build macos-x86_64 on macos-26-intel so binaries link against the macOS 26 SDK",
+            )
+            self.assertIn(
+                'MACOSX_DEPLOYMENT_TARGET="14.0"',
+                text,
+                f"{rel_path} must align MACOSX_DEPLOYMENT_TARGET with LSMinimumSystemVersion (14.0)",
+            )
 
 
 if __name__ == "__main__":

@@ -93,6 +93,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$BUILD" -eq 1 ]]; then
+  # Match Info.plist LSMinimumSystemVersion (14.0) while linking against the active
+  # macOS SDK (SDK 26+/27+ enables native Liquid Glass window chrome & traffic lights).
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+  if [[ -z "${SDKROOT:-}" ]] && command -v xcrun >/dev/null 2>&1; then
+    export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+  fi
   BUILD_ARGS=(-p pawsh-app --bin pawsh --manifest-path "$REPO_ROOT/Cargo.toml")
   if [[ "$PROFILE" == "release" ]]; then
     BUILD_ARGS=(--release "${BUILD_ARGS[@]}")
@@ -112,6 +118,18 @@ fi
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "Binary not found or not executable at $BIN_PATH" >&2
   exit 1
+fi
+
+# Report linked macOS SDK version; SDK < 26 triggers legacy pre-Liquid Glass window chrome.
+if command -v vtool >/dev/null 2>&1; then
+  LINKED_SDK="$(vtool -show-build "$BIN_PATH" 2>/dev/null | awk '$1 == "sdk" { print $2; exit }' || true)"
+  if [[ -n "$LINKED_SDK" ]]; then
+    echo "Mach-O linked macOS SDK: $LINKED_SDK"
+    SDK_MAJOR="${LINKED_SDK%%.*}"
+    if [[ "$SDK_MAJOR" =~ ^[0-9]+$ && "$SDK_MAJOR" -lt 26 ]]; then
+      echo "Warning: binary was linked against macOS SDK $LINKED_SDK (< 26.0); latest macOS will render legacy flat traffic lights instead of Liquid Glass." >&2
+    fi
+  fi
 fi
 
 # Verify Mach-O architecture when an explicit target triple is provided
