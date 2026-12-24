@@ -2,7 +2,8 @@
 //! registration, and the unified deferred [`HostAction`] / [`CoreTerminalAction`] dispatcher.
 
 use crate::core_settings::{
-    CoreKeybindingsAction, CoreTerminalAction, CoreUpdateAction, CoreWorkspaceAction, TAB_ABOUT,
+    CoreKeybindingsAction, CorePluginsAction, CoreTerminalAction, CoreUpdateAction,
+    CoreWorkspaceAction, TAB_ABOUT,
     TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TerminalAdvancedAction,
     apply_terminal_advanced_action,
 };
@@ -172,6 +173,46 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         .with_description("Disable Quake mode and restore the normal window")
         .with_category("Window")
         .with_icon(IconName::PanelTop.asset_path()),
+        CommandSpec::new(
+            "core.quake_swap_bars",
+            owner.clone(),
+            "Quake: Swap Tab Bar & Status Bar",
+        )
+        .with_description("Swap top and bottom chrome bars in Quake mode")
+        .with_category("Window")
+        .with_icon(IconName::PanelBottom.asset_path()),
+        CommandSpec::new(
+            "core.quake_toggle_compact_bars",
+            owner.clone(),
+            "Quake: Toggle Compact Bars",
+        )
+        .with_description("Toggle compact tab bar and status bar heights in Quake mode")
+        .with_category("Window")
+        .with_icon(IconName::Minimize2.asset_path()),
+        CommandSpec::new(
+            "core.quake_toggle_zen",
+            owner.clone(),
+            "Quake: Toggle Zen Layout",
+        )
+        .with_description("Hide or restore chrome bars and sidebars in Quake mode")
+        .with_category("Window")
+        .with_icon(IconName::EyeOff.asset_path()),
+        CommandSpec::new(
+            "core.quake_cycle_edge",
+            owner.clone(),
+            "Quake: Cycle Screen Edge",
+        )
+        .with_description("Move the Quake drop-down visor to the next screen edge")
+        .with_category("Window")
+        .with_icon(IconName::LayoutGrid.asset_path()),
+        CommandSpec::new(
+            "core.quake_toggle_keep_open",
+            owner.clone(),
+            "Quake: Toggle Keep Visor Open",
+        )
+        .with_description("Temporarily pause hide-on-blur for the active Quake visor")
+        .with_category("Window")
+        .with_icon(IconName::Lock.asset_path()),
         CommandSpec::new(
             "core.minimize_to_tray",
             owner.clone(),
@@ -1331,6 +1372,7 @@ impl PawshWorkbench {
                 self.set_active_popover(None, cx);
                 self.set_active_overlay(Some(id), cx);
                 self.state.terminal_ui.clear_input_focus();
+                self.state.plugins_ui.clear_input_focus();
                 self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
@@ -1348,6 +1390,7 @@ impl PawshWorkbench {
                 } else {
                     self.set_active_overlay(Some(id), cx);
                     self.state.terminal_ui.clear_input_focus();
+                    self.state.plugins_ui.clear_input_focus();
                 }
                 self.ensure_workbench_focus(window, cx);
                 cx.notify();
@@ -1894,6 +1937,56 @@ impl PawshWorkbench {
             "core.exit_quake_mode" => {
                 self.set_quake_enabled(false, window, cx);
                 self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
+            "core.quake_swap_bars" => {
+                self.state.config.window.quake.layout.swap_bars =
+                    !self.state.config.window.quake.layout.swap_bars;
+                self.quake_controller.saved_pre_zen_layout = None;
+                self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
+            "core.quake_toggle_compact_bars" => {
+                self.state.config.window.quake.layout.compact_bars =
+                    !self.state.config.window.quake.layout.compact_bars;
+                self.quake_controller.saved_pre_zen_layout = None;
+                self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
+            "core.quake_toggle_zen" => {
+                let zen = pawsh_config::QuakeLayoutPreset::Zen.layout();
+                if self.state.config.window.quake.layout == zen {
+                    self.state.config.window.quake.layout = self
+                        .quake_controller
+                        .saved_pre_zen_layout
+                        .take()
+                        .unwrap_or_else(|| pawsh_config::QuakeLayoutPreset::Standard.layout());
+                } else {
+                    self.quake_controller.saved_pre_zen_layout =
+                        Some(self.state.config.window.quake.layout.clone());
+                    self.state.config.window.quake.layout = zen;
+                }
+                self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
+            "core.quake_cycle_edge" => {
+                self.state.config.window.quake.edge = self.state.config.window.quake.edge.next();
+                if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+                    if self.quake_controller.visible {
+                        self.quake_controller.mark_shown(std::time::Instant::now());
+                    }
+                    self.apply_quake_layout(window, self.quake_controller.visible, cx);
+                }
+                self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
+            "core.quake_toggle_keep_open" => {
+                self.quake_controller.keep_open_pinned = !self.quake_controller.keep_open_pinned;
                 cx.notify();
                 return;
             }
@@ -2913,6 +3006,7 @@ impl PawshWorkbench {
                 self.state.keybindings_ui.search_focused = true;
                 self.state.keybindings_ui.recording_action_id = None;
                 self.state.terminal_ui.clear_input_focus();
+                self.state.plugins_ui.clear_input_focus();
             }
             CoreKeybindingsAction::SetSearchSelection { anchor, cursor } => {
                 self.state
@@ -2975,6 +3069,42 @@ impl PawshWorkbench {
             if let Err(err) = self.state.config_store.save_config(&self.state.config) {
                 tracing::warn!(%err, "failed to persist keybindings immediately");
                 self.schedule_debounced_save(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles search/filter actions emitted by Core's built-in `Plugins` preferences tab.
+    pub fn handle_core_plugins_action(
+        &mut self,
+        action: CorePluginsAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CorePluginsAction::FocusSearch => {
+                self.state.plugins_ui.search_focused = true;
+                self.state.terminal_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = false;
+            }
+            CorePluginsAction::BlurSearch => {
+                self.state.plugins_ui.clear_input_focus();
+            }
+            CorePluginsAction::SetSearchSelection { anchor, cursor } => {
+                self.state
+                    .plugins_ui
+                    .search_input
+                    .set_selection(anchor, cursor);
+            }
+            CorePluginsAction::ClearSearch => {
+                self.state.plugins_ui.search_input.clear();
+            }
+            CorePluginsAction::SelectCategory(cat) => {
+                self.state.plugins_ui.selected_category = cat;
+            }
+            CorePluginsAction::ResetFilters => {
+                self.state.plugins_ui.search_input.clear();
+                self.state.plugins_ui.selected_category = None;
             }
         }
         cx.notify();
@@ -3058,6 +3188,73 @@ impl PawshWorkbench {
             }
             CoreWorkspaceAction::SetQuakeHideOnBlur(enabled) => {
                 self.state.config.window.quake.hide_on_blur = enabled;
+            }
+            CoreWorkspaceAction::SetQuakeWidthPercent(pct) => {
+                self.state.config.window.quake.width_percent = pct.clamp(
+                    pawsh_config::QuakeSettings::MIN_WIDTH_PERCENT,
+                    pawsh_config::QuakeSettings::MAX_WIDTH_PERCENT,
+                );
+                if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+                    if self.quake_controller.visible {
+                        self.quake_controller.mark_shown(std::time::Instant::now());
+                    }
+                    self.apply_quake_layout(window, self.quake_controller.visible, cx);
+                }
+            }
+            CoreWorkspaceAction::SetQuakeEdgeMarginPx(margin) => {
+                self.state.config.window.quake.edge_margin_px =
+                    margin.min(pawsh_config::QuakeSettings::MAX_EDGE_MARGIN_PX);
+                if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+                    if self.quake_controller.visible {
+                        self.quake_controller.mark_shown(std::time::Instant::now());
+                    }
+                    self.apply_quake_layout(window, self.quake_controller.visible, cx);
+                }
+            }
+            CoreWorkspaceAction::SetQuakeMonitor(monitor) => {
+                self.state.config.window.quake.monitor = monitor.sanitized();
+                if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+                    if self.quake_controller.visible {
+                        self.quake_controller.mark_shown(std::time::Instant::now());
+                    }
+                    self.apply_quake_layout(window, self.quake_controller.visible, cx);
+                }
+            }
+            CoreWorkspaceAction::ApplyQuakeLayoutPreset(preset) => {
+                self.state.config.window.quake.layout = preset.layout();
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeSwapBars(enabled) => {
+                self.state.config.window.quake.layout.swap_bars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeCompactBars(enabled) => {
+                self.state.config.window.quake.layout.compact_bars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeTabBarMode(mode) => {
+                self.state.config.window.quake.layout.tab_bar_mode = mode;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeStatusBarMode(mode) => {
+                self.state.config.window.quake.layout.status_bar_mode = mode;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideWindowControls(enabled) => {
+                self.state.config.window.quake.layout.hide_window_controls = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideToolbarActions(enabled) => {
+                self.state.config.window.quake.layout.hide_toolbar_actions = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideSidebars(enabled) => {
+                self.state.config.window.quake.layout.hide_sidebars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideAccessoryBars(enabled) => {
+                self.state.config.window.quake.layout.hide_accessory_bars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetAudioBellSystem(enabled) => {
                 self.state.config.terminal.audio_bell = if enabled {
@@ -3420,6 +3617,17 @@ impl PawshWorkbench {
             }
             return;
         }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.state.plugins_ui.search_focused
+        {
+            if let Some(selected) = self.state.plugins_ui.search_input.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
 
         // 2. Active plugin UI text input (returns Some("") to consume focus with empty selection)
         let plugin_copy = self.with_render_view(window, cx, |ui_ext, view, _window, _cx| {
@@ -3514,6 +3722,20 @@ impl PawshWorkbench {
             if self
                 .state
                 .keybindings_ui
+                .search_input
+                .insert_single_line(&text)
+            {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.state.plugins_ui.search_focused
+        {
+            if self
+                .state
+                .plugins_ui
                 .search_input
                 .insert_single_line(&text)
             {

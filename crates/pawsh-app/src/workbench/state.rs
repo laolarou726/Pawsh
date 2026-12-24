@@ -1,7 +1,9 @@
 //! Lean Core workspace state (`CoreState`) free of any SSH, theme-catalog, acrylic,
 //! or plugin-private UI fields.
 
-use crate::core_settings::{CoreKeybindingsUiState, CoreTerminalUiState, TAB_TERMINAL};
+use crate::core_settings::{
+    CoreKeybindingsUiState, CorePluginsUiState, CoreTerminalUiState, TAB_TERMINAL,
+};
 use crate::workbench::close_confirm::CloseConfirmSessionItem;
 use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
 use pawsh_config::{AppConfig, ClosedTabEntry, ConfigStore, RecentWorkspacesState};
@@ -320,6 +322,7 @@ pub struct CoreState {
     pub base_font_size: f32,
     pub terminal_ui: CoreTerminalUiState,
     pub keybindings_ui: CoreKeybindingsUiState,
+    pub plugins_ui: CorePluginsUiState,
     pub active_notice: Option<ActiveSessionNotice>,
     pub local_profiles: LocalProfileCatalog,
     /// Persisted recent & pinned local workspace folders shown in the New Local Session dropdown.
@@ -428,6 +431,7 @@ impl CoreState {
                 ..CoreTerminalUiState::default()
             },
             keybindings_ui: CoreKeybindingsUiState::default(),
+            plugins_ui: CorePluginsUiState::default(),
             active_notice: None,
             local_profiles,
             recent_workspaces,
@@ -478,6 +482,7 @@ impl CoreState {
                 ..CoreTerminalUiState::default()
             },
             keybindings_ui: CoreKeybindingsUiState::default(),
+            plugins_ui: CorePluginsUiState::default(),
             active_notice: None,
             local_profiles,
             recent_workspaces,

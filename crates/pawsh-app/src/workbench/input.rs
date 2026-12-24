@@ -5,7 +5,7 @@
 //! 4. Direct passthrough to the focused `Entity<TerminalPaneView>` (zero workbench re-render!)
 
 use crate::core_settings::{
-    CoreKeybindingsAction, CoreTerminalAction, TAB_KEYBINDINGS, TAB_TERMINAL,
+    CoreKeybindingsAction, CoreTerminalAction, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
     TerminalAdvancedAction, keybindings_tab::format_gpui_keystroke_as_chord,
 };
 use crate::terminal_pane::font_plan::parse_font_features_list;
@@ -577,6 +577,14 @@ impl PawshWorkbench {
             cx.stop_propagation();
             return;
         }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.state.plugins_ui.search_focused
+            && self.handle_core_plugins_search_key(ks, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
 
         // 2. Active plugin UI keyboard handlers (modals, command palette, sidebar filter, settings tabs)
         let plugin_handled = self.with_input_view(true, window, cx, |ui_ext, view, window, cx| {
@@ -1067,6 +1075,20 @@ impl PawshWorkbench {
             }
             return;
         }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.state.plugins_ui.search_focused
+        {
+            if self
+                .state
+                .plugins_ui
+                .search_input
+                .insert_single_line(text)
+            {
+                cx.notify();
+            }
+            return;
+        }
 
         // 2. Active plugin UI text input handlers
         let plugin_handled =
@@ -1362,6 +1384,38 @@ impl PawshWorkbench {
                 self.state.keybindings_ui.search_input.collapse_selection();
             } else {
                 self.state.keybindings_ui.search_input.clear();
+            }
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn handle_core_plugins_search_key(
+        &mut self,
+        ks: &Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .plugins_ui
+            .search_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        if ks.key == "escape" {
+            if self.state.plugins_ui.search_input.text().is_empty() {
+                self.state.plugins_ui.clear_input_focus();
+            } else {
+                self.state.plugins_ui.search_input.clear();
             }
             cx.notify();
             return true;
@@ -2054,6 +2108,97 @@ mod tests {
             .unwrap();
     }
 
+    #[gpui_kit::test]
+    fn core_plugins_search_supports_typing_ime_clipboard_and_two_stage_escape(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::core_settings::TAB_PLUGINS;
+        use crate::workbench::actions::{CopySelection, PasteClipboard};
+        use gpui_kit::{AppContext as _, ClipboardItem};
+
+        let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
+            let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.focus_handle.focus(window, cx);
+            wb
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        window
+            .update(cx, |wb, _, _| {
+                wb.state.settings_open = true;
+                wb.state.active_settings_tab = TAB_PLUGINS.to_string();
+                wb.state.plugins_ui.search_focused = true;
+                wb.state.plugins_ui.search_input.clear();
+            })
+            .unwrap();
+
+        // Typing ASCII routes cleanly through the input handler.
+        for key in ["s", "s", "h"] {
+            assert!(
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
+                })
+                .unwrap()
+            );
+        }
+        window
+            .update(cx, |wb, window, cx| {
+                assert_eq!(wb.state.plugins_ui.search_input.text(), "ssh");
+                // CJK IME commit appends directly into the focused plugins search input.
+                wb.replace_text_in_range(None, " 隧道", window, cx);
+                assert_eq!(wb.state.plugins_ui.search_input.text(), "ssh 隧道");
+
+                // Copy/Paste route cleanly while focused.
+                wb.state.plugins_ui.search_input.set_selection(Some(0), 3);
+                wb.act_copy(&CopySelection, window, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("ssh")
+        );
+
+        cx.write_to_clipboard(ClipboardItem::new_string("mux".to_string()));
+        window
+            .update(cx, |wb, window, cx| {
+                wb.act_paste(&PasteClipboard, window, cx);
+                assert_eq!(wb.state.plugins_ui.search_input.text(), "mux 隧道");
+            })
+            .unwrap();
+
+        // First Escape clears search text while staying focused inside Settings.
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_open);
+                assert!(wb.state.plugins_ui.search_focused);
+                assert_eq!(wb.state.plugins_ui.search_input.text(), "");
+            })
+            .unwrap();
+
+        // Second Escape blurs search input without closing Settings.
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_open);
+                assert!(!wb.state.plugins_ui.search_focused);
+                assert!(!wb.state.plugins_ui.search_input.has_selection());
+            })
+            .unwrap();
+    }
+
     #[test]
     fn on_intellisense_hook_bit_matches_pawsh_term_worker_constant() {
         assert_eq!(HookFlags::ON_INTELLISENSE.bits(), 1 << 17);
@@ -2223,7 +2368,7 @@ mod tests {
         window
             .update(cx, |wb, window, cx| {
                 wb.dispatch_host_action(
-                    HostAction::OpenSettingsTab(crate::core_settings::TAB_PLUGINS.to_string()),
+                    HostAction::OpenSettingsTab(TAB_PLUGINS.to_string()),
                     window,
                     cx,
                 );

@@ -25,9 +25,9 @@ pub mod workspace_persistence;
 use crate::bootstrap::create_builtin_plugins;
 use crate::cli::CliLaunchOptions;
 use crate::core_settings::{
-    CoreKeybindingsCallback, CoreTerminalCallback, CoreUpdateCallback, CoreWorkspaceCallback,
-    SettingsModalMotion, TAB_ABOUT, TerminalAdvancedActionHandler, ordered_settings_tabs,
-    render_core_settings_modal, resolve_active_settings_tab,
+    CoreKeybindingsCallback, CorePluginsCallback, CoreTerminalCallback, CoreUpdateCallback,
+    CoreWorkspaceCallback, SettingsModalMotion, TAB_ABOUT, TerminalAdvancedActionHandler,
+    ordered_settings_tabs, render_core_settings_modal, resolve_active_settings_tab,
 };
 use crate::desktop_pane::toolbar::{DesktopToolbarProps, render_live_settings_drawer};
 use crate::desktop_pane::{DesktopOverlaySyncCallback, DesktopPaneView};
@@ -1405,6 +1405,7 @@ impl PawshWorkbench {
                 let should_hide_quake = this.quake_controller.visor_active
                     && this.state.config.window.quake.enabled
                     && this.state.config.window.quake.hide_on_blur
+                    && !this.quake_controller.keep_open_pinned
                     && this.quake_controller.visible
                     && !this.state.settings_open
                     && this.state.active_overlay.is_none()
@@ -2355,6 +2356,18 @@ impl PawshWorkbench {
         })
     }
 
+    fn make_plugins_settings_callback(cx: &Context<Self>) -> CorePluginsCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.handle_core_plugins_action(action, window, cx);
+                });
+            });
+        })
+    }
+
     fn make_workspace_settings_callback(cx: &Context<Self>) -> CoreWorkspaceCallback {
         let weak = cx.weak_entity();
         Rc::new(move |action, window, cx| {
@@ -2828,6 +2841,17 @@ impl PawshWorkbench {
         self.bump_shared_appearance_revision(cx);
     }
 
+    /// Computes the effective chrome layout overrides for this window (defaults for normal
+    /// windows; active Quake overrides when `quake_controller.visor_active` is `true`).
+    pub(crate) fn current_chrome_layout(&self) -> pawsh_ui::ChromeLayoutState {
+        pawsh_ui::ChromeLayoutState::resolve(
+            self.quake_controller.visor_active,
+            self.state.tabs.len(),
+            self.quake_controller.keep_open_pinned,
+            &self.state.config.window.quake,
+        )
+    }
+
     /// Lightweight input-path variant of [`Self::with_render_view`] that skips allocating
     /// `plugin_descriptors`, `active_env_style`, and (whenever no overlay/popover/settings modal
     /// is open) `tabs`, `all_sessions`, and `active_settings_tab`, while borrowing cached
@@ -2880,6 +2904,7 @@ impl PawshWorkbench {
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
             active_sessions_display: self.state.config.ui.active_sessions_display,
+            chrome_layout: self.current_chrome_layout(),
             tabs,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -2936,6 +2961,7 @@ impl PawshWorkbench {
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
             active_sessions_display: self.state.config.ui.active_sessions_display,
+            chrome_layout: self.current_chrome_layout(),
             tabs: &self.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -2991,6 +3017,7 @@ impl PawshWorkbench {
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
             active_sessions_display: self.state.config.ui.active_sessions_display,
+            chrome_layout: self.current_chrome_layout(),
             tabs: &tabs,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -3250,6 +3277,7 @@ impl PawshWorkbench {
             self.settings_page_transition.snap_to(effective);
         } else {
             self.state.terminal_ui.clear_input_focus();
+            self.state.plugins_ui.clear_input_focus();
             if was_open {
                 a11y::pop_modal_scope_with_nodes(
                     &mut self.a11y,
@@ -3268,6 +3296,7 @@ impl PawshWorkbench {
         let resolved_next = resolve_active_settings_tab(&slug, &self.ui_extensions).to_string();
         self.state.active_settings_tab = slug;
         self.state.terminal_ui.clear_input_focus();
+        self.state.plugins_ui.clear_input_focus();
         self.set_active_popover(None, cx);
         self.set_active_overlay(None, cx);
 
@@ -3549,6 +3578,7 @@ impl PawshWorkbench {
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
         self.state.terminal_ui.clear_input_focus();
+        self.state.plugins_ui.clear_input_focus();
         self.sync_all_pane_focus_and_visibility(cx);
 
         let mut follow = VecDeque::new();
@@ -4488,6 +4518,7 @@ impl PawshWorkbench {
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
         self.state.terminal_ui.clear_input_focus();
+        self.state.plugins_ui.clear_input_focus();
 
         self.create_and_start_pane(
             pane_id,
@@ -4766,6 +4797,7 @@ impl PawshWorkbench {
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
         self.state.terminal_ui.clear_input_focus();
+        self.state.plugins_ui.clear_input_focus();
         self.sync_all_pane_focus_and_visibility(cx);
         self.sync_window_title(window);
 
@@ -4815,6 +4847,9 @@ impl PawshWorkbench {
 
         let mut changed = false;
         if self.state.terminal_ui.clear_input_focus() {
+            changed = true;
+        }
+        if self.state.plugins_ui.clear_input_focus() {
             changed = true;
         }
         for tab in &mut self.state.tabs {
@@ -5319,10 +5354,17 @@ impl PawshWorkbench {
             let slots = self
                 .workspace_hub
                 .window_tab_slots(target_hit.target_window_id);
-            let slot = window_drag::resolve_tab_drop_slot(
+            let (target_bottom, target_tb_h) = workbench_from_window(target_hit.target_handle, cx)
+                .map_or((false, pawsh_ui::TITLEBAR_HEIGHT), |wb| {
+                    let cl = wb.read(cx).current_chrome_layout();
+                    (cl.titlebar_at_bottom(), cl.titlebar_height())
+                });
+            let slot = window_drag::resolve_tab_drop_slot_for_bar(
                 target_hit.target_local_pos,
                 target_hit.target_viewport_size,
                 &slots,
+                target_bottom,
+                target_tb_h,
             );
             let (label, tab_count, is_group) =
                 Self::resolve_drag_preview_label_and_count(&payload, &moving_ids);
@@ -5339,9 +5381,15 @@ impl PawshWorkbench {
             };
             (Some(slot), TabDragVisualMode::DockIntoWindow, Some(preview))
         } else {
+            let src_chrome = self.current_chrome_layout();
             let mode = if self.can_detach_payload_to_new_window(&payload)
-                && window_drag::should_tear_off_tab_drag(origin_pos, pos, window.viewport_size())
-            {
+                && window_drag::should_tear_off_tab_drag_for_bar(
+                    origin_pos,
+                    pos,
+                    window.viewport_size(),
+                    src_chrome.titlebar_at_bottom(),
+                    src_chrome.titlebar_height(),
+                ) {
                 TabDragVisualMode::DetachNewWindow
             } else {
                 TabDragVisualMode::InWindow
@@ -5407,10 +5455,17 @@ impl PawshWorkbench {
             let slots = self
                 .workspace_hub
                 .window_tab_slots(target_hit.target_window_id);
-            let slot = window_drag::resolve_tab_drop_slot(
+            let (target_bottom, target_tb_h) = workbench_from_window(target_hit.target_handle, cx)
+                .map_or((false, pawsh_ui::TITLEBAR_HEIGHT), |wb| {
+                    let cl = wb.read(cx).current_chrome_layout();
+                    (cl.titlebar_at_bottom(), cl.titlebar_height())
+                });
+            let slot = window_drag::resolve_tab_drop_slot_for_bar(
                 target_hit.target_local_pos,
                 target_hit.target_viewport_size,
                 &slots,
+                target_bottom,
+                target_tb_h,
             );
             self.transfer_payload_to_window(
                 &session.payload,
@@ -5424,11 +5479,14 @@ impl PawshWorkbench {
             return;
         }
 
+        let src_chrome = self.current_chrome_layout();
         if self.can_detach_payload_to_new_window(&session.payload)
-            && window_drag::should_tear_off_tab_drag(
+            && window_drag::should_tear_off_tab_drag_for_bar(
                 session.origin_pos,
                 release_pos,
                 window.viewport_size(),
+                src_chrome.titlebar_at_bottom(),
+                src_chrome.titlebar_height(),
             )
         {
             let placement = window_drag::resolve_tear_off_window_placement(window, release_pos, cx);
@@ -6598,6 +6656,8 @@ impl PawshWorkbench {
             self.state.config.window.quake.enabled = false;
             self.quake_controller.visor_active = false;
             self.quake_controller.visible = true;
+            self.quake_controller.keep_open_pinned = false;
+            self.quake_controller.saved_pre_zen_layout = None;
             self.sync_quake_global_hotkey(window, cx);
             if was_visor {
                 let saved = self.quake_controller.saved_normal_bounds.take();
@@ -6824,6 +6884,10 @@ impl PawshWorkbench {
                         let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
                             || self.state.config.window.quake.height_percent
                                 != prev_quake.height_percent
+                            || self.state.config.window.quake.width_percent
+                                != prev_quake.width_percent
+                            || self.state.config.window.quake.edge_margin_px
+                                != prev_quake.edge_margin_px
                             || self.state.config.window.quake.monitor != prev_quake.monitor;
                         if geom_changed && self.quake_controller.visible {
                             self.quake_controller.mark_shown(Instant::now());
@@ -7925,6 +7989,7 @@ impl Render for PawshWorkbench {
         let sink = Self::make_action_sink(cx);
         let term_cb = Self::make_terminal_settings_callback(cx);
         let kb_cb = Self::make_keybindings_settings_callback(cx);
+        let plugins_cb = Self::make_plugins_settings_callback(cx);
         let ws_cb = Self::make_workspace_settings_callback(cx);
         let update_cb = Self::make_update_settings_callback(cx);
         let update_snap = self.updater.snapshot();
@@ -8001,6 +8066,7 @@ impl Render for PawshWorkbench {
             system_accent: self.system_accent,
             terminal_settings: &self.state.config.terminal,
             active_sessions_display: self.state.config.ui.active_sessions_display,
+            chrome_layout: self.current_chrome_layout(),
             tabs: &self.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
@@ -8023,7 +8089,8 @@ impl Render for PawshWorkbench {
             services: self.plugin_host.services(),
         };
 
-        // 1. Minimal 38px Core Titlebar + Plugin Slots + Environment Isolation tint/badge
+        // 1. Core Titlebar (38px normal / 30px compact) + Plugin Slots + Environment Isolation tint/badge
+        let chrome_layout = self.current_chrome_layout();
         let local_profiles_open = self
             .state
             .active_popover
@@ -8031,25 +8098,36 @@ impl Render for PawshWorkbench {
             .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES);
         let titlebar_update_badge =
             resolve_titlebar_update_badge(&update_snap, &self.state.config.update);
-        let titlebar = titlebar::render_core_titlebar_with_drag(
-            &view,
-            &mut self.ui_extensions,
-            window,
-            local_profiles_open,
-            window.is_maximized(),
-            self.state.always_on_top,
-            self.quake_controller.visor_active,
-            &self.state.tab_progress,
-            titlebar_update_badge.as_ref(),
-            self.core_tab_drag_indicator,
-            &sink,
-        );
+        let titlebar = if chrome_layout.show_tab_bar {
+            Some(titlebar::render_core_titlebar_with_drag(
+                &view,
+                &mut self.ui_extensions,
+                window,
+                local_profiles_open,
+                window.is_maximized(),
+                self.state.always_on_top,
+                self.quake_controller.visor_active,
+                &self.state.tab_progress,
+                titlebar_update_badge.as_ref(),
+                self.core_tab_drag_indicator,
+                &sink,
+            ))
+        } else {
+            self.workspace_hub
+                .update_window_tab_slots(self.state.window_id, Vec::new());
+            None
+        };
 
-        // 2. Active Plugin Left Sidebars & Right Drawers (0 work when none active)
-        let sidebars = self.ui_extensions.render_sidebars(&view, window, &sink);
-        let right_drawers = self
-            .ui_extensions
-            .render_right_drawers(&view, window, &sink);
+        // 2. Active Plugin Left Sidebars & Right Drawers (0 work when none active or hidden in Quake mode)
+        let (sidebars, right_drawers) = if chrome_layout.hide_sidebars {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                self.ui_extensions.render_sidebars(&view, window, &sink),
+                self.ui_extensions
+                    .render_right_drawers(&view, window, &sink),
+            )
+        };
         let drawer_animating =
             sidebars.iter().any(|s| s.is_animating) || right_drawers.iter().any(|d| d.is_animating);
         if drawer_animating != self.last_drawer_animating {
@@ -8060,12 +8138,16 @@ impl Render for PawshWorkbench {
         }
 
         // 3. Top & Bottom Terminal Accessory Bars (e.g. Telemetry, Multi-Window Broadcast)
-        let top_terminal_bars =
-            self.ui_extensions
-                .render_terminal_bar(TerminalBarDock::Top, &view, &sink);
-        let bottom_terminal_bars =
-            self.ui_extensions
-                .render_terminal_bar(TerminalBarDock::Bottom, &view, &sink);
+        let (top_terminal_bars, bottom_terminal_bars) = if chrome_layout.hide_accessory_bars {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                self.ui_extensions
+                    .render_terminal_bar(TerminalBarDock::Top, &view, &sink),
+                self.ui_extensions
+                    .render_terminal_bar(TerminalBarDock::Bottom, &view, &sink),
+            )
+        };
 
         // 4. Workspace Content Area: Plugin View Tab OR Terminal Layout with Per-Pane Overlays & Minimap
         let padding = self.theme.surface_style.terminal_padding;
@@ -8351,6 +8433,7 @@ impl Render for PawshWorkbench {
                 &modal_motion,
                 &self.state.terminal_ui,
                 &self.state.keybindings_ui,
+                &self.state.plugins_ui,
                 &self.state.config.keybindings,
                 keybinding_conflicts,
                 &self.state.config.workspace,
@@ -8366,6 +8449,7 @@ impl Render for PawshWorkbench {
                 &sink,
                 &term_cb,
                 &kb_cb,
+                &plugins_cb,
                 &ws_cb,
                 &update_cb,
             )
@@ -8401,6 +8485,7 @@ impl Render for PawshWorkbench {
             !sidebars.is_empty(),
             !right_drawers.is_empty(),
             bottom_bar.is_some(),
+            chrome_layout,
             has_active_overlay,
             window,
             cx,
@@ -8851,9 +8936,25 @@ impl Render for PawshWorkbench {
             .on_action(cx.listener(Self::act_scroll_page_down))
             .on_action(cx.listener(Self::act_scroll_to_bottom))
             .on_action(cx.listener(Self::act_dispatch_plugin_command))
-            .child(drag_release_bridge)
-            .child(titlebar)
-            .child(workspace_row);
+            .child(drag_release_bridge);
+
+        if chrome_layout.swap_bars {
+            if let Some(bar) = bottom_bar {
+                root = root.child(bar);
+            }
+            root = root.child(workspace_row);
+            if let Some(tb) = titlebar {
+                root = root.child(tb);
+            }
+        } else {
+            if let Some(tb) = titlebar {
+                root = root.child(tb);
+            }
+            root = root.child(workspace_row);
+            if let Some(bar) = bottom_bar {
+                root = root.child(bar);
+            }
+        }
 
         let has_modifier_observers = self.ui_extensions.has_modifier_observers();
         if has_modifier_observers || !self.desktop_pane_views.is_empty() {
@@ -8902,10 +9003,6 @@ impl Render for PawshWorkbench {
                     }
                 },
             ));
-        }
-
-        if let Some(bar) = bottom_bar {
-            root = root.child(bar);
         }
 
         // Non-layout Visual Environment Isolation perimeter border strips (Feature 15):
@@ -9441,6 +9538,7 @@ mod motion_policy_tests {
                 system_accent: None,
                 terminal_settings: &term_settings,
                 active_sessions_display: ui_settings.active_sessions_display,
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                 tabs: &tabs,
                 active_tab: tab_id,
                 active_pane: None,
@@ -9465,9 +9563,11 @@ mod motion_policy_tests {
             let sink = host_action_sink(|_, _, _| {});
             let term_cb: CoreTerminalCallback = Rc::new(|_, _, _| {});
             let kb_cb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+            let plugins_cb: CorePluginsCallback = Rc::new(|_, _, _| {});
             let ws_cb: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
             let upd_cb: CoreUpdateCallback = Rc::new(|_, _, _| {});
             let kb_ui = crate::core_settings::CoreKeybindingsUiState::default();
+            let plugins_ui = crate::core_settings::CorePluginsUiState::default();
             let kb_cfg = KeybindingsConfig::default();
             let ws_cfg = pawsh_config::WorkspaceSettings::default();
             let win_cfg = pawsh_config::WindowSettings::default();
@@ -9499,6 +9599,7 @@ mod motion_policy_tests {
                     &modal_motion,
                     &term_ui,
                     &kb_ui,
+                    &plugins_ui,
                     &kb_cfg,
                     &[],
                     &ws_cfg,
@@ -9514,6 +9615,7 @@ mod motion_policy_tests {
                     &sink,
                     &term_cb,
                     &kb_cb,
+                    &plugins_cb,
                     &ws_cb,
                     &upd_cb,
                 ));
@@ -11484,6 +11586,366 @@ mod motion_policy_tests {
         .expect("close win2 sessions");
         cx.run_until_parked();
 
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[gpui_kit::test]
+    fn quake_layout_customization_commands_swap_zen_and_secondary_isolation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let base_dir =
+            std::env::temp_dir().join(format!("pawsh-quake-layout-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).expect("create temp dir");
+
+        let runtime = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+        let hub = Arc::new(WorkspaceHubState::new());
+
+        let win1 = cx.open_window(size(px(960.0), px(640.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+            }
+        });
+        let win2 = cx.open_window(size(px(900.0), px(640.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 2, window, cx).0
+            }
+        });
+        cx.run_until_parked();
+
+        win1.update(cx, |wb, window, cx| {
+            wb.set_quake_enabled(true, window, cx);
+            assert!(wb.current_chrome_layout().quake_active);
+
+            // Swap bars + compact + MultipleTabs + Minimal status bar.
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.quake_swap_bars")),
+                window,
+                cx,
+            );
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.quake_toggle_compact_bars")),
+                window,
+                cx,
+            );
+            wb.handle_core_workspace_action(
+                crate::core_settings::CoreWorkspaceAction::SetQuakeTabBarMode(
+                    pawsh_config::QuakeTabBarMode::MultipleTabs,
+                ),
+                window,
+                cx,
+            );
+            wb.handle_core_workspace_action(
+                crate::core_settings::CoreWorkspaceAction::SetQuakeStatusBarMode(
+                    pawsh_config::QuakeStatusBarMode::Minimal,
+                ),
+                window,
+                cx,
+            );
+            let cl1 = wb.current_chrome_layout();
+            assert!(cl1.swap_bars);
+            assert!(cl1.compact_bars);
+            assert!(
+                !cl1.show_tab_bar,
+                "single tab hides tab bar under MultipleTabs"
+            );
+            assert!(cl1.show_status_bar);
+            assert!(cl1.status_bar_at_top());
+            assert!(cl1.hide_status_dimensions);
+            assert!(cl1.hide_status_detail);
+            assert!(cl1.hide_status_plugins);
+
+            // Opening a second tab reveals the swapped bottom tab bar.
+            wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+            assert_eq!(wb.state.tabs.len(), 2);
+            let cl2 = wb.current_chrome_layout();
+            assert!(cl2.show_tab_bar);
+            assert!(cl2.titlebar_at_bottom());
+            assert_eq!(
+                cl2.titlebar_height(),
+                pawsh_ui::QUAKE_COMPACT_TITLEBAR_HEIGHT
+            );
+            assert_eq!(
+                cl2.status_bar_height(),
+                pawsh_ui::QUAKE_COMPACT_STATUSBAR_HEIGHT
+            );
+
+            // Zen toggle hides both bars and remembers previous layout for roundtrip restore.
+            let pre_zen = wb.state.config.window.quake.layout.clone();
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.quake_toggle_zen")),
+                window,
+                cx,
+            );
+            let zen_cl = wb.current_chrome_layout();
+            assert!(!zen_cl.show_tab_bar);
+            assert!(!zen_cl.show_status_bar);
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.quake_toggle_zen")),
+                window,
+                cx,
+            );
+            assert_eq!(wb.state.config.window.quake.layout, pre_zen);
+
+            // Cycle screen edge: Top -> Bottom -> Left.
+            assert_eq!(
+                wb.state.config.window.quake.edge,
+                pawsh_config::QuakeEdge::Top
+            );
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.quake_cycle_edge")),
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.config.window.quake.edge,
+                pawsh_config::QuakeEdge::Bottom
+            );
+
+            // Keep-open pin toggles independently and resets when exiting Quake mode.
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.quake_toggle_keep_open")),
+                window,
+                cx,
+            );
+            assert!(wb.quake_controller.keep_open_pinned);
+            assert!(wb.current_chrome_layout().keep_open_pinned);
+
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new("core.exit_quake_mode")),
+                window,
+                cx,
+            );
+            assert!(!wb.quake_controller.keep_open_pinned);
+            assert!(wb.quake_controller.saved_pre_zen_layout.is_none());
+            assert!(!wb.current_chrome_layout().quake_active);
+            wb.sessions.close_all();
+        })
+        .expect("quake layout customization checks");
+
+        // Re-enable swapped bars on win1 and ensure win2 (non-visor) remains completely unaffected.
+        win1.update(cx, |wb, window, cx| {
+            wb.set_quake_enabled(true, window, cx);
+            assert!(wb.current_chrome_layout().swap_bars);
+            wb.sessions.close_all();
+        })
+        .expect("re-enable quake visor");
+
+        win2.update(cx, |wb, _, _| {
+            let other_cl = wb.current_chrome_layout();
+            assert!(!other_cl.quake_active);
+            assert!(!other_cl.swap_bars);
+            assert!(other_cl.show_tab_bar);
+            assert!(other_cl.show_status_bar);
+            wb.sessions.close_all();
+        })
+        .expect("secondary window remains normal");
+        cx.run_until_parked();
+
+        // Draw win1 once with swapped bars enabled (plus smoke check with normal).
+        cx.update_window(win1.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .expect("draw win1");
+        cx.update_window(win2.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .expect("draw win2");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[gpui_kit::test]
+    fn quake_swapped_bars_pixel_bounds_and_hidden_status_bar(cx: &mut gpui_kit::TestAppContext) {
+        use pawsh_plugin_api::PluginCapabilities;
+        use pawsh_ui::UiPlugin;
+        use std::cell::RefCell;
+
+        struct ProbeStatusBarPlugin {
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl UiPlugin for ProbeStatusBarPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("pawsh.test.probe_status_bar")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::STATUS_BAR_UI
+            }
+
+            fn provides_bottom_bar_shell(&self) -> bool {
+                true
+            }
+
+            fn render_bottom_bar(
+                &self,
+                view: &WorkspaceRenderView<'_>,
+                _left: Vec<AnyElement>,
+                _right: Vec<AnyElement>,
+                _sink: &HostActionSink,
+            ) -> Option<AnyElement> {
+                let slot = Rc::clone(&self.bounds);
+                let h = view.chrome_layout.status_bar_height();
+                Some(
+                    div()
+                        .h(px(h))
+                        .w_full()
+                        .flex_shrink_0()
+                        .relative()
+                        .child(
+                            canvas(
+                                move |b, _, _| *slot.borrow_mut() = Some(b),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+
+        let base_dir =
+            std::env::temp_dir().join(format!("pawsh-quake-bounds-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).expect("create temp dir");
+
+        let runtime = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+        let hub = Arc::new(WorkspaceHubState::new());
+        let status_bounds = Rc::new(RefCell::new(None));
+
+        let win = cx.open_window(size(px(960.0), px(640.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+            }
+        });
+        cx.run_until_parked();
+
+        let win_id = win
+            .update(cx, |wb, window, cx| {
+                let probe_id = PluginId::from("pawsh.test.probe_status_bar");
+                wb.ui_extensions.register(Box::new(ProbeStatusBarPlugin {
+                    bounds: Rc::clone(&status_bounds),
+                }));
+                let _ = wb
+                    .ui_extensions
+                    .activate(&probe_id, None, &base_dir, window, cx);
+                wb.set_quake_enabled(true, window, cx);
+                wb.state.config.window.quake.layout =
+                    pawsh_config::QuakeLayoutPreset::Standard.layout();
+                cx.notify();
+                wb.state.window_id
+            })
+            .expect("setup probe status bar");
+        cx.run_until_parked();
+
+        // 1. Normal Quake (swap_bars=false, compact_bars=false, Full, Always)
+        *status_bounds.borrow_mut() = None;
+        let vp_h_1 = cx
+            .update_window(win.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                f32::from(window.viewport_size().height)
+            })
+            .expect("draw normal quake");
+        let normal_sb = status_bounds
+            .borrow()
+            .expect("status bar should paint in normal quake");
+        let normal_sb_y = f32::from(normal_sb.origin.y);
+        let normal_sb_h = f32::from(normal_sb.size.height);
+        assert!(
+            (normal_sb_h - pawsh_ui::STATUSBAR_HEIGHT).abs() < 1.0,
+            "expected normal status bar height ~{}, got {normal_sb_h}",
+            pawsh_ui::STATUSBAR_HEIGHT
+        );
+        assert!(
+            (normal_sb_y - (vp_h_1 - pawsh_ui::STATUSBAR_HEIGHT)).abs() < 1.0,
+            "expected normal status bar at bottom (~{}), got {normal_sb_y}",
+            vp_h_1 - pawsh_ui::STATUSBAR_HEIGHT
+        );
+        let normal_slots = hub.window_tab_slots(win_id);
+        assert!(!normal_slots.is_empty(), "expected measured top tab slots");
+        assert!(
+            normal_slots[0].top < pawsh_ui::TITLEBAR_HEIGHT,
+            "expected normal tab slot near top, got top={}",
+            normal_slots[0].top
+        );
+
+        // 2. Swapped + Compact Quake (swap_bars=true, compact_bars=true, Minimal, Always)
+        win.update(cx, |wb, _, cx| {
+            wb.state.config.window.quake.layout = pawsh_config::QuakeLayoutSettings {
+                swap_bars: true,
+                compact_bars: true,
+                tab_bar_mode: pawsh_config::QuakeTabBarMode::Always,
+                status_bar_mode: pawsh_config::QuakeStatusBarMode::Minimal,
+                ..pawsh_config::QuakeLayoutSettings::default()
+            };
+            cx.notify();
+        })
+        .expect("switch to swapped compact quake");
+        cx.run_until_parked();
+        *status_bounds.borrow_mut() = None;
+        let vp_h_2 = cx
+            .update_window(win.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                f32::from(window.viewport_size().height)
+            })
+            .expect("draw swapped compact quake");
+        let swapped_sb = status_bounds
+            .borrow()
+            .expect("status bar should paint at top when swapped");
+        let swapped_sb_y = f32::from(swapped_sb.origin.y);
+        let swapped_sb_h = f32::from(swapped_sb.size.height);
+        assert!(
+            swapped_sb_y.abs() < 1.0,
+            "expected swapped status bar at top (~0.0), got {swapped_sb_y}"
+        );
+        assert!(
+            (swapped_sb_h - pawsh_ui::QUAKE_COMPACT_STATUSBAR_HEIGHT).abs() < 1.0,
+            "expected compact status bar height ~{}, got {swapped_sb_h}",
+            pawsh_ui::QUAKE_COMPACT_STATUSBAR_HEIGHT
+        );
+        let swapped_slots = hub.window_tab_slots(win_id);
+        assert!(
+            !swapped_slots.is_empty(),
+            "expected measured bottom tab slots"
+        );
+        assert!(
+            swapped_slots[0].top >= vp_h_2 - pawsh_ui::QUAKE_COMPACT_TITLEBAR_HEIGHT,
+            "expected swapped tab slot at bottom (>= {}), got top={}",
+            vp_h_2 - pawsh_ui::QUAKE_COMPACT_TITLEBAR_HEIGHT,
+            swapped_slots[0].top
+        );
+        assert!(
+            swapped_sb_y < swapped_slots[0].top,
+            "expected status_y ({swapped_sb_y}) < tab_top ({})",
+            swapped_slots[0].top
+        );
+
+        // 3. Hidden Status Bar (status_bar_mode=Hidden)
+        win.update(cx, |wb, _, cx| {
+            wb.state.config.window.quake.layout.status_bar_mode =
+                pawsh_config::QuakeStatusBarMode::Hidden;
+            cx.notify();
+        })
+        .expect("hide status bar");
+        cx.run_until_parked();
+        *status_bounds.borrow_mut() = None;
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .expect("draw hidden status bar quake");
+        assert!(
+            status_bounds.borrow().is_none(),
+            "hidden status bar must not render or paint bounds"
+        );
+
+        win.update(cx, |wb, _, _| wb.sessions.close_all())
+            .expect("close test sessions");
+        cx.run_until_parked();
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 

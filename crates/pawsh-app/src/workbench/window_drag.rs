@@ -74,10 +74,28 @@ pub fn resolve_tab_drop_slot(
     viewport_size: Size<Pixels>,
     slots: &[TabSlotRect],
 ) -> ResolvedTabDropSlot {
+    resolve_tab_drop_slot_for_bar(local_pos, viewport_size, slots, false, TITLEBAR_HEIGHT)
+}
+
+/// Variant of [`resolve_tab_drop_slot`] aware of swapped bottom tab bars and compact heights.
+#[must_use]
+pub fn resolve_tab_drop_slot_for_bar(
+    local_pos: Point<Pixels>,
+    viewport_size: Size<Pixels>,
+    slots: &[TabSlotRect],
+    titlebar_at_bottom: bool,
+    titlebar_height: f32,
+) -> ResolvedTabDropSlot {
     let lx = f32::from(local_pos.x);
     let ly = f32::from(local_pos.y);
     let vp_w = f32::from(viewport_size.width).max(MIN_WINDOW_WIDTH);
-    let over_titlebar = ly <= TITLEBAR_HEIGHT + TITLEBAR_DROP_BAND_EXTRA_PX;
+    let vp_h = f32::from(viewport_size.height).max(MIN_WINDOW_HEIGHT);
+    let tb_h = titlebar_height.max(1.0);
+    let over_titlebar = if titlebar_at_bottom {
+        ly >= vp_h - tb_h - TITLEBAR_DROP_BAND_EXTRA_PX
+    } else {
+        ly <= tb_h + TITLEBAR_DROP_BAND_EXTRA_PX
+    };
 
     let mut ordered: Vec<TabSlotRect> = slots.to_vec();
     ordered.sort_by(|a, b| a.left.total_cmp(&b.left));
@@ -164,20 +182,44 @@ pub fn should_tear_off_tab_drag(
     current_pos: Point<Pixels>,
     viewport_size: Size<Pixels>,
 ) -> bool {
+    should_tear_off_tab_drag_for_bar(
+        origin_pos,
+        current_pos,
+        viewport_size,
+        false,
+        TITLEBAR_HEIGHT,
+    )
+}
+
+/// Variant of [`should_tear_off_tab_drag`] aware of swapped bottom tab bars and compact heights.
+#[must_use]
+pub fn should_tear_off_tab_drag_for_bar(
+    origin_pos: Point<Pixels>,
+    current_pos: Point<Pixels>,
+    viewport_size: Size<Pixels>,
+    titlebar_at_bottom: bool,
+    titlebar_height: f32,
+) -> bool {
     let mx = f32::from(current_pos.x);
     let my = f32::from(current_pos.y);
     let vw = f32::from(viewport_size.width);
     let vh = f32::from(viewport_size.height);
+    let origin_y = f32::from(origin_pos.y);
+    let tb_h = titlebar_height.max(1.0);
 
     let outside_window = mx < -TEAR_OFF_OUTSIDE_MARGIN_PX
         || mx > vw + TEAR_OFF_OUTSIDE_MARGIN_PX
         || my < -TEAR_OFF_OUTSIDE_MARGIN_PX
         || my > vh + TEAR_OFF_OUTSIDE_MARGIN_PX;
-    let started_in_titlebar = f32::from(origin_pos.y) <= TITLEBAR_HEIGHT + 12.0;
-    let pulled_down_from_titlebar =
-        started_in_titlebar && my > TITLEBAR_HEIGHT + TEAR_OFF_PULL_DOWN_PX;
+    let pulled_from_bar = if titlebar_at_bottom {
+        let started_in_bar = origin_y >= vh - tb_h - 12.0;
+        started_in_bar && my < vh - tb_h - TEAR_OFF_PULL_DOWN_PX
+    } else {
+        let started_in_titlebar = origin_y <= tb_h + 12.0;
+        started_in_titlebar && my > tb_h + TEAR_OFF_PULL_DOWN_PX
+    };
 
-    outside_window || pulled_down_from_titlebar
+    outside_window || pulled_from_bar
 }
 
 /// Clamps `desired_size` and `origin` strictly inside `work_area` while honoring minimum window
@@ -708,6 +750,13 @@ pub fn render_cross_window_drop_overlay(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let accent = theme.accent;
+    let chrome = view.chrome_layout;
+    let bar_bottom = chrome.titlebar_at_bottom();
+    let tb_h = if chrome.show_tab_bar {
+        chrome.titlebar_height()
+    } else {
+        TITLEBAR_HEIGHT
+    };
     let mut overlay = div()
         .absolute()
         .inset_0()
@@ -715,38 +764,42 @@ pub fn render_cross_window_drop_overlay(
         .border_color(accent.alpha(0.75));
 
     // Titlebar highlight wash so the user immediately sees the docking strip.
-    overlay = overlay.child(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(TITLEBAR_HEIGHT))
-            .bg(accent.alpha(0.08)),
-    );
+    let mut wash = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(tb_h))
+        .bg(accent.alpha(0.08));
+    wash = if bar_bottom {
+        wash.bottom_0()
+    } else {
+        wash.top_0()
+    };
+    overlay = overlay.child(wash);
 
     if let Some(ix) = preview.insertion_x {
-        overlay = overlay
-            .child(
-                div()
-                    .absolute()
-                    .top(px(4.0))
-                    .left(px((ix - 1.5).max(0.0)))
-                    .w(px(3.0))
-                    .h(px(TITLEBAR_HEIGHT - 8.0))
-                    .rounded_full()
-                    .bg(accent),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(2.0))
-                    .left(px((ix - 3.5).max(0.0)))
-                    .w(px(7.0))
-                    .h(px(7.0))
-                    .rounded_full()
-                    .bg(accent),
-            );
+        let mut bar_line = div()
+            .absolute()
+            .left(px((ix - 1.5).max(0.0)))
+            .w(px(3.0))
+            .h(px((tb_h - 8.0).max(8.0)))
+            .rounded_full()
+            .bg(accent);
+        let mut dot = div()
+            .absolute()
+            .left(px((ix - 3.5).max(0.0)))
+            .w(px(7.0))
+            .h(px(7.0))
+            .rounded_full()
+            .bg(accent);
+        if bar_bottom {
+            bar_line = bar_line.bottom(px(4.0));
+            dot = dot.bottom(px(2.0));
+        } else {
+            bar_line = bar_line.top(px(4.0));
+            dot = dot.top(px(2.0));
+        }
+        overlay = overlay.child(bar_line).child(dot);
     }
 
     if !preview.over_titlebar {
@@ -758,38 +811,37 @@ pub fn render_cross_window_drop_overlay(
         } else {
             view.fmt(WorkbenchKey::drop_overlay_move_tab(&preview.label))
         };
+        let mut pill_anchor = div().absolute().left_0().right_0().flex().justify_center();
+        pill_anchor = if bar_bottom {
+            pill_anchor.bottom(px(tb_h + 16.0))
+        } else {
+            pill_anchor.top(px(tb_h + 16.0))
+        };
         overlay = overlay.child(
-            div()
-                .absolute()
-                .top(px(TITLEBAR_HEIGHT + 16.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .rounded(px(theme.components.radius_md))
-                        .bg(theme.components.popover_bg.alpha(0.94))
-                        .border_1()
-                        .border_color(accent.alpha(0.65))
-                        .shadow(theme.components.control_shadow())
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(render_icon(IconName::AppWindow, ICON_INLINE, accent))
-                        .child(
-                            div()
-                                .max_w(px(320.0))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(label),
-                        ),
-                ),
+            pill_anchor.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(theme.components.radius_md))
+                    .bg(theme.components.popover_bg.alpha(0.94))
+                    .border_1()
+                    .border_color(accent.alpha(0.65))
+                    .shadow(theme.components.control_shadow())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(render_icon(IconName::AppWindow, ICON_INLINE, accent))
+                    .child(
+                        div()
+                            .max_w(px(320.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(label),
+                    ),
+            ),
         );
     }
 
@@ -894,6 +946,47 @@ mod tests {
             point(px(120.0), px(18.0)),
             point(px(1220.0), px(18.0)),
             vp,
+        ));
+    }
+
+    #[test]
+    fn bottom_tab_bar_hit_test_and_upward_tear_off_work_accurately() {
+        let vp = size(px(1200.0), px(760.0));
+        let (_t1, s1) = slot(50.0, 170.0);
+        let slots = [s1];
+
+        let over_bottom =
+            resolve_tab_drop_slot_for_bar(point(px(80.0), px(742.0)), vp, &slots, true, 30.0);
+        assert!(over_bottom.over_titlebar);
+        assert_eq!(over_bottom.target_tab_id, Some(s1.tab_id));
+
+        let in_body =
+            resolve_tab_drop_slot_for_bar(point(px(80.0), px(20.0)), vp, &slots, true, 30.0);
+        assert!(!in_body.over_titlebar);
+
+        // Dragging inside the bottom bar does not tear off.
+        assert!(!should_tear_off_tab_drag_for_bar(
+            point(px(120.0), px(745.0)),
+            point(px(260.0), px(735.0)),
+            vp,
+            true,
+            30.0,
+        ));
+        // Pulling upward from the bottom bar tears off.
+        assert!(should_tear_off_tab_drag_for_bar(
+            point(px(120.0), px(745.0)),
+            point(px(140.0), px(620.0)),
+            vp,
+            true,
+            30.0,
+        ));
+        // Sidebar vertical drag does not tear off even when tab bar is at bottom.
+        assert!(!should_tear_off_tab_drag_for_bar(
+            point(px(100.0), px(200.0)),
+            point(px(100.0), px(40.0)),
+            vp,
+            true,
+            30.0,
         ));
     }
 

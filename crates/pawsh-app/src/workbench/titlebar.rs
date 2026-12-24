@@ -87,6 +87,9 @@ pub fn should_show_top_tabs(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &UiExtensionRegistry,
 ) -> bool {
+    if view.chrome_layout.hide_sidebars {
+        return true;
+    }
     if view.active_sessions_display.shows_top_tabs() {
         return true;
     }
@@ -151,6 +154,15 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let glass = GlassTokens::from_theme(theme);
+    let chrome = view.chrome_layout;
+    let bar_h = if chrome.show_tab_bar {
+        chrome.titlebar_height()
+    } else {
+        TITLEBAR_HEIGHT
+    };
+    let compact = chrome.compact_bars;
+    let ctrl_h = if compact { 22.0 } else { 26.0 };
+    let bar_bottom = chrome.titlebar_at_bottom();
     let env_style = view
         .active_env_style
         .map(pawsh_core::EnvironmentVisualStyle::clamped);
@@ -161,14 +173,13 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
 
     let mut bar = div()
         .id("pawsh-titlebar")
-        .h(px(TITLEBAR_HEIGHT))
+        .h(px(bar_h))
         .w_full()
         .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
         .bg(glass.titlebar_bg)
-        .border_b_1()
         .border_color(divider_color)
         .relative()
         .on_mouse_down(MouseButton::Left, |ev, window, _| {
@@ -179,6 +190,11 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
             glass.titlebar_bg,
             &theme.components,
         ));
+    bar = if bar_bottom {
+        bar.border_t_1()
+    } else {
+        bar.border_b_1()
+    };
 
     // Optional Visual Environment Isolation top-bar color wash (non-interactive; preserves drag areas!).
     if let Some(env) = &env_style
@@ -194,10 +210,16 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     }
 
     // 1. Platform-specific left inset (macOS 78px traffic lights vs Win/Linux 36px Pawsh brand mark)
-    bar = bar.child(render_left_platform_inset(theme));
+    let compact_left_inset = (cfg!(target_os = "macos") && bar_bottom)
+        || (!cfg!(target_os = "macos") && chrome.hide_window_controls);
+    bar = bar.child(render_left_platform_inset(theme, compact_left_inset));
 
-    // 2. Left plugin slot (e.g. Sidebar toggle from `pawsh.ssh`) — omitted completely when empty!
-    let left_items = ui_extensions.render_titlebar_slot(TitlebarSlot::Left, view, sink);
+    // 2. Left plugin slot (e.g. Sidebar toggle from `pawsh.ssh`) — omitted when empty or hidden in Quake mode!
+    let left_items = if chrome.hide_toolbar_actions {
+        Vec::new()
+    } else {
+        ui_extensions.render_titlebar_slot(TitlebarSlot::Left, view, sink)
+    };
     if !left_items.is_empty() {
         let mut left_group = div()
             .flex()
@@ -250,7 +272,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
                 .items_center()
                 .gap(px(3.0))
                 .h_full()
-                .py(px(5.0))
+                .py(px(if compact { 3.0 } else { 5.0 }))
                 .overflow_x_scroll()
                 .can_drop(|value, _, _| value.is::<TabDragPayload>())
                 .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
@@ -334,7 +356,11 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     } else {
         glass.tab_inactive_text
     };
-    let chevron_target = if local_profiles_open { 180.0 } else { 0.0 };
+    let chevron_target = if local_profiles_open ^ bar_bottom {
+        180.0
+    } else {
+        0.0
+    };
     let chevron_el = with_motion_value(
         "titlebar-profile-chevron",
         div().flex().items_center().justify_center(),
@@ -356,7 +382,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
         div()
             .id("titlebar-new-tab-group")
             .ml(px(3.0))
-            .h(px(26.0))
+            .h(px(ctrl_h))
             .flex_shrink_0()
             .flex()
             .flex_row()
@@ -505,8 +531,12 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
             }),
     );
 
-    // 5. Right utility toolbar: active plugin right controls + optional update pill + Quake exit + Always on Top + Core Preferences
-    let right_items = ui_extensions.render_titlebar_slot(TitlebarSlot::Right, view, sink);
+    // 5. Right utility toolbar: active plugin right controls + optional update pill + Keep Open + Quake exit + Always on Top + Core Preferences
+    let right_items = if chrome.hide_toolbar_actions {
+        Vec::new()
+    } else {
+        ui_extensions.render_titlebar_slot(TitlebarSlot::Right, view, sink)
+    };
     bar = bar.child(render_right_toolbar(
         right_items,
         always_on_top,
@@ -518,13 +548,15 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     ));
 
     // 6. Platform-specific right window controls (Windows Fluent / Linux CSD)
-    bar = bar.child(render_right_platform_controls(
-        theme,
-        &glass,
-        view,
-        window_maximized,
-        sink,
-    ));
+    if !chrome.hide_window_controls {
+        bar = bar.child(render_right_platform_controls(
+            theme,
+            &glass,
+            view,
+            window_maximized,
+            sink,
+        ));
+    }
 
     bar.into_any_element()
 }
@@ -1267,8 +1299,19 @@ pub fn render_local_profiles_popover(
         },
     );
 
+    let chrome = view.chrome_layout;
+    let bar_bottom = chrome.titlebar_at_bottom();
+    let tb_h = if chrome.show_tab_bar {
+        chrome.titlebar_height()
+    } else {
+        TITLEBAR_HEIGHT
+    };
     let popover = Popover::new("local-profiles-popover", comp)
-        .edge(PopoverEdge::Top)
+        .edge(if bar_bottom {
+            PopoverEdge::Bottom
+        } else {
+            PopoverEdge::Top
+        })
         .width(popover_w)
         .max_height(popover_max_h)
         .padding(10.0)
@@ -1283,12 +1326,16 @@ pub fn render_local_profiles_popover(
         .child(new_win_row)
         .child(manage_row);
 
-    let tab_count = if view.active_sessions_display.shows_top_tabs() {
+    let tab_count = if view.active_sessions_display.shows_top_tabs() || chrome.hide_sidebars {
         f32::from(u16::try_from(view.tabs.len()).unwrap_or(u16::MAX))
     } else {
         0.0
     };
-    let base_left = if cfg!(target_os = "macos") {
+    let compact_left_inset = (cfg!(target_os = "macos") && bar_bottom)
+        || (!cfg!(target_os = "macos") && chrome.hide_window_controls);
+    let base_left = if compact_left_inset {
+        16.0_f32
+    } else if cfg!(target_os = "macos") {
         96.0_f32
     } else {
         56.0_f32
@@ -1296,11 +1343,13 @@ pub fn render_local_profiles_popover(
     let max_left = (vp_w - popover_w - 12.0).max(12.0);
     let est_left = (base_left + tab_count * 144.0).clamp(12.0, max_left);
 
-    let mut anchor = div()
-        .absolute()
-        .top(px(TITLEBAR_HEIGHT + 4.0))
-        .left(px(est_left))
-        .child(popover);
+    let mut anchor = div().absolute().left(px(est_left));
+    anchor = if bar_bottom {
+        anchor.bottom(px(tb_h + 4.0))
+    } else {
+        anchor.top(px(tb_h + 4.0))
+    };
+    anchor = anchor.child(popover);
 
     if !exiting {
         anchor = anchor
@@ -1314,7 +1363,16 @@ pub fn render_local_profiles_popover(
     anchor.into_any_element()
 }
 
-fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
+fn render_left_platform_inset(theme: &ResolvedTheme, compact: bool) -> AnyElement {
+    if compact {
+        return div()
+            .id("titlebar-compact-spacer")
+            .w(px(8.0))
+            .h_full()
+            .flex_shrink_0()
+            .window_control_area(WindowControlArea::Drag)
+            .into_any_element();
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = theme;
@@ -1521,7 +1579,11 @@ fn render_tab_pill(
     .animate_enter(true)
     .min_width(116.0)
     .max_width(210.0)
-    .height(26.0)
+    .height(if view.chrome_layout.compact_bars {
+        22.0
+    } else {
+        26.0
+    })
     .motion(*view.motion)
     .on_select(move |window, cx| {
         select_sink(HostAction::SelectTab(tab_id), window, cx);
@@ -1751,6 +1813,8 @@ fn render_right_toolbar(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let chrome = view.chrome_layout;
+    let btn_box = if chrome.compact_bars { 22.0 } else { 26.0 };
     let hover_bg = glass.control_hover_bg;
     let icon_fg = glass.tab_inactive_text;
     let settings_sink = sink.clone();
@@ -1816,7 +1880,7 @@ fn render_right_toolbar(
         );
     }
 
-    if !plugin_items.is_empty() {
+    if !chrome.hide_toolbar_actions && !plugin_items.is_empty() {
         let mut plugin_group = div()
             .flex()
             .flex_row()
@@ -1832,7 +1896,9 @@ fn render_right_toolbar(
         row = row.child(plugin_group);
     }
 
-    if let Some(badge) = update_badge {
+    if !chrome.hide_toolbar_actions
+        && let Some(badge) = update_badge
+    {
         let tone = if badge.ready_to_install {
             Tone::Success
         } else {
@@ -1908,17 +1974,52 @@ fn render_right_toolbar(
         ));
     }
 
-    // Core New Window, optional Exit Quake Mode, Always-on-Top pin & Preferences buttons.
+    // Core New Window, optional Keep Visor Open pin, Exit Quake Mode, Always-on-Top pin & Preferences buttons.
     let mut settings_theme = theme.components;
     settings_theme.control_hover = hover_bg;
     settings_theme.text_muted = icon_fg;
-    let new_win_sink = sink.clone();
-    let pin_sink = sink.clone();
-    let pin_tip = if always_on_top {
-        view.msg(WorkbenchKey::TooltipUnpinAlwaysOnTop)
-    } else {
-        view.msg(WorkbenchKey::TooltipAlwaysOnTop)
-    };
+    if quake_visor_active && chrome.hide_on_blur {
+        let keep_open_sink = sink.clone();
+        let pinned = chrome.keep_open_pinned;
+        let keep_open_tip = if pinned {
+            view.msg(WorkbenchKey::TooltipQuakeKeepOpenUnpin)
+        } else {
+            view.msg(WorkbenchKey::TooltipQuakeKeepOpenPin)
+        };
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    IconButton::new(
+                        "titlebar-quake-keep-open",
+                        if pinned {
+                            IconName::Lock
+                        } else {
+                            IconName::Unlock
+                        },
+                        &settings_theme,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(btn_box)
+                    .icon_size(ICON_SM)
+                    .active(pinned)
+                    .tooltip(keep_open_tip)
+                    .motion(*view.motion)
+                    .on_click(move |window, cx| {
+                        keep_open_sink(
+                            HostAction::InvokeCommand(CommandId::new(
+                                "core.quake_toggle_keep_open",
+                            )),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
+        );
+    }
     if quake_visor_active {
         let exit_quake_sink = sink.clone();
         row = row.child(
@@ -1934,7 +2035,7 @@ fn render_right_toolbar(
                         &settings_theme,
                     )
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
+                    .box_size(btn_box)
                     .icon_size(ICON_SM)
                     .active(true)
                     .tooltip(view.msg(WorkbenchKey::TooltipExitQuakeMode))
@@ -1949,62 +2050,78 @@ fn render_right_toolbar(
                 ),
         );
     }
+    if !chrome.hide_toolbar_actions {
+        let new_win_sink = sink.clone();
+        let pin_sink = sink.clone();
+        let pin_tip = if always_on_top {
+            view.msg(WorkbenchKey::TooltipUnpinAlwaysOnTop)
+        } else {
+            view.msg(WorkbenchKey::TooltipAlwaysOnTop)
+        };
+        row = row
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        IconButton::new(
+                            "titlebar-new-window",
+                            IconName::AppWindow,
+                            &settings_theme,
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(btn_box)
+                        .icon_size(ICON_SM)
+                        .tooltip_with_shortcut(
+                            view.msg(WorkbenchKey::TooltipNewWindow),
+                            if cfg!(target_os = "macos") {
+                                "⌘N"
+                            } else {
+                                "Ctrl+Shift+N"
+                            },
+                        )
+                        .motion(*view.motion)
+                        .on_click(move |window, cx| {
+                            new_win_sink(HostAction::OpenNewWindow, window, cx);
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        IconButton::new("titlebar-always-on-top", IconName::Pin, &settings_theme)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(btn_box)
+                            .icon_size(ICON_SM)
+                            .active(always_on_top)
+                            .tooltip_with_shortcut(
+                                pin_tip,
+                                if cfg!(target_os = "macos") {
+                                    "⌘⌥P"
+                                } else {
+                                    "Ctrl+Alt+P"
+                                },
+                            )
+                            .motion(*view.motion)
+                            .on_click(move |window, cx| {
+                                pin_sink(
+                                    HostAction::InvokeCommand(CommandId::new(
+                                        "core.toggle_always_on_top",
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            );
+    }
     row.child(
-        div()
-            .flex_shrink_0()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                IconButton::new("titlebar-new-window", IconName::AppWindow, &settings_theme)
-                    .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
-                    .icon_size(ICON_SM)
-                    .tooltip_with_shortcut(
-                        view.msg(WorkbenchKey::TooltipNewWindow),
-                        if cfg!(target_os = "macos") {
-                            "⌘N"
-                        } else {
-                            "Ctrl+Shift+N"
-                        },
-                    )
-                    .motion(*view.motion)
-                    .on_click(move |window, cx| {
-                        new_win_sink(HostAction::OpenNewWindow, window, cx);
-                    }),
-            ),
-    )
-    .child(
-        div()
-            .flex_shrink_0()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                IconButton::new("titlebar-always-on-top", IconName::Pin, &settings_theme)
-                    .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
-                    .icon_size(ICON_SM)
-                    .active(always_on_top)
-                    .tooltip_with_shortcut(
-                        pin_tip,
-                        if cfg!(target_os = "macos") {
-                            "⌘⌥P"
-                        } else {
-                            "Ctrl+Alt+P"
-                        },
-                    )
-                    .motion(*view.motion)
-                    .on_click(move |window, cx| {
-                        pin_sink(
-                            HostAction::InvokeCommand(CommandId::new("core.toggle_always_on_top")),
-                            window,
-                            cx,
-                        );
-                    }),
-            ),
-    )
-    .child(
         div()
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -2013,7 +2130,7 @@ fn render_right_toolbar(
             .child(
                 IconButton::new("titlebar-settings", IconName::Settings, &settings_theme)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
+                    .box_size(btn_box)
                     .icon_size(ICON_TOOLBAR)
                     .active(view.settings_open)
                     .tooltip_with_shortcut(
@@ -2195,6 +2312,11 @@ fn render_right_platform_controls(
         let min_tip = view.msg(WorkbenchKey::TooltipMinimize);
         let max_tip = view.msg(WorkbenchKey::TooltipMaximize);
         let close_tip = view.msg(WorkbenchKey::TooltipCloseWindow);
+        let linux_btn = if view.chrome_layout.compact_bars {
+            24.0
+        } else {
+            28.0
+        };
 
         div()
             .flex()
@@ -2222,8 +2344,8 @@ fn render_right_platform_controls(
                     let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
                     div()
                         .id("linux-ctrl-min")
-                        .w(px(28.0))
-                        .h(px(28.0))
+                        .w(px(linux_btn))
+                        .h(px(linux_btn))
                         .rounded(px(6.0))
                         .bg(bg)
                         .flex()
@@ -2249,8 +2371,8 @@ fn render_right_platform_controls(
                     let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
                     div()
                         .id("linux-ctrl-max")
-                        .w(px(28.0))
-                        .h(px(28.0))
+                        .w(px(linux_btn))
+                        .h(px(linux_btn))
                         .rounded(px(6.0))
                         .bg(bg)
                         .flex()
@@ -2276,8 +2398,8 @@ fn render_right_platform_controls(
                     let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                     div()
                         .id("linux-ctrl-close")
-                        .w(px(28.0))
-                        .h(px(28.0))
+                        .w(px(linux_btn))
+                        .h(px(linux_btn))
                         .rounded(px(6.0))
                         .bg(bg)
                         .flex()

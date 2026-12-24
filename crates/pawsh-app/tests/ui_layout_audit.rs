@@ -21,9 +21,10 @@ use gpui_kit::{
 use pawsh_app::bootstrap::create_builtin_plugins;
 use pawsh_app::core_settings::workspace_tab::{CoreWorkspaceCallback, render_workspace_tab};
 use pawsh_app::core_settings::{
-    CoreKeybindingsCallback, CoreKeybindingsUiState, CoreTerminalCallback, CoreTerminalUiState,
-    CoreUpdateCallback, SettingsModalMotion, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
-    TAB_WORKSPACE, compute_settings_modal_geometry, render_core_settings_modal,
+    CoreKeybindingsCallback, CoreKeybindingsUiState, CorePluginsCallback, CorePluginsUiState,
+    CoreTerminalCallback, CoreTerminalUiState, CoreUpdateCallback, SettingsModalMotion, TAB_ABOUT,
+    TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TAB_WORKSPACE, compute_settings_modal_geometry,
+    render_core_settings_modal,
 };
 use pawsh_app::i18n::init_app_i18n;
 use pawsh_app::oobe::{
@@ -54,7 +55,9 @@ use pawsh_core::{
     TerminalInputEvent, ThemePalette, ThemeTone, WindowId, global_i18n,
 };
 use pawsh_motion::{MotionPolicy, PageTransitionController, PresencePhase};
-use pawsh_plugin_api::{CommandRegistry, GuardSeverity, ServiceRegistry};
+use pawsh_plugin_api::{
+    CommandRegistry, GuardSeverity, PluginDescriptor, PluginState, ServiceRegistry,
+};
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::motion::{MotionPreset, MotionSettings};
 use pawsh_ui::{ResolvedTheme, UiExtensionRegistry, WorkspaceRenderView, host_action_sink};
@@ -171,6 +174,48 @@ mod tests {
                             .map(|p| format!("{p}%"))
                             .collect(),
                     ),
+                    (
+                        "ws-quake-width-seg",
+                        "core.workspace.quake.width.label",
+                        [60, 75, 90, 100]
+                            .into_iter()
+                            .map(|p| format!("{p}%"))
+                            .collect(),
+                    ),
+                    (
+                        "ws-quake-margin-seg",
+                        "core.workspace.quake.margin.label",
+                        [0, 8, 16, 24].into_iter().map(|m| m.to_string()).collect(),
+                    ),
+                    (
+                        "ws-quake-monitor-seg",
+                        "core.workspace.quake.monitor.label",
+                        vec![
+                            i18n.t("core.workspace.quake.monitor.active").into_owned(),
+                            i18n.t("core.workspace.quake.monitor.primary").into_owned(),
+                            i18n.t("core.workspace.quake.monitor.custom").into_owned(),
+                        ],
+                    ),
+                    (
+                        "ws-quake-tabbar-seg",
+                        "core.workspace.quake.tab_bar.label",
+                        vec![
+                            i18n.t("core.workspace.quake.tab_bar.always").into_owned(),
+                            i18n.t("core.workspace.quake.tab_bar.multi").into_owned(),
+                            i18n.t("core.workspace.quake.tab_bar.hidden").into_owned(),
+                        ],
+                    ),
+                    (
+                        "ws-quake-statusbar-seg",
+                        "core.workspace.quake.status_bar.label",
+                        vec![
+                            i18n.t("core.workspace.quake.status_bar.full").into_owned(),
+                            i18n.t("core.workspace.quake.status_bar.minimal")
+                                .into_owned(),
+                            i18n.t("core.workspace.quake.status_bar.hidden")
+                                .into_owned(),
+                        ],
+                    ),
                 ];
 
                 let mut group = SettingsGroup::new(ct).motion(motion);
@@ -272,7 +317,7 @@ mod tests {
                     let ctrl_bounds = Rc::new(RefCell::new(HashMap::new()));
                     let tab_bounds = Rc::new(RefCell::new(None));
 
-                    let win = cx.open_window(size(px(content_w + 40.0), px(1200.0)), {
+                    let win = cx.open_window(size(px(content_w + 40.0), px(1800.0)), {
                         let theme = Arc::clone(&theme);
                         let rb = Rc::clone(&row_bounds);
                         let cb = Rc::clone(&ctrl_bounds);
@@ -292,17 +337,36 @@ mod tests {
 
                     let rbs = row_bounds.borrow();
                     let cbs = ctrl_bounds.borrow();
-                    assert_eq!(rbs.len(), 3, "expected 3 probed workspace rows");
-                    assert_eq!(cbs.len(), 3, "expected 3 probed compact segmented controls");
-
-                    for id in [
+                    let expected_ids = [
                         "ws-closed-history-seg",
                         "ws-quake-edge-seg",
                         "ws-quake-height-seg",
-                    ] {
+                        "ws-quake-width-seg",
+                        "ws-quake-margin-seg",
+                        "ws-quake-monitor-seg",
+                        "ws-quake-tabbar-seg",
+                        "ws-quake-statusbar-seg",
+                    ];
+                    assert_eq!(
+                        rbs.len(),
+                        expected_ids.len(),
+                        "expected probed workspace rows"
+                    );
+                    assert_eq!(
+                        cbs.len(),
+                        expected_ids.len(),
+                        "expected probed compact segmented controls"
+                    );
+
+                    for id in expected_ids {
                         let rb = rbs.get(id).expect("missing row bounds");
                         let cb = cbs.get(id).expect("missing ctrl bounds");
-                        let pad_x = if id == "ws-closed-history-seg" {
+                        let pad_x = if matches!(
+                            id,
+                            "ws-closed-history-seg"
+                                | "ws-quake-tabbar-seg"
+                                | "ws-quake-statusbar-seg"
+                        ) {
                             24.0
                         } else {
                             38.0
@@ -329,7 +393,7 @@ mod tests {
                         f32::from(tab_b.size.width)
                     );
                     assert!(
-                        f32::from(tab_b.size.height) <= 900.0,
+                        f32::from(tab_b.size.height) <= 1500.0,
                         "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
                         f32::from(tab_b.size.height)
                     );
@@ -351,6 +415,8 @@ mod tests {
             ui_ext: Rc<RefCell<UiExtensionRegistry>>,
             terminal_ui: CoreTerminalUiState,
             kb_ui: CoreKeybindingsUiState,
+            plugins_ui: CorePluginsUiState,
+            plugin_descriptors: Vec<PluginDescriptor>,
             kb_cfg: KeybindingsConfig,
             ws_cfg: WorkspaceSettings,
             win_cfg: WindowSettings,
@@ -377,6 +443,7 @@ mod tests {
                 let sink = host_action_sink(|_, _, _| {});
                 let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
                 let on_kb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+                let on_plugins: CorePluginsCallback = Rc::new(|_, _, _| {});
                 let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
                 let on_upd: CoreUpdateCallback = Rc::new(|_, _, _| {});
                 let view = WorkspaceRenderView {
@@ -392,6 +459,7 @@ mod tests {
                     system_accent: Some(RgbColor::from_u32(0x38BDF8)),
                     terminal_settings: &self.term_cfg,
                     active_sessions_display: self.ui_cfg.active_sessions_display,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                     tabs: &[],
                     active_tab: TabId::new(),
                     active_pane: None,
@@ -410,7 +478,7 @@ mod tests {
                     reduce_motion: false,
                     commands: &self.commands,
                     quick_connect: &[],
-                    plugin_descriptors: &[],
+                    plugin_descriptors: &self.plugin_descriptors,
                     services: &self.services,
                 };
                 let modal_motion = SettingsModalMotion {
@@ -424,6 +492,7 @@ mod tests {
                     &modal_motion,
                     &self.terminal_ui,
                     &self.kb_ui,
+                    &self.plugins_ui,
                     &self.kb_cfg,
                     &[],
                     &self.ws_cfg,
@@ -439,6 +508,7 @@ mod tests {
                     &sink,
                     &on_term,
                     &on_kb,
+                    &on_plugins,
                     &on_ws,
                     &on_upd,
                 );
@@ -462,6 +532,15 @@ mod tests {
         let cfg_dir = temp_config_dir("prefs-matrix");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
         let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+        let plugin_descriptors: Vec<PluginDescriptor> = domain_plugins
+            .iter()
+            .map(|p| PluginDescriptor {
+                manifest: p.manifest(),
+                state: PluginState::Active,
+                enabled: true,
+                fault_reason: None,
+            })
+            .collect();
         let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
         {
             let mut reg = ui_ext.borrow_mut();
@@ -488,6 +567,8 @@ mod tests {
                     ui_ext,
                     terminal_ui: CoreTerminalUiState::default(),
                     kb_ui: CoreKeybindingsUiState::default(),
+                    plugins_ui: CorePluginsUiState::default(),
+                    plugin_descriptors,
                     kb_cfg: KeybindingsConfig::default(),
                     ws_cfg: WorkspaceSettings::default(),
                     win_cfg: WindowSettings::default(),
@@ -803,6 +884,7 @@ mod tests {
                     system_accent: Some(RgbColor::from_u32(0x38BDF8)),
                     terminal_settings: &term_cfg,
                     active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                     tabs: &[],
                     active_tab: TabId::new(),
                     active_pane: None,
@@ -1027,6 +1109,7 @@ mod tests {
                     system_accent: Some(RgbColor::from_u32(0x38BDF8)),
                     terminal_settings: &term_cfg,
                     active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                     tabs: &[],
                     active_tab: TabId::new(),
                     active_pane: None,
@@ -1235,6 +1318,7 @@ mod tests {
                     system_accent: Some(RgbColor::from_u32(0x38BDF8)),
                     terminal_settings: &term_cfg,
                     active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                     tabs: &[],
                     active_tab: TabId::new(),
                     active_pane: None,

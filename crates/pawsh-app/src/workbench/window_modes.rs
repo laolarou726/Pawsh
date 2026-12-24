@@ -44,6 +44,10 @@ pub const MACOS_COLLECTION_BEHAVIOR_UNSET: usize = usize::MAX;
 pub struct QuakeWindowController {
     pub visor_active: bool,
     pub visible: bool,
+    /// Temporary per-window toggle that pauses `hide_on_blur` without mutating `config.toml`.
+    pub keep_open_pinned: bool,
+    /// Layout snapshot saved when entering Zen mode via `core.quake_toggle_zen`.
+    pub saved_pre_zen_layout: Option<pawsh_config::QuakeLayoutSettings>,
     pub saved_normal_bounds: Option<WindowBoundsState>,
     pub last_shown_at: Option<Instant>,
     pub last_toggle_at: Option<Instant>,
@@ -61,6 +65,8 @@ impl QuakeWindowController {
         Self {
             visor_active: enabled,
             visible: true,
+            keep_open_pinned: false,
+            saved_pre_zen_layout: None,
             saved_normal_bounds: None,
             last_shown_at: None,
             last_toggle_at: None,
@@ -97,7 +103,8 @@ impl QuakeWindowController {
 }
 
 /// Computes the exact GPUI logical window rectangle for a Quake visor docked to `config.edge`
-/// covering `config.height_percent` of `display_bounds` (typically the display work area).
+/// covering `config.height_percent` of `display_bounds` along the drop-down axis and
+/// `config.width_percent` centered along the cross-axis, inset by `config.edge_margin_px`.
 #[must_use]
 pub fn compute_quake_bounds(
     display_bounds: Bounds<Pixels>,
@@ -105,35 +112,59 @@ pub fn compute_quake_bounds(
 ) -> Bounds<Pixels> {
     let clamped = config.clamped();
     let frac = f32::from(clamped.height_percent) / 100.0;
-    let dx = f32::from(display_bounds.origin.x);
-    let dy = f32::from(display_bounds.origin.y);
-    let dw = f32::from(display_bounds.size.width).max(QUAKE_MIN_LOGICAL_WIDTH);
-    let dh = f32::from(display_bounds.size.height).max(QUAKE_MIN_LOGICAL_HEIGHT);
+    let cross_frac = f32::from(clamped.width_percent) / 100.0;
+    let raw_dx = f32::from(display_bounds.origin.x);
+    let raw_dy = f32::from(display_bounds.origin.y);
+    let raw_dw = f32::from(display_bounds.size.width).max(QUAKE_MIN_LOGICAL_WIDTH);
+    let raw_dh = f32::from(display_bounds.size.height).max(QUAKE_MIN_LOGICAL_HEIGHT);
+    let margin = f32::from(clamped.edge_margin_px);
+    let mx = margin.min(((raw_dw - QUAKE_MIN_LOGICAL_WIDTH) * 0.5).max(0.0));
+    let my = margin.min(((raw_dh - QUAKE_MIN_LOGICAL_HEIGHT) * 0.5).max(0.0));
+    let dx = raw_dx + mx;
+    let dy = raw_dy + my;
+    let dw = (raw_dw - mx * 2.0).max(QUAKE_MIN_LOGICAL_WIDTH.min(raw_dw));
+    let dh = (raw_dh - my * 2.0).max(QUAKE_MIN_LOGICAL_HEIGHT.min(raw_dh));
 
     match clamped.edge {
         QuakeEdge::Top => {
+            let w = (dw * cross_frac)
+                .round()
+                .clamp(QUAKE_MIN_LOGICAL_WIDTH.min(dw), dw);
             let h = (dh * frac)
                 .round()
                 .clamp(QUAKE_MIN_LOGICAL_HEIGHT.min(dh), dh);
-            Bounds::new(point(px(dx), px(dy)), size(px(dw), px(h)))
+            let x = dx + ((dw - w) * 0.5).round();
+            Bounds::new(point(px(x), px(dy)), size(px(w), px(h)))
         }
         QuakeEdge::Bottom => {
+            let w = (dw * cross_frac)
+                .round()
+                .clamp(QUAKE_MIN_LOGICAL_WIDTH.min(dw), dw);
             let h = (dh * frac)
                 .round()
                 .clamp(QUAKE_MIN_LOGICAL_HEIGHT.min(dh), dh);
-            Bounds::new(point(px(dx), px(dy + dh - h)), size(px(dw), px(h)))
+            let x = dx + ((dw - w) * 0.5).round();
+            Bounds::new(point(px(x), px(dy + dh - h)), size(px(w), px(h)))
         }
         QuakeEdge::Left => {
             let w = (dw * frac)
                 .round()
                 .clamp(QUAKE_MIN_LOGICAL_WIDTH.min(dw), dw);
-            Bounds::new(point(px(dx), px(dy)), size(px(w), px(dh)))
+            let h = (dh * cross_frac)
+                .round()
+                .clamp(QUAKE_MIN_LOGICAL_HEIGHT.min(dh), dh);
+            let y = dy + ((dh - h) * 0.5).round();
+            Bounds::new(point(px(dx), px(y)), size(px(w), px(h)))
         }
         QuakeEdge::Right => {
             let w = (dw * frac)
                 .round()
                 .clamp(QUAKE_MIN_LOGICAL_WIDTH.min(dw), dw);
-            Bounds::new(point(px(dx + dw - w), px(dy)), size(px(w), px(dh)))
+            let h = (dh * cross_frac)
+                .round()
+                .clamp(QUAKE_MIN_LOGICAL_HEIGHT.min(dh), dh);
+            let y = dy + ((dh - h) * 0.5).round();
+            Bounds::new(point(px(dx + dw - w), px(y)), size(px(w), px(h)))
         }
     }
 }
@@ -157,6 +188,7 @@ pub fn compute_physical_quake_rect(
 ) -> (i32, i32, i32, i32) {
     let clamped = config.clamped();
     let frac = f64::from(clamped.height_percent) / 100.0;
+    let cross_frac = f64::from(clamped.width_percent) / 100.0;
     let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
         f64::from(scale_factor)
     } else {
@@ -167,25 +199,42 @@ pub fn compute_physical_quake_rect(
     let min_w = f64_to_i32((f64::from(QUAKE_MIN_LOGICAL_WIDTH) * scale).round());
     let min_h = f64_to_i32((f64::from(QUAKE_MIN_LOGICAL_HEIGHT) * scale).round());
 
-    let dw = i32::try_from(work_w.max(1)).unwrap_or(i32::MAX);
-    let dh = i32::try_from(work_h.max(1)).unwrap_or(i32::MAX);
+    let raw_dw = i32::try_from(work_w.max(1)).unwrap_or(i32::MAX);
+    let raw_dh = i32::try_from(work_h.max(1)).unwrap_or(i32::MAX);
+    let margin_px = f64_to_i32((f64::from(clamped.edge_margin_px) * scale).round()).max(0);
+    let mx = margin_px.min(raw_dw.saturating_sub(min_w).max(0) / 2);
+    let my = margin_px.min(raw_dh.saturating_sub(min_h).max(0) / 2);
+    let left = work_left.saturating_add(mx);
+    let top = work_top.saturating_add(my);
+    let right = work_right.saturating_sub(mx);
+    let bottom = work_bottom.saturating_sub(my);
+    let dw = raw_dw.saturating_sub(mx.saturating_mul(2)).max(1);
+    let dh = raw_dh.saturating_sub(my.saturating_mul(2)).max(1);
 
     match clamped.edge {
         QuakeEdge::Top => {
+            let w = f64_to_i32((f64::from(dw) * cross_frac).round()).clamp(min_w.min(dw), dw);
             let h = f64_to_i32((f64::from(dh) * frac).round()).clamp(min_h.min(dh), dh);
-            (work_left, work_top, dw, h)
+            let x = left.saturating_add(dw.saturating_sub(w) / 2);
+            (x, top, w, h)
         }
         QuakeEdge::Bottom => {
+            let w = f64_to_i32((f64::from(dw) * cross_frac).round()).clamp(min_w.min(dw), dw);
             let h = f64_to_i32((f64::from(dh) * frac).round()).clamp(min_h.min(dh), dh);
-            (work_left, work_bottom.saturating_sub(h), dw, h)
+            let x = left.saturating_add(dw.saturating_sub(w) / 2);
+            (x, bottom.saturating_sub(h), w, h)
         }
         QuakeEdge::Left => {
             let w = f64_to_i32((f64::from(dw) * frac).round()).clamp(min_w.min(dw), dw);
-            (work_left, work_top, w, dh)
+            let h = f64_to_i32((f64::from(dh) * cross_frac).round()).clamp(min_h.min(dh), dh);
+            let y = top.saturating_add(dh.saturating_sub(h) / 2);
+            (left, y, w, h)
         }
         QuakeEdge::Right => {
             let w = f64_to_i32((f64::from(dw) * frac).round()).clamp(min_w.min(dw), dw);
-            (work_right.saturating_sub(w), work_top, w, dh)
+            let h = f64_to_i32((f64::from(dh) * cross_frac).round()).clamp(min_h.min(dh), dh);
+            let y = top.saturating_add(dh.saturating_sub(h) / 2);
+            (right.saturating_sub(w), y, w, h)
         }
     }
 }
@@ -210,27 +259,43 @@ pub fn compute_macos_quake_nsrect(
 ) -> (f64, f64, f64, f64) {
     let clamped = config.clamped();
     let frac = f64::from(clamped.height_percent) / 100.0;
-    let dw = vf_w.max(f64::from(QUAKE_MIN_LOGICAL_WIDTH));
-    let dh = vf_h.max(f64::from(QUAKE_MIN_LOGICAL_HEIGHT));
+    let cross_frac = f64::from(clamped.width_percent) / 100.0;
+    let raw_dw = vf_w.max(f64::from(QUAKE_MIN_LOGICAL_WIDTH));
+    let raw_dh = vf_h.max(f64::from(QUAKE_MIN_LOGICAL_HEIGHT));
+    let margin = f64::from(clamped.edge_margin_px);
+    let mx = margin.min(((raw_dw - f64::from(QUAKE_MIN_LOGICAL_WIDTH)) * 0.5).max(0.0));
+    let my = margin.min(((raw_dh - f64::from(QUAKE_MIN_LOGICAL_HEIGHT)) * 0.5).max(0.0));
+    let x0 = vf_x + mx;
+    let y0 = vf_y + my;
+    let dw = (raw_dw - mx * 2.0).max(f64::from(QUAKE_MIN_LOGICAL_WIDTH).min(raw_dw));
+    let dh = (raw_dh - my * 2.0).max(f64::from(QUAKE_MIN_LOGICAL_HEIGHT).min(raw_dh));
     let min_w = f64::from(QUAKE_MIN_LOGICAL_WIDTH).min(dw);
     let min_h = f64::from(QUAKE_MIN_LOGICAL_HEIGHT).min(dh);
 
     match clamped.edge {
         QuakeEdge::Top => {
+            let w = (dw * cross_frac).round().clamp(min_w, dw);
             let h = (dh * frac).round().clamp(min_h, dh);
-            (vf_x, vf_y + dh - h, dw, h)
+            let x = x0 + ((dw - w) * 0.5).round();
+            (x, y0 + dh - h, w, h)
         }
         QuakeEdge::Bottom => {
+            let w = (dw * cross_frac).round().clamp(min_w, dw);
             let h = (dh * frac).round().clamp(min_h, dh);
-            (vf_x, vf_y, dw, h)
+            let x = x0 + ((dw - w) * 0.5).round();
+            (x, y0, w, h)
         }
         QuakeEdge::Left => {
             let w = (dw * frac).round().clamp(min_w, dw);
-            (vf_x, vf_y, w, dh)
+            let h = (dh * cross_frac).round().clamp(min_h, dh);
+            let y = y0 + ((dh - h) * 0.5).round();
+            (x0, y, w, h)
         }
         QuakeEdge::Right => {
             let w = (dw * frac).round().clamp(min_w, dw);
-            (vf_x + dw - w, vf_y, w, dh)
+            let h = (dh * cross_frac).round().clamp(min_h, dh);
+            let y = y0 + ((dh - h) * 0.5).round();
+            (x0 + dw - w, y, w, h)
         }
     }
 }
@@ -2967,6 +3032,64 @@ mod tests {
             },
         );
         assert_eq!(right, (1512.0 + 1920.0, 0.0, 640.0, 1415.0));
+    }
+
+    #[test]
+    fn quake_bounds_support_centered_width_and_edge_margin_with_safe_clamping() {
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1600.0), px(1000.0)));
+        let cfg = QuakeSettings {
+            enabled: true,
+            edge: QuakeEdge::Top,
+            height_percent: 50,
+            width_percent: 75,
+            edge_margin_px: 20,
+            ..QuakeSettings::default()
+        };
+        let top = compute_quake_bounds(display, &cfg);
+        // Inset display: x=20, y=20, w=1560, h=960 -> 75% w=1170, 50% h=480, centered x=20+195=215
+        assert_eq!(f32::from(top.origin.x), 215.0);
+        assert_eq!(f32::from(top.origin.y), 20.0);
+        assert_eq!(f32::from(top.size.width), 1170.0);
+        assert_eq!(f32::from(top.size.height), 480.0);
+
+        let right = compute_quake_bounds(
+            display,
+            &QuakeSettings {
+                edge: QuakeEdge::Right,
+                ..cfg.clone()
+            },
+        );
+        // w=round(1560*0.5)=780, h=round(960*0.75)=720, y=20+120=140, x=20+1560-780=800
+        assert_eq!(f32::from(right.origin.x), 800.0);
+        assert_eq!(f32::from(right.origin.y), 140.0);
+        assert_eq!(f32::from(right.size.width), 780.0);
+        assert_eq!(f32::from(right.size.height), 720.0);
+
+        // Physical HiDPI 2x scaling for margins and centered width.
+        let phys = compute_physical_quake_rect(0, 0, 2000, 1000, &cfg, 2.0);
+        // margin = 40px -> inset 1920x920 -> w=1440, h=460, x=40+240=280, y=40
+        assert_eq!(phys, (280, 40, 1440, 460));
+
+        // AppKit bottom-left origin coordinates.
+        let mac = compute_macos_quake_nsrect(0.0, 50.0, 1600.0, 1000.0, &cfg);
+        // inset x0=20, y0=70, dw=1560, dh=960 -> w=1170, h=480, x=215, y=70+960-480=550
+        assert_eq!(mac, (215.0, 550.0, 1170.0, 480.0));
+
+        // Tiny display safely clamps margin so visor never shrinks below minimum usable dimensions.
+        let tiny = Bounds::new(point(px(0.0), px(0.0)), size(px(340.0), px(200.0)));
+        let tiny_rect = compute_quake_bounds(
+            tiny,
+            &QuakeSettings {
+                enabled: true,
+                edge: QuakeEdge::Bottom,
+                height_percent: 100,
+                width_percent: 100,
+                edge_margin_px: 48,
+                ..QuakeSettings::default()
+            },
+        );
+        assert!(f32::from(tiny_rect.size.width) >= QUAKE_MIN_LOGICAL_WIDTH);
+        assert!(f32::from(tiny_rect.size.height) >= QUAKE_MIN_LOGICAL_HEIGHT);
     }
 
     #[test]

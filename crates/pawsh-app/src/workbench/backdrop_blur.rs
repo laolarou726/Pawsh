@@ -17,9 +17,7 @@ use pawsh_core::{
     BackdropMode, CellFlags, PackedColor, PaneId, RgbColor, RowFlags, TerminalRow,
     resolve_xterm_256,
 };
-use pawsh_ui::{
-    BackdropBlurLayer, ResolvedTheme, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WindowBackdropBlurMap,
-};
+use pawsh_ui::{BackdropBlurLayer, ChromeLayoutState, ResolvedTheme, WindowBackdropBlurMap};
 use rustc_hash::FxHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -179,6 +177,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     has_left_sidebar: bool,
     has_right_drawer: bool,
     has_bottom_bar: bool,
+    chrome_layout: ChromeLayoutState,
     has_active_overlay: bool,
     window: &mut Window,
     cx: &mut App,
@@ -231,6 +230,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     has_left_sidebar.hash(&mut struct_hasher);
     has_right_drawer.hash(&mut struct_hasher);
     has_bottom_bar.hash(&mut struct_hasher);
+    chrome_layout.hash(&mut struct_hasher);
 
     for &(pane_id, _) in &leaves {
         pane_id.as_u64().hash(&mut struct_hasher);
@@ -304,26 +304,33 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         base_bg,
     );
 
-    // Top titlebar chrome strip with subtle active-tab accent rhythm.
-    let tb_y1 = f32_to_usize_clamped((TITLEBAR_HEIGHT * sy).round(), 0, bh);
-    fill_rect(rgb, bw, bh, 0, 0, bw, tb_y1, chrome_rgb);
-    if tb_y1 > 2 {
-        let tab_x0 = f32_to_usize_clamped((72.0 * sx).round(), 0, bw);
-        let tab_x1 = f32_to_usize_clamped((216.0 * sx).round(), 0, bw);
-        if tab_x1 > tab_x0 {
-            let tab_hi = c.elevated.lerp(c.accent, 0.14);
-            fill_rect(rgb, bw, bh, tab_x0, 1, tab_x1, tb_y1 - 1, tab_hi);
+    let top_chrome_h = chrome_layout.top_chrome_height(has_bottom_bar);
+    let bottom_chrome_h = chrome_layout.bottom_chrome_height(has_bottom_bar);
+    let tb_y1 = f32_to_usize_clamped((top_chrome_h * sy).round(), 0, bh);
+    if tb_y1 > 0 {
+        fill_rect(rgb, bw, bh, 0, 0, bw, tb_y1, chrome_rgb);
+        if tb_y1 > 2 && !chrome_layout.swap_bars && chrome_layout.show_tab_bar {
+            let tab_x0 = f32_to_usize_clamped((72.0 * sx).round(), 0, bw);
+            let tab_x1 = f32_to_usize_clamped((216.0 * sx).round(), 0, bw);
+            if tab_x1 > tab_x0 {
+                let tab_hi = c.elevated.lerp(c.accent, 0.14);
+                fill_rect(rgb, bw, bh, tab_x0, 1, tab_x1, tb_y1 - 1, tab_hi);
+            }
         }
     }
 
-    // Bottom status bar chrome strip.
-    let sb_y0 = if has_bottom_bar {
-        bh.saturating_sub(f32_to_usize_clamped((STATUSBAR_HEIGHT * sy).round(), 0, bh))
-    } else {
-        bh
-    };
-    if has_bottom_bar && sb_y0 < bh {
+    // Bottom chrome strip (status bar normally, tab bar when swapped).
+    let sb_y0 = bh.saturating_sub(f32_to_usize_clamped((bottom_chrome_h * sy).round(), 0, bh));
+    if sb_y0 < bh {
         fill_rect(rgb, bw, bh, 0, sb_y0, bw, bh, chrome_rgb);
+        if bh - sb_y0 > 2 && chrome_layout.titlebar_at_bottom() {
+            let tab_x0 = f32_to_usize_clamped((72.0 * sx).round(), 0, bw);
+            let tab_x1 = f32_to_usize_clamped((216.0 * sx).round(), 0, bw);
+            if tab_x1 > tab_x0 {
+                let tab_hi = c.elevated.lerp(c.accent, 0.14);
+                fill_rect(rgb, bw, bh, tab_x0, sb_y0 + 1, tab_x1, bh - 1, tab_hi);
+            }
+        }
     }
 
     let is_plugin_tab = active_tab.is_some_and(WorkspaceTab::is_plugin_view);
@@ -383,17 +390,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             if !has_valid_bounds {
                 // First frame before prepaint: approximate the workspace content rectangle.
                 pb = Bounds::new(
-                    point(px(0.0), px(TITLEBAR_HEIGHT)),
+                    point(px(0.0), px(top_chrome_h)),
                     size(
                         px(vp_w),
-                        px((vp_h
-                            - TITLEBAR_HEIGHT
-                            - if has_bottom_bar {
-                                STATUSBAR_HEIGHT
-                            } else {
-                                0.0
-                            })
-                        .max(1.0)),
+                        px((vp_h - top_chrome_h - bottom_chrome_h).max(1.0)),
                     ),
                 );
             }
