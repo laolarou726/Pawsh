@@ -423,6 +423,38 @@ pawsh_core::define_catalog! {
             en: "Log directory",
             zh_cn: "日志目录",
         },
+        LoggingDirPlaceholder => "logging.dir_placeholder" {
+            en: "Default log directory",
+            zh_cn: "默认日志目录",
+        },
+        LoggingDirBrowse => "logging.dir_browse" {
+            en: "Browse…",
+            zh_cn: "浏览…",
+        },
+        LoggingDirPickerPrompt => "logging.dir_picker_prompt" {
+            en: "Select Log Directory",
+            zh_cn: "选择日志目录",
+        },
+        LoggingDirReset => "logging.dir_reset" {
+            en: "Reset to Default",
+            zh_cn: "恢复默认",
+        },
+        LoggingDirSwitchedLive => "logging.dir_switched_live" {
+            en: "Log directory updated live (no restart required).",
+            zh_cn: "日志目录已实时切换（无需重启）。",
+        },
+        LoggingDirResetLive => "logging.dir_reset_live" {
+            en: "Reset to default log directory (active now).",
+            zh_cn: "已恢复默认日志目录（实时生效）。",
+        },
+        LoggingDirInvalid => "logging.dir_invalid" (fn logging_dir_invalid(error)) {
+            en: "Cannot use this log directory ({error}). Keeping current directory.",
+            zh_cn: "无法使用该日志目录（{error}），将继续使用当前目录。",
+        },
+        LoggingDirFallbackWarning => "logging.dir_fallback_warning" (fn logging_dir_fallback_warning(path, error)) {
+            en: "Configured log directory \"{path}\" is unavailable ({error}); using default directory.",
+            zh_cn: "配置的日志目录“{path}”不可用（{error}），已回退到默认目录。",
+        },
 
         // Setup wizard (OOBE launcher)
         OobeSection => "oobe.section" {
@@ -1053,6 +1085,32 @@ mod tests {
         assert_eq!(
             AppSettingsKey::paste_safety_lines(5usize).format_static(Locale::ZhCn),
             "5 行"
+        );
+        assert_eq!(
+            AppSettingsKey::LoggingDirBrowse.resolve(Locale::En),
+            "Browse…"
+        );
+        assert_eq!(
+            AppSettingsKey::LoggingDirBrowse.resolve(Locale::ZhCn),
+            "浏览…"
+        );
+        assert_eq!(
+            AppSettingsKey::LoggingDirReset.resolve(Locale::En),
+            "Reset to Default"
+        );
+        assert_eq!(
+            AppSettingsKey::LoggingDirReset.resolve(Locale::ZhCn),
+            "恢复默认"
+        );
+        assert!(
+            AppSettingsKey::logging_dir_invalid("permission denied")
+                .format_static(Locale::En)
+                .contains("permission denied")
+        );
+        assert!(
+            AppSettingsKey::logging_dir_fallback_warning("/bad/logs", "not found")
+                .format_static(Locale::ZhCn)
+                .contains("/bad/logs")
         );
     }
 }

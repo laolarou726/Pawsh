@@ -67,7 +67,7 @@ pub use layout::{
 pub use logging::{
     DEFAULT_LOG_CHANNEL_CAPACITY, LOG_WRITER_BUF_CAPACITY, LogGuard, LogLevel, LogRotationConfig,
     LogStats, LogStatsSnapshot, NonBlockingLogSink, NonBlockingLogWriter, PluginLogger,
-    utc_date_tag,
+    utc_date_tag, validate_writable_log_dir,
 };
 pub use palette::{
     AnsiPalette, BackdropMode, DARK_ACCENT_LUMINANCE_FLOOR, LIGHT_ACCENT_LUMINANCE_CEILING,

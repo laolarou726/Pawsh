@@ -676,6 +676,7 @@ pub fn render_core_settings_modal(
         let blur_font_input = terminal_ui.font_input_focused;
         let blur_font_features = terminal_ui.font_features_focused;
         let blur_bell_path = terminal_ui.audio_bell_path_focused;
+        let blur_log_dir = terminal_ui.log_dir_focused;
         let cb_blur = on_terminal_action.clone();
         modal_card = modal_card
             .occlude()
@@ -684,6 +685,9 @@ pub fn render_core_settings_modal(
                 cx.stop_propagation();
                 if blur_font_input {
                     cb_blur(CoreTerminalAction::SetFontInputFocus(false), window, cx);
+                }
+                if blur_log_dir {
+                    cb_blur(CoreTerminalAction::SetLogDirInputFocus(false), window, cx);
                 }
                 if (blur_font_features || blur_bell_path)
                     && let Some(handler) = cx.try_global::<TerminalAdvancedActionHandler>().cloned()

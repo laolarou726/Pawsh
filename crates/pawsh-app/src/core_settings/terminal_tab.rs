@@ -60,7 +60,16 @@ pub enum CoreTerminalAction {
     SetScrollbackLines(usize),
     SetLoggingEnabled(bool),
     SetLogLevel(LogLevel),
+    SetLogDir(Option<PathBuf>),
+    BrowseLogDir,
+    ResetLogDir,
     OpenLogsDirectory,
+    SetLogDirInputFocus(bool),
+    SetLogDirInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearLogDirInput,
     OpenSetupWizard,
     SetFontInputFocus(bool),
     SetFontInputSelection {
@@ -238,6 +247,12 @@ pub struct CoreTerminalUiState {
     pub font_features_focused: bool,
     pub audio_bell_path_input: TextEditState,
     pub audio_bell_path_focused: bool,
+    pub log_dir_input: TextEditState,
+    pub log_dir_focused: bool,
+    pub log_dir_dirty: bool,
+    pub log_dir_error: Option<String>,
+    pub log_dir_status: Option<String>,
+    pub default_log_dir: Option<PathBuf>,
 }
 
 impl Default for CoreTerminalUiState {
@@ -250,6 +265,12 @@ impl Default for CoreTerminalUiState {
             font_features_focused: false,
             audio_bell_path_input: TextEditState::default(),
             audio_bell_path_focused: false,
+            log_dir_input: TextEditState::default(),
+            log_dir_focused: false,
+            log_dir_dirty: false,
+            log_dir_error: None,
+            log_dir_status: None,
+            default_log_dir: None,
         }
     }
 }
@@ -275,6 +296,11 @@ impl CoreTerminalUiState {
             self.audio_bell_path_input.collapse_selection();
             changed = true;
         }
+        if self.log_dir_focused {
+            self.log_dir_focused = false;
+            self.log_dir_input.collapse_selection();
+            changed = true;
+        }
         changed
     }
 
@@ -293,6 +319,21 @@ impl CoreTerminalUiState {
                     self.audio_bell_path_input.clear();
                 }
             }
+        }
+    }
+
+    /// Synchronizes unfocused custom log directory input from `logging`.
+    pub fn sync_inputs_from_logging(&mut self, logging: &LogConfig) {
+        if !self.log_dir_focused {
+            match logging.normalized_log_dir() {
+                Some(path) => {
+                    self.log_dir_input = TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                None => {
+                    self.log_dir_input.clear();
+                }
+            }
+            self.log_dir_dirty = false;
         }
     }
 }
@@ -411,7 +452,7 @@ pub fn render_terminal_tab(
             terminal, i18n, theme, motion, on_action,
         ))
         .child(render_logging_section(
-            log_config, log_dir, i18n, theme, motion, on_action,
+            ui, log_config, log_dir, i18n, theme, motion, on_action,
         ))
         .child(render_setup_wizard_section(i18n, theme, motion, on_action))
         .into_any_element()
@@ -2461,6 +2502,7 @@ fn render_scrollback_section(
 }
 
 fn render_logging_section(
+    ui: &CoreTerminalUiState,
     log_config: &LogConfig,
     log_dir: &Path,
     i18n: &I18nSnapshot,
@@ -2498,8 +2540,210 @@ fn render_logging_section(
         );
     }
 
+    let is_custom_dir = log_config.is_custom_log_dir();
+    let saved_custom_str = log_config
+        .normalized_log_dir()
+        .map_or_default(|p| p.to_string_lossy().into_owned());
+    let display_log_dir = if ui.log_dir_focused || ui.log_dir_dirty || ui.log_dir_error.is_some() {
+        ui.log_dir_input.clone()
+    } else if !saved_custom_str.is_empty() {
+        TextEditState::new(saved_custom_str.clone())
+    } else {
+        TextEditState::default()
+    };
+
+    let pending_raw = display_log_dir.text().to_string();
+    let pending_trimmed = pending_raw.trim().to_string();
+    let has_pending_change = pending_trimmed != saved_custom_str;
+    let can_apply = has_pending_change || ui.log_dir_error.is_some();
+
+    let default_placeholder: SharedString = if let Some(ref default_dir) = ui.default_log_dir {
+        SharedString::from(default_dir.display().to_string())
+    } else if !is_custom_dir {
+        SharedString::from(log_dir.display().to_string())
+    } else {
+        i18n.msg_shared(AppSettingsKey::LoggingDirPlaceholder)
+    };
+
+    let cb_focus = on_action.clone();
+    let cb_select = on_action.clone();
+    let cb_clear = on_action.clone();
+    let log_dir_input = TextInput::from_state("log-dir-input", &display_log_dir, comp)
+        .placeholder(default_placeholder)
+        .focused(ui.log_dir_focused)
+        .invalid(ui.log_dir_error.is_some())
+        .monospace(true)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
+        .motion(*motion)
+        .on_focus(move |window, cx| {
+            cb_focus(CoreTerminalAction::SetLogDirInputFocus(true), window, cx);
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            cb_select(
+                CoreTerminalAction::SetLogDirInputSelection { anchor, cursor },
+                window,
+                cx,
+            );
+        })
+        .on_clear(move |window, cx| {
+            cb_clear(CoreTerminalAction::ClearLogDirInput, window, cx);
+        });
+
+    let cb_apply = on_action.clone();
+    let apply_btn = Button::new(
+        "apply-log-dir-btn",
+        i18n.msg_shared(AppSettingsKey::ActionApply),
+        comp,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Sm)
+    .disabled(!can_apply)
+    .motion(*motion)
+    .on_click(move |window, cx| {
+        let normalized = LogConfig::normalize_log_dir(&pending_raw);
+        cb_apply(CoreTerminalAction::SetLogDir(normalized), window, cx);
+    });
+
+    let cb_browse = on_action.clone();
+    let browse_btn = Button::new(
+        "browse-log-dir-btn",
+        i18n.msg_shared(AppSettingsKey::LoggingDirBrowse),
+        comp,
+    )
+    .variant(ButtonVariant::Secondary)
+    .size(ControlSize::Sm)
+    .icon(IconName::Folder)
+    .motion(*motion)
+    .on_click(move |window, cx| {
+        cb_browse(CoreTerminalAction::BrowseLogDir, window, cx);
+    });
+
     let cb_open = on_action.clone();
+    let open_btn = Button::new(
+        "open-logs-dir-btn",
+        i18n.msg_shared(CoreKey::LoggingOpenDir),
+        comp,
+    )
+    .variant(ButtonVariant::Secondary)
+    .size(ControlSize::Sm)
+    .icon(IconName::FolderOpen)
+    .motion(*motion)
+    .on_click(move |window, cx| {
+        cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
+    });
+
+    let mut action_row = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0))
+        .child(browse_btn)
+        .child(open_btn);
+
+    if is_custom_dir {
+        let cb_reset = on_action.clone();
+        action_row = action_row.child(
+            Button::new(
+                "reset-log-dir-btn",
+                i18n.msg_shared(AppSettingsKey::LoggingDirReset),
+                comp,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::RotateCcw)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                cb_reset(CoreTerminalAction::ResetLogDir, window, cx);
+            }),
+        );
+    }
+
+    let mut dir_control = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_stretch()
+                .gap(px(6.0))
+                .child(div().flex_1().min_w(px(0.0)).child(log_dir_input))
+                .child(div().flex_shrink_0().child(apply_btn)),
+        )
+        .child(action_row);
+
+    if let Some(ref err_msg) = ui.log_dir_error {
+        let (bg, fg, border) = comp.tone_colors(Tone::Danger);
+        dir_control = dir_control.child(
+            div()
+                .id("log-dir-error-hint")
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(comp.radius_sm))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_start()
+                .gap(px(6.0))
+                .child(div().flex_shrink_0().pt(px(1.0)).child(render_icon(
+                    IconName::AlertCircle,
+                    ICON_SM,
+                    fg,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(fg)
+                        .child(err_msg.clone()),
+                ),
+        );
+    } else if let Some(ref status_msg) = ui.log_dir_status {
+        let (_, fg, _) = comp.tone_colors(Tone::Success);
+        dir_control = dir_control.child(
+            div()
+                .id("log-dir-status-hint")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(render_icon(IconName::Check, 12.0, fg)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(fg)
+                        .child(status_msg.clone()),
+                ),
+        );
+    }
+
     let dir_display = log_dir.display().to_string();
+    let mut dir_row = SettingRow::new(
+        "log-dir-row",
+        i18n.msg_shared(AppSettingsKey::LoggingDirLabel),
+        comp,
+    )
+    .subtitle(dir_display)
+    .stacked(true)
+    .control(dir_control)
+    .motion(*motion);
+    if is_custom_dir {
+        dir_row = dir_row.badge(i18n.msg_shared(CoreKey::CommonCustom));
+    }
 
     let group = SettingsGroup::new(comp)
         .motion(*motion)
@@ -2531,29 +2775,7 @@ fn render_logging_section(
             .control(level_chips)
             .motion(*motion),
         )
-        .child(
-            SettingRow::new(
-                "log-dir-row",
-                i18n.msg_shared(AppSettingsKey::LoggingDirLabel),
-                comp,
-            )
-            .subtitle(dir_display)
-            .control(
-                Button::new(
-                    "open-logs-dir-btn",
-                    i18n.msg_shared(CoreKey::LoggingOpenDir),
-                    comp,
-                )
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Sm)
-                .icon(IconName::FolderOpen)
-                .motion(*motion)
-                .on_click(move |window, cx| {
-                    cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
-                }),
-            )
-            .motion(*motion),
-        );
+        .child(dir_row);
 
     let active_level_key = match log_config.level {
         LogLevel::Error => AppSettingsKey::LoggingLevelError,

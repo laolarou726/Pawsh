@@ -34,6 +34,38 @@ const BUFFER_POOL_MAX_ITEMS: usize = 256;
 const BUFFER_POOL_MAX_CAP: usize = 8 * 1024;
 /// Initial per-record formatting buffer size (`256 B`).
 const BUFFER_INIT_CAP: usize = 256;
+/// Monotonic probe sequence counter for [`validate_writable_log_dir`].
+static WRITE_PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Ensures `dir` exists (creating missing directories on demand) and verifies the current
+/// process has write permission to create log files inside it without leaving probe artifacts.
+pub fn validate_writable_log_dir(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() || dir.to_str().is_some_and(|s| s.trim().is_empty()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "log directory path is empty",
+        ));
+    }
+    if let Ok(meta) = fs::metadata(dir)
+        && !meta.is_dir()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "log directory path points to an existing file",
+        ));
+    }
+    fs::create_dir_all(dir)?;
+
+    let seq = WRITE_PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let probe_path = dir.join(format!(".pawsh-log-probe-{}-{seq}.tmp", std::process::id()));
+    let probe_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe_path)?;
+    drop(probe_file);
+    let _ = fs::remove_file(&probe_path);
+    Ok(())
+}
 
 /// Application log verbosity level (persisted in `config.toml` and hot-reloadable).
 #[derive(
@@ -161,6 +193,10 @@ impl LogStats {
 enum LogCommand {
     Write(Vec<u8>),
     Flush(SyncSender<()>),
+    SwitchDir {
+        dir: PathBuf,
+        ack: SyncSender<io::Result<()>>,
+    },
     Shutdown,
 }
 
@@ -248,6 +284,35 @@ impl LogGuard {
             let _ = ack_rx.recv_timeout(Duration::from_secs(5));
         }
     }
+
+    /// Validates `new_dir`, flushes and closes the currently open log file, and switches the
+    /// background writer thread to emit subsequent log files into `new_dir` without restarting.
+    ///
+    /// If validation or switching fails, the previous directory remains active and untouched.
+    pub fn switch_dir(&mut self, new_dir: PathBuf) -> io::Result<()> {
+        validate_writable_log_dir(&new_dir)?;
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(LogCommand::SwitchDir {
+                dir: new_dir.clone(),
+                ack: ack_tx,
+            })
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "log writer thread is not running",
+                )
+            })?;
+        let res = ack_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for log directory switch",
+            )
+        })?;
+        res?;
+        self.dir = new_dir;
+        Ok(())
+    }
 }
 
 impl Drop for LogGuard {
@@ -262,7 +327,7 @@ impl Drop for LogGuard {
 impl NonBlockingLogSink {
     /// Spawns the dedicated `"pawsh-log"` background writer thread and returns `(sink, guard)`.
     pub fn new(config: LogRotationConfig) -> io::Result<(Self, LogGuard)> {
-        fs::create_dir_all(&config.dir)?;
+        validate_writable_log_dir(&config.dir)?;
 
         let cap = config.channel_capacity.max(16);
         let (tx, rx) = mpsc::sync_channel(cap);
@@ -272,12 +337,12 @@ impl NonBlockingLogSink {
 
         let worker_pool = Arc::clone(&pool);
         let worker_stats = Arc::clone(&stats);
-        let worker_cfg = config;
+        let mut worker_cfg = config;
 
         let handle = thread::Builder::new()
             .name("pawsh-log".to_string())
             .spawn(move || {
-                run_log_writer_thread(&worker_cfg, &rx, &worker_pool, &worker_stats);
+                run_log_writer_thread(&mut worker_cfg, &rx, &worker_pool, &worker_stats);
             })?;
 
         let sink = Self {
@@ -486,7 +551,7 @@ struct ActiveLogFile {
 }
 
 fn run_log_writer_thread(
-    config: &LogRotationConfig,
+    config: &mut LogRotationConfig,
     rx: &Receiver<LogCommand>,
     pool: &BufferPool,
     stats: &LogStats,
@@ -501,50 +566,68 @@ fn run_log_writer_thread(
         }
     };
 
-    let write_record = |active: &mut Option<ActiveLogFile>, bytes: &[u8]| {
-        let today = utc_date_tag(SystemTime::now());
-        let needs_daily_roll = active.as_ref().is_some_and(|f| f.date_tag != today);
-        let needs_size_roll = active.as_ref().is_some_and(|f| {
-            f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > max_bytes
-        });
+    let write_record =
+        |config: &LogRotationConfig, active: &mut Option<ActiveLogFile>, bytes: &[u8]| {
+            let today = utc_date_tag(SystemTime::now());
+            let needs_daily_roll = active.as_ref().is_some_and(|f| f.date_tag != today);
+            let needs_size_roll = active.as_ref().is_some_and(|f| {
+                f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > max_bytes
+            });
 
-        if needs_daily_roll || needs_size_roll {
-            if let Some(mut old) = active.take() {
-                let _ = old.writer.flush();
-                drop(old.writer);
-                if needs_size_roll && !needs_daily_roll {
-                    let _ = rotate_size_file(
-                        &config.dir,
-                        &config.file_prefix,
-                        &old.date_tag,
-                        &old.path,
-                    );
+            if needs_daily_roll || needs_size_roll {
+                if let Some(mut old) = active.take() {
+                    let _ = old.writer.flush();
+                    drop(old.writer);
+                    if needs_size_roll && !needs_daily_roll {
+                        let _ = rotate_size_file(
+                            &config.dir,
+                            &config.file_prefix,
+                            &old.date_tag,
+                            &old.path,
+                        );
+                    }
+                    stats.rotations.fetch_add(1, Ordering::Relaxed);
                 }
-                stats.rotations.fetch_add(1, Ordering::Relaxed);
+                prune_old_log_files(&config.dir, &config.file_prefix, max_files);
             }
-            prune_old_log_files(&config.dir, &config.file_prefix, max_files);
-        }
 
-        if active.is_none() {
-            *active = open_today_file(config).ok();
-            prune_old_log_files(&config.dir, &config.file_prefix, max_files);
-        }
+            if active.is_none() {
+                *active = open_today_file(config).ok();
+                prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+            }
 
-        if let Some(file) = active.as_mut()
-            && file.writer.write_all(bytes).is_ok()
-        {
-            file.written_bytes = file.written_bytes.saturating_add(bytes.len() as u64);
-            stats.records_written.fetch_add(1, Ordering::Relaxed);
-            stats
-                .bytes_written
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            if let Some(file) = active.as_mut()
+                && file.writer.write_all(bytes).is_ok()
+            {
+                file.written_bytes = file.written_bytes.saturating_add(bytes.len() as u64);
+                stats.records_written.fetch_add(1, Ordering::Relaxed);
+                stats
+                    .bytes_written
+                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            }
+        };
+
+    let apply_switch_dir = |config: &mut LogRotationConfig,
+                            active: &mut Option<ActiveLogFile>,
+                            dir: PathBuf|
+     -> io::Result<()> {
+        if dir == config.dir {
+            return validate_writable_log_dir(&dir);
         }
+        validate_writable_log_dir(&dir)?;
+        if let Some(mut old) = active.take() {
+            let _ = old.writer.flush();
+            drop(old.writer);
+        }
+        config.dir = dir;
+        prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+        Ok(())
     };
 
     loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(LogCommand::Write(buf)) => {
-                write_record(&mut active, &buf);
+                write_record(config, &mut active, &buf);
                 pool.recycle(buf);
 
                 // Drain immediately available burst records before flushing once.
@@ -553,11 +636,19 @@ fn run_log_writer_thread(
                 for _ in 0..256 {
                     match rx.try_recv() {
                         Ok(LogCommand::Write(more)) => {
-                            write_record(&mut active, &more);
+                            write_record(config, &mut active, &more);
                             pool.recycle(more);
                         }
                         Ok(LogCommand::Flush(ack)) => {
                             flush_acks.push(ack);
+                        }
+                        Ok(LogCommand::SwitchDir { dir, ack }) => {
+                            flush_active(&mut active);
+                            for pending_ack in std::mem::take(&mut flush_acks) {
+                                let _ = pending_ack.try_send(());
+                            }
+                            let res = apply_switch_dir(config, &mut active, dir);
+                            let _ = ack.try_send(res);
                         }
                         Ok(LogCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                             shutdown = true;
@@ -577,6 +668,11 @@ fn run_log_writer_thread(
             Ok(LogCommand::Flush(ack)) => {
                 flush_active(&mut active);
                 let _ = ack.try_send(());
+            }
+            Ok(LogCommand::SwitchDir { dir, ack }) => {
+                flush_active(&mut active);
+                let res = apply_switch_dir(config, &mut active, dir);
+                let _ = ack.try_send(res);
             }
             Ok(LogCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 flush_active(&mut active);
@@ -783,5 +879,67 @@ mod tests {
         assert_eq!(logger.plugin_id(), "pawsh.demo");
         logger.debug("structured debug test");
         pawsh_log_debug!(plugin = "pawsh.core", "macro test");
+    }
+
+    #[test]
+    fn validate_writable_log_dir_creates_nested_dirs_and_rejects_invalid_paths() {
+        let _ = validate_writable_log_dir(Path::new("")).unwrap_err();
+        let _ = validate_writable_log_dir(Path::new("   ")).unwrap_err();
+
+        let base = TempDir::new().unwrap();
+        let nested = base.path().join("nested").join("logs");
+        validate_writable_log_dir(&nested).unwrap();
+        assert!(nested.is_dir());
+        // No temporary write probe files should remain in the directory.
+        let entries: Vec<_> = fs::read_dir(&nested).unwrap().flatten().collect();
+        assert!(entries.is_empty(), "expected clean dir, got {entries:?}");
+
+        let regular_file = base.path().join("not-a-dir.txt");
+        fs::write(&regular_file, b"file").unwrap();
+        let _ = validate_writable_log_dir(&regular_file).unwrap_err();
+    }
+
+    #[test]
+    fn guard_switch_dir_repoints_live_writer_and_preserves_old_dir_on_error() {
+        let base = TempDir::new().unwrap();
+        let dir_a = base.path().join("dir-a");
+        let dir_b = base.path().join("nested").join("dir-b");
+        let regular_file = base.path().join("blocking-file");
+        fs::write(&regular_file, b"not a directory").unwrap();
+
+        let (sink, mut guard) = NonBlockingLogSink::new(LogRotationConfig {
+            dir: dir_a.clone(),
+            file_prefix: "pawsh-switch".to_string(),
+            max_file_bytes: 1024 * 1024,
+            max_files: 3,
+            channel_capacity: 64,
+        })
+        .unwrap();
+
+        assert!(sink.try_enqueue_bytes(b"record-in-a\n"));
+        guard.flush();
+
+        // Attempting to switch onto a regular file must fail and keep `dir_a` active.
+        let _ = guard.switch_dir(regular_file).unwrap_err();
+        assert_eq!(guard.log_dir(), dir_a.as_path());
+        assert!(sink.try_enqueue_bytes(b"still-in-a\n"));
+        guard.flush();
+
+        // Switching to a valid (not-yet-created) directory succeeds live.
+        guard.switch_dir(dir_b.clone()).unwrap();
+        assert_eq!(guard.log_dir(), dir_b.as_path());
+        assert!(sink.try_enqueue_bytes(b"record-in-b\n"));
+        guard.flush();
+        drop(guard);
+
+        let date_tag = utc_date_tag(SystemTime::now());
+        let log_a = fs::read_to_string(dir_a.join(format!("pawsh-switch.{date_tag}.log"))).unwrap();
+        assert!(log_a.contains("record-in-a"));
+        assert!(log_a.contains("still-in-a"));
+        assert!(!log_a.contains("record-in-b"));
+
+        let log_b = fs::read_to_string(dir_b.join(format!("pawsh-switch.{date_tag}.log"))).unwrap();
+        assert!(log_b.contains("record-in-b"));
+        assert!(!log_b.contains("record-in-a"));
     }
 }

@@ -2012,7 +2012,7 @@ impl PawshWorkbench {
             _update_watch_task: update_watch_task,
         };
 
-        // Pre-populate Wave 2 terminal text inputs from persisted configuration.
+        // Pre-populate Wave 2 terminal & logging text inputs from persisted configuration.
         if !wb.state.config.terminal.font_features.is_empty() {
             wb.state.terminal_ui.font_features_input =
                 TextEditState::new(wb.state.config.terminal.font_features.join(", "));
@@ -2021,6 +2021,13 @@ impl PawshWorkbench {
             wb.state.terminal_ui.audio_bell_path_input =
                 TextEditState::new(path.to_string_lossy().into_owned());
         }
+        wb.state.terminal_ui.default_log_dir = Some(pawsh_config::LogConfig::default_log_dir(
+            wb.state.config_store.root_dir(),
+        ));
+        wb.state
+            .terminal_ui
+            .sync_inputs_from_logging(&wb.state.config.logging);
+        wb.state.terminal_ui.log_dir_error = wb.format_log_dir_fallback_warning();
 
         if let Some(ref cli_dir) = resolved_cli_cwd {
             wb.record_recent_workspace_folder(cli_dir, cx);
@@ -6047,6 +6054,95 @@ impl PawshWorkbench {
         .detach();
     }
 
+    pub(super) fn format_log_dir_fallback_warning(&mut self) -> Option<String> {
+        let (failed_dir, err_msg) = self.log_runtime.fallback_warning()?;
+        let i18n = self.i18n_snapshot();
+        let path_display = failed_dir.display().to_string();
+        Some(i18n.fmt(AppSettingsKey::logging_dir_fallback_warning(
+            path_display.as_str(),
+            err_msg.as_str(),
+        )))
+    }
+
+    /// Launches the native OS folder picker so users can choose a custom log directory.
+    pub fn open_log_dir_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self
+            .i18n_snapshot()
+            .msg_shared(AppSettingsKey::LoggingDirPickerPrompt);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |wb, cx| {
+                        wb.apply_log_dir_setting(Some(dir), cx);
+                        window.activate_window();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Validates, live-switches, and persists the custom application log directory.
+    pub fn apply_log_dir_setting(&mut self, next_dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        let mut candidate = self.state.config.logging.clone();
+        candidate.log_dir = next_dir;
+        let candidate = candidate.clamped();
+
+        let i18n = self.i18n_snapshot();
+        match self
+            .log_runtime
+            .set_log_dir(&candidate, self.state.config_store.root_dir())
+        {
+            Ok(_) => {
+                let changed = self.state.config.logging.log_dir != candidate.log_dir;
+                self.state
+                    .config
+                    .logging
+                    .log_dir
+                    .clone_from(&candidate.log_dir);
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_dirty = false;
+                self.state.terminal_ui.log_dir_error = None;
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_logging(&self.state.config.logging);
+                self.state.terminal_ui.log_dir_status = Some(
+                    i18n.msg(if self.state.config.logging.is_custom_log_dir() {
+                        AppSettingsKey::LoggingDirSwitchedLive
+                    } else {
+                        AppSettingsKey::LoggingDirResetLive
+                    })
+                    .into_owned(),
+                );
+                if changed {
+                    self.schedule_debounced_save(cx);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to switch application log directory");
+                if let Some(ref attempted) = candidate.log_dir {
+                    self.state.terminal_ui.log_dir_input =
+                        TextEditState::new(attempted.to_string_lossy().into_owned());
+                }
+                self.state.terminal_ui.log_dir_dirty = true;
+                self.state.terminal_ui.log_dir_status = None;
+                let err_msg = err.to_string();
+                self.state.terminal_ui.log_dir_error =
+                    Some(i18n.fmt(AppSettingsKey::logging_dir_invalid(err_msg.as_str())));
+            }
+        }
+        cx.notify();
+    }
+
     fn publish_and_save_recent_workspaces(&mut self, cx: &mut Context<Self>) {
         self.workspace_hub
             .set_recent_workspaces(self.state.recent_workspaces.clone());
@@ -6513,6 +6609,24 @@ impl PawshWorkbench {
                 self.log_runtime
                     .set_enabled(self.state.config.logging.enabled);
                 self.log_runtime.set_level(self.state.config.logging.level);
+                match self.log_runtime.set_log_dir(
+                    &self.state.config.logging,
+                    self.state.config_store.root_dir(),
+                ) {
+                    Ok(_) => {
+                        self.state.terminal_ui.log_dir_error = None;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to switch log directory on config reload");
+                        let i18n = self.i18n_snapshot();
+                        let err_msg = err.to_string();
+                        self.state.terminal_ui.log_dir_error =
+                            Some(i18n.fmt(AppSettingsKey::logging_dir_invalid(err_msg.as_str())));
+                    }
+                }
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_logging(&self.state.config.logging);
                 self.updater.update_settings(&self.state.config.update);
 
                 let mut follow = VecDeque::new();
@@ -8119,7 +8233,7 @@ impl Render for PawshWorkbench {
                 &self.state.config.window,
                 &self.state.config.ui,
                 &self.state.config.logging,
-                self.log_runtime.log_dir(),
+                &self.log_runtime.log_dir(),
                 &self.state.local_profiles,
                 &update_snap,
                 &self.state.config.update,
@@ -9990,6 +10104,99 @@ mod motion_policy_tests {
             );
             assert!(!wb.state.config.terminal.font_ligatures);
             assert!(!wb.state.terminal_ui.font_features_focused);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn custom_log_dir_settings_live_switch_validation_and_reset(cx: &mut gpui_kit::TestAppContext) {
+        use crate::core_settings::CoreTerminalAction;
+        use crate::workbench::actions::{CopySelection, PasteClipboard};
+
+        let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
+            wb
+        });
+        cx.run_until_parked();
+
+        win.update(cx, |wb, window, cx| {
+            let root_dir = wb.state.config_store.root_dir().to_path_buf();
+            let default_dir = pawsh_config::LogConfig::default_log_dir(&root_dir);
+            assert_eq!(wb.state.config.logging.log_dir, None);
+            assert_eq!(wb.log_runtime.log_dir(), default_dir);
+
+            wb.state.settings_open = true;
+            wb.state.active_settings_tab = crate::core_settings::TAB_TERMINAL.to_string();
+
+            // 1. Live-switch to a nested custom directory (created on demand).
+            let custom_dir = root_dir.join("custom-logs").join("nested");
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetLogDir(Some(custom_dir.clone())),
+                window,
+                cx,
+            );
+            assert_eq!(wb.state.config.logging.log_dir, Some(custom_dir.clone()));
+            assert_eq!(wb.log_runtime.log_dir(), custom_dir);
+            assert!(custom_dir.is_dir());
+            assert_eq!(
+                wb.state.terminal_ui.log_dir_input.text(),
+                custom_dir.to_string_lossy()
+            );
+            assert!(!wb.state.terminal_ui.log_dir_dirty);
+            assert!(wb.state.terminal_ui.log_dir_error.is_none());
+            assert!(wb.state.terminal_ui.log_dir_status.is_some());
+
+            // 2. Invalid path (existing regular file) fails cleanly without clobbering active dir.
+            let blocking_file = root_dir.join("log-dir-blocker.txt");
+            std::fs::write(&blocking_file, b"not a directory").unwrap();
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetLogDir(Some(blocking_file.clone())),
+                window,
+                cx,
+            );
+            assert_eq!(wb.state.config.logging.log_dir, Some(custom_dir.clone()));
+            assert_eq!(wb.log_runtime.log_dir(), custom_dir);
+            assert!(wb.state.terminal_ui.log_dir_dirty);
+            assert!(wb.state.terminal_ui.log_dir_error.is_some());
+            assert!(wb.state.terminal_ui.log_dir_status.is_none());
+            assert_eq!(
+                wb.state.terminal_ui.log_dir_input.text(),
+                blocking_file.to_string_lossy()
+            );
+
+            // 3. Focus, Copy/Paste, Clear, and mutual exclusion with font_input.
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetLogDirInputFocus(true),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.log_dir_focused);
+            wb.handle_core_terminal_action(CoreTerminalAction::ClearLogDirInput, window, cx);
+            assert!(wb.state.terminal_ui.log_dir_input.is_empty());
+            assert!(wb.state.terminal_ui.log_dir_error.is_none());
+
+            cx.write_to_clipboard(ClipboardItem::new_string("alt-logs".to_string()));
+            wb.act_paste(&PasteClipboard, window, cx);
+            assert_eq!(wb.state.terminal_ui.log_dir_input.text(), "alt-logs");
+            wb.state.terminal_ui.log_dir_input.set_selection(Some(0), 3);
+            wb.act_copy(&CopySelection, window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+                Some("alt")
+            );
+
+            wb.handle_core_terminal_action(CoreTerminalAction::SetFontInputFocus(true), window, cx);
+            assert!(wb.state.terminal_ui.font_input_focused);
+            assert!(!wb.state.terminal_ui.log_dir_focused);
+
+            // 4. Reset to default switches live back to `<config_root>/logs`.
+            wb.handle_core_terminal_action(CoreTerminalAction::ResetLogDir, window, cx);
+            assert_eq!(wb.state.config.logging.log_dir, None);
+            assert_eq!(wb.log_runtime.log_dir(), default_dir);
+            assert!(wb.state.terminal_ui.log_dir_input.is_empty());
+            assert!(!wb.state.terminal_ui.log_dir_dirty);
+            assert!(wb.state.terminal_ui.log_dir_error.is_none());
+            assert!(wb.state.terminal_ui.log_dir_status.is_some());
         })
         .unwrap();
     }

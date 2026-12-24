@@ -562,6 +562,14 @@ impl PawshWorkbench {
             return;
         }
         if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.log_dir_focused
+            && self.handle_core_log_dir_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
             && self.state.active_settings_tab == TAB_KEYBINDINGS
             && self.state.keybindings_ui.search_focused
             && self.handle_core_keybindings_search_key(ks, cx)
@@ -1029,6 +1037,23 @@ impl PawshWorkbench {
             return;
         }
         if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.log_dir_focused
+        {
+            if self
+                .state
+                .terminal_ui
+                .log_dir_input
+                .insert_single_line(text)
+            {
+                self.state.terminal_ui.log_dir_dirty = true;
+                self.state.terminal_ui.log_dir_error = None;
+                self.state.terminal_ui.log_dir_status = None;
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
             && self.state.active_settings_tab == TAB_KEYBINDINGS
             && self.state.keybindings_ui.search_focused
         {
@@ -1246,6 +1271,62 @@ impl PawshWorkbench {
                 };
                 self.handle_terminal_advanced_action(
                     &TerminalAdvancedAction::SetAudioBellMode(mode),
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_log_dir_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .log_dir_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged => {
+                self.state.terminal_ui.log_dir_dirty = true;
+                self.state.terminal_ui.log_dir_error = None;
+                self.state.terminal_ui.log_dir_status = None;
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_input.collapse_selection();
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_logging(&self.state.config.logging);
+                self.state.terminal_ui.log_dir_error = self.format_log_dir_fallback_warning();
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let normalized = pawsh_config::LogConfig::normalize_log_dir(
+                    self.state.terminal_ui.log_dir_input.text(),
+                );
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_input.collapse_selection();
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetLogDir(normalized),
                     window,
                     cx,
                 );

@@ -2354,8 +2354,91 @@ impl PawshWorkbench {
                 self.log_runtime.set_level(level);
                 persist = true;
             }
+            CoreTerminalAction::SetLogDir(next_dir) => {
+                self.apply_log_dir_setting(next_dir, cx);
+                return;
+            }
+            CoreTerminalAction::BrowseLogDir => {
+                self.open_log_dir_picker(window, cx);
+                return;
+            }
+            CoreTerminalAction::ResetLogDir => {
+                self.apply_log_dir_setting(None, cx);
+                return;
+            }
             CoreTerminalAction::OpenLogsDirectory => {
                 self.log_runtime.open_logs_directory();
+            }
+            CoreTerminalAction::SetLogDirInputFocus(focused) => {
+                self.state.terminal_ui.log_dir_focused = focused;
+                if focused {
+                    if !self.state.terminal_ui.log_dir_dirty
+                        && self.state.terminal_ui.log_dir_input.is_empty()
+                        && let Some(path) = self.state.config.logging.normalized_log_dir()
+                    {
+                        self.state.terminal_ui.log_dir_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                    self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_input.collapse_selection();
+                    self.state.terminal_ui.font_features_focused = false;
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                } else {
+                    self.state.terminal_ui.log_dir_input.collapse_selection();
+                }
+            }
+            CoreTerminalAction::SetLogDirInputSelection { anchor, cursor } => {
+                if !self.state.terminal_ui.log_dir_dirty
+                    && self.state.terminal_ui.log_dir_input.is_empty()
+                    && let Some(path) = self.state.config.logging.normalized_log_dir()
+                {
+                    self.state.terminal_ui.log_dir_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                self.state.terminal_ui.log_dir_focused = true;
+                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
+                self.state
+                    .terminal_ui
+                    .log_dir_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreTerminalAction::ClearLogDirInput => {
+                self.state.terminal_ui.log_dir_input.clear();
+                self.state.terminal_ui.log_dir_dirty = true;
+                self.state.terminal_ui.log_dir_focused = true;
+                self.state.terminal_ui.log_dir_error = None;
+                self.state.terminal_ui.log_dir_status = None;
+                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
             }
             CoreTerminalAction::OpenSetupWizard => {
                 self.open_oobe_setup_window(window, cx);
@@ -2374,6 +2457,8 @@ impl PawshWorkbench {
                         .terminal_ui
                         .audio_bell_path_input
                         .collapse_selection();
+                    self.state.terminal_ui.log_dir_focused = false;
+                    self.state.terminal_ui.log_dir_input.collapse_selection();
                 } else {
                     self.state.terminal_ui.font_input.collapse_selection();
                 }
@@ -2427,6 +2512,8 @@ impl PawshWorkbench {
                         .terminal_ui
                         .audio_bell_path_input
                         .collapse_selection();
+                    self.state.terminal_ui.log_dir_focused = false;
+                    self.state.terminal_ui.log_dir_input.collapse_selection();
                 } else {
                     self.state
                         .terminal_ui
@@ -2449,6 +2536,8 @@ impl PawshWorkbench {
                     .terminal_ui
                     .audio_bell_path_input
                     .collapse_selection();
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_input.collapse_selection();
                 self.state
                     .terminal_ui
                     .font_features_input
@@ -2481,6 +2570,8 @@ impl PawshWorkbench {
                         .terminal_ui
                         .font_features_input
                         .collapse_selection();
+                    self.state.terminal_ui.log_dir_focused = false;
+                    self.state.terminal_ui.log_dir_input.collapse_selection();
                 } else {
                     self.state
                         .terminal_ui
@@ -2503,6 +2594,8 @@ impl PawshWorkbench {
                     .terminal_ui
                     .font_features_input
                     .collapse_selection();
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_input.collapse_selection();
                 self.state
                     .terminal_ui
                     .audio_bell_path_input
@@ -3268,6 +3361,8 @@ impl PawshWorkbench {
                         .audio_bell_path_input
                         .copy_text(false),
                 )
+            } else if self.state.terminal_ui.log_dir_focused {
+                Some(self.state.terminal_ui.log_dir_input.copy_text(false))
             } else {
                 None
             };
@@ -3356,6 +3451,18 @@ impl PawshWorkbench {
                         .audio_bell_path_input
                         .insert_single_line(&text),
                 )
+            } else if self.state.terminal_ui.log_dir_focused {
+                let changed = self
+                    .state
+                    .terminal_ui
+                    .log_dir_input
+                    .insert_single_line(&text);
+                if changed {
+                    self.state.terminal_ui.log_dir_dirty = true;
+                    self.state.terminal_ui.log_dir_error = None;
+                    self.state.terminal_ui.log_dir_status = None;
+                }
+                Some(changed)
             } else {
                 None
             };
