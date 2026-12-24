@@ -1382,60 +1382,82 @@ impl RenderOnce for Chip {
                                     .child(label),
                             );
 
-                        let mut el = gpui_kit::component::button::Button::new("chip-body")
-                            .with_variant(gpui_kit::component::button::ButtonVariant::Custom(
-                                variant_style,
-                            ))
-                            .with_size(kit_size)
-                            .h(px(height_px))
-                            .flex_shrink_0()
-                            .px(px(px_pad))
-                            .rounded(px(radius_px))
-                            .bg(final_bg)
-                            .text_color(final_fg)
-                            .text_size(px(font_px))
-                            .font_weight(label_weight)
-                            .disabled(disabled || !interactive)
-                            .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
-                            .when(bordered, |d| d.border_1().border_color(final_border))
-                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
-                            .when(active, |d| d.aria_selected(true))
-                            .when(interactive, Styled::cursor_pointer)
-                            .child(content);
+                        let el = if !interactive && !disabled {
+                            let passive_el = div()
+                                .id("chip-body")
+                                .h(px(height_px))
+                                .flex_shrink_0()
+                                .px(px(px_pad))
+                                .rounded(px(radius_px))
+                                .bg(final_bg)
+                                .text_color(final_fg)
+                                .text_size(px(font_px))
+                                .font_weight(label_weight)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                                .when(bordered, |d| d.border_1().border_color(final_border))
+                                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                                .child(content);
+                            passive_el.into_any_element()
+                        } else {
+                            let mut btn = gpui_kit::component::button::Button::new("chip-body")
+                                .with_variant(gpui_kit::component::button::ButtonVariant::Custom(
+                                    variant_style,
+                                ))
+                                .with_size(kit_size)
+                                .h(px(height_px))
+                                .flex_shrink_0()
+                                .px(px(px_pad))
+                                .rounded(px(radius_px))
+                                .bg(final_bg)
+                                .text_color(final_fg)
+                                .text_size(px(font_px))
+                                .font_weight(label_weight)
+                                .disabled(disabled)
+                                .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                                .when(bordered, |d| d.border_1().border_color(final_border))
+                                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                                .when(active, |d| d.aria_selected(true))
+                                .when(interactive, Styled::cursor_pointer)
+                                .child(content);
 
-                        if interactive {
-                            let key_click = on_click.clone();
-                            let prevent_focus_steal = focus_handle.is_none();
-                            el = el
-                                .when(prevent_focus_steal, |d| {
-                                    d.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default();
+                            if interactive {
+                                let key_click = on_click.clone();
+                                let prevent_focus_steal = focus_handle.is_none();
+                                btn = btn
+                                    .when(prevent_focus_steal, |d| {
+                                        d.on_mouse_down(MouseButton::Left, |_, window, _| {
+                                            window.prevent_default();
+                                        })
                                     })
-                                })
-                                .when_some(focus_handle, |d, fh| {
-                                    d.track_focus(&fh).on_key_down(
-                                        move |ev: &KeyDownEvent, window, cx| {
-                                            if is_activation_key(&ev.keystroke) {
-                                                cx.stop_propagation();
-                                                if let Some(ref handler) = key_click {
-                                                    handler(window, cx);
+                                    .when_some(focus_handle, |d, fh| {
+                                        d.track_focus(&fh).on_key_down(
+                                            move |ev: &KeyDownEvent, window, cx| {
+                                                if is_activation_key(&ev.keystroke) {
+                                                    cx.stop_propagation();
+                                                    if let Some(ref handler) = key_click {
+                                                        handler(window, cx);
+                                                    }
                                                 }
-                                            }
-                                        },
-                                    )
-                                })
-                                .active(move |s| {
-                                    let styled = s.bg(pressed_bg);
-                                    if allow_detent {
-                                        styled.relative().top(px(0.5))
-                                    } else {
-                                        styled
-                                    }
-                                })
-                                .when_some(on_click, |d, handler| {
-                                    d.on_click(move |_, window, cx| handler(window, cx))
-                                });
-                        }
+                                            },
+                                        )
+                                    })
+                                    .active(move |s| {
+                                        let styled = s.bg(pressed_bg);
+                                        if allow_detent {
+                                            styled.relative().top(px(0.5))
+                                        } else {
+                                            styled
+                                        }
+                                    })
+                                    .when_some(on_click, |d, handler| {
+                                        d.on_click(move |_, window, cx| handler(window, cx))
+                                    });
+                            }
+                            btn.into_any_element()
+                        };
 
                         if let Some((tip_text, tip_shortcut)) = tooltip {
                             root.child(

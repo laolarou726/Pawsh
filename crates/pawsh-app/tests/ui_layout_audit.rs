@@ -1469,11 +1469,15 @@ mod tests {
         }
 
         // Activate ALL compiled-in plugins in the same GPUI test window, verify zero duplicate
-        // tab slugs, and constrain the nav scroll viewport to 300px (< total height of 15+ 30px
-        // items) so items MUST overflow cleanly into scroll rather than shrinking or overlapping!
+        // tab slugs, and constrain the nav scroll viewport below the total height of 30px items
+        // (300px with plugins, 100px for the 5 core-only tabs under --no-default-features) so items
+        // MUST overflow cleanly into scroll rather than shrinking or overlapping!
+        let has_plugins = !plugin_ids.is_empty();
+        let viewport_h = if has_plugins { 300.0 } else { 100.0 };
+        let min_expected_tabs = if has_plugins { 15 } else { 5 };
         let item_bounds = Rc::new(RefCell::new(Vec::new()));
         let expected_count = Rc::new(RefCell::new(0usize));
-        let nav_win = cx.open_window(size(px(240.0), px(300.0)), {
+        let nav_win = cx.open_window(size(px(240.0), px(viewport_h)), {
             let ui_ext = Rc::clone(&ui_ext);
             let item_bounds = Rc::clone(&item_bounds);
             let expected_count = Rc::clone(&expected_count);
@@ -1495,15 +1499,15 @@ mod tests {
                 }
                 let labels: Vec<String> = tabs.into_iter().map(ToString::to_string).collect();
                 assert!(
-                    labels.len() >= 15,
-                    "expected at least 15 settings tabs when all plugins are active, got {}",
+                    labels.len() >= min_expected_tabs,
+                    "expected at least {min_expected_tabs} settings tabs, got {}",
                     labels.len()
                 );
                 *expected_count.borrow_mut() = labels.len();
                 NavRailAuditHarness {
                     labels,
                     theme: make_light_opaque_theme(),
-                    viewport_h: 300.0,
+                    viewport_h,
                     item_bounds,
                 }
             }
@@ -1537,7 +1541,7 @@ mod tests {
             f32::from(last.origin.y) + f32::from(last.size.height)
         };
         assert!(
-            last_bottom - first_top > 300.0,
+            last_bottom - first_top > viewport_h,
             "expected nav list to overflow scroll viewport naturally without compressing items (span={})",
             last_bottom - first_top
         );

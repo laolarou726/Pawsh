@@ -2619,4 +2619,413 @@ mod tests {
             "all three controls must still activate on click"
         );
     }
+
+    #[gpui_kit::test]
+    fn toggle_row_switch_and_passive_chip_click_and_cursor_behavior(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            Bounds, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+            MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, canvas,
+            point,
+        };
+        use std::cell::Cell;
+
+        struct ToggleAuditHarness {
+            root_focus: FocusHandle,
+            sw_focus: FocusHandle,
+            row_checked: bool,
+            standalone_checked: bool,
+            row_toggles: Rc<Cell<usize>>,
+            disabled_row_toggles: Rc<Cell<usize>>,
+            passive_sw_parent_clicks: Rc<Cell<usize>>,
+            standalone_toggles: Rc<Cell<usize>>,
+            disabled_sw_toggles: Rc<Cell<usize>>,
+            passive_chip_parent_clicks: Rc<Cell<usize>>,
+            row_bounds: Rc<Cell<Bounds<Pixels>>>,
+            disabled_row_bounds: Rc<Cell<Bounds<Pixels>>>,
+            passive_sw_bounds: Rc<Cell<Bounds<Pixels>>>,
+            standalone_sw_bounds: Rc<Cell<Bounds<Pixels>>>,
+            disabled_sw_bounds: Rc<Cell<Bounds<Pixels>>>,
+            passive_chip_bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+
+        impl Render for ToggleAuditHarness {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+                let entity = cx.entity();
+                let entity_sw = cx.entity();
+
+                let track = |slot: Rc<Cell<Bounds<Pixels>>>| {
+                    canvas(move |bounds, _, _| slot.set(bounds), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0()
+                };
+
+                let row_toggles = Rc::clone(&self.row_toggles);
+                let disabled_row_toggles = Rc::clone(&self.disabled_row_toggles);
+                let passive_sw_parent_clicks = Rc::clone(&self.passive_sw_parent_clicks);
+                let standalone_toggles = Rc::clone(&self.standalone_toggles);
+                let disabled_sw_toggles = Rc::clone(&self.disabled_sw_toggles);
+                let passive_chip_parent_clicks = Rc::clone(&self.passive_chip_parent_clicks);
+
+                div()
+                    .id("audit-root")
+                    .track_focus(&self.root_focus)
+                    .size_full()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(320.0))
+                            .child(track(Rc::clone(&self.row_bounds)))
+                            .child(
+                                ToggleRow::new(
+                                    "audit-row-on",
+                                    "Enable Feature",
+                                    self.row_checked,
+                                    &theme,
+                                )
+                                .size(ControlSize::Sm)
+                                .motion(policy)
+                                .on_toggle(move |_, cx| {
+                                    row_toggles.set(row_toggles.get() + 1);
+                                    entity.update(cx, |this, cx| {
+                                        this.row_checked = !this.row_checked;
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(320.0))
+                            .child(track(Rc::clone(&self.disabled_row_bounds)))
+                            .child(
+                                ToggleRow::new(
+                                    "audit-row-disabled",
+                                    "Locked Feature",
+                                    true,
+                                    &theme,
+                                )
+                                .size(ControlSize::Sm)
+                                .disabled(true)
+                                .motion(policy)
+                                .on_toggle(move |_, _| {
+                                    disabled_row_toggles.set(disabled_row_toggles.get() + 1);
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("passive-sw-parent")
+                            .w(px(320.0))
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .on_click(move |_, _, _| {
+                                passive_sw_parent_clicks.set(passive_sw_parent_clicks.get() + 1);
+                            })
+                            .child("OOBE Plugin Row")
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(track(Rc::clone(&self.passive_sw_bounds)))
+                                    .child(
+                                        Switch::new("audit-passive-sw", false, &theme)
+                                            .size(ControlSize::Sm)
+                                            .passive()
+                                            .motion(policy),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .w(px(34.0))
+                            .child(track(Rc::clone(&self.standalone_sw_bounds)))
+                            .child(
+                                Switch::new("audit-standalone-sw", self.standalone_checked, &theme)
+                                    .size(ControlSize::Sm)
+                                    .focus_handle(self.sw_focus.clone())
+                                    .motion(policy)
+                                    .on_toggle(move |_, cx| {
+                                        standalone_toggles.set(standalone_toggles.get() + 1);
+                                        entity_sw.update(cx, |this, cx| {
+                                            this.standalone_checked = !this.standalone_checked;
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .w(px(34.0))
+                            .child(track(Rc::clone(&self.disabled_sw_bounds)))
+                            .child(
+                                Switch::new("audit-disabled-sw", true, &theme)
+                                    .size(ControlSize::Sm)
+                                    .disabled(true)
+                                    .motion(policy)
+                                    .on_toggle(move |_, _| {
+                                        disabled_sw_toggles.set(disabled_sw_toggles.get() + 1);
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("passive-chip-parent")
+                            .w(px(220.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .on_click(move |_, _, _| {
+                                passive_chip_parent_clicks
+                                    .set(passive_chip_parent_clicks.get() + 1);
+                            })
+                            .child("Card")
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(track(Rc::clone(&self.passive_chip_bounds)))
+                                    .child(
+                                        Chip::new("audit-passive-chip", "Installed", &theme)
+                                            .size(ControlSize::Sm)
+                                            .active(true)
+                                            .motion(policy),
+                                    ),
+                            ),
+                    )
+            }
+        }
+
+        let row_toggles = Rc::new(Cell::new(0));
+        let disabled_row_toggles = Rc::new(Cell::new(0));
+        let passive_sw_parent_clicks = Rc::new(Cell::new(0));
+        let standalone_toggles = Rc::new(Cell::new(0));
+        let disabled_sw_toggles = Rc::new(Cell::new(0));
+        let passive_chip_parent_clicks = Rc::new(Cell::new(0));
+        let row_bounds = Rc::new(Cell::new(Bounds::default()));
+        let disabled_row_bounds = Rc::new(Cell::new(Bounds::default()));
+        let passive_sw_bounds = Rc::new(Cell::new(Bounds::default()));
+        let standalone_sw_bounds = Rc::new(Cell::new(Bounds::default()));
+        let disabled_sw_bounds = Rc::new(Cell::new(Bounds::default()));
+        let passive_chip_bounds = Rc::new(Cell::new(Bounds::default()));
+
+        let win = cx.open_window(size(px(640.0), px(480.0)), {
+            let row_toggles = Rc::clone(&row_toggles);
+            let disabled_row_toggles = Rc::clone(&disabled_row_toggles);
+            let passive_sw_parent_clicks = Rc::clone(&passive_sw_parent_clicks);
+            let standalone_toggles = Rc::clone(&standalone_toggles);
+            let disabled_sw_toggles = Rc::clone(&disabled_sw_toggles);
+            let passive_chip_parent_clicks = Rc::clone(&passive_chip_parent_clicks);
+            let row_bounds = Rc::clone(&row_bounds);
+            let disabled_row_bounds = Rc::clone(&disabled_row_bounds);
+            let passive_sw_bounds = Rc::clone(&passive_sw_bounds);
+            let standalone_sw_bounds = Rc::clone(&standalone_sw_bounds);
+            let disabled_sw_bounds = Rc::clone(&disabled_sw_bounds);
+            let passive_chip_bounds = Rc::clone(&passive_chip_bounds);
+            move |window, cx| {
+                let root_focus = cx.focus_handle();
+                let sw_focus = cx.focus_handle();
+                root_focus.focus(window, cx);
+                ToggleAuditHarness {
+                    root_focus,
+                    sw_focus,
+                    row_checked: false,
+                    standalone_checked: false,
+                    row_toggles,
+                    disabled_row_toggles,
+                    passive_sw_parent_clicks,
+                    standalone_toggles,
+                    disabled_sw_toggles,
+                    passive_chip_parent_clicks,
+                    row_bounds,
+                    disabled_row_bounds,
+                    passive_sw_bounds,
+                    standalone_sw_bounds,
+                    disabled_sw_bounds,
+                    passive_chip_bounds,
+                }
+            }
+        });
+        cx.run_until_parked();
+
+        let (root_focus, sw_focus) = win
+            .read_with(cx, |v, _| (v.root_focus.clone(), v.sw_focus.clone()))
+            .expect("read focus handles");
+
+        let cursor_at = |cx: &mut TestAppContext, pos: Point<Pixels>| -> String {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: pos,
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            })
+            .expect("dispatch mouse move");
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let state = cx.debug_state();
+                state["windows"][0]["cursor_style"]
+                    .as_str()
+                    .unwrap_or("Arrow")
+                    .to_string()
+            })
+        };
+        let click_at = |cx: &mut TestAppContext, pos: Point<Pixels>| {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .expect("dispatch click");
+            cx.run_until_parked();
+        };
+        let center_of = |b: Bounds<Pixels>| {
+            point(
+                b.origin.x + b.size.width * 0.5,
+                b.origin.y + b.size.height * 0.5,
+            )
+        };
+        let switch_pill_of_row = |b: Bounds<Pixels>| {
+            point(
+                b.origin.x + b.size.width - px(18.0),
+                b.origin.y + b.size.height * 0.5,
+            )
+        };
+
+        // 1. Enabled ToggleRow: hover over embedded switch pill shows PointingHand, click toggles & keeps parent focus.
+        let row_pt = switch_pill_of_row(row_bounds.get());
+        assert_eq!(
+            cursor_at(cx, row_pt),
+            "PointingHand",
+            "enabled ToggleRow switch pill must show PointingHand"
+        );
+        click_at(cx, row_pt);
+        assert_eq!(row_toggles.get(), 1);
+        assert!(win.read_with(cx, |v, _| v.row_checked).expect("read row"));
+        cx.update_window(win.into(), |_, window, _| {
+            assert!(
+                root_focus.is_focused(window),
+                "clicking ToggleRow switch pill must preserve parent focus"
+            );
+        })
+        .expect("check root focus");
+
+        // 2. Disabled ToggleRow: Arrow cursor (never OperationNotAllowed), click is inert.
+        let dis_row_pt = switch_pill_of_row(disabled_row_bounds.get());
+        assert_eq!(
+            cursor_at(cx, dis_row_pt),
+            "Arrow",
+            "disabled ToggleRow switch pill must show Arrow, not OperationNotAllowed"
+        );
+        click_at(cx, dis_row_pt);
+        assert_eq!(disabled_row_toggles.get(), 0);
+
+        // 3. Passive Switch inside clickable parent (OOBE pattern): PointingHand, click bubbles to parent.
+        let passive_sw_pt = center_of(passive_sw_bounds.get());
+        assert_eq!(
+            cursor_at(cx, passive_sw_pt),
+            "PointingHand",
+            "passive Switch inside clickable row must inherit PointingHand"
+        );
+        click_at(cx, passive_sw_pt);
+        assert_eq!(passive_sw_parent_clicks.get(), 1);
+
+        // 4. Standalone enabled Switch with explicit focus_handle: PointingHand, click + Space/Enter toggle.
+        let sw_pt = center_of(standalone_sw_bounds.get());
+        assert_eq!(
+            cursor_at(cx, sw_pt),
+            "PointingHand",
+            "enabled standalone Switch must show PointingHand"
+        );
+        click_at(cx, sw_pt);
+        assert_eq!(standalone_toggles.get(), 1);
+
+        cx.update_window(win.into(), |_, window, cx| {
+            sw_focus.focus(window, cx);
+            assert!(sw_focus.is_focused(window));
+        })
+        .expect("focus standalone switch");
+        cx.run_until_parked();
+        for key in ["space", "enter"] {
+            let keystroke = Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.to_string(),
+                key_char: None,
+            };
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            })
+            .expect("dispatch key");
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            standalone_toggles.get(),
+            3,
+            "Space and Enter must activate standalone Switch with explicit focus_handle"
+        );
+
+        // 5. Standalone disabled Switch: Arrow cursor (never OperationNotAllowed), click is inert.
+        let dis_sw_pt = center_of(disabled_sw_bounds.get());
+        assert_eq!(
+            cursor_at(cx, dis_sw_pt),
+            "Arrow",
+            "disabled standalone Switch must show Arrow, not OperationNotAllowed"
+        );
+        click_at(cx, dis_sw_pt);
+        assert_eq!(disabled_sw_toggles.get(), 0);
+
+        // 6. Passive Chip inside clickable parent: PointingHand, click bubbles to parent.
+        let passive_chip_pt = center_of(passive_chip_bounds.get());
+        assert_eq!(
+            cursor_at(cx, passive_chip_pt),
+            "PointingHand",
+            "passive Chip inside clickable row must inherit PointingHand"
+        );
+        click_at(cx, passive_chip_pt);
+        assert_eq!(passive_chip_parent_clicks.get(), 1);
+    }
 }
