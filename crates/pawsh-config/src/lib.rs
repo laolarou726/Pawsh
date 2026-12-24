@@ -33,14 +33,14 @@ pub use store::{
     ConfigWatcherHandle, atomic_write, sha256_bytes,
 };
 pub use terminal::{
-    AudioBellMode, ClipboardReadPolicy, CursorStyle, PasteSafetySettings, RightClickAction,
-    TerminalSettings, default_font_fallbacks, default_font_family,
+    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle, PasteSafetySettings,
+    RightClickAction, TerminalSettings, default_font_fallbacks, default_font_family,
 };
 pub use ui::{ActiveSessionsDisplay, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};
 pub use window::{
     QuakeEdge, QuakeLayoutPreset, QuakeLayoutSettings, QuakeMonitor, QuakeSettings,
-    QuakeStatusBarMode, QuakeTabBarMode, WindowSettings,
+    QuakeStatusBarMode, QuakeTabBarMode, WindowSettings, WindowStartupSizeMode,
 };
 pub use workspace::{
     ClosedTabEntry, PersistedLayoutNode, PersistedSessionRef, PersistedTab, PersistedTabGroup,

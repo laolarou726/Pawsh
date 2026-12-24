@@ -531,6 +531,17 @@ impl SessionWorkerHandle {
         encode_input_with_protocols(event, mode, kitty, mok)
     }
 
+    /// Computes and encodes cursor movement escape sequences for a mouse click at viewport cell
+    /// `(col, row)`, returning `None` when no movement should be sent.
+    pub fn encode_click_cursor_move(
+        &self,
+        col: usize,
+        row: usize,
+        explicit_alt: bool,
+    ) -> Option<Vec<u8>> {
+        self.with_engine(|engine| engine.encode_click_cursor_move(col, row, explicit_alt))
+    }
+
     /// Lock-free read of the latest OSC 9;4 progress bar state (`AtomicU16`).
     #[inline]
     pub fn progress(&self) -> TerminalProgress {

@@ -167,7 +167,11 @@ pub const PANE_HEADER_HEIGHT: f32 = 24.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 264.0;
 
 /// Left padding reserved on macOS for native AppKit traffic-light window controls.
-pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 78.0;
+///
+/// Sized for macOS 26+/27+ Liquid Glass traffic-light buttons (14 pt diameter, 23 pt pitch,
+/// 60 pt cluster width starting at `x = 14 pt` → `74 pt` right edge + `12 pt` breathing room),
+/// while remaining balanced for pre-Liquid Glass macOS 14/15 buttons.
+pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 86.0;
 
 /// Left padding on Windows & Linux for the Pawsh app icon.
 pub const NON_MACOS_LEFT_BRAND_INSET: f32 = 36.0;
@@ -290,13 +294,27 @@ pub fn pawsh_window_options_on_display(
     display_id: Option<gpui_kit::DisplayId>,
     window_background: WindowBackgroundAppearance,
 ) -> WindowOptions {
+    pawsh_window_options_with_bounds(
+        WindowBounds::Windowed(bounds),
+        display_id,
+        window_background,
+    )
+}
+
+/// Builds verified GPUI 0.3 [`WindowOptions`] honoring an explicit [`WindowBounds`] state
+/// (`Windowed`, `Maximized`, or `Fullscreen`) and optional target `display_id`.
+pub fn pawsh_window_options_with_bounds(
+    window_bounds: WindowBounds,
+    display_id: Option<gpui_kit::DisplayId>,
+    window_background: WindowBackgroundAppearance,
+) -> WindowOptions {
     #[cfg(target_os = "macos")]
     let window_decorations = Some(WindowDecorations::Server);
     #[cfg(not(target_os = "macos"))]
     let window_decorations = Some(WindowDecorations::Client);
 
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
         display_id,
         titlebar: Some(TitlebarOptions {
             title: Some("Pawsh".into()),
@@ -529,7 +547,15 @@ mod tests {
         assert!(!opts.app_owns_titlebar_drag);
         let tb = opts.titlebar.expect("titlebar options must be present");
         assert!(tb.appears_transparent);
-        assert!(tb.traffic_light_position.is_some());
+        let pos = tb
+            .traffic_light_position
+            .expect("traffic light position must be configured");
+        // Liquid Glass traffic-light cluster spans ~60 pt (3 × 14 pt buttons + 2 × 9 pt gaps);
+        // keep at least 12 pt breathing room before the first titlebar control.
+        assert!(
+            MACOS_TRAFFIC_LIGHT_INSET >= f32::from(pos.x) + 60.0 + 12.0,
+            "MACOS_TRAFFIC_LIGHT_INSET ({MACOS_TRAFFIC_LIGHT_INSET}) must clear Liquid Glass traffic lights"
+        );
     }
 
     #[test]

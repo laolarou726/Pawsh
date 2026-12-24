@@ -11,6 +11,7 @@
 //! - [`minimap`]: strided `O(max_buckets <= 512)` scrollback minimap sampler
 //! - [`osc133`]: zero-alloc streaming OSC 133/7/9/99/777 + CSI 16t scanner, exact `TermProxy`, and command blocks
 
+mod click_cursor;
 pub(crate) mod convert;
 pub mod graphics;
 pub mod hints;
@@ -44,6 +45,7 @@ use pawsh_core::{
     VisibleImagePlacement, resolve_xterm_256,
 };
 
+pub use click_cursor::{ClickCursorMove, MAX_CLICK_CURSOR_STEPS};
 pub use graphics::{
     DecodedSixel, GraphicsError, ITerm2Dimension, ITerm2FileArgs, InlineGraphicsStore,
     decode_base64_bounded, decode_bmp, decode_png, decode_sixel, decompress_zlib_bounded,

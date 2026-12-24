@@ -385,10 +385,72 @@ impl QuakeSettings {
     }
 }
 
+/// Strategy used to determine the initial window size when launching Pawsh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowStartupSizeMode {
+    /// Memorize and reuse the last normal window size (and maximized state) across launches,
+    /// falling back to `startup_width` × `startup_height` until a size is recorded.
+    #[default]
+    RememberLast,
+    /// Always open at the customized `startup_width` × `startup_height` logical dimensions.
+    Custom,
+    /// Always open maximized (using `startup_width` × `startup_height` as the restore size).
+    Maximized,
+}
+
+impl WindowStartupSizeMode {
+    pub const ALL: [Self; 3] = [Self::RememberLast, Self::Custom, Self::Maximized];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::RememberLast => 0,
+            Self::Custom => 1,
+            Self::Maximized => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Custom,
+            2 => Self::Maximized,
+            _ => Self::RememberLast,
+        }
+    }
+}
+
+const fn default_startup_width() -> u16 {
+    WindowSettings::DEFAULT_STARTUP_WIDTH
+}
+
+const fn default_startup_height() -> u16 {
+    WindowSettings::DEFAULT_STARTUP_HEIGHT
+}
+
 /// Persisted core window management settings (`[window]` in `config.toml`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowSettings {
+    /// Strategy for determining the initial window size on launch
+    /// (`remember_last`, `custom`, or `maximized`; default `remember_last`).
+    pub startup_size_mode: WindowStartupSizeMode,
+    /// Customized starting window width in logical pixels (`720..=7680`, default `1240`).
+    #[serde(default = "default_startup_width")]
+    pub startup_width: u16,
+    /// Customized starting window height in logical pixels (`480..=4320`, default `780`).
+    #[serde(default = "default_startup_height")]
+    pub startup_height: u16,
+    /// Automatically memorized last normal window width in logical pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remembered_width: Option<u16>,
+    /// Automatically memorized last normal window height in logical pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remembered_height: Option<u16>,
+    /// Automatically memorized maximized state from the last session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remembered_maximized: bool,
     /// Keep Pawsh windows pinned above regular desktop windows (default `false`).
     pub always_on_top: bool,
     /// Hide/minimize Pawsh to the OS system tray or menu bar instead of taskbar (default `false`).
@@ -397,10 +459,120 @@ pub struct WindowSettings {
     pub quake: QuakeSettings,
 }
 
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            startup_size_mode: WindowStartupSizeMode::default(),
+            startup_width: Self::DEFAULT_STARTUP_WIDTH,
+            startup_height: Self::DEFAULT_STARTUP_HEIGHT,
+            remembered_width: None,
+            remembered_height: None,
+            remembered_maximized: false,
+            always_on_top: false,
+            minimize_to_tray: false,
+            quake: QuakeSettings::default(),
+        }
+    }
+}
+
 impl WindowSettings {
-    /// Returns a sanitized copy with nested [`QuakeSettings`] clamped.
+    pub const MIN_STARTUP_WIDTH: u16 = 720;
+    pub const MAX_STARTUP_WIDTH: u16 = 7680;
+    pub const DEFAULT_STARTUP_WIDTH: u16 = 1240;
+
+    pub const MIN_STARTUP_HEIGHT: u16 = 480;
+    pub const MAX_STARTUP_HEIGHT: u16 = 4320;
+    pub const DEFAULT_STARTUP_HEIGHT: u16 = 780;
+
+    /// Curated starting window size presets `(width, height)` in logical pixels.
+    pub const STARTUP_SIZE_PRESETS: [(u16, u16); 5] = [
+        (1024, 640),
+        (1240, 780),
+        (1440, 900),
+        (1600, 1000),
+        (1920, 1080),
+    ];
+
+    /// Clamps a logical pixel width into the supported starting window range.
+    #[inline]
+    pub const fn clamp_width(width: u16) -> u16 {
+        if width < Self::MIN_STARTUP_WIDTH {
+            Self::MIN_STARTUP_WIDTH
+        } else if width > Self::MAX_STARTUP_WIDTH {
+            Self::MAX_STARTUP_WIDTH
+        } else {
+            width
+        }
+    }
+
+    /// Clamps a logical pixel height into the supported starting window range.
+    #[inline]
+    pub const fn clamp_height(height: u16) -> u16 {
+        if height < Self::MIN_STARTUP_HEIGHT {
+            Self::MIN_STARTUP_HEIGHT
+        } else if height > Self::MAX_STARTUP_HEIGHT {
+            Self::MAX_STARTUP_HEIGHT
+        } else {
+            height
+        }
+    }
+
+    /// Resolves the effective `(width, height, start_maximized)` used when opening a window.
+    #[inline]
+    #[must_use]
+    pub fn resolved_startup_size(&self) -> (u16, u16, bool) {
+        let clamped = self.clamped();
+        match clamped.startup_size_mode {
+            WindowStartupSizeMode::RememberLast => {
+                let w = clamped.remembered_width.unwrap_or(clamped.startup_width);
+                let h = clamped.remembered_height.unwrap_or(clamped.startup_height);
+                (w, h, clamped.remembered_maximized)
+            }
+            WindowStartupSizeMode::Custom => (clamped.startup_width, clamped.startup_height, false),
+            WindowStartupSizeMode::Maximized => {
+                (clamped.startup_width, clamped.startup_height, true)
+            }
+        }
+    }
+
+    /// Updates the memorized normal window dimensions and maximized state.
+    ///
+    /// Returns `true` when any remembered field actually changed.
+    pub fn record_remembered_size(&mut self, width: u16, height: u16, maximized: bool) -> bool {
+        let w = Some(Self::clamp_width(width));
+        let h = Some(Self::clamp_height(height));
+        if self.remembered_width == w
+            && self.remembered_height == h
+            && self.remembered_maximized == maximized
+        {
+            return false;
+        }
+        self.remembered_width = w;
+        self.remembered_height = h;
+        self.remembered_maximized = maximized;
+        true
+    }
+
+    /// Clears any memorized window size/maximized state, returning `true` if anything was cleared.
+    pub fn clear_remembered_size(&mut self) -> bool {
+        let had = self.remembered_width.is_some()
+            || self.remembered_height.is_some()
+            || self.remembered_maximized;
+        self.remembered_width = None;
+        self.remembered_height = None;
+        self.remembered_maximized = false;
+        had
+    }
+
+    /// Returns a sanitized copy with starting/remembered dimensions and nested [`QuakeSettings`] clamped.
     pub fn clamped(&self) -> Self {
         Self {
+            startup_size_mode: self.startup_size_mode,
+            startup_width: Self::clamp_width(self.startup_width),
+            startup_height: Self::clamp_height(self.startup_height),
+            remembered_width: self.remembered_width.map(Self::clamp_width),
+            remembered_height: self.remembered_height.map(Self::clamp_height),
+            remembered_maximized: self.remembered_maximized,
             always_on_top: self.always_on_top,
             minimize_to_tray: self.minimize_to_tray,
             quake: self.quake.clamped(),
@@ -433,6 +605,12 @@ mod tests {
         ] {
             let cfg = AppConfig {
                 window: WindowSettings {
+                    startup_size_mode: WindowStartupSizeMode::Custom,
+                    startup_width: 1440,
+                    startup_height: 900,
+                    remembered_width: Some(1360),
+                    remembered_height: Some(820),
+                    remembered_maximized: true,
                     always_on_top: true,
                     minimize_to_tray: true,
                     quake: QuakeSettings {
@@ -540,5 +718,67 @@ mod tests {
     fn legacy_config_without_window_section_uses_defaults() {
         let cfg: AppConfig = toml::from_str("[terminal]\nfont_size = 14.0\n").unwrap();
         assert_eq!(cfg.window, WindowSettings::default());
+        assert_eq!(
+            cfg.window.resolved_startup_size(),
+            (
+                WindowSettings::DEFAULT_STARTUP_WIDTH,
+                WindowSettings::DEFAULT_STARTUP_HEIGHT,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn startup_window_size_modes_clamping_and_memorization() {
+        let mut ws = WindowSettings::default();
+        assert_eq!(ws.startup_size_mode, WindowStartupSizeMode::RememberLast);
+        assert_eq!(ws.resolved_startup_size(), (1240, 780, false));
+
+        // Recording a resized window updates remembered dimensions and resolves immediately.
+        assert!(ws.record_remembered_size(1520, 910, false));
+        assert!(!ws.record_remembered_size(1520, 910, false));
+        assert_eq!(ws.resolved_startup_size(), (1520, 910, false));
+
+        // Maximized state is preserved while keeping normal restore dimensions.
+        assert!(ws.record_remembered_size(1520, 910, true));
+        assert_eq!(ws.resolved_startup_size(), (1520, 910, true));
+
+        // Custom mode ignores memorized size and always starts windowed at startup_width x height.
+        ws.startup_size_mode = WindowStartupSizeMode::Custom;
+        ws.startup_width = 1600;
+        ws.startup_height = 1000;
+        assert_eq!(ws.resolved_startup_size(), (1600, 1000, false));
+
+        // Maximized mode starts maximized with custom restore dimensions.
+        ws.startup_size_mode = WindowStartupSizeMode::Maximized;
+        assert_eq!(ws.resolved_startup_size(), (1600, 1000, true));
+
+        // Out-of-range dimensions clamp safely to workspace bounds.
+        let extreme = WindowSettings {
+            startup_size_mode: WindowStartupSizeMode::RememberLast,
+            startup_width: 100,
+            startup_height: 9999,
+            remembered_width: Some(200),
+            remembered_height: Some(20000),
+            remembered_maximized: false,
+            ..WindowSettings::default()
+        }
+        .clamped();
+        assert_eq!(extreme.startup_width, WindowSettings::MIN_STARTUP_WIDTH);
+        assert_eq!(extreme.startup_height, WindowSettings::MAX_STARTUP_HEIGHT);
+        assert_eq!(
+            extreme.remembered_width,
+            Some(WindowSettings::MIN_STARTUP_WIDTH)
+        );
+        assert_eq!(
+            extreme.remembered_height,
+            Some(WindowSettings::MAX_STARTUP_HEIGHT)
+        );
+
+        // Clearing remembered size falls back to custom startup dimensions.
+        ws.startup_size_mode = WindowStartupSizeMode::RememberLast;
+        assert!(ws.clear_remembered_size());
+        assert!(!ws.clear_remembered_size());
+        assert_eq!(ws.resolved_startup_size(), (1600, 1000, false));
     }
 }

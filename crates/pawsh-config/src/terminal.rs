@@ -176,6 +176,42 @@ pub enum RightClickAction {
     Paste,
 }
 
+/// Controls how mouse clicks move the terminal cursor along the active command line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickToMoveCursorMode {
+    /// Disable click-to-move cursor.
+    Off,
+    /// Move the cursor when `Alt+Click` (`Option+Click` on macOS) is released without dragging.
+    AltClick,
+    /// Move the cursor when a plain left-click (or `Alt+Click`) on the active command line is
+    /// released without dragging (default).
+    #[default]
+    Click,
+}
+
+impl ClickToMoveCursorMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::AltClick, Self::Click];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::AltClick => 1,
+            Self::Click => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => Self::Off,
+            1 => Self::AltClick,
+            _ => Self::Click,
+        }
+    }
+}
+
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
 /// Always active in Core even when every plugin is disabled.
@@ -208,6 +244,8 @@ pub struct TerminalSettings {
     pub right_click_action: RightClickAction,
     /// Paste clipboard on middle-click when terminal mouse reporting is inactive.
     pub middle_click_paste: bool,
+    /// Move the terminal cursor to the clicked character along the active command line.
+    pub click_to_move_cursor: ClickToMoveCursorMode,
     /// Allow terminal applications (e.g. `tmux`, `vim` over local PTY or SSH) to write the
     /// system clipboard via OSC 52 sequences.
     pub osc52_clipboard: bool,
@@ -251,6 +289,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             ctrl_v_paste: bool,
             right_click_action: RightClickAction,
             middle_click_paste: bool,
+            click_to_move_cursor: ClickToMoveCursorMode,
             osc52_clipboard: bool,
             clipboard_read_policy: ClipboardReadPolicy,
             font_ligatures: bool,
@@ -282,6 +321,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     ctrl_v_paste: d.ctrl_v_paste,
                     right_click_action: d.right_click_action,
                     middle_click_paste: d.middle_click_paste,
+                    click_to_move_cursor: d.click_to_move_cursor,
                     osc52_clipboard: d.osc52_clipboard,
                     clipboard_read_policy: d.clipboard_read_policy,
                     font_ligatures: d.font_ligatures,
@@ -322,6 +362,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             ctrl_v_paste: raw.ctrl_v_paste,
             right_click_action: raw.right_click_action,
             middle_click_paste: raw.middle_click_paste,
+            click_to_move_cursor: raw.click_to_move_cursor,
             osc52_clipboard: raw.osc52_clipboard,
             clipboard_read_policy: raw.clipboard_read_policy,
             font_ligatures: raw.font_ligatures,
@@ -354,6 +395,7 @@ impl Default for TerminalSettings {
             ctrl_v_paste: true,
             right_click_action: RightClickAction::ContextMenu,
             middle_click_paste: true,
+            click_to_move_cursor: ClickToMoveCursorMode::default(),
             osc52_clipboard: true,
             clipboard_read_policy: ClipboardReadPolicy::Disabled,
             font_ligatures: false,
@@ -594,6 +636,7 @@ impl TerminalSettings {
             ctrl_v_paste: self.ctrl_v_paste,
             right_click_action: self.right_click_action,
             middle_click_paste: self.middle_click_paste,
+            click_to_move_cursor: self.click_to_move_cursor,
             osc52_clipboard: self.osc52_clipboard,
             clipboard_read_policy: self.clipboard_read_policy,
             font_ligatures: self.font_ligatures,
@@ -788,6 +831,7 @@ cursor_blink_rate_ms = 9999
         assert!(legacy.ctrl_v_paste);
         assert_eq!(legacy.right_click_action, RightClickAction::ContextMenu);
         assert!(legacy.middle_click_paste);
+        assert_eq!(legacy.click_to_move_cursor, ClickToMoveCursorMode::Click);
         assert!(legacy.osc52_clipboard);
         assert!(legacy.show_running_command_in_title);
 
@@ -907,5 +951,22 @@ cursor_blink_rate_ms = 9999
             low.multiline_threshold,
             PasteSafetySettings::MIN_MULTILINE_THRESHOLD
         );
+    }
+
+    #[test]
+    fn click_to_move_cursor_mode_serde_and_index_roundtrip() {
+        for mode in ClickToMoveCursorMode::ALL {
+            assert_eq!(ClickToMoveCursorMode::from_index(mode.to_index()), mode);
+            let cfg = crate::AppConfig {
+                terminal: TerminalSettings {
+                    click_to_move_cursor: mode,
+                    ..TerminalSettings::default()
+                },
+                ..crate::AppConfig::default()
+            };
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.terminal.click_to_move_cursor, mode);
+        }
     }
 }
