@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.7] - 2026-12-24
+
+### Highlights
+
+Adds configurable custom application log directories with live switching (#5), fixes hot-enabled plugin settings input focus loss across all built-in plugins (#6), hides disabled plugin toolbar/drawer chrome immediately with Settings navigation-rail layout hardening (#7), preserves Cloud Sync provider credentials across vault lock/unlock in both disk and memory-only modes with clearer vault UX (#8), and overhauls the AI Terminal Assistant into a non-blocking right-docked drawer with reliable reasoning-model parsing and immediate terminal focus handoff (#9).
+
+### Added
+
+- **Custom Application Log Directory with Live Switching (`pawsh-config`, `pawsh-core`, `pawsh-app`, #5)**: Added backward-compatible `logging.log_dir` configuration (supporting `~` expansion, relative paths under the config root, and automatic fallback to the platform default directory), write-probe directory validation, live file-logger re-pointing via `LogGuard::switch_dir` without restarting, and a Settings → Application Logs UI featuring an editable monospace path input, native OS folder picker (`Browse…`), conditional `Reset to Default` action with a `Custom` badge, dynamic `Open Log Directory`, and bilingual status/error feedback.
+
+### Fixed
+
+- **Hot-Enabled Plugin Settings Input Focus Loss (`pawsh-components`, `pawsh-app`, `pawsh.ai`, #6)**: Prevented `Switch`, `Button`, `IconButton`, `SplitButton`, and `Chip` controls from stealing GPUI window focus when `focus_handle` is `None`, and added `PawshWorkbench::ensure_workbench_focus` (respecting active `gpui-component` dialogs/sheets) plus `PluginWindowView` focus restoration so hot-enabling any plugin in Preferences → Plugins immediately accepts keyboard and IME input without restarting; also fixed AI input paste handling, provider-switch field flushing, and unsaved API key auto-saving on connection test.
+- **Disabled Plugin Toolbar, Drawer & Chrome Visibility (`pawsh-ui`, `pawsh-components`, `pawsh-app`, `pawsh.ssh`, `pawsh.containers`, `pawsh.command_palette`, `pawsh.notifications`, #7)**: Propagated zero-allocation cached plugin descriptors through `WorkspaceRenderView::is_plugin_active`, immediately closed open plugin tabs, standalone windows, overlays, popovers, and drawers on live deactivation, gated SSH sidebar `SFTP`/`Tunnels` icons and hover pills cleanly (with zero empty gaps when disabled), and gated `pawsh.split_panes`, `pawsh.search`, and `pawsh.command_blocks` triggers across sidebars, titlebar popovers, Command Palette, terminal context menus, and Notifications settings. Also hardened Preferences left navigation-rail layout by adding missing `.flex_shrink_0()` constraints to `NavGroupHeader`, `NavRailItem`, and nav sections.
+- **Cloud Sync Vault Credential Preservation & UX (`pawsh.cloud_sync`, #8)**: Persisted `credentials.enc` across vault lock, pull, push, connection test, remember-toggle, and team actions in disk mode, and introduced AES-256-GCM + Argon2id in-memory session sealing (`sealed_session_secrets`) in memory-only mode so locking zeroizes plaintext RAM (with zero disk writes) while unlocking cleanly restores S3, WebDAV, GitHub Gist, and team credentials. Redesigned vault status indicators with a persistent Locked/Unlocked badge, clean locked vs. unlocked encryption sections, zero fake bullet placeholders, honest per-secret badges, restored `Remember Encrypted Credentials` subtitle, and clearer bilingual validation errors.
+- **AI Assistant Command Insertion & Reasoning-Model Parsing (`pawsh.ai`, #9)**: Tracked active session and pane context continuously with a missing-session guard, made `Insert` send sanitized command bytes (without trailing CR/LF) while immediately blurring AI input and restoring focus to the active terminal pane (`HostAction::FocusPane`), and hardened OpenAI-compatible and Gemini response parsing (`reasoning_content`, `<think>` stripping, multimodal content arrays, balanced JSON extraction, and `thought` part filtering).
+
+### Changed
+
+- **AI Assistant Non-Blocking Docked Drawer & Onboarding UX (`pawsh.ai`, #9)**: Added a right-aligned titlebar Sparkles toggle button (auto-hidden when `pawsh.ai` is disabled), moved the AI workspace into a non-blocking right-docked `DrawerContainer` alongside the active terminal, auto-closed Preferences when launching the AI Assistant from Settings, and added shortcut badges, a one-click API key setup banner, per-mode onboarding guides, clickable quick-start examples, and complete bilingual (`en`/`zh-CN`) localization.
+
 ## [1.7.6] - 2026-12-23
 
 ### Highlights
