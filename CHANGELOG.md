@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.8] - 2026-12-24
+
+### Highlights
+
+Restores toggle switching, click bubbling, spring animations, and proper pointer/default cursors across all `ToggleRow` switches, passive OOBE plugin toggles, and standalone `Switch` controls, fixes passive `Chip` click/cursor interference, and adapts the Preferences nav-rail layout audit test for core-only (`--no-default-features`) builds.
+
+### Fixed
+
+- **Toggle Switching, Animation & Cursor Styles (`pawsh-components`, `pawsh-app`)**: Replaced `gpui_kit::component::switch::Switch` in `Switch::render` with Pawsh's native animated switch built on `pawsh_motion` and `gpui_kit::base::Switch`. Passive switches (used by `ToggleRow` and OOBE plugin cards) no longer delegate `!interactive` to `disabled(true)`, restoring parent click bubbling, full enabled visuals, smooth knob animation, and `PointingHand` cursor (instead of `OperationNotAllowed` stop cursor). Hardened `ToggleRow::render` with `Role::Switch`, `aria_toggled`, `aria_label`, `.cursor_default()` when disabled, and `.a11y_disabled(disabled)`.
+- **Standalone Switch Cursor & Keyboard Focus (`pawsh-components`)**: Standalone enabled `Switch` controls now show a pointer cursor, disabled switches show the default arrow cursor (never `OperationNotAllowed`), parent focus is preserved on mouse down when no explicit `focus_handle` is provided, and explicit `focus_handle` instances are wired via `.track_focus(...)` so `Space`/`Enter` toggling works reliably.
+- **Passive Display Chip Click & Cursor Behavior (`pawsh-components`)**: Updated `Chip::render` so non-interactive, non-disabled display chips (`on_click: None`, `!disabled`) render a plain visual container with matching `ControlSize` height instead of a disabled `gpui_kit` button that blocks parent clicks, overrides parent cursors, and reports `a11y_disabled(true)`.
+- **Core-Only Nav-Rail Layout Audit Test (`pawsh-app`)**: Updated `ui_layout_audit::preferences_nav_rail_items_never_shrink_duplicate_or_overlap` to adjust its scroll viewport height and minimum tab assertion when compiled with `--no-default-features`.
+
 ## [1.7.7] - 2026-12-24
 
 ### Highlights

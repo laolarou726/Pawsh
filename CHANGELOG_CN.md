@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+## [1.7.8] - 2026-12-24
+
+### 亮点
+
+彻底修复所有 `ToggleRow` 开关、OOBE 插件页被动 `Switch` 以及独立 `Switch` 无法点击切换并错误显示禁用（停止）光标的问题，同步修复被动显示 `Chip` 拦截点击与覆盖父级光标的同类缺陷，并适配 `--no-default-features` 核心模式下的偏好设置导航栏布局审计测试。
+
+### 修复
+
+- **开关切换、动画与光标恢复（`pawsh-components`、`pawsh-app`）**：将 `Switch::render` 中的 `gpui_kit::component::switch::Switch` 替换为基于 `pawsh_motion` 与 `gpui_kit::base::Switch` 的原生动画开关实现。被动模式（`ToggleRow` 与 OOBE 插件卡片）不再将 `!interactive` 映射为 `disabled(true)`，恢复父级点击冒泡、正常启用外观、弹簧过渡动画与手型指针光标（不再显示禁用停止光标），同时为 `ToggleRow::render` 补齐 `Role::Switch`、`aria_toggled`、`aria_label`、禁用态 `.cursor_default()` 与 `.a11y_disabled(disabled)`。
+- **独立 `Switch` 光标与键盘焦点（`pawsh-components`）**：启用态独立 `Switch` 现在显示手型光标，禁用态显示默认箭头光标（不再显示停止光标）；未显式传入 `focus_handle` 时保留父级焦点，显式传入 `focus_handle` 时通过 `.track_focus(...)` 绑定焦点以确保 `Space`/`Enter` 键盘切换正常生效。
+- **被动显示 `Chip` 点击与光标行为（`pawsh-components`）**：调整 `Chip::render`，使非交互且未禁用的展示型标签（`on_click: None`、`!disabled`）渲染为保持 `ControlSize` 高度一致的纯视觉容器，不再使用会吞没父级点击、覆盖光标并上报 `a11y_disabled(true)` 的禁用按钮。
+- **核心模式导航栏布局审计测试（`pawsh-app`）**：调整 `ui_layout_audit::preferences_nav_rail_items_never_shrink_duplicate_or_overlap`，在 `--no-default-features` 核心模式下按实际编译标签数自适应滚动视口高度与最小数量断言。
+
 ## [1.7.7] - 2026-12-24
 
 ### 亮点
