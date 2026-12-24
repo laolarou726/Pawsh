@@ -1079,12 +1079,7 @@ impl PawshWorkbench {
             && self.state.active_settings_tab == TAB_PLUGINS
             && self.state.plugins_ui.search_focused
         {
-            if self
-                .state
-                .plugins_ui
-                .search_input
-                .insert_single_line(text)
-            {
+            if self.state.plugins_ui.search_input.insert_single_line(text) {
                 cx.notify();
             }
             return;
@@ -1391,11 +1386,7 @@ impl PawshWorkbench {
         false
     }
 
-    fn handle_core_plugins_search_key(
-        &mut self,
-        ks: &Keystroke,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn handle_core_plugins_search_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
         match self
             .state
             .plugins_ui

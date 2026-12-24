@@ -176,12 +176,8 @@ pub fn render_plugins_tab(
 
     let query_tokens = parse_search_tokens(ui_state.search_input.text());
     let mut category_totals = [0usize; 4];
-    let mut category_matches: [Vec<&PluginDescriptor>; 4] = [
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    ];
+    let mut category_matches: [Vec<&PluginDescriptor>; 4] =
+        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
 
     for desc in descriptors {
         let cat = classify_plugin_category(desc.manifest.id.as_str(), desc.manifest.category);
@@ -224,7 +220,8 @@ pub fn render_plugins_tab(
         *motion,
         on_action,
     );
-    let quick_actions = render_quick_actions(descriptors, active_count, total, i18n, comp, *motion, sink);
+    let quick_actions =
+        render_quick_actions(descriptors, active_count, total, i18n, comp, *motion, sink);
 
     let body = if visible_count == 0 {
         let reset_cb = Rc::clone(on_action);
@@ -331,7 +328,10 @@ fn render_category_filter_bar(
         .child(
             Chip::new(
                 "plugins-cat-all",
-                format!("{} ({total_matched})", i18n.msg(AppSettingsKey::PluginsFilterAll)),
+                format!(
+                    "{} ({total_matched})",
+                    i18n.msg(AppSettingsKey::PluginsFilterAll)
+                ),
                 comp,
             )
             .active(effective_category.is_none())
@@ -487,12 +487,10 @@ fn render_grouped_plugin_list(
                 .child(
                     SectionHeader::new(i18n.msg_shared(cat.i18n_key()), comp)
                         .icon(cat.icon())
-                        .trailing(
-                            i18n.fmt_shared(AppSettingsKey::plugins_group_count(
-                                cat_active,
-                                items.len(),
-                            )),
-                        ),
+                        .trailing(i18n.fmt_shared(AppSettingsKey::plugins_group_count(
+                            cat_active,
+                            items.len(),
+                        ))),
                 )
                 .child(list),
         );
@@ -829,25 +827,33 @@ mod tests {
         }
 
         impl Render for PluginsTabHarness {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 init_app_i18n(Some(self.locale));
                 let i18n = global_i18n().snapshot();
                 let motion = MotionPolicy::instant();
                 let sink = host_action_sink(|_, _, _| {});
                 let on_action: CorePluginsCallback = Rc::new(|_, _, _| {});
-                div().w(px(self.width)).p(px(12.0)).child(render_plugins_tab(
-                    &self.ui,
-                    &self.descriptors,
-                    &i18n,
-                    &self.theme,
-                    &motion,
-                    &sink,
-                    &on_action,
-                ))
+                div()
+                    .w(px(self.width))
+                    .p(px(12.0))
+                    .child(render_plugins_tab(
+                        &self.ui,
+                        &self.descriptors,
+                        &i18n,
+                        &self.theme,
+                        &motion,
+                        &sink,
+                        &on_action,
+                    ))
             }
         }
 
-        let dark = ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        let dark =
+            ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
         let light = ResolvedTheme::resolve(
             &ThemePalette::core_light_default(),
             &SurfaceStyle::core_opaque(),
@@ -872,10 +878,7 @@ mod tests {
             },
         ];
 
-        for (theme, locale, width) in [
-            (dark, Locale::En, 432.0),
-            (light, Locale::ZhCn, 580.0),
-        ] {
+        for (theme, locale, width) in [(dark, Locale::En, 432.0), (light, Locale::ZhCn, 580.0)] {
             let win = cx.open_window(size(px(640.0), px(640.0)), {
                 let descriptors = descriptors.clone();
                 move |_, _| PluginsTabHarness {

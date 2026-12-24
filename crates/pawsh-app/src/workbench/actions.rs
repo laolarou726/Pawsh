@@ -3,9 +3,8 @@
 
 use crate::core_settings::{
     CoreKeybindingsAction, CorePluginsAction, CoreTerminalAction, CoreUpdateAction,
-    CoreWorkspaceAction, TAB_ABOUT,
-    TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TerminalAdvancedAction,
-    apply_terminal_advanced_action,
+    CoreWorkspaceAction, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
+    TerminalAdvancedAction, apply_terminal_advanced_action,
 };
 #[cfg(feature = "plugin-recorder")]
 use crate::i18n::WorkbenchKey;
@@ -3733,12 +3732,7 @@ impl PawshWorkbench {
             && self.state.active_settings_tab == TAB_PLUGINS
             && self.state.plugins_ui.search_focused
         {
-            if self
-                .state
-                .plugins_ui
-                .search_input
-                .insert_single_line(&text)
-            {
+            if self.state.plugins_ui.search_input.insert_single_line(&text) {
                 cx.notify();
             }
             return;

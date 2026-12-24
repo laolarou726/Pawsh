@@ -22,7 +22,6 @@ pub use keybindings_tab::{
     CoreKeybindingsAction, CoreKeybindingsCallback, CoreKeybindingsUiState, KeybindingsFilterMode,
     TAB_KEYBINDINGS,
 };
-pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
 use pawsh_components::{ButtonVariant, Icon, IconButton, IconSource, NavGroupHeader, NavRailItem};
 use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
@@ -39,6 +38,7 @@ use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, UiExtensionRegistry, WhenExt,
     WorkspaceRenderView,
 };
+pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
