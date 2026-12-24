@@ -8,6 +8,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.9] - 2026-12-24
+
+### Highlights
+
+Introduces customizable Quake drop-down visor layouts with adaptive top/bottom chrome, click-to-move cursor along interactive shell command lines, configurable startup window sizing with automatic dimension memory, live search and category filtering in **Preferences → Plugins**, Windows Explorer Drive context menu integration with end-to-end Windows working-directory hardening, macOS 26+/27+ Liquid Glass SDK packaging, and binary-size release profile optimizations that keep hot-path crates at `opt-level = 3`.
+
+### Added
+
+- **Quake Visor Layout Customization & Adaptive Chrome (`pawsh-config`, `pawsh-ui`, `pawsh-app`, `pawsh.status_bar`, `pawsh.tabs`, `pawsh.themes`, `pawsh.window_effects`)**: Added one-click Quake layout presets (`Standard`, `Bottom Tabs`, `Minimal`, `Zen`), swappable top/bottom tab bar and status bar, compact bar heights, tab bar modes (`Always` / `2+ Tabs` / `Hidden`), status bar modes (`Full` / `Minimal` / `Hidden`), toggles to hide window controls, toolbar actions, sidebars, and accessory bars, cross-span width, edge margin, and monitor targeting, adaptive popover/context-menu/tab-drag anchoring and backdrop blur geometry, plus five new Quake commands (`Swap Tab Bar & Status Bar`, `Toggle Compact Bars`, `Toggle Zen Layout`, `Cycle Screen Edge`, `Toggle Keep Visor Open`).
+- **Click-to-Move Cursor (`pawsh-config`, `pawsh-term`, `pawsh-app`)**: Click or `Alt`/`Option+Click` along the active shell command line to move the cursor cleanly to the target character—supporting OSC 133 and heuristic prompt detection, wide CJK/emoji cells, soft-wrapped multi-row commands, DECCKM/Kitty arrow-key encoding, `Alt+Click` 2D navigation in non-mouse-reporting alternate-screen editors, and a **Preferences → Terminal** mode selector (`Off` / `Alt+Click` / `Click`).
+- **Configurable Startup Window Size (`pawsh-config`, `pawsh-ui`, `pawsh-app`)**: Added `WindowStartupSizeMode` (`Remember Last`, `Custom`, `Maximized`), custom logical width/height inputs and curated presets in **Preferences → Workspace & Window**, automatic memorization of last window dimensions and maximized state across sessions, and cascaded/tear-off default sizing.
+- **Preferences → Plugins Search & Category Filtering (`pawsh-app`)**: Added live multi-token bilingual search (matching localized names, descriptions, plugin IDs, and categories), grouped category filter chips (`All`, `Appearance`, `Productivity`, `Remote & Transports`, `Workspace`) with active/total counters, an empty-state reset button, and stable plugin element ID hashing so filtering never swaps animation state.
+- **Windows Explorer Drive Context Menu (`packaging/windows/pawsh.iss`, `scripts/test_package_manifests.py`)**: Added the `Software\Classes\Drive\shell\Pawsh` Windows Explorer drive-icon context menu entry so users can open Pawsh directly at drive roots (`C:\`, `E:\`, etc.).
+
+### Fixed
+
+- **Windows Working-Directory Path Hardening (`pawsh-term`, `pawsh-app`)**: Fixed the Windows Explorer `"%V"` drive-root quoting bug via `sanitize_cli_cwd_arg`, absolutized relative IPC working directories (`absolutize_ipc_cwd`), stripped conflicting shell profile CWD flags (`wsl.exe --cd`, `pwsh -WorkingDirectory`), stripped Windows verbatim `\\?\` prefixes in `LocalPtyTransport` and `VSCMD_START_DIR`, and added Windows ConPTY `cmd.exe`/`powershell.exe` regression tests.
+
+### Changed
+
+- **macOS Liquid Glass SDK Packaging & Chrome Refinement (`.github/workflows/`, `scripts/bundle-macos.sh`, `pawsh-ui`, `pawsh-app`)**: Upgraded macOS CI/release runners to `xcode-27` (`macos-arm64`) and `macos-26-intel` (`macos-x86_64`) with `MACOSX_DEPLOYMENT_TARGET=14.0` and `vtool -show-build` SDK verification, expanded `MACOS_TRAFFIC_LIGHT_INSET` to `86 pt` for macOS 26+/27+ Liquid Glass traffic lights, and aligned OOBE traffic-light positioning.
+- **Release Binary Size Optimization (`Cargo.toml`)**: Switched `[profile.release]` to `opt-level = "s"` with `lto = "fat"` and `debug = false` while pinning 11 hot workspace crates and 17 hot rendering, terminal, search, decoding, and crypto dependencies to `opt-level = 3` (preserving `panic = "unwind"` for plugin fault isolation), substantially shrinking installer and archive sizes without sacrificing runtime performance.
+
 ## [1.7.8] - 2026-12-24
 
 ### Highlights

@@ -8,6 +8,29 @@
 
 ## [Unreleased]
 
+## [1.7.9] - 2026-12-24
+
+### 亮点
+
+新增高度可定制的 Quake 下拉窗口布局与自适应顶/底栏排版、命令行点击定位光标、可配置的启动窗口尺寸与自动记忆、为「偏好设置 → 插件」增加实时双语搜索与分类筛选，补充 Windows 资源管理器驱动器右键菜单并全面加固 Windows 工作目录路径处理，升级 macOS 26+/27+ Liquid Glass SDK 构建与窗口控制栏对齐，同时优化发布构建配置以显著减小二进制与安装包体积（热路径 Crate 保持 `opt-level = 3`）。
+
+### 新增
+
+- **Quake 下拉窗口布局定制与自适应界面（`pawsh-config`、`pawsh-ui`、`pawsh-app`、`pawsh.status_bar`、`pawsh.tabs`、`pawsh.themes`、`pawsh.window_effects`）**：新增一键布局预设（标准、底置标签、精简、专注）、顶/底标签栏与状态栏互换、紧凑栏高度、标签栏显示模式（始终 / 多标签 / 隐藏）、状态栏显示模式（完整 / 精简 / 隐藏）、隐藏窗口控制/工具栏按钮/侧边栏与抽屉/附加信息栏开关、副轴宽度、边缘间距与显示器选择，同步适配弹出层、右键菜单、标签拖拽与背景模糊坐标，并新增 5 项 Quake 快捷命令（互换顶底栏、切换紧凑栏高度、切换专注布局、切换停靠边缘、保持下拉窗打开）。
+- **点击移动终端光标（`pawsh-config`、`pawsh-term`、`pawsh-app`）**：在活跃 Shell 命令行上点击或 `Alt`/`Option+Click` 即可将光标精准移动至目标字符位置，支持 OSC 133 与启发式提示符识别、CJK/Emoji 宽字符、软换行多行命令、DECCKM/Kitty 方向键编码、非鼠标上报备用屏幕编辑器下的 `Alt+Click` 二维定位，以及「偏好设置 → 终端」模式开关（关闭 / `Alt+Click` / 点击）。
+- **可配置启动窗口尺寸（`pawsh-config`、`pawsh-ui`、`pawsh-app`）**：新增 `WindowStartupSizeMode`（记住上次尺寸、自定义尺寸、最大化启动），在「偏好设置 → 工作区与窗口」提供逻辑像素宽高输入框与常用预设，跨会话自动记忆上次正常窗口尺寸与最大化状态，并同步支持新建/拆离窗口默认尺寸。
+- **「偏好设置 → 插件」实时搜索与分类筛选（`pawsh-app`）**：新增支持多关键词的中英双语实时搜索（匹配本地化名称、描述、插件 ID 与分类），新增分组分类筛选标签（全部、外观、效率、远程与传输、工作区）及启用/总数计数、无结果重置按钮，并通过稳定插件元素 ID 哈希避免筛选时动画状态错位。
+- **Windows 资源管理器驱动器右键菜单（`packaging/windows/pawsh.iss`、`scripts/test_package_manifests.py`）**：新增 `Software\Classes\Drive\shell\Pawsh` 注册表项，支持在「此电脑」中右键磁盘盘符（如 `C:\`、`E:\`）直接用 Pawsh 打开。
+
+### 修复
+
+- **Windows 工作目录路径加固（`pawsh-term`、`pawsh-app`）**：通过 `sanitize_cli_cwd_arg` 修复 Windows Explorer `"%V"` 在盘符根目录下的引号转义问题，通过 `absolutize_ipc_cwd` 自动补全 IPC 相对路径，清理与显式目录冲突的 Shell 参数（`wsl.exe --cd`、`pwsh -WorkingDirectory`），在 `LocalPtyTransport` 与 `VSCMD_START_DIR` 中剥离 Windows 长路径前缀 `\\?\`，并补充 Windows ConPTY 下 `cmd.exe`/`powershell.exe` 回归测试。
+
+### 变更
+
+- **macOS Liquid Glass SDK 构建与窗口控制栏优化（`.github/workflows/`、`scripts/bundle-macos.sh`、`pawsh-ui`、`pawsh-app`）**：将 macOS CI/发布 Runner 升级为 `xcode-27`（`macos-arm64`）与 `macos-26-intel`（`macos-x86_64`），显式设置 `MACOSX_DEPLOYMENT_TARGET=14.0` 并通过 `vtool -show-build` 校验链接 SDK 版本；将 `MACOS_TRAFFIC_LIGHT_INSET` 调整为 `86 pt` 以适配 macOS 26+/27+ Liquid Glass 交通灯按钮，并微调 OOBE 交通灯位置。
+- **发布版二进制体积优化（`Cargo.toml`）**：将 `[profile.release]` 调整为 `opt-level = "s"`、`lto = "fat"` 与 `debug = false`，同时显式将 11 个热路径工作区 Crate 与 17 个核心渲染、终端、搜索、解码及加密依赖锁定为 `opt-level = 3`（保留 `panic = "unwind"` 以确保插件故障隔离），显著缩小安装包体积且不牺牲运行性能。
+
 ## [1.7.8] - 2026-12-24
 
 ### 亮点
