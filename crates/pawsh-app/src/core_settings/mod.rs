@@ -46,7 +46,9 @@ pub use terminal_tab::{
     CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState, TerminalAdvancedAction,
     TerminalAdvancedActionHandler, apply_terminal_advanced_action,
 };
-pub use workspace_tab::{CoreWorkspaceAction, CoreWorkspaceCallback, TAB_WORKSPACE};
+pub use workspace_tab::{
+    CoreWorkspaceAction, CoreWorkspaceCallback, CoreWorkspaceUiState, TAB_WORKSPACE,
+};
 
 /// Default logical width of Core's floating Preferences modal (for callers referencing it).
 pub const SETTINGS_PANEL_WIDTH: f32 = 800.0;
@@ -224,6 +226,8 @@ pub fn render_core_settings_modal(
     terminal_ui: &CoreTerminalUiState,
     keybindings_ui: &CoreKeybindingsUiState,
     plugins_ui: &CorePluginsUiState,
+    workspace_ui: &CoreWorkspaceUiState,
+    current_window_size: (u16, u16),
     keybindings_cfg: &KeybindingsConfig,
     keybinding_conflicts: &[KeybindingConflict],
     workspace_settings: &WorkspaceSettings,
@@ -488,8 +492,10 @@ pub fn render_core_settings_modal(
                 on_keybindings_action,
             ),
             TAB_WORKSPACE => workspace_tab::render_workspace_tab(
+                workspace_ui,
                 workspace_settings,
                 window_settings,
+                current_window_size,
                 ui_settings.active_sessions_display,
                 &view.terminal_settings.audio_bell,
                 i18n,
@@ -780,6 +786,8 @@ pub fn render_core_settings_drawer(
     terminal_ui: &CoreTerminalUiState,
     keybindings_ui: &CoreKeybindingsUiState,
     plugins_ui: &CorePluginsUiState,
+    workspace_ui: &CoreWorkspaceUiState,
+    current_window_size: (u16, u16),
     keybindings_cfg: &KeybindingsConfig,
     keybinding_conflicts: &[KeybindingConflict],
     workspace_settings: &WorkspaceSettings,
@@ -805,6 +813,8 @@ pub fn render_core_settings_drawer(
         terminal_ui,
         keybindings_ui,
         plugins_ui,
+        workspace_ui,
+        current_window_size,
         keybindings_cfg,
         keybinding_conflicts,
         workspace_settings,

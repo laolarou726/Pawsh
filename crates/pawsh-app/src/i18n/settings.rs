@@ -289,6 +289,26 @@ pawsh_core::define_catalog! {
             en: "Paste",
             zh_cn: "直接粘贴",
         },
+        ClipboardClickMoveCursorLabel => "clipboard.click_move_cursor_label" {
+            en: "Click to Move Cursor",
+            zh_cn: "鼠标点击移动光标",
+        },
+        ClipboardClickMoveCursorOff => "clipboard.click_move_cursor.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        ClipboardClickMoveCursorAlt => "clipboard.click_move_cursor.alt_click" {
+            en: "Alt+Click",
+            zh_cn: "Alt+点击",
+        },
+        ClipboardClickMoveCursorOption => "clipboard.click_move_cursor.option_click" {
+            en: "Option+Click",
+            zh_cn: "Option+点击",
+        },
+        ClipboardClickMoveCursorClick => "clipboard.click_move_cursor.click" {
+            en: "Click",
+            zh_cn: "左键点击",
+        },
         ClipboardReadPolicyLabel => "clipboard.read_policy.label" {
             en: "Clipboard Read Policy",
             zh_cn: "剪贴板读取策略",
@@ -1014,6 +1034,66 @@ pawsh_core::define_catalog! {
         WorkspaceClosedHistoryTitle => "workspace.closed_history.title" {
             en: "Closed Tab History",
             zh_cn: "已关闭标签页历史",
+        },
+        WorkspaceSectionStartupSize => "workspace.section.startup_size" {
+            en: "STARTING WINDOW SIZE",
+            zh_cn: "启动窗口尺寸",
+        },
+        WorkspaceStartupSizeModeLabel => "workspace.startup_size.mode_label" {
+            en: "Startup Size",
+            zh_cn: "启动尺寸模式",
+        },
+        WorkspaceStartupSizeModeRemember => "workspace.startup_size.mode.remember" {
+            en: "Remember Last",
+            zh_cn: "记住上次",
+        },
+        WorkspaceStartupSizeModeCustom => "workspace.startup_size.mode.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        WorkspaceStartupSizeModeMaximized => "workspace.startup_size.mode.maximized" {
+            en: "Maximized",
+            zh_cn: "最大化",
+        },
+        WorkspaceStartupSizeDimensionsLabel => "workspace.startup_size.dimensions_label" {
+            en: "Default Size (px)",
+            zh_cn: "默认尺寸（像素）",
+        },
+        WorkspaceStartupSizeWidthPlaceholder => "workspace.startup_size.width_placeholder" {
+            en: "Width",
+            zh_cn: "宽度",
+        },
+        WorkspaceStartupSizeHeightPlaceholder => "workspace.startup_size.height_placeholder" {
+            en: "Height",
+            zh_cn: "高度",
+        },
+        WorkspaceStartupSizeUseCurrent => "workspace.startup_size.use_current" {
+            en: "Use Current Size",
+            zh_cn: "使用当前尺寸",
+        },
+        WorkspaceStartupSizeApplyNow => "workspace.startup_size.apply_now" {
+            en: "Apply Now",
+            zh_cn: "立即应用",
+        },
+        WorkspaceStartupSizeReset => "workspace.startup_size.reset" {
+            en: "Reset",
+            zh_cn: "重置",
+        },
+        WorkspaceStartupSizeMemorized => "workspace.startup_size.memorized" (fn workspace_startup_size_memorized(width, height)) {
+            en: "Memorized: {width} × {height} px",
+            zh_cn: "已记住：{width} × {height} px",
+        },
+        WorkspaceStartupSizeMemorizedMax => "workspace.startup_size.memorized_max" (fn workspace_startup_size_memorized_max(width, height)) {
+            en: "Memorized: {width} × {height} px (Maximized)",
+            zh_cn: "已记住：{width} × {height} px（最大化）",
+        },
+        WorkspaceStartupSizeNotMemorized => "workspace.startup_size.not_memorized" {
+            en: "Memorizes automatically when you resize the window",
+            zh_cn: "调整窗口大小时将自动记住",
+        },
+        WorkspaceStartupSizeCurrent => "workspace.startup_size.current" (fn workspace_startup_size_current(width, height)) {
+            en: "Current window: {width} × {height} px",
+            zh_cn: "当前窗口：{width} × {height} px",
         },
         WorkspaceSectionWindow => "workspace.section.window" {
             en: "WINDOW MODES & AUDIO",

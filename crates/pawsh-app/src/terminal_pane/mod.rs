@@ -31,7 +31,9 @@ use modes::{
 };
 use paste_guard::{PendingPastePrompt, is_protected_environment};
 use pawsh_components::{Badge, Button, ButtonVariant, ControlSize, Tone};
-use pawsh_config::{ClipboardReadPolicy, RightClickAction, TerminalSettings};
+use pawsh_config::{
+    ClickToMoveCursorMode, ClipboardReadPolicy, RightClickAction, TerminalSettings,
+};
 use pawsh_core::{
     ClipboardLoadRequest, CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
     HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, Modifiers as TermModifiers,
@@ -298,6 +300,35 @@ struct PaneContextMenuState {
     link: Option<DetectedLink>,
 }
 
+/// Tracks an in-progress single left-click eligible to move the terminal cursor on mouse-up
+/// when released on the same cell without dragging a text selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingClickCursorMove {
+    col: u16,
+    row: u16,
+    alt: bool,
+    moved: bool,
+}
+
+/// Returns `true` when a single left-click with `modifiers` is eligible for click-to-move-cursor
+/// under the configured [`ClickToMoveCursorMode`].
+#[inline]
+#[must_use]
+fn click_to_move_cursor_eligible(
+    mode: ClickToMoveCursorMode,
+    click_count: usize,
+    modifiers: gpui_kit::Modifiers,
+) -> bool {
+    if click_count > 1 || modifiers.shift || modifiers.control || modifiers.platform {
+        return false;
+    }
+    match mode {
+        ClickToMoveCursorMode::Off => false,
+        ClickToMoveCursorMode::AltClick => modifiers.alt,
+        ClickToMoveCursorMode::Click => true,
+    }
+}
+
 /// Determines whether the context menu unfolds downward from the cursor (`Top`) or upward
 /// when clamped against the bottom edge of the pane (`Bottom`).
 #[inline]
@@ -442,6 +473,7 @@ pub struct TerminalPaneView {
     last_overlay_scroll_y: f32,
     dragging_selection: bool,
     last_drag_cell: Option<(u16, u16)>,
+    pending_click_cursor_move: Option<PendingClickCursorMove>,
     drag_autoscroll_dir: i32,
     drag_autoscroll_task: Option<Task<()>>,
     reported_mouse_button: Option<TermMouseButton>,
@@ -609,6 +641,7 @@ impl TerminalPaneView {
             last_overlay_scroll_y: 0.0,
             dragging_selection: false,
             last_drag_cell: None,
+            pending_click_cursor_move: None,
             drag_autoscroll_dir: 0,
             drag_autoscroll_task: None,
             reported_mouse_button: None,
@@ -1570,6 +1603,9 @@ impl TerminalPaneView {
             return;
         }
         self.window_active = active;
+        if !active {
+            self.pending_click_cursor_move = None;
+        }
         if active && self.is_focused {
             self.cursor_phase_start = Instant::now();
         }
@@ -2243,6 +2279,9 @@ impl TerminalPaneView {
     /// atomics directly via [`SessionWorkerHandle::encode_input`] without touching the
     /// engine mutex even during high-bandwidth output floods!
     pub fn send_input(&mut self, event: &TerminalInputEvent, cx: &mut Context<Self>) {
+        if !matches!(event, TerminalInputEvent::Mouse { .. }) {
+            self.pending_click_cursor_move = None;
+        }
         // 1. Check in-pane Vi / Hints toggle chords (Ctrl+Shift+Space / Ctrl+Shift+O).
         match event {
             TerminalInputEvent::Key { code, modifiers } => {
@@ -3044,6 +3083,7 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_click_cursor_move = None;
         let _ = self.close_context_menu(cx);
         (self.action_sink)(HostAction::FocusPane(self.pane_id), window, cx);
         (self.action_sink)(HostAction::ClosePopover, window, cx);
@@ -3130,6 +3170,22 @@ impl TerminalPaneView {
         // can drag-extend word/line selections and `copy_on_select` fires on mouse-up.
         self.dragging_selection = true;
         self.last_drag_cell = Some((col, row));
+        if !self.is_vi_mode()
+            && self.hint_session.is_none()
+            && self.pending_paste.is_none()
+            && click_to_move_cursor_eligible(
+                self.terminal_settings.click_to_move_cursor,
+                event.click_count,
+                event.modifiers,
+            )
+        {
+            self.pending_click_cursor_move = Some(PendingClickCursorMove {
+                col,
+                row,
+                alt: event.modifiers.alt,
+                moved: false,
+            });
+        }
         self.snapshot = worker.latest_snapshot();
         cx.notify();
     }
@@ -3140,6 +3196,7 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_click_cursor_move = None;
         (self.action_sink)(HostAction::FocusPane(self.pane_id), window, cx);
         (self.action_sink)(HostAction::ClosePopover, window, cx);
 
@@ -3209,6 +3266,7 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_click_cursor_move = None;
         let _ = self.close_context_menu(cx);
         (self.action_sink)(HostAction::FocusPane(self.pane_id), window, cx);
         (self.action_sink)(HostAction::ClosePopover, window, cx);
@@ -3374,6 +3432,9 @@ impl TerminalPaneView {
             return;
         }
         self.last_drag_cell = Some(cell);
+        if let Some(pending) = &mut self.pending_click_cursor_move {
+            pending.moved = true;
+        }
 
         if let Some(worker) = &self.worker {
             worker.with_engine(|engine| {
@@ -3470,7 +3531,37 @@ impl TerminalPaneView {
         }
     }
 
+    fn try_move_cursor_to_click(
+        &mut self,
+        col: u16,
+        row: u16,
+        explicit_alt: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_vi_mode()
+            || self.hint_session.is_some()
+            || self.pending_paste.is_some()
+            || self.has_selection()
+        {
+            return false;
+        }
+        let Some(worker) = self.worker.clone() else {
+            return false;
+        };
+        let Some(bytes) =
+            worker.encode_click_cursor_move(usize::from(col), usize::from(row), explicit_alt)
+        else {
+            return false;
+        };
+        worker.with_engine(pawsh_term::TerminalEngine::clear_selection);
+        self.snapshot = worker.latest_snapshot();
+        self.send_input_raw(&TerminalInputEvent::RawBytes(bytes), cx);
+        cx.notify();
+        true
+    }
+
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let pending_click = self.pending_click_cursor_move.take();
         if self.reported_mouse_button == Some(TermMouseButton::Left) {
             self.reported_mouse_button = None;
             let (col, row) = self.local_cell_for_window_pos(event.position);
@@ -3484,6 +3575,12 @@ impl TerminalPaneView {
             self.send_input(&input, cx);
         }
         self.finish_selection(cx);
+        if let Some(click) = pending_click
+            && !click.moved
+            && self.local_cell_for_window_pos(event.position) == (click.col, click.row)
+        {
+            let _ = self.try_move_cursor_to_click(click.col, click.row, click.alt, cx);
+        }
     }
 
     fn on_aux_mouse_up(
@@ -4474,6 +4571,7 @@ impl TerminalPaneView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_click_cursor_move = None;
         if self.suppress_scroll {
             return;
         }
@@ -6497,5 +6595,363 @@ mod overlay_sync_tests {
             );
         })
         .unwrap();
+    }
+
+    #[test]
+    fn click_to_move_cursor_eligibility_filters_modes_clicks_and_modifiers() {
+        let plain = gpui_kit::Modifiers::none();
+        let alt = gpui_kit::Modifiers::alt();
+        let ctrl = gpui_kit::Modifiers::control();
+        let shift = gpui_kit::Modifiers::shift();
+        let cmd = gpui_kit::Modifiers::command();
+
+        // Off mode rejects all clicks.
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Off,
+            1,
+            plain
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Off,
+            1,
+            alt
+        ));
+
+        // AltClick mode accepts only single Alt/Option clicks without other modifiers.
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::AltClick,
+            1,
+            plain
+        ));
+        assert!(click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::AltClick,
+            1,
+            alt
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::AltClick,
+            2,
+            alt
+        ));
+
+        // Click mode accepts single plain or Alt clicks, rejecting multi-clicks & Ctrl/Shift/Cmd.
+        assert!(click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            1,
+            plain
+        ));
+        assert!(click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            1,
+            alt
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            2,
+            plain
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            3,
+            plain
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            1,
+            ctrl
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            1,
+            shift
+        ));
+        assert!(!click_to_move_cursor_eligible(
+            ClickToMoveCursorMode::Click,
+            1,
+            cmd
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn terminal_pane_click_moves_cursor_without_breaking_drag_or_alt_block_selection(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::size;
+        use parking_lot::Mutex;
+        use pawsh_core::{
+            LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+            TransportStreams,
+        };
+        use pawsh_term::worker::{SessionWorkerHandle, WorkerConfig};
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::atomic::AtomicU64;
+        use tokio::sync::mpsc;
+
+        struct CaptureTransport {
+            session_id: SessionId,
+            target: SessionTarget,
+            out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+            ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+            writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+
+        impl SessionTransport for CaptureTransport {
+            fn session_id(&self) -> SessionId {
+                self.session_id
+            }
+            fn target(&self) -> &SessionTarget {
+                &self.target
+            }
+            fn start<'life0, 'async_trait>(
+                &'life0 mut self,
+                _initial_size: TerminalSize,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<TransportStreams, TransportError>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                let out_rx = self.out_rx.lock().take();
+                let ctrl_rx = self.ctrl_rx.lock().take();
+                Box::pin(async move {
+                    Ok(TransportStreams {
+                        output_rx: out_rx.ok_or(TransportError::Closed)?,
+                        control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                    })
+                })
+            }
+            fn write<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                data: &'life1 [u8],
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                self.writes.lock().push(data.to_vec());
+                Box::pin(async { Ok(()) })
+            }
+            fn resize<'life0, 'async_trait>(
+                &'life0 self,
+                _size: TerminalSize,
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+            fn close<'life0, 'async_trait>(
+                &'life0 self,
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let sid = SessionId::new();
+        let pid = PaneId::new();
+        let (_out_tx, out_rx) = mpsc::channel(16);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let transport = Box::new(CaptureTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            writes: Arc::clone(&writes),
+        });
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let dirty_notify = Arc::new(Notify::new());
+        let dn_clone = Arc::clone(&dirty_notify);
+        let worker = SessionWorkerHandle::spawn(
+            rt.handle(),
+            sid,
+            transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(80, 12),
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(move || dn_clone.notify_one()),
+            event_tx,
+        );
+
+        // Prompt "$ echo hello world" -> cols 0..18, cursor at (col=18, row=0).
+        worker.with_engine(|eng| {
+            eng.process_bytes(b"$ echo hello world");
+        });
+
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
+        let theme = Arc::new(ResolvedTheme::core_default());
+        let worker_for_pane = worker.clone();
+        let notify_for_pane = Arc::clone(&dirty_notify);
+        let pane_window = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+            let mut pane = TerminalPaneView::new(
+                pid,
+                sid,
+                TerminalSize::new(80, 12),
+                Arc::clone(&theme),
+                TerminalSettings::default(),
+                true,
+                MotionPolicy::instant(),
+                true,
+                true,
+                sink,
+                None,
+                cx,
+            );
+            pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+            pane
+        });
+        cx.run_until_parked();
+
+        // Helper to compute exact window pixel position inside cell (col, row).
+        let cell_pos = |pane: &TerminalPaneView, col: usize, row: usize| -> Point<Pixels> {
+            let bounds = pane.bounds_cell.get();
+            let metrics = pane.current_metrics();
+            let pad = pane.theme.surface_style.terminal_padding;
+            point(
+                px(f32::from(bounds.origin.x) + pad + (col as f32 + 0.5) * metrics.cell_width),
+                px(f32::from(bounds.origin.y) + pad + (row as f32 + 0.5) * metrics.line_height),
+            )
+        };
+
+        // 1. Plain single click on 'h' of "hello" (col 7) without dragging sends 11 Left arrows.
+        pane_window
+            .update(cx, |pane, window, cx| {
+                let pos = cell_pos(pane, 7, 0);
+                pane.on_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: gpui_kit::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                pane.on_mouse_up(
+                    &MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: gpui_kit::Modifiers::none(),
+                        click_count: 1,
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+
+        // Wait briefly for Tokio transport write pump to deliver bytes.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while writes.lock().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(writes.lock().as_slice(), &[b"\x1b[D".repeat(11)]);
+        writes.lock().clear();
+
+        // 2. Dragging across cells selects text and does NOT emit cursor movement arrows.
+        pane_window
+            .update(cx, |pane, window, cx| {
+                let p_start = cell_pos(pane, 2, 0);
+                let p_end = cell_pos(pane, 6, 0);
+                pane.on_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: p_start,
+                        modifiers: gpui_kit::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                pane.on_mouse_move(
+                    &MouseMoveEvent {
+                        position: p_end,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui_kit::Modifiers::none(),
+                    },
+                    window,
+                    cx,
+                );
+                pane.on_mouse_up(
+                    &MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: p_end,
+                        modifiers: gpui_kit::Modifiers::none(),
+                        click_count: 1,
+                    },
+                    window,
+                    cx,
+                );
+                assert!(pane.has_selection());
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(writes.lock().is_empty());
+
+        // 3. Alt+Drag creates a block selection without emitting cursor movement arrows.
+        pane_window
+            .update(cx, |pane, window, cx| {
+                let p_start = cell_pos(pane, 2, 0);
+                let p_end = cell_pos(pane, 5, 0);
+                pane.on_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: p_start,
+                        modifiers: gpui_kit::Modifiers::alt(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                pane.on_mouse_move(
+                    &MouseMoveEvent {
+                        position: p_end,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui_kit::Modifiers::alt(),
+                    },
+                    window,
+                    cx,
+                );
+                pane.on_mouse_up(
+                    &MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: p_end,
+                        modifiers: gpui_kit::Modifiers::alt(),
+                        click_count: 1,
+                    },
+                    window,
+                    cx,
+                );
+                assert!(pane.has_selection());
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(writes.lock().is_empty());
+
+        worker.close();
+        drop(rt);
     }
 }

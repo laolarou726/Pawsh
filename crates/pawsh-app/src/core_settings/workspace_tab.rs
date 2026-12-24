@@ -9,12 +9,12 @@
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
-    Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    SettingRow, SettingsGroup, ToggleRow,
+    Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SettingRow, SettingsGroup, TextEditState, TextInput, ToggleRow,
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
-    QuakeStatusBarMode, QuakeTabBarMode, WindowSettings, WorkspaceSettings,
+    QuakeStatusBarMode, QuakeTabBarMode, WindowSettings, WindowStartupSizeMode, WorkspaceSettings,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
@@ -24,6 +24,89 @@ use std::rc::Rc;
 
 /// Canonical slug for Core's built-in `Workspace & Window` preferences tab.
 pub const TAB_WORKSPACE: &str = "workspace";
+
+/// Transient UI input state owned by Core's `Workspace & Window` preferences tab.
+#[derive(Clone, Debug)]
+pub struct CoreWorkspaceUiState {
+    pub width_input: TextEditState,
+    pub width_focused: bool,
+    pub height_input: TextEditState,
+    pub height_focused: bool,
+}
+
+impl Default for CoreWorkspaceUiState {
+    fn default() -> Self {
+        Self {
+            width_input: TextEditState::new(WindowSettings::DEFAULT_STARTUP_WIDTH.to_string()),
+            width_focused: false,
+            height_input: TextEditState::new(WindowSettings::DEFAULT_STARTUP_HEIGHT.to_string()),
+            height_focused: false,
+        }
+    }
+}
+
+impl CoreWorkspaceUiState {
+    /// Creates UI state pre-populated from `window_cfg`.
+    #[must_use]
+    pub fn from_window(window_cfg: &WindowSettings) -> Self {
+        let clamped = window_cfg.clamped();
+        Self {
+            width_input: TextEditState::new(clamped.startup_width.to_string()),
+            width_focused: false,
+            height_input: TextEditState::new(clamped.startup_height.to_string()),
+            height_focused: false,
+        }
+    }
+
+    /// Clears focus and collapses selection on startup dimension text inputs.
+    pub fn clear_input_focus(&mut self) -> bool {
+        let mut changed = false;
+        if self.width_focused {
+            self.width_focused = false;
+            self.width_input.collapse_selection();
+            changed = true;
+        }
+        if self.height_focused {
+            self.height_focused = false;
+            self.height_input.collapse_selection();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Synchronizes unfocused startup dimension inputs from `window_cfg`.
+    pub fn sync_inputs_from_window(&mut self, window_cfg: &WindowSettings) {
+        let clamped = window_cfg.clamped();
+        if !self.width_focused {
+            self.width_input = TextEditState::new(clamped.startup_width.to_string());
+        }
+        if !self.height_focused {
+            self.height_input = TextEditState::new(clamped.startup_height.to_string());
+        }
+    }
+
+    /// Parses the current width and height input text into clamped `(width, height)` values,
+    /// falling back to `fallback` for blank or unparseable fields.
+    #[must_use]
+    pub fn parse_dimensions(&self, fallback: &WindowSettings) -> (u16, u16) {
+        let w = self
+            .width_input
+            .text()
+            .trim()
+            .parse::<u16>()
+            .map_or(fallback.startup_width, WindowSettings::clamp_width);
+        let h = self
+            .height_input
+            .text()
+            .trim()
+            .parse::<u16>()
+            .map_or(fallback.startup_height, WindowSettings::clamp_height);
+        (
+            WindowSettings::clamp_width(w),
+            WindowSettings::clamp_height(h),
+        )
+    }
+}
 
 const CLOSED_TAB_PRESETS: [usize; 4] = [10, 20, 50, 100];
 const QUAKE_HEIGHT_PRESETS: [u8; 4] = [30, 40, 50, 65];
@@ -40,6 +123,26 @@ pub enum CoreWorkspaceAction {
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
     SetMaxClosedTabHistory(usize),
+    SetStartupSizeMode(WindowStartupSizeMode),
+    SetStartupSize {
+        width: u16,
+        height: u16,
+    },
+    UseCurrentWindowSize,
+    ApplyStartupSizeNow,
+    ResetStartupSize,
+    SetStartupWidthInputFocus(bool),
+    SetStartupWidthInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearStartupWidthInput,
+    SetStartupHeightInputFocus(bool),
+    SetStartupHeightInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearStartupHeightInput,
     SetActiveSessionsDisplay(ActiveSessionsDisplay),
     SetAlwaysOnTop(bool),
     SetMinimizeToTray(bool),
@@ -84,11 +187,13 @@ fn nearest_idx_u8(presets: &[u8], val: u8) -> usize {
 /// Renders Core's built-in **Preferences -> Workspace & Window** tab.
 #[allow(
     clippy::too_many_arguments,
-    reason = "GPUI workspace settings tab threads independent config slices, theme, and callback"
+    reason = "GPUI workspace settings tab threads independent config slices, UI state, theme, and callback"
 )]
 pub fn render_workspace_tab(
+    workspace_ui: &CoreWorkspaceUiState,
     workspace: &WorkspaceSettings,
     window_cfg: &WindowSettings,
+    current_window_size: (u16, u16),
     active_sessions_display: ActiveSessionsDisplay,
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
@@ -124,6 +229,267 @@ pub fn render_workspace_tab(
             hist_cb(CoreWorkspaceAction::SetMaxClosedTabHistory(cap), window, cx);
         }
     });
+
+    // 1.5 Starting Window Size section
+    let startup_mode_cb = Rc::clone(on_action);
+    let startup_mode_seg = SegmentedControl::new(
+        "ws-startup-size-mode-seg",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeModeRemember)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeModeCustom)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeModeMaximized)),
+        ],
+        window_cfg.startup_size_mode.to_index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        startup_mode_cb(
+            CoreWorkspaceAction::SetStartupSizeMode(WindowStartupSizeMode::from_index(idx)),
+            window,
+            cx,
+        );
+    });
+
+    let startup_mode_subtitle = match window_cfg.startup_size_mode {
+        WindowStartupSizeMode::RememberLast => {
+            if let (Some(rw), Some(rh)) =
+                (window_cfg.remembered_width, window_cfg.remembered_height)
+            {
+                if window_cfg.remembered_maximized {
+                    i18n.fmt_shared(AppSettingsKey::workspace_startup_size_memorized_max(rw, rh))
+                } else {
+                    i18n.fmt_shared(AppSettingsKey::workspace_startup_size_memorized(rw, rh))
+                }
+            } else {
+                i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeNotMemorized)
+            }
+        }
+        WindowStartupSizeMode::Custom | WindowStartupSizeMode::Maximized => {
+            let (cw, ch) = current_window_size;
+            i18n.fmt_shared(AppSettingsKey::workspace_startup_size_current(cw, ch))
+        }
+    };
+
+    let width_display = if workspace_ui.width_focused || !workspace_ui.width_input.is_empty() {
+        workspace_ui.width_input.clone()
+    } else {
+        TextEditState::new(window_cfg.startup_width.to_string())
+    };
+    let height_display = if workspace_ui.height_focused || !workspace_ui.height_input.is_empty() {
+        workspace_ui.height_input.clone()
+    } else {
+        TextEditState::new(window_cfg.startup_height.to_string())
+    };
+    let (pending_w, pending_h) = workspace_ui.parse_dimensions(window_cfg);
+
+    let width_focus_cb = Rc::clone(on_action);
+    let width_sel_cb = Rc::clone(on_action);
+    let width_clear_cb = Rc::clone(on_action);
+    let width_input = TextInput::from_state("ws-startup-width-input", &width_display, ct)
+        .placeholder(i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeWidthPlaceholder))
+        .focused(workspace_ui.width_focused)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
+        .motion(*motion)
+        .on_focus(move |window, cx| {
+            width_focus_cb(
+                CoreWorkspaceAction::SetStartupWidthInputFocus(true),
+                window,
+                cx,
+            );
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            width_sel_cb(
+                CoreWorkspaceAction::SetStartupWidthInputSelection { anchor, cursor },
+                window,
+                cx,
+            );
+        })
+        .on_clear(move |window, cx| {
+            width_clear_cb(CoreWorkspaceAction::ClearStartupWidthInput, window, cx);
+        });
+
+    let height_focus_cb = Rc::clone(on_action);
+    let height_sel_cb = Rc::clone(on_action);
+    let height_clear_cb = Rc::clone(on_action);
+    let height_input = TextInput::from_state("ws-startup-height-input", &height_display, ct)
+        .placeholder(i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeHeightPlaceholder))
+        .focused(workspace_ui.height_focused)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
+        .motion(*motion)
+        .on_focus(move |window, cx| {
+            height_focus_cb(
+                CoreWorkspaceAction::SetStartupHeightInputFocus(true),
+                window,
+                cx,
+            );
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            height_sel_cb(
+                CoreWorkspaceAction::SetStartupHeightInputSelection { anchor, cursor },
+                window,
+                cx,
+            );
+        })
+        .on_clear(move |window, cx| {
+            height_clear_cb(CoreWorkspaceAction::ClearStartupHeightInput, window, cx);
+        });
+
+    let apply_dims_cb = Rc::clone(on_action);
+    let apply_dims_btn = Button::new(
+        "ws-startup-dims-apply-btn",
+        i18n.msg_shared(AppSettingsKey::ActionApply),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Sm)
+    .motion(*motion)
+    .on_click(move |window, cx| {
+        apply_dims_cb(
+            CoreWorkspaceAction::SetStartupSize {
+                width: pending_w,
+                height: pending_h,
+            },
+            window,
+            cx,
+        );
+    });
+
+    let (eff_w, eff_h, _) = window_cfg.resolved_startup_size();
+    let size_preset_chips = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(6.0))
+        .children(
+            WindowSettings::STARTUP_SIZE_PRESETS
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (pw, ph))| {
+                    let cb = Rc::clone(on_action);
+                    let active = eff_w == pw && eff_h == ph;
+                    Chip::new(("ws-startup-size-preset", idx), format!("{pw}×{ph}"), ct)
+                        .size(ControlSize::Xs)
+                        .bordered(true)
+                        .active(active)
+                        .motion(*motion)
+                        .on_click(move |window, cx| {
+                            cb(
+                                CoreWorkspaceAction::SetStartupSize {
+                                    width: pw,
+                                    height: ph,
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                }),
+        );
+
+    let use_cur_cb = Rc::clone(on_action);
+    let apply_now_cb = Rc::clone(on_action);
+    let reset_size_cb = Rc::clone(on_action);
+    let size_action_btns = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(6.0))
+        .child(
+            Button::new(
+                "ws-startup-use-current-btn",
+                i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeUseCurrent),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Xs)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                use_cur_cb(CoreWorkspaceAction::UseCurrentWindowSize, window, cx);
+            }),
+        )
+        .child(
+            Button::new(
+                "ws-startup-apply-now-btn",
+                i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeApplyNow),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Xs)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                apply_now_cb(CoreWorkspaceAction::ApplyStartupSizeNow, window, cx);
+            }),
+        )
+        .child(
+            Button::new(
+                "ws-startup-reset-btn",
+                i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeReset),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Xs)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                reset_size_cb(CoreWorkspaceAction::ResetStartupSize, window, cx);
+            }),
+        );
+
+    let dimensions_control = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().flex_1().min_w(px(64.0)).child(width_input))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_muted)
+                        .child("×"),
+                )
+                .child(div().flex_1().min_w(px(64.0)).child(height_input))
+                .child(div().flex_shrink_0().child(apply_dims_btn)),
+        )
+        .child(size_preset_chips)
+        .child(size_action_btns);
+
+    let startup_size_group = SettingsGroup::new(ct)
+        .motion(*motion)
+        .child(
+            SettingRow::new(
+                "ws-startup-size-mode-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeModeLabel),
+                ct,
+            )
+            .subtitle(startup_mode_subtitle)
+            .stacked(true)
+            .control(startup_mode_seg)
+            .motion(*motion),
+        )
+        .child(
+            SettingRow::new(
+                "ws-startup-size-dims-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceStartupSizeDimensionsLabel),
+                ct,
+            )
+            .stacked(true)
+            .control(dimensions_control)
+            .motion(*motion),
+        );
 
     // 2. Window Modes & Active Sessions Display section
     let always_on_top = window_cfg.always_on_top;
@@ -755,6 +1121,21 @@ pub fn render_workspace_tab(
                     .icon(IconName::PanelTop),
                 )
                 .child(session_group),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionStartupSize),
+                        ct,
+                    )
+                    .icon(IconName::Maximize),
+                )
+                .child(startup_size_group),
         )
         .child(
             div()

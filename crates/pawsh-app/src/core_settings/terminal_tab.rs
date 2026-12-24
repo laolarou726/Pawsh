@@ -17,8 +17,8 @@ use pawsh_components::{
     ToggleRow, Tone,
 };
 use pawsh_config::{
-    AudioBellMode, ClipboardReadPolicy, LogConfig, PasteSafetySettings, RightClickAction,
-    TerminalSettings, UiSettings, WindowCloseBehavior,
+    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, LogConfig, PasteSafetySettings,
+    RightClickAction, TerminalSettings, UiSettings, WindowCloseBehavior,
 };
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
@@ -54,6 +54,7 @@ pub enum CoreTerminalAction {
     SetCtrlVPaste(bool),
     SetRightClickAction(RightClickAction),
     SetMiddleClickPaste(bool),
+    SetClickToMoveCursor(ClickToMoveCursorMode),
     SetOsc52Clipboard(bool),
     SetWindowCloseBehavior(WindowCloseBehavior),
     SetShowRunningCommandInTitle(bool),
@@ -503,16 +504,55 @@ fn render_clipboard_section(
                 }
             });
 
-    let mut group = SettingsGroup::new(comp).motion(*motion).child(
-        SettingRow::new(
-            "term-right-click-row",
-            i18n.msg_shared(AppSettingsKey::ClipboardRightClickLabel),
-            comp,
+    let click_cursor_alt_key = if cfg!(target_os = "macos") {
+        AppSettingsKey::ClipboardClickMoveCursorOption
+    } else {
+        AppSettingsKey::ClipboardClickMoveCursorAlt
+    };
+    let click_cursor_items = vec![
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardClickMoveCursorOff)),
+        SegmentedItem::new(i18n.msg_shared(click_cursor_alt_key)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardClickMoveCursorClick)),
+    ];
+    let cb_click_cursor = on_action.clone();
+    let click_cursor_segmented = SegmentedControl::new(
+        "term-click-move-cursor-segmented",
+        click_cursor_items,
+        terminal.click_to_move_cursor.to_index(),
+        comp,
+    )
+    .size(ControlSize::Sm)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        cb_click_cursor(
+            CoreTerminalAction::SetClickToMoveCursor(ClickToMoveCursorMode::from_index(idx)),
+            window,
+            cx,
+        );
+    });
+
+    let mut group = SettingsGroup::new(comp)
+        .motion(*motion)
+        .child(
+            SettingRow::new(
+                "term-right-click-row",
+                i18n.msg_shared(AppSettingsKey::ClipboardRightClickLabel),
+                comp,
+            )
+            .stacked(true)
+            .control(right_click_segmented)
+            .motion(*motion),
         )
-        .stacked(true)
-        .control(right_click_segmented)
-        .motion(*motion),
-    );
+        .child(
+            SettingRow::new(
+                "term-click-move-cursor-row",
+                i18n.msg_shared(AppSettingsKey::ClipboardClickMoveCursorLabel),
+                comp,
+            )
+            .stacked(true)
+            .control(click_cursor_segmented)
+            .motion(*motion),
+        );
 
     group = group.child(
         ToggleRow::new(
