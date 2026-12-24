@@ -2473,4 +2473,150 @@ mod tests {
             "toast card must show Arrow cursor instead of terminal IBeam"
         );
     }
+
+    #[gpui_kit::test]
+    fn mouse_clicking_switch_button_and_chip_preserves_parent_focus(cx: &mut TestAppContext) {
+        use gpui_kit::{Bounds, FocusHandle, Modifiers, Pixels, canvas, point};
+        use std::cell::Cell;
+
+        struct FocusPreservationHarness {
+            root_focus: FocusHandle,
+            switch_checked: bool,
+            clicks: Rc<Cell<usize>>,
+            switch_bounds: Rc<Cell<Bounds<Pixels>>>,
+            btn_bounds: Rc<Cell<Bounds<Pixels>>>,
+            chip_bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+
+        impl Render for FocusPreservationHarness {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+                let sw_b = Rc::clone(&self.switch_bounds);
+                let btn_b = Rc::clone(&self.btn_bounds);
+                let chip_b = Rc::clone(&self.chip_bounds);
+                let clicks_sw = Rc::clone(&self.clicks);
+                let clicks_btn = Rc::clone(&self.clicks);
+                let clicks_chip = Rc::clone(&self.clicks);
+                let entity = cx.entity();
+
+                let track_bounds = |slot: Rc<Cell<Bounds<Pixels>>>| {
+                    canvas(move |bounds, _, _| slot.set(bounds), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0()
+                };
+
+                div()
+                    .id("focus-root")
+                    .track_focus(&self.root_focus)
+                    .size_full()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(60.0))
+                            .h(px(24.0))
+                            .child(track_bounds(sw_b))
+                            .child(
+                                Switch::new("test-plugin-switch", self.switch_checked, &theme)
+                                    .size(ControlSize::Sm)
+                                    .motion(policy)
+                                    .on_toggle(move |_, cx| {
+                                        clicks_sw.set(clicks_sw.get() + 1);
+                                        entity.update(cx, |this, cx| {
+                                            this.switch_checked = !this.switch_checked;
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(120.0))
+                            .h(px(30.0))
+                            .child(track_bounds(btn_b))
+                            .child(
+                                Button::new("test-action-btn", "Save", &theme)
+                                    .size(ControlSize::Sm)
+                                    .motion(policy)
+                                    .on_click(move |_, _| {
+                                        clicks_btn.set(clicks_btn.get() + 1);
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(120.0))
+                            .h(px(30.0))
+                            .child(track_bounds(chip_b))
+                            .child(
+                                Chip::new("test-provider-chip", "OpenAI", &theme)
+                                    .size(ControlSize::Sm)
+                                    .motion(policy)
+                                    .on_click(move |_, _| {
+                                        clicks_chip.set(clicks_chip.get() + 1);
+                                    }),
+                            ),
+                    )
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let switch_bounds = Rc::new(Cell::new(Bounds::default()));
+        let btn_bounds = Rc::new(Cell::new(Bounds::default()));
+        let chip_bounds = Rc::new(Cell::new(Bounds::default()));
+
+        let (view, cx) = cx.add_window_view({
+            let clicks = Rc::clone(&clicks);
+            let switch_bounds = Rc::clone(&switch_bounds);
+            let btn_bounds = Rc::clone(&btn_bounds);
+            let chip_bounds = Rc::clone(&chip_bounds);
+            move |window, cx| {
+                let root_focus = cx.focus_handle();
+                root_focus.focus(window, cx);
+                FocusPreservationHarness {
+                    root_focus,
+                    switch_checked: false,
+                    clicks,
+                    switch_bounds,
+                    btn_bounds,
+                    chip_bounds,
+                }
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let root_focus = view.read_with(cx, |v, _| v.root_focus.clone());
+        cx.update(|window, _| assert!(root_focus.is_focused(window)));
+
+        for (name, slot) in [
+            ("switch", &switch_bounds),
+            ("button", &btn_bounds),
+            ("chip", &chip_bounds),
+        ] {
+            let b = slot.get();
+            let center = point(
+                b.origin.x + b.size.width * 0.5,
+                b.origin.y + b.size.height * 0.5,
+            );
+            cx.simulate_click(center, Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| {
+                assert!(
+                    root_focus.is_focused(window),
+                    "clicking {name} with the mouse must not steal focus from parent root"
+                );
+            });
+        }
+        assert_eq!(
+            clicks.get(),
+            3,
+            "all three controls must still activate on click"
+        );
+    }
 }

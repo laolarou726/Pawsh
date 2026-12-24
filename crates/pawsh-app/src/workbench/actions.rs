@@ -1331,11 +1331,13 @@ impl PawshWorkbench {
                 self.set_active_popover(None, cx);
                 self.set_active_overlay(Some(id), cx);
                 self.state.terminal_ui.clear_input_focus();
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
             HostAction::CloseOverlay => {
                 if self.state.active_overlay.is_some() {
                     self.set_active_overlay(None, cx);
+                    self.ensure_workbench_focus(window, cx);
                     cx.notify();
                 }
             }
@@ -1347,16 +1349,19 @@ impl PawshWorkbench {
                     self.set_active_overlay(Some(id), cx);
                     self.state.terminal_ui.clear_input_focus();
                 }
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
             HostAction::OpenPopover(id) => {
                 self.set_active_overlay(None, cx);
                 self.set_active_popover(Some(id), cx);
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
             HostAction::ClosePopover => {
                 if self.state.active_popover.is_some() {
                     self.set_active_popover(None, cx);
+                    self.ensure_workbench_focus(window, cx);
                     cx.notify();
                 }
                 if self
@@ -1384,20 +1389,24 @@ impl PawshWorkbench {
                     self.set_active_overlay(None, cx);
                     self.set_active_popover(Some(id), cx);
                 }
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
             HostAction::ToggleSettings => {
                 let next = !self.state.settings_open;
                 self.set_settings_open(next, cx);
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
             HostAction::OpenSettingsTab(slug) => {
                 self.open_settings_tab(slug, cx);
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
             HostAction::CloseSettings => {
                 if self.state.settings_open {
                     self.set_settings_open(false, cx);
+                    self.ensure_workbench_focus(window, cx);
                     cx.notify();
                 }
             }
@@ -1644,6 +1653,7 @@ impl PawshWorkbench {
                     .ui_extensions
                     .handle_message(&plugin_id, payload, window, cx);
                 queue.extend(emitted);
+                self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
         }
@@ -1803,6 +1813,7 @@ impl PawshWorkbench {
         self.schedule_debounced_save(cx);
         self.bump_shared_ui_revision(cx);
         self.bump_shared_appearance_revision(cx);
+        self.ensure_workbench_focus(window, cx);
         cx.notify();
     }
 

@@ -298,6 +298,9 @@ impl Focusable for PluginWindowView {
 
 impl Render for PluginWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_handle.is_focused(window) {
+            self.focus_handle.focus(window, cx);
+        }
         let owner_weak = self.owner.clone();
         let plugin_id = self.plugin_id.clone();
         let view_id = self.view_id.clone();

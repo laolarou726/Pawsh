@@ -1,14 +1,19 @@
-//! GPUI 0.3 AI Terminal Assistant overlay modal (`pawsh.ai.overlay`).
+//! GPUI 0.3 AI Terminal Assistant right-docked workspace panel, titlebar toggle button,
+//! and fallback overlay modal for `pawsh.ai`.
 //!
-//! Enforces the strict safety contract visually and interactively:
-//! - Every generated/fix command renders in a Preview Card (**never auto-executed**).
-//! - When active session tier is `PROD` (red) or `STAGING` (amber), renders a prominent
-//!   Elevated Environment Warning banner with a mandatory confirmation checkbox gating both
-//!   **Insert into Prompt** and **Run**.
-//! - **Run** always requires a two-step explicit confirmation ("Run (Confirm)" -> "Confirm & Run Command").
+//! Designed for side-by-side use alongside the live terminal:
+//! - Docked cleanly on the right edge via [`DrawerContainer`] so terminal output and prompt
+//!   remain visible at all times.
+//! - Every generated/fix command renders in a preview card (**never auto-executed**) with
+//!   **Insert** (no Enter, immediately focuses terminal), **Run** (two-step explicit
+//!   confirmation), and **Copy**.
+//! - Elevated `PROD` (red) / `STAGING` (amber) environments require an explicit review checkbox
+//!   before Insert or Run.
+//! - First-time users see an inline setup banner when an API key is missing, mode-specific
+//!   onboarding tips, and one-click example prompts.
 
 use crate::PLUGIN_ID;
-use crate::config::AiProviderKind;
+use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
 use crate::providers::{FailedCommandDiagnosis, OutputSummary};
 use crate::safety::{AiCommandProposal, ElevatedWarningBanner, UserCommandIntent};
@@ -17,25 +22,42 @@ use crate::state::{
     FailedCommandRecord,
 };
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, ComponentTheme, ControlSize, Divider,
-    Modal, SegmentedControl, SegmentedItem, TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ComponentTheme, ControlSize,
+    Divider, DrawerContainer, DrawerDock, EmptyState, IconButton, Modal, SegmentedControl,
+    SegmentedItem, TextInput, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
+use pawsh_ui::{
+    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, MotionPolicy,
+    WorkspaceRenderView, render_icon,
+};
 use std::rc::Rc;
 
-/// Snapshot captured outside the lock before rendering GPUI overlay elements.
+/// Returns the platform-appropriate primary AI Assistant shortcut label.
+#[inline]
+pub const fn platform_ai_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘⌥I"
+    } else {
+        "Ctrl+Alt+I"
+    }
+}
+
+/// Snapshot captured outside the lock before rendering GPUI AI drawer/overlay elements.
 pub struct AiOverlaySnapshot {
     pub provider: AiProviderKind,
     pub model: String,
     pub mode: AiOverlayMode,
     pub busy: bool,
+    pub drawer_width_px: f32,
+    pub needs_key_setup: bool,
+    pub recent_output_lines: usize,
     pub prompt_text: String,
     pub prompt_cursor: usize,
     pub prompt_anchor: Option<usize>,
@@ -55,16 +77,23 @@ pub struct AiOverlaySnapshot {
 }
 
 impl AiOverlaySnapshot {
-    pub fn capture(provider: AiProviderKind, model: String, ui: &AiUiState) -> Self {
+    pub fn capture(config: &AiConfig, ui: &AiUiState) -> Self {
         let last_failed = ui
             .active_context
             .session_id
             .and_then(|sid| ui.failed_commands.get(&sid).cloned());
+        let recent_output_lines = ui
+            .active_context
+            .session_id
+            .map_or(0, |sid| ui.recent_output_line_count(sid));
         Self {
-            provider,
-            model,
+            provider: config.provider,
+            model: config.active_profile().model,
             mode: ui.mode,
             busy: ui.busy,
+            drawer_width_px: ui.drawer_width_px,
+            needs_key_setup: ui.needs_api_key_setup(config),
+            recent_output_lines,
             prompt_text: ui.inputs.prompt.text().to_string(),
             prompt_cursor: ui.inputs.prompt.cursor(),
             prompt_anchor: ui.inputs.prompt.selection_anchor(),
@@ -91,11 +120,150 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
-/// Renders the centered Z5 AI Terminal Assistant overlay modal.
+/// Renders the titlebar AI Assistant toggle button in `TitlebarSlot::Right` (only when enabled).
+pub fn render_titlebar_toggle(
+    drawer_open: bool,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let motion = view.effective_motion();
+    let tip = view.msg(AiKey::TooltipToggleAssistant);
+
+    div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            IconButton::new("ai-titlebar-toggle", IconName::Sparkles, &theme.components)
+                .variant(ButtonVariant::Ghost)
+                .box_size(26.0)
+                .icon_size(ICON_TOOLBAR)
+                .active(drawer_open)
+                .tooltip_with_shortcut(tip, platform_ai_shortcut())
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::ToggleDrawer)),
+        )
+        .into_any_element()
+}
+
+/// Renders the non-blocking right-docked AI Assistant drawer beside the active terminal.
+pub fn render_ai_drawer(
+    snap: &AiOverlaySnapshot,
+    progress: f32,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let glass = GlassTokens::from_theme(theme);
+    let motion = view.effective_motion();
+
+    let vw = f32::from(view.viewport_size.width);
+    let drawer_w = if vw.is_finite() && vw > 1.0 {
+        let max_w = (vw * 0.44).clamp(260.0, 440.0);
+        snap.drawer_width_px.clamp(260.0_f32.min(max_w), max_w)
+    } else {
+        snap.drawer_width_px
+    };
+
+    // Compact 38px header matching Snippets & SFTP right drawers
+    let header = div()
+        .h(px(38.0))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(12.0))
+        .border_b_1()
+        .border_color(glass.divider)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(render_icon(IconName::Sparkles, ICON_TOOLBAR, theme.accent))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(view.msg(AiKey::DrawerTitle)),
+                )
+                .child(
+                    Badge::new(platform_ai_shortcut(), ct)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .flex_shrink_0()
+                .child(
+                    IconButton::new("ai-drawer-settings", IconName::Settings, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .icon_size(ICON_SM)
+                        .tooltip(view.msg(AiKey::TooltipOpenSettings))
+                        .motion(motion)
+                        .on_click(dispatch(sink, AiMessage::OpenSettings)),
+                )
+                .child(
+                    IconButton::new("ai-drawer-close", IconName::Close, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .icon_size(ICON_SM)
+                        .tooltip(view.msg(CoreKey::CommonClose))
+                        .motion(motion)
+                        .on_click(dispatch(sink, AiMessage::CloseDrawer)),
+                ),
+        );
+
+    let scroll_body = div()
+        .id("ai-drawer-scroll")
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .w_full()
+        .overflow_y_scroll()
+        .child(render_ai_panel_body(snap, view, ct, motion, sink))
+        .smooth_scroll();
+
+    let inner = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(scroll_body);
+
+    let mut drawer_theme = *ct;
+    drawer_theme.surface = theme.sidebar_bg;
+    DrawerContainer::new(DrawerDock::Right, drawer_w, progress, &drawer_theme)
+        .motion(motion)
+        .child(inner)
+        .into_any_element()
+}
+
+/// Renders the centered Z5 AI Terminal Assistant overlay modal (legacy/fallback entrypoint).
 pub fn render_ai_overlay(
     snap: &AiOverlaySnapshot,
     view: &WorkspaceRenderView<'_>,
@@ -117,6 +285,27 @@ pub fn render_ai_overlay(
         620.0
     };
 
+    Modal::new("ai-assistant-modal", ct)
+        .width(modal_w)
+        .max_height(modal_max_h)
+        .scrollable(true)
+        .title(view.msg(AiKey::OverlayTitle))
+        .icon(IconName::Sparkles)
+        .close_icon(IconName::Close)
+        .close_tooltip(view.msg(CoreKey::CommonClose))
+        .motion(motion)
+        .on_dismiss(dispatch(sink, AiMessage::CloseOverlay))
+        .child(render_ai_panel_body(snap, view, ct, motion, sink))
+        .into_any_element()
+}
+
+fn render_ai_panel_body(
+    snap: &AiOverlaySnapshot,
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
     let mode_idx = match snap.mode {
         AiOverlayMode::GenerateCommand => 0,
         AiOverlayMode::ExplainFailed => 1,
@@ -124,60 +313,60 @@ pub fn render_ai_overlay(
     };
     let sink_mode = Rc::clone(sink);
 
-    let mode_bar = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .flex_wrap()
-        .gap(px(8.0))
-        .child(
-            SegmentedControl::new(
-                "ai-overlay-mode-seg",
-                vec![
-                    SegmentedItem::new(view.msg(AiKey::ModeGenerate)),
-                    SegmentedItem::new(view.msg(AiKey::ModeExplain)),
-                    SegmentedItem::new(view.msg(AiKey::ModeSummarize)),
-                ],
-                mode_idx,
-                ct,
-            )
-            .compact()
-            .motion(motion)
-            .on_change(move |idx, window, cx| {
-                let mode = match idx {
-                    1 => AiOverlayMode::ExplainFailed,
-                    2 => AiOverlayMode::SummarizeOutput,
-                    _ => AiOverlayMode::GenerateCommand,
-                };
-                sink_mode(
-                    HostAction::plugin_message(PLUGIN_ID, AiMessage::SetMode(mode)),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            Badge::new(
-                format!("{} · {}", view.msg(snap.provider.key()), snap.model),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .size(ControlSize::Xs),
+    let mode_seg = SegmentedControl::new(
+        "ai-overlay-mode-seg",
+        vec![
+            SegmentedItem::new(view.msg(AiKey::ModeGenerate)),
+            SegmentedItem::new(view.msg(AiKey::ModeExplain)),
+            SegmentedItem::new(view.msg(AiKey::ModeSummarize)),
+        ],
+        mode_idx,
+        ct,
+    )
+    .compact()
+    .full_width(true)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        let mode = match idx {
+            1 => AiOverlayMode::ExplainFailed,
+            2 => AiOverlayMode::SummarizeOutput,
+            _ => AiOverlayMode::GenerateCommand,
+        };
+        sink_mode(
+            HostAction::plugin_message(PLUGIN_ID, AiMessage::SetMode(mode)),
+            window,
+            cx,
         );
+    });
 
-    // Context pills (Shell, OS, CWD, Environment Tier)
+    // Active provider/model chip (clickable to jump to settings) + live shell/OS/env context pills
     let env_tone = match ElevatedWarningBanner::for_tier(snap.context.env_tier) {
         ElevatedWarningBanner::ProductionRed => Tone::Danger,
         ElevatedWarningBanner::StagingAmber => Tone::Warning,
         ElevatedWarningBanner::None => Tone::Neutral,
     };
+    let provider_chip = Chip::new(
+        "ai-drawer-provider-chip",
+        format!("{} · {}", view.msg(snap.provider.key()), snap.model),
+        ct,
+    )
+    .active(true)
+    .bordered(true)
+    .tone(Tone::Accent)
+    .size(ControlSize::Xs)
+    .max_width(220.0)
+    .tooltip(view.msg(AiKey::TooltipOpenSettings))
+    .motion(motion)
+    .on_click(dispatch(sink, AiMessage::OpenSettings));
+
     let mut ctx_bar = div()
         .w_full()
+        .min_w(px(0.0))
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(px(5.0))
+        .child(provider_chip)
         .child(
             Badge::new(
                 view.fmt(AiKey::context_shell(snap.context.shell.as_prompt_str())),
@@ -203,8 +392,9 @@ pub fn render_ai_overlay(
             .size(ControlSize::Xs),
         );
     if let Some(cwd) = snap.context.cwd.as_deref().filter(|s| !s.is_empty()) {
+        let short_cwd = truncate_cwd_tail(cwd, 28);
         ctx_bar = ctx_bar.child(
-            Badge::new(view.fmt(AiKey::context_cwd(cwd)), ct)
+            Badge::new(view.fmt(AiKey::context_cwd(&short_cwd)), ct)
                 .tone(Tone::Neutral)
                 .size(ControlSize::Xs),
         );
@@ -212,12 +402,31 @@ pub fn render_ai_overlay(
 
     let mut body = div()
         .w_full()
-        .p(px(14.0))
+        .min_w(px(0.0))
+        .p(px(12.0))
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(mode_bar)
+        .child(mode_seg)
         .child(ctx_bar);
+
+    if snap.needs_key_setup {
+        body = body.child(
+            Banner::new(
+                "ai-setup-required-banner",
+                view.msg(AiKey::SetupRequiredBody),
+                ct,
+            )
+            .title(view.msg(AiKey::SetupRequiredTitle))
+            .icon(IconName::Key)
+            .tone(Tone::Warning)
+            .action(
+                view.msg(AiKey::ActionConfigureAi),
+                dispatch(sink, AiMessage::OpenSettings),
+            )
+            .motion(motion),
+        );
+    }
 
     if let Some(fb) = &snap.feedback {
         let (msg, tone) = match fb {
@@ -246,6 +455,8 @@ pub fn render_ai_overlay(
                     motion,
                     sink,
                 ));
+            } else {
+                body = body.child(render_generate_onboarding(view, ct, motion, sink));
             }
         }
         AiOverlayMode::ExplainFailed => {
@@ -286,22 +497,25 @@ pub fn render_ai_overlay(
             body = body.child(render_summarize_section(snap, view, ct, motion, sink));
             if let Some(summary) = &snap.summary {
                 body = body.child(render_summary_card(summary, view, ct, motion));
+            } else {
+                body = body.child(render_summarize_onboarding(view, ct, motion));
             }
         }
     }
 
-    Modal::new("ai-assistant-modal", ct)
-        .width(modal_w)
-        .max_height(modal_max_h)
-        .scrollable(true)
-        .title(view.msg(AiKey::OverlayTitle))
-        .icon(IconName::Sparkles)
-        .close_icon(IconName::Close)
-        .close_tooltip(view.msg(CoreKey::CommonClose))
-        .motion(motion)
-        .on_dismiss(dispatch(sink, AiMessage::CloseOverlay))
-        .child(body)
-        .into_any_element()
+    body.into_any_element()
+}
+
+fn truncate_cwd_tail(cwd: &str, max_chars: usize) -> String {
+    let count = cwd.chars().count();
+    if count <= max_chars {
+        return cwd.to_string();
+    }
+    let tail: String = cwd
+        .chars()
+        .skip(count - max_chars.saturating_sub(1))
+        .collect();
+    format!("…{tail}")
 }
 
 fn render_generate_section(
@@ -319,16 +533,17 @@ fn render_generate_section(
     };
     div()
         .w_full()
+        .min_w(px(0.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
             div().flex_1().min_w(px(0.0)).child(
                 TextInput::new("ai-prompt-input", snap.prompt_text.clone(), ct)
                     .placeholder(view.msg(AiKey::PlaceholderPrompt))
                     .focused(snap.prompt_focused)
                     .selection(snap.prompt_anchor, snap.prompt_cursor)
-                    .size(ControlSize::Md)
+                    .size(ControlSize::Sm)
                     .motion(motion)
                     .on_focus(dispatch(
                         sink,
@@ -353,12 +568,65 @@ fn render_generate_section(
         .child(
             Button::new("ai-btn-generate", btn_label, ct)
                 .variant(ButtonVariant::Primary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .icon(IconName::Sparkles)
                 .disabled(snap.busy)
                 .motion(motion)
                 .on_click(dispatch(sink, AiMessage::SubmitGenerate)),
         )
+        .into_any_element()
+}
+
+fn render_generate_onboarding(
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let examples = [
+        AiKey::ExamplePort,
+        AiKey::ExampleRecentFiles,
+        AiKey::ExampleDiskUsage,
+        AiKey::ExampleGitLog,
+    ];
+
+    let mut examples_col = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(5.0));
+    for (idx, key) in examples.iter().enumerate() {
+        let prompt_str = view.msg(*key);
+        let prompt_owned = prompt_str.to_string();
+        examples_col = examples_col.child(
+            Button::new(
+                SharedString::from(format!("ai-example-prompt-{idx}")),
+                prompt_str,
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Wand2)
+            .full_width()
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::UseExamplePrompt(prompt_owned))),
+        );
+    }
+
+    Card::new(ct)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(ct.text_muted)
+                .child(view.msg(AiKey::GuideGenerate)),
+        )
+        .child(Divider::horizontal(ct))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text)
+                .child(view.msg(AiKey::QuickExamplesHeading)),
+        )
+        .child(examples_col)
         .into_any_element()
 }
 
@@ -382,13 +650,13 @@ fn render_explain_failed_section(
             .child(
                 div()
                     .w_full()
+                    .min_w(px(0.0))
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap(px(8.0))
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w(px(0.0))
                             .text_size(px(12.0))
                             .font_family("monospace")
@@ -399,20 +667,32 @@ fn render_explain_failed_section(
                             ),
                     )
                     .child(
-                        Button::new("ai-btn-explain-failed", btn_label, ct)
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Sm)
-                            .icon(IconName::Bug)
-                            .disabled(snap.busy)
-                            .motion(motion)
-                            .on_click(dispatch(sink, AiMessage::SubmitExplainFailed)),
+                        div().w_full().flex().justify_end().child(
+                            Button::new("ai-btn-explain-failed", btn_label, ct)
+                                .variant(ButtonVariant::Primary)
+                                .size(ControlSize::Sm)
+                                .icon(IconName::Bug)
+                                .disabled(snap.busy)
+                                .motion(motion)
+                                .on_click(dispatch(sink, AiMessage::SubmitExplainFailed)),
+                        ),
                     ),
             )
             .into_any_element()
     } else {
-        Banner::new("ai-no-failed-cmd", view.msg(AiKey::FailedNone), ct)
-            .tone(Tone::Neutral)
+        Card::new(ct)
+            .padding(14.0)
             .motion(motion)
+            .child(
+                EmptyState::new(view.msg(AiKey::FailedNone), ct)
+                    .description(view.msg(AiKey::GuideExplain))
+                    .icon(IconName::Bug)
+                    .action(
+                        view.msg(AiKey::ActionSwitchToGenerate),
+                        dispatch(sink, AiMessage::SetMode(AiOverlayMode::GenerateCommand)),
+                    )
+                    .motion(motion),
+            )
             .into_any_element()
     }
 }
@@ -430,47 +710,87 @@ fn render_summarize_section(
     } else {
         view.msg(AiKey::ActionSummarize)
     };
-    div()
+    let mut wrap = div()
         .w_full()
+        .min_w(px(0.0))
         .flex()
-        .items_center()
-        .gap(px(8.0))
+        .flex_col()
+        .gap(px(6.0))
         .child(
-            div().flex_1().min_w(px(0.0)).child(
-                TextInput::new("ai-output-input", snap.output_text.clone(), ct)
-                    .placeholder(view.msg(AiKey::PlaceholderOutput))
-                    .focused(snap.output_focused)
-                    .selection(snap.output_anchor, snap.output_cursor)
-                    .size(ControlSize::Md)
-                    .motion(motion)
-                    .on_focus(dispatch(
-                        sink,
-                        AiMessage::FocusInput(Some(AiInputFocus::OutputText)),
-                    ))
-                    .on_selection_change(move |anchor, cursor, window, cx| {
-                        sink_sel(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                AiMessage::SetSelection {
-                                    focus: AiInputFocus::OutputText,
-                                    anchor,
-                                    cursor,
-                                },
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div().flex_1().min_w(px(0.0)).child(
+                        TextInput::new("ai-output-input", snap.output_text.clone(), ct)
+                            .placeholder(view.msg(AiKey::PlaceholderOutput))
+                            .focused(snap.output_focused)
+                            .selection(snap.output_anchor, snap.output_cursor)
+                            .size(ControlSize::Sm)
+                            .motion(motion)
+                            .on_focus(dispatch(
+                                sink,
+                                AiMessage::FocusInput(Some(AiInputFocus::OutputText)),
+                            ))
+                            .on_selection_change(move |anchor, cursor, window, cx| {
+                                sink_sel(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        AiMessage::SetSelection {
+                                            focus: AiInputFocus::OutputText,
+                                            anchor,
+                                            cursor,
+                                        },
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+                )
+                .child(
+                    Button::new("ai-btn-summarize", btn_label, ct)
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::FileText)
+                        .disabled(snap.busy)
+                        .motion(motion)
+                        .on_click(dispatch(sink, AiMessage::SubmitSummarize)),
+                ),
+        );
+
+    if snap.recent_output_lines > 0 {
+        wrap = wrap.child(
+            div().flex().items_center().child(
+                Badge::new(
+                    view.fmt(AiKey::captured_lines_hint(snap.recent_output_lines)),
+                    ct,
+                )
+                .tone(Tone::Accent)
+                .size(ControlSize::Xs),
             ),
-        )
+        );
+    }
+
+    wrap.into_any_element()
+}
+
+fn render_summarize_onboarding(
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+) -> AnyElement {
+    Card::new(ct)
+        .gap(6.0)
+        .motion(motion)
         .child(
-            Button::new("ai-btn-summarize", btn_label, ct)
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Md)
-                .icon(IconName::FileText)
-                .disabled(snap.busy)
-                .motion(motion)
-                .on_click(dispatch(sink, AiMessage::SubmitSummarize)),
+            div()
+                .text_size(px(11.5))
+                .text_color(ct.text_muted)
+                .child(view.msg(AiKey::GuideSummarize)),
         )
         .into_any_element()
 }
@@ -533,6 +853,7 @@ fn render_command_preview_card(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(6.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -554,6 +875,7 @@ fn render_command_preview_card(
             div()
                 .id("ai-command-preview-scroll")
                 .w_full()
+                .min_w(px(0.0))
                 .p(px(10.0))
                 .rounded(px(ct.radius_sm))
                 .bg(view.theme.term_bg)
@@ -617,7 +939,7 @@ fn render_command_preview_card(
 
     card = card.child(Divider::horizontal(ct));
 
-    // Action row: Insert into Prompt (no Enter), Copy, or two-step Run (Requires Explicit Confirmation)
+    // Action row: Insert into Prompt (no Enter), Run (two-step explicit confirmation), Copy
     let mut actions = div()
         .w_full()
         .flex()
@@ -632,7 +954,8 @@ fn render_command_preview_card(
             )
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
-            .icon(IconName::Terminal)
+            .icon(IconName::CornerDownLeft)
+            .tooltip(view.msg(AiKey::TooltipInsertPrompt))
             .disabled(action_blocked)
             .motion(motion)
             .on_click(dispatch(
@@ -641,17 +964,6 @@ fn render_command_preview_card(
                     elevated_confirmed,
                 }),
             )),
-        )
-        .child(
-            Button::new("ai-btn-copy-cmd", view.msg(CoreKey::CommonCopy), ct)
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Sm)
-                .icon(IconName::Copy)
-                .motion(motion)
-                .on_click(dispatch(
-                    sink,
-                    AiMessage::ExecuteIntent(UserCommandIntent::CopyToClipboard),
-                )),
         );
 
     if run_confirmation_armed {
@@ -683,12 +995,25 @@ fn render_command_preview_card(
             Button::new("ai-btn-run-arm", view.msg(AiKey::ActionRunArm), ct)
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
-                .icon(IconName::Bug)
+                .icon(IconName::Play)
+                .tooltip(view.msg(AiKey::TooltipRunCommand))
                 .disabled(action_blocked)
                 .motion(motion)
                 .on_click(dispatch(sink, AiMessage::ArmRunConfirmation)),
         );
     }
+
+    actions = actions.child(
+        Button::new("ai-btn-copy-cmd", view.msg(CoreKey::CommonCopy), ct)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::Copy)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                AiMessage::ExecuteIntent(UserCommandIntent::CopyToClipboard),
+            )),
+    );
 
     card.child(actions).into_any_element()
 }

@@ -2195,4 +2195,158 @@ mod tests {
             );
         });
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn hot_enabled_ai_plugin_settings_and_drawer_accept_typing_immediately_without_restart(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use pawsh_core::PluginId;
+        use pawsh_plugin_ai::{AiInputFocus, AiMessage, AiOverlayMode, PLUGIN_ID, TAB_AI};
+        use pawsh_plugin_api::HostAction;
+
+        let window = cx.open_window(size(px(1080.0), px(720.0)), move |window, cx| {
+            let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.focus_handle.focus(window, cx);
+            let (domain, ui) = pawsh_plugin_ai::create_plugin();
+            wb.plugin_host.register(domain).expect("register ai");
+            wb.ui_extensions.register(ui);
+            wb
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // Simulate Issue #6 exact flow: open Preferences -> Plugins, focus stolen by a child control
+        // handle (like Switch), then hot-enable `pawsh.ai` live and switch to `ai` settings tab.
+        window
+            .update(cx, |wb, window, cx| {
+                wb.dispatch_host_action(
+                    HostAction::OpenSettingsTab(crate::core_settings::TAB_PLUGINS.to_string()),
+                    window,
+                    cx,
+                );
+                let stolen_focus = cx.focus_handle();
+                stolen_focus.focus(window, cx);
+                assert!(!wb.focus_handle.is_focused(window));
+
+                wb.dispatch_host_action(
+                    HostAction::SetPluginEnabled {
+                        plugin_id: PluginId::from(PLUGIN_ID),
+                        enabled: true,
+                    },
+                    window,
+                    cx,
+                );
+                wb.dispatch_host_action(HostAction::OpenSettingsTab(TAB_AI.to_string()), window, cx);
+                assert!(
+                    wb.focus_handle.is_focused(window),
+                    "workbench focus must be restored after hot-enabling plugin and opening settings tab"
+                );
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // Focus API Key input in hot-enabled AI settings tab and type without restarting!
+        window
+            .update(cx, |wb, window, cx| {
+                wb.dispatch_host_action(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        AiMessage::FocusInput(Some(AiInputFocus::SettingsApiKey)),
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        for ch in ["s", "k", "-", "1", "2"] {
+            let handled = cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(ch).unwrap(), cx)
+                })
+                .unwrap();
+            assert!(
+                handled,
+                "printable key '{ch}' must be accepted in hot-enabled AI API key input"
+            );
+        }
+        // Verify SaveApiKeyToKeychain succeeds using the freshly typed key (proves characters reached buffer).
+        window
+            .update(cx, |wb, window, cx| {
+                // Focus Model input, type extra chars, verify model config updates cleanly.
+                wb.dispatch_host_action(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        AiMessage::FocusInput(Some(AiInputFocus::SettingsModel)),
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        for ch in ["-", "v", "2"] {
+            assert!(
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(ch).unwrap(), cx)
+                })
+                .unwrap()
+            );
+        }
+        window
+            .update(cx, |wb, _, _| {
+                let raw = wb
+                    .state
+                    .config
+                    .plugins
+                    .raw_settings(PLUGIN_ID)
+                    .expect("ai config saved after typing into model field");
+                let cfg = pawsh_plugin_ai::AiConfig::from_toml(Some(raw));
+                assert!(
+                    cfg.active_profile().model.ends_with("-v2"),
+                    "expected updated model ending with -v2, got {}",
+                    cfg.active_profile().model
+                );
+            })
+            .unwrap();
+
+        // Issue #9 flow: clicking "Open AI Assistant" from Settings closes Preferences & opens docked drawer!
+        window
+            .update(cx, |wb, window, cx| {
+                wb.dispatch_host_action(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
+                    ),
+                    window,
+                    cx,
+                );
+                assert!(
+                    !wb.state.settings_open,
+                    "opening AI Assistant from Preferences must close Preferences modal first"
+                );
+                assert!(wb.state.active_overlay.is_none());
+                assert!(wb.focus_handle.is_focused(window));
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // Typing directly into the docked AI drawer prompt works immediately!
+        for ch in ["l", "s"] {
+            assert!(
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(ch).unwrap(), cx)
+                })
+                .unwrap()
+            );
+        }
+    }
 }

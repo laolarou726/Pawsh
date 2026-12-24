@@ -14,8 +14,8 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     App, AppContext, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, relative, transparent_black,
+    KeyDownEvent, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px, relative, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
@@ -449,7 +449,13 @@ impl RenderOnce for Button {
             if !disabled {
                 let active_bg = palette.active_bg;
                 let key_click = on_click.clone();
+                let prevent_focus_steal = focus_handle.is_none();
                 btn = btn
+                    .when(prevent_focus_steal, |b| {
+                        b.on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
+                    })
                     .when_some(focus_handle, |b, fh| {
                         b.track_focus(&fh)
                             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -782,7 +788,13 @@ impl RenderOnce for IconButton {
 
             if !disabled {
                 let key_click = on_click.clone();
+                let prevent_focus_steal = focus_handle.is_none();
                 btn = btn
+                    .when(prevent_focus_steal, |d| {
+                        d.on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
+                    })
                     .when_some(focus_handle, |d, fh| {
                         d.track_focus(&fh)
                             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -996,6 +1008,9 @@ impl RenderOnce for SplitButton {
                 if !disabled {
                     let active_bg = palette.active_bg;
                     el = el
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
                         .active(move |s| {
                             let styled = s.bg(active_bg);
                             if allow_detent {
@@ -1049,6 +1064,9 @@ impl RenderOnce for SplitButton {
             if !disabled {
                 let active_bg = palette.active_bg;
                 el = el
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
@@ -1387,7 +1405,13 @@ impl RenderOnce for Chip {
 
                         if interactive {
                             let key_click = on_click.clone();
+                            let prevent_focus_steal = focus_handle.is_none();
                             el = el
+                                .when(prevent_focus_steal, |d| {
+                                    d.on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default();
+                                    })
+                                })
                                 .when_some(focus_handle, |d, fh| {
                                     d.track_focus(&fh).on_key_down(
                                         move |ev: &KeyDownEvent, window, cx| {

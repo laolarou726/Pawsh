@@ -3171,6 +3171,28 @@ impl PawshWorkbench {
         self.push_appearance_to_all_panes(cx);
     }
 
+    /// Ensures `PawshWorkbench::focus_handle` owns GPUI window focus whenever no
+    /// `gpui-component` dialog/sheet overlay is active, so root `on_key_down` and
+    /// `EntityInputHandler` (text & IME commits) never drop input after clicking child controls
+    /// (e.g. hot-enabling plugins in Preferences -> Plugins and immediately typing in settings).
+    pub(crate) fn ensure_workbench_focus(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        if self.focus_handle.is_focused(window) {
+            return;
+        }
+        let has_kit_modal = window
+            .window_handle()
+            .downcast::<gpui_kit::base::Root>()
+            .is_some()
+            && cx.has_global::<gpui_kit::component::Theme>()
+            && {
+                use gpui_kit::component::WindowExt as _;
+                window.has_active_dialog(cx) || window.has_active_sheet(cx)
+            };
+        if !has_kit_modal {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
     /// Updates the active Z4 popover and drives its [`PresenceSlot`] enter/exit animation.
     pub(crate) fn set_active_popover(&mut self, next: Option<OverlayId>, cx: &mut Context<Self>) {
         self.state.active_popover.clone_from(&next);
@@ -7893,6 +7915,7 @@ impl Render for PawshWorkbench {
             self.a11y.attach_gpui_window(window);
             self.a11y_window_attached = true;
         }
+        self.ensure_workbench_focus(window, cx);
         self.last_window_bounds = window.bounds();
         self.last_viewport_size = window.viewport_size();
         self.native_hwnd = window_drag::resolve_window_native_hwnd(window);

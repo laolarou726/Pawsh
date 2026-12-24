@@ -3,11 +3,13 @@
 
 use crate::config::{AiConfig, AiProviderKind, EnvironmentTier, ShellKind, TargetOs};
 use crate::i18n::AiKey;
-use crate::providers::{FailedCommandDiagnosis, OutputSummary};
-use crate::safety::{AiCommandProposal, UserCommandIntent, evaluate_command_action};
+use crate::providers::{FailedCommandDiagnosis, OutputSummary, is_loopback_host};
+use crate::safety::{
+    AiCommandProposal, PreparedCommandAction, UserCommandIntent, evaluate_command_action,
+};
 use crate::service::{AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest};
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::SessionId;
+use pawsh_core::{PaneId, SessionId};
 use pawsh_plugin_api::{
     AsyncRuntimeService, HostAction, ObserverInterest, ServiceRegistry, TerminalLineEvent,
     TerminalOutputObserver, TerminalOutputObserverRegistry,
@@ -17,6 +19,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
+
+/// Default logical width of the right-docked AI Assistant drawer.
+pub const DEFAULT_AI_DRAWER_WIDTH_PX: f32 = 380.0;
 
 /// Maximum completed output lines retained per session for "Explain & Fix" & "Summarize Output".
 const MAX_OUTPUT_TAIL_LINES: usize = 80;
@@ -66,9 +71,10 @@ pub struct FailedCommandRecord {
     pub output_tail: String,
 }
 
-/// Active terminal session context snapshotted when opening or invoking the AI overlay.
+/// Active terminal session context snapshotted when rendering or invoking the AI assistant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSessionContext {
+    pub pane_id: Option<PaneId>,
     pub session_id: Option<SessionId>,
     pub shell: ShellKind,
     pub os: TargetOs,
@@ -79,6 +85,7 @@ pub struct ActiveSessionContext {
 impl Default for ActiveSessionContext {
     fn default() -> Self {
         Self {
+            pane_id: None,
             session_id: None,
             shell: ShellKind::default_for_host_os(),
             os: TargetOs::current(),
@@ -89,7 +96,7 @@ impl Default for ActiveSessionContext {
 }
 
 /// Private UI messages dispatched via `HostAction::PluginMessage` to `AiUiPlugin`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum AiMessage {
     FocusInput(Option<AiInputFocus>),
     SetSelection {
@@ -107,10 +114,15 @@ pub enum AiMessage {
     ClearApiKeyFromKeychain,
     TestConnection,
     ResetDefaults,
-    // Overlay workflow messages
+    // Docked drawer / overlay workflow messages
+    ToggleDrawer,
+    OpenDrawer(AiOverlayMode),
+    CloseDrawer,
     OpenOverlay(AiOverlayMode),
     CloseOverlay,
+    OpenSettings,
     SetMode(AiOverlayMode),
+    UseExamplePrompt(String),
     SubmitGenerate,
     SubmitExplainFailed,
     SubmitSummarize,
@@ -185,6 +197,8 @@ impl AiInputs {
 
 /// Shared UI & workflow state synchronized across domain plugin, background Tokio tasks, and GPUI.
 pub struct AiUiState {
+    pub drawer_open: bool,
+    pub drawer_width_px: f32,
     pub mode: AiOverlayMode,
     pub busy: bool,
     pub testing_connection: bool,
@@ -206,6 +220,8 @@ pub struct AiUiState {
 impl Default for AiUiState {
     fn default() -> Self {
         Self {
+            drawer_open: false,
+            drawer_width_px: DEFAULT_AI_DRAWER_WIDTH_PX,
             mode: AiOverlayMode::GenerateCommand,
             busy: false,
             testing_connection: false,
@@ -239,6 +255,37 @@ impl AiUiState {
         self.session_output_tails
             .get(&session_id)
             .map_or_default(|q| q.iter().cloned().collect::<Vec<_>>().join("\n"))
+    }
+
+    pub fn recent_output_line_count(&self, session_id: SessionId) -> usize {
+        self.session_output_tails
+            .get(&session_id)
+            .map_or(0, VecDeque::len)
+    }
+
+    /// Returns `true` when the active provider expects an API key and none is stored yet.
+    pub fn needs_api_key_setup(&self, cfg: &AiConfig) -> bool {
+        if !cfg.provider.supports_api_key() {
+            return false;
+        }
+        if self
+            .keychain_has_key
+            .get(&cfg.provider)
+            .copied()
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        if cfg.provider.requires_api_key() {
+            return true;
+        }
+        // For OpenAI-Compatible endpoints, remote (non-loopback) endpoints normally require a key.
+        let base_url = cfg.active_profile().base_url;
+        let is_local = reqwest::Url::parse(base_url.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(is_loopback_host))
+            .unwrap_or(false);
+        !is_local
     }
 
     pub fn clear_proposal_confirmations(&mut self) {
@@ -378,13 +425,17 @@ impl AiCoordinator {
         };
         if raw_key.is_empty() {
             self.ui.write().feedback = Some(AiFeedback::Error(
-                "Enter an API key before clicking Set Key.".to_string(),
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorEnterApiKey)
+                    .into_owned(),
             ));
             return vec![HostAction::NotifyPluginUi];
         }
         let Some(rt) = self.runtime.read().clone() else {
             self.ui.write().feedback = Some(AiFeedback::Error(
-                "Async runtime unavailable for Keychain write.".to_string(),
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorRuntimeUnavailable)
+                    .into_owned(),
             ));
             return vec![HostAction::NotifyPluginUi];
         };
@@ -438,17 +489,56 @@ impl AiCoordinator {
 
     pub fn test_connection_async(self: &Arc<Self>) -> Vec<HostAction> {
         let Some(rt) = self.runtime.read().clone() else {
-            self.ui.write().feedback =
-                Some(AiFeedback::Error("Async runtime unavailable.".to_string()));
+            self.ui.write().feedback = Some(AiFeedback::Error(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorRuntimeUnavailable)
+                    .into_owned(),
+            ));
             return vec![HostAction::NotifyPluginUi];
         };
-        {
+        let (provider, unsaved_key, save_action) = {
+            let mut cfg = self.config.write();
             let mut ui = self.ui.write();
+            let cfg_changed = ui.inputs.flush_non_secret_config(&mut cfg);
+            if cfg_changed {
+                cfg.sanitize();
+            }
+            let save_action = cfg_changed.then(|| HostAction::SavePluginConfig {
+                plugin_id: pawsh_core::PluginId::from(crate::PLUGIN_ID),
+                config: cfg.to_toml(),
+            });
+            let pending_key = if cfg.provider.supports_api_key() {
+                let raw = ui.inputs.settings_api_key.text().trim().to_string();
+                if raw.is_empty() {
+                    None
+                } else {
+                    ui.inputs.clear_secret_input();
+                    Some(Zeroizing::new(raw))
+                }
+            } else {
+                None
+            };
             ui.testing_connection = true;
             ui.feedback = None;
-        }
+            (cfg.provider, pending_key, save_action)
+        };
         let this = Arc::clone(self);
         rt.spawn(async move {
+            if let Some(key) = unsaved_key {
+                match this.service.store_api_key(provider, key).await {
+                    Ok(()) => {
+                        this.ui.write().keychain_has_key.insert(provider, true);
+                    }
+                    Err(err) => {
+                        let mut ui = this.ui.write();
+                        ui.testing_connection = false;
+                        ui.feedback = Some(AiFeedback::Error(err.to_string()));
+                        drop(ui);
+                        this.notify_ui();
+                        return;
+                    }
+                }
+            }
             let outcome = this.service.test_connection().await;
             {
                 let mut ui = this.ui.write();
@@ -460,16 +550,26 @@ impl AiCoordinator {
             }
             this.notify_ui();
         });
-        vec![HostAction::NotifyPluginUi]
+        let mut actions = Vec::with_capacity(2);
+        if let Some(save) = save_action {
+            actions.push(save);
+        }
+        actions.push(HostAction::NotifyPluginUi);
+        actions
     }
 
     pub fn submit_generate_async(self: &Arc<Self>) -> Vec<HostAction> {
         let (prompt, ctx) = {
             let mut ui = self.ui.write();
+            if ui.busy {
+                return Vec::new();
+            }
             let prompt = ui.inputs.prompt.text().trim().to_string();
             if prompt.is_empty() {
                 ui.feedback = Some(AiFeedback::Error(
-                    "Describe the command you want to synthesize.".to_string(),
+                    pawsh_core::global_i18n()
+                        .msg(AiKey::ErrorEnterPrompt)
+                        .into_owned(),
                 ));
                 return vec![HostAction::NotifyPluginUi];
             }
@@ -481,7 +581,11 @@ impl AiCoordinator {
         let Some(rt) = self.runtime.read().clone() else {
             let mut ui = self.ui.write();
             ui.busy = false;
-            ui.feedback = Some(AiFeedback::Error("Async runtime unavailable.".to_string()));
+            ui.feedback = Some(AiFeedback::Error(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorRuntimeUnavailable)
+                    .into_owned(),
+            ));
             return vec![HostAction::NotifyPluginUi];
         };
         let this = Arc::clone(self);
@@ -517,13 +621,18 @@ impl AiCoordinator {
     pub fn submit_explain_failed_async(self: &Arc<Self>) -> Vec<HostAction> {
         let (record, ctx) = {
             let mut ui = self.ui.write();
+            if ui.busy {
+                return Vec::new();
+            }
             let ctx = ui.active_context.clone();
             let rec = ctx
                 .session_id
                 .and_then(|sid| ui.failed_commands.get(&sid).cloned());
             let Some(rec) = rec else {
                 ui.feedback = Some(AiFeedback::Info(
-                    "No failed OSC 133 command recorded in the active session yet.".to_string(),
+                    pawsh_core::global_i18n()
+                        .msg(AiKey::ErrorNoFailedCommand)
+                        .into_owned(),
                 ));
                 return vec![HostAction::NotifyPluginUi];
             };
@@ -536,7 +645,11 @@ impl AiCoordinator {
         let Some(rt) = self.runtime.read().clone() else {
             let mut ui = self.ui.write();
             ui.busy = false;
-            ui.feedback = Some(AiFeedback::Error("Async runtime unavailable.".to_string()));
+            ui.feedback = Some(AiFeedback::Error(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorRuntimeUnavailable)
+                    .into_owned(),
+            ));
             return vec![HostAction::NotifyPluginUi];
         };
         let this = Arc::clone(self);
@@ -574,6 +687,9 @@ impl AiCoordinator {
     pub fn submit_summarize_async(self: &Arc<Self>) -> Vec<HostAction> {
         let (text, env_tier) = {
             let mut ui = self.ui.write();
+            if ui.busy {
+                return Vec::new();
+            }
             let manual = ui.inputs.output_text.text().trim().to_string();
             let source = if !manual.is_empty() {
                 manual
@@ -584,7 +700,9 @@ impl AiCoordinator {
             };
             if source.trim().is_empty() {
                 ui.feedback = Some(AiFeedback::Info(
-                    "Paste terminal output or run a command first to summarize.".to_string(),
+                    pawsh_core::global_i18n()
+                        .msg(AiKey::ErrorNoOutputToSummarize)
+                        .into_owned(),
                 ));
                 return vec![HostAction::NotifyPluginUi];
             }
@@ -596,7 +714,11 @@ impl AiCoordinator {
         let Some(rt) = self.runtime.read().clone() else {
             let mut ui = self.ui.write();
             ui.busy = false;
-            ui.feedback = Some(AiFeedback::Error("Async runtime unavailable.".to_string()));
+            ui.feedback = Some(AiFeedback::Error(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorRuntimeUnavailable)
+                    .into_owned(),
+            ));
             return vec![HostAction::NotifyPluginUi];
         };
         let this = Arc::clone(self);
@@ -623,18 +745,35 @@ impl AiCoordinator {
             return Vec::new();
         };
         let sid = ui.active_context.session_id;
+        let pane_id = ui.active_context.pane_id;
         match evaluate_command_action(&proposal, intent) {
             Ok(prepared) => {
-                let mut actions = Vec::new();
+                let is_terminal_write = matches!(
+                    prepared,
+                    PreparedCommandAction::InsertBytes(_) | PreparedCommandAction::ExecuteBytes(_)
+                );
                 let feedback_key = match &prepared {
-                    crate::safety::PreparedCommandAction::InsertBytes(_) => AiKey::FeedbackInserted,
-                    crate::safety::PreparedCommandAction::CopyText(_) => AiKey::FeedbackCopied,
-                    crate::safety::PreparedCommandAction::ExecuteBytes(_) => {
-                        AiKey::FeedbackExecuted
-                    }
+                    PreparedCommandAction::InsertBytes(_) => AiKey::FeedbackInserted,
+                    PreparedCommandAction::CopyText(_) => AiKey::FeedbackCopied,
+                    PreparedCommandAction::ExecuteBytes(_) => AiKey::FeedbackExecuted,
                 };
-                if let Some(host_action) = prepared.into_host_action(sid) {
-                    actions.push(host_action);
+                let Some(host_action) = prepared.into_host_action(sid) else {
+                    ui.run_confirmation_armed = false;
+                    ui.feedback = Some(AiFeedback::Error(
+                        pawsh_core::global_i18n()
+                            .msg(AiKey::FeedbackNoActiveSession)
+                            .into_owned(),
+                    ));
+                    return vec![HostAction::NotifyPluginUi];
+                };
+                let mut actions = vec![host_action];
+                if is_terminal_write {
+                    // Return keyboard focus immediately to the active terminal pane so the user
+                    // can edit the filled command or press Enter right away.
+                    ui.inputs.focused = None;
+                    if let Some(pid) = pane_id {
+                        actions.push(HostAction::FocusPane(pid));
+                    }
                 }
                 ui.run_confirmation_armed = false;
                 ui.feedback = Some(AiFeedback::Success(

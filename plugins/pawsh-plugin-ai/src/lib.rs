@@ -31,7 +31,7 @@ pub use providers::{
     AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest, build_chat_request,
     build_http_client, ensure_rustls_ring_provider, execute_chat_request, parse_chat_response,
     parse_command_synthesis_reply, parse_explain_fix_reply, parse_output_summary_reply,
-    validate_base_url,
+    strip_reasoning_blocks, validate_base_url,
 };
 pub use safety::{
     AiCommandProposal, ElevatedWarningBanner, PreparedCommandAction, SafetyViolation,
@@ -54,11 +54,14 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::credentials::CredentialStore;
 use pawsh_ui::components::Tone;
-use pawsh_ui::{HostActionSink, IconName, TextEditOutcome, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::motion::{MotionPolicy, PresenceController};
+use pawsh_ui::{
+    HostActionSink, IconName, SidebarRenderOutput, TextEditOutcome, UiPlugin, WorkspaceRenderView,
+};
 use std::any::Any;
 use std::cell::RefCell;
 use std::path::Path;
@@ -76,6 +79,8 @@ pub const CMD_OPEN_SETTINGS: &str = "pawsh.ai.open_settings";
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
     .union(PluginCapabilities::KEYBINDINGS)
+    .union(PluginCapabilities::TITLEBAR_UI)
+    .union(PluginCapabilities::WORKSPACE_VIEW)
     .union(PluginCapabilities::OVERLAY_UI)
     .union(PluginCapabilities::SETTINGS_UI)
     .union(PluginCapabilities::STATUS_BAR_UI)
@@ -87,6 +92,8 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
 const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_COMMAND_FINISHED
     .union(HookFlags::ON_CWD_CHANGED)
     .union(HookFlags::ON_SESSION_CLOSED)
+    .union(HookFlags::ON_ACTIVE_PANE_CHANGED)
+    .union(HookFlags::ON_ACTIVE_TAB_CHANGED)
     .union(HookFlags::ON_LOCALE_CHANGED);
 
 /// Constructs paired domain (`PawshPlugin`) and GPUI 0.3 UI (`UiPlugin`) instances for `pawsh.ai`
@@ -234,6 +241,7 @@ impl PawshPlugin for AiPlugin {
         *self.coordinator.active.write() = false;
         self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
+        ui.drawer_open = false;
         ui.inputs.focused = None;
         ui.inputs.clear_secret_input();
         ui.busy = false;
@@ -311,6 +319,16 @@ impl PawshPlugin for AiPlugin {
                 ui.session_output_tails.remove(session_id);
                 ui.failed_commands.remove(session_id);
             }
+            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
+                let mut ui = self.coordinator.ui.write();
+                if matches!(
+                    ui.inputs.focused,
+                    Some(AiInputFocus::Prompt | AiInputFocus::OutputText)
+                ) {
+                    ui.inputs.focused = None;
+                    actions.push(HostAction::NotifyPluginUi);
+                }
+            }
             HostEvent::LocaleChanged(_) => {
                 actions.push(HostAction::NotifyPluginUi);
             }
@@ -323,6 +341,7 @@ impl PawshPlugin for AiPlugin {
 /// GPUI 0.3 UI companion plugin for `pawsh.ai`.
 pub struct AiUiPlugin {
     coordinator: Arc<AiCoordinator>,
+    drawer_presence: PresenceController,
     sink_slot: Rc<RefCell<Option<HostActionSink>>>,
     wakeup_task: Option<Task<()>>,
 }
@@ -331,6 +350,7 @@ impl AiUiPlugin {
     pub fn new(coordinator: Arc<AiCoordinator>) -> Self {
         Self {
             coordinator,
+            drawer_presence: PresenceController::new(false, &MotionPolicy::instant()),
             sink_slot: Rc::new(RefCell::new(None)),
             wakeup_task: None,
         }
@@ -383,6 +403,7 @@ impl AiUiPlugin {
 
     fn capture_session_context(&self, view: &WorkspaceRenderView<'_>) {
         let active = view.active_session;
+        let pane_id = view.active_pane;
         let session_id = active.map(|s| s.id);
         let target = active.map(|s| &s.target);
         let shell = ShellKind::infer_from_target(target);
@@ -393,10 +414,28 @@ impl AiUiPlugin {
             .and_then(|c| c.cwd.as_ref())
             .map(ToString::to_string);
 
+        // Fast read-only check before acquiring a write lock on every render frame.
+        {
+            let ui = self.coordinator.ui.read();
+            let resolved_cwd = cwd_from_cursor.as_deref().or_else(|| {
+                session_id.and_then(|sid| ui.session_cwds.get(&sid).map(String::as_str))
+            });
+            if ui.active_context.pane_id == pane_id
+                && ui.active_context.session_id == session_id
+                && ui.active_context.shell == shell
+                && ui.active_context.os == os
+                && ui.active_context.env_tier == env_tier
+                && ui.active_context.cwd.as_deref() == resolved_cwd
+            {
+                return;
+            }
+        }
+
         let mut ui = self.coordinator.ui.write();
         let cwd = cwd_from_cursor
             .or_else(|| session_id.and_then(|sid| ui.session_cwds.get(&sid).cloned()));
         ui.active_context = ActiveSessionContext {
+            pane_id,
             session_id,
             shell,
             os,
@@ -414,6 +453,18 @@ impl AiUiPlugin {
             && view.active_settings_tab == Some(TAB_AI)
             && view.active_overlay.is_none()
             && view.active_popover.is_none()
+    }
+
+    fn is_drawer_input_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let ui = self.coordinator.ui.read();
+        ui.drawer_open
+            && matches!(
+                ui.inputs.focused,
+                Some(AiInputFocus::Prompt | AiInputFocus::OutputText)
+            )
     }
 
     fn flush_non_secret_settings(&self, focus: AiInputFocus) -> Vec<HostAction> {
@@ -459,8 +510,11 @@ impl AiUiPlugin {
             AiMessage::SetProvider(provider) => {
                 let save = {
                     let mut cfg = self.coordinator.config.write();
-                    cfg.provider = provider;
                     let mut ui = self.coordinator.ui.write();
+                    // Flush edits made to the previous provider before switching away.
+                    let _ = ui.inputs.flush_non_secret_config(&mut cfg);
+                    cfg.sanitize();
+                    cfg.provider = provider;
                     ui.inputs.focused = None;
                     ui.inputs.clear_secret_input();
                     ui.inputs.sync_from_config(&cfg);
@@ -501,26 +555,83 @@ impl AiUiPlugin {
                 ui.feedback = None;
                 vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
             }
-            AiMessage::OpenOverlay(mode) => {
-                let mut ui = self.coordinator.ui.write();
-                ui.mode = mode;
-                ui.feedback = None;
-                ui.clear_proposal_confirmations();
-                ui.inputs.focused = match mode {
-                    AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
-                    AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
-                    AiOverlayMode::ExplainFailed => None,
+            AiMessage::ToggleDrawer => {
+                let open_now = {
+                    let mut ui = self.coordinator.ui.write();
+                    ui.drawer_open = !ui.drawer_open;
+                    ui.clear_proposal_confirmations();
+                    if ui.drawer_open {
+                        ui.feedback = None;
+                        ui.inputs.focused = match ui.mode {
+                            AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
+                            AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
+                            AiOverlayMode::ExplainFailed => None,
+                        };
+                    } else {
+                        ui.inputs.focused = None;
+                    }
+                    ui.drawer_open
                 };
+                if open_now {
+                    let provider = self.coordinator.config.read().provider;
+                    self.coordinator.refresh_keychain_status_async(provider);
+                    vec![
+                        HostAction::CloseSettings,
+                        HostAction::CloseOverlay,
+                        HostAction::ClosePopover,
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
+            AiMessage::OpenDrawer(mode) | AiMessage::OpenOverlay(mode) => {
+                {
+                    let mut ui = self.coordinator.ui.write();
+                    ui.drawer_open = true;
+                    ui.mode = mode;
+                    ui.feedback = None;
+                    ui.clear_proposal_confirmations();
+                    ui.inputs.focused = match mode {
+                        AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
+                        AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
+                        AiOverlayMode::ExplainFailed => None,
+                    };
+                }
+                let provider = self.coordinator.config.read().provider;
+                self.coordinator.refresh_keychain_status_async(provider);
                 vec![
-                    HostAction::OpenOverlay(OverlayId::from(OVERLAY_AI)),
+                    HostAction::CloseSettings,
+                    HostAction::CloseOverlay,
+                    HostAction::ClosePopover,
                     HostAction::NotifyPluginUi,
                 ]
             }
+            AiMessage::CloseDrawer => {
+                let mut ui = self.coordinator.ui.write();
+                ui.drawer_open = false;
+                ui.inputs.focused = None;
+                ui.run_confirmation_armed = false;
+                vec![HostAction::NotifyPluginUi]
+            }
             AiMessage::CloseOverlay => {
                 let mut ui = self.coordinator.ui.write();
+                ui.drawer_open = false;
                 ui.inputs.focused = None;
                 ui.run_confirmation_armed = false;
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            AiMessage::OpenSettings => {
+                {
+                    let mut ui = self.coordinator.ui.write();
+                    ui.inputs.focused = None;
+                }
+                let provider = self.coordinator.config.read().provider;
+                self.coordinator.refresh_keychain_status_async(provider);
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::OpenSettingsTab(TAB_AI.to_string()),
+                ]
             }
             AiMessage::SetMode(mode) => {
                 let mut ui = self.coordinator.ui.write();
@@ -532,6 +643,22 @@ impl AiUiPlugin {
                     AiOverlayMode::ExplainFailed => None,
                 };
                 vec![HostAction::NotifyPluginUi]
+            }
+            AiMessage::UseExamplePrompt(example) => {
+                let should_submit = {
+                    let cfg = self.coordinator.config.read();
+                    let mut ui = self.coordinator.ui.write();
+                    ui.mode = AiOverlayMode::GenerateCommand;
+                    ui.inputs.prompt.set_text(example);
+                    ui.inputs.focused = Some(AiInputFocus::Prompt);
+                    ui.feedback = None;
+                    !ui.needs_api_key_setup(&cfg)
+                };
+                if should_submit {
+                    self.coordinator.submit_generate_async()
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
             }
             AiMessage::SubmitGenerate => self.coordinator.submit_generate_async(),
             AiMessage::SubmitExplainFailed => self.coordinator.submit_explain_failed_async(),
@@ -598,11 +725,17 @@ impl UiPlugin for AiUiPlugin {
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.wakeup_task = None;
+        self.drawer_presence.set_immediate(false);
         *self.sink_slot.borrow_mut() = None;
         self.coordinator.pending_actions.lock().clear();
         *self.coordinator.active.write() = false;
         self.coordinator.refresh_observer_interest();
-        self.coordinator.ui.write().inputs.clear_secret_input();
+        {
+            let mut ui = self.coordinator.ui.write();
+            ui.drawer_open = false;
+            ui.inputs.focused = None;
+            ui.inputs.clear_secret_input();
+        }
         self.coordinator.result_notify.notify_waiters();
         Vec::new()
     }
@@ -615,7 +748,10 @@ impl UiPlugin for AiUiPlugin {
         if Self::is_overlay_open(view) {
             return true;
         }
-        Self::is_settings_active(view) && self.coordinator.ui.read().inputs.focused.is_some()
+        if Self::is_settings_active(view) && self.coordinator.ui.read().inputs.focused.is_some() {
+            return true;
+        }
+        self.is_drawer_input_active(view)
     }
 
     fn handle_message(
@@ -645,11 +781,21 @@ impl UiPlugin for AiUiPlugin {
         let mut actions = self.coordinator.drain_pending_actions();
         let emitted = match command_id.as_str() {
             CMD_GENERATE_COMMAND => {
-                self.process_message(AiMessage::OpenOverlay(AiOverlayMode::GenerateCommand))
+                let already_generate = {
+                    let ui = self.coordinator.ui.read();
+                    ui.drawer_open
+                        && ui.mode == AiOverlayMode::GenerateCommand
+                        && !view.settings_open
+                };
+                if already_generate {
+                    self.process_message(AiMessage::CloseDrawer)
+                } else {
+                    self.process_message(AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand))
+                }
             }
             CMD_EXPLAIN_FAILED_COMMAND => {
                 let mut open =
-                    self.process_message(AiMessage::OpenOverlay(AiOverlayMode::ExplainFailed));
+                    self.process_message(AiMessage::OpenDrawer(AiOverlayMode::ExplainFailed));
                 let has_failed = self
                     .coordinator
                     .ui
@@ -669,13 +815,9 @@ impl UiPlugin for AiUiPlugin {
                 open
             }
             CMD_SUMMARIZE_OUTPUT => {
-                self.process_message(AiMessage::OpenOverlay(AiOverlayMode::SummarizeOutput))
+                self.process_message(AiMessage::OpenDrawer(AiOverlayMode::SummarizeOutput))
             }
-            CMD_OPEN_SETTINGS => {
-                let provider = self.coordinator.config.read().provider;
-                self.coordinator.refresh_keychain_status_async(provider);
-                vec![HostAction::OpenSettingsTab(TAB_AI.to_string())]
-            }
+            CMD_OPEN_SETTINGS => self.process_message(AiMessage::OpenSettings),
             _ => Vec::new(),
         };
         actions.extend(emitted);
@@ -691,8 +833,12 @@ impl UiPlugin for AiUiPlugin {
     ) -> Option<Vec<HostAction>> {
         let overlay_open = Self::is_overlay_open(view);
         let settings_open = Self::is_settings_active(view);
-        if !overlay_open && !settings_open {
+        let drawer_active = self.is_drawer_input_active(view);
+        if !overlay_open && !settings_open && !drawer_active {
             return None;
+        }
+        if overlay_open || drawer_active {
+            self.capture_session_context(view);
         }
 
         let focused = self.coordinator.ui.read().inputs.focused;
@@ -701,10 +847,12 @@ impl UiPlugin for AiUiPlugin {
                 if overlay_open {
                     return Some(self.process_message(AiMessage::CloseOverlay));
                 }
+                // Blur input so typing immediately returns to the terminal (or lets the next
+                // Escape close Preferences cleanly without blocking vim/shell users).
                 self.coordinator.ui.write().inputs.focused = None;
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
-            if keystroke.key == "enter" {
+            if keystroke.key == "enter" && !keystroke.modifiers.shift {
                 return Some(match focus {
                     AiInputFocus::Prompt => self.coordinator.submit_generate_async(),
                     AiInputFocus::OutputText => self.coordinator.submit_summarize_async(),
@@ -738,7 +886,10 @@ impl UiPlugin for AiUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if !Self::is_overlay_open(view) && !Self::is_settings_active(view) {
+        if !Self::is_overlay_open(view)
+            && !Self::is_settings_active(view)
+            && !self.is_drawer_input_active(view)
+        {
             return None;
         }
         let ui = self.coordinator.ui.read();
@@ -760,17 +911,72 @@ impl UiPlugin for AiUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::is_overlay_open(view) && !Self::is_settings_active(view) {
+        if !Self::is_overlay_open(view)
+            && !Self::is_settings_active(view)
+            && !self.is_drawer_input_active(view)
+        {
             return None;
         }
         let focus = self.coordinator.ui.read().inputs.focused?;
-        self.coordinator
+        if !self
+            .coordinator
             .ui
             .write()
             .inputs
             .field_mut(focus)
-            .insert_str(text);
+            .insert_single_line(text)
+        {
+            return Some(Vec::new());
+        }
         Some(self.flush_non_secret_settings(focus))
+    }
+
+    fn render_titlebar_slot(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if slot != TitlebarSlot::Right || !*self.coordinator.active.read() {
+            return Vec::new();
+        }
+        self.attach_sink(sink);
+        self.coordinator.sync_services(view.services);
+        self.capture_session_context(view);
+        let drawer_open = self.coordinator.ui.read().drawer_open;
+        vec![overlay::render_titlebar_toggle(drawer_open, view, sink)]
+    }
+
+    fn render_right_drawer(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<SidebarRenderOutput> {
+        if !*self.coordinator.active.read() {
+            self.drawer_presence.set_immediate(false);
+            return None;
+        }
+        let open = self.coordinator.ui.read().drawer_open;
+        self.drawer_presence.sync_policy(view.motion);
+        self.drawer_presence.set_open(open);
+        let progress = self
+            .drawer_presence
+            .tick(window, view.motion, view.reduce_motion);
+        if !self.drawer_presence.is_visible() {
+            return None;
+        }
+        self.attach_sink(sink);
+        self.coordinator.sync_services(view.services);
+        self.capture_session_context(view);
+        let is_animating = self.drawer_presence.is_animating();
+        let cfg = self.coordinator.config.read().clone();
+        let snap = overlay::AiOverlaySnapshot::capture(&cfg, &self.coordinator.ui.read());
+        let element = overlay::render_ai_drawer(&snap, progress, view, sink);
+        Some(SidebarRenderOutput {
+            element,
+            is_animating,
+        })
     }
 
     fn render_status_segments(
@@ -841,12 +1047,9 @@ impl UiPlugin for AiUiPlugin {
         }
         self.attach_sink(sink);
         self.coordinator.sync_services(view.services);
-        let (provider, model) = {
-            let cfg = self.coordinator.config.read();
-            (cfg.provider, cfg.active_profile().model)
-        };
-        let snap =
-            overlay::AiOverlaySnapshot::capture(provider, model, &self.coordinator.ui.read());
+        self.capture_session_context(view);
+        let cfg = self.coordinator.config.read().clone();
+        let snap = overlay::AiOverlaySnapshot::capture(&cfg, &self.coordinator.ui.read());
         Some(overlay::render_ai_overlay(&snap, view, sink))
     }
 
@@ -871,6 +1074,7 @@ impl UiPlugin for AiUiPlugin {
         }
         self.attach_sink(sink);
         self.coordinator.sync_services(view.services);
+        self.capture_session_context(view);
         let cfg = self.coordinator.config.read().clone();
         let snap = settings_tab::AiSettingsSnapshot::capture(&cfg, &self.coordinator.ui.read());
         Some(settings_tab::render_settings_tab(&snap, view, sink))
@@ -1069,5 +1273,133 @@ mod tests {
         assert_eq!(sum.next_steps, vec!["Update CLI flag"]);
 
         server.await.expect("server join");
+    }
+
+    #[test]
+    fn drawer_lifecycle_insert_focus_handoff_and_missing_session_guard() {
+        let store = Arc::new(InMemoryCredentialStore::new());
+        let active = Arc::new(RwLock::new(true));
+        let config = Arc::new(RwLock::new(AiConfig::default()));
+        let service = Arc::new(AiAssistantService::new(
+            Arc::clone(&active),
+            Arc::clone(&config),
+            AiCredentialVault::with_store(store),
+        ));
+        let coordinator = Arc::new(AiCoordinator::new(service, active, config));
+        let ui_plugin = AiUiPlugin::new(Arc::clone(&coordinator));
+        let mut domain_plugin = AiPlugin {
+            coordinator: Arc::clone(&coordinator),
+            service: Arc::clone(&coordinator.service),
+        };
+
+        // 1. Opening drawer from Settings closes Preferences & overlays and focuses Prompt.
+        let open_actions =
+            ui_plugin.process_message(AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand));
+        assert!(
+            open_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseSettings))
+        );
+        assert!(
+            open_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseOverlay))
+        );
+        {
+            let ui = coordinator.ui.read();
+            assert!(ui.drawer_open);
+            assert_eq!(ui.inputs.focused, Some(AiInputFocus::Prompt));
+        }
+
+        // 2. Seed a proposal WITHOUT an active session_id -> Insert MUST fail cleanly (no false success!).
+        coordinator.ui.write().proposal = Some(AiCommandProposal::new(
+            "Get-Process",
+            "List running processes",
+            Vec::new(),
+            EnvironmentTier::Local,
+        ));
+        let no_session_actions =
+            coordinator.execute_user_intent(UserCommandIntent::InsertIntoPrompt {
+                elevated_confirmed: false,
+            });
+        assert!(
+            !no_session_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SendSessionInput { .. })),
+            "must not emit SendSessionInput without active session"
+        );
+        assert!(matches!(
+            coordinator.ui.read().feedback,
+            Some(AiFeedback::Error(_))
+        ));
+
+        // 3. With active session + pane, Insert emits SendSessionInput (no CR/LF) + FocusPane + unfocuses AI input!
+        let sid = SessionId::new();
+        let pid = PaneId::new();
+        {
+            let mut ui = coordinator.ui.write();
+            ui.active_context.session_id = Some(sid);
+            ui.active_context.pane_id = Some(pid);
+            ui.inputs.focused = Some(AiInputFocus::Prompt);
+        }
+        let insert_actions = coordinator.execute_user_intent(UserCommandIntent::InsertIntoPrompt {
+            elevated_confirmed: false,
+        });
+        assert!(insert_actions.iter().any(|a| matches!(
+            a,
+            HostAction::SendSessionInput { session_id, bytes }
+                if *session_id == sid && bytes == b"Get-Process"
+        )));
+        assert!(
+            insert_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::FocusPane(p) if *p == pid)),
+            "Insert must return focus to the active terminal pane"
+        );
+        assert_eq!(coordinator.ui.read().inputs.focused, None);
+        assert!(matches!(
+            coordinator.ui.read().feedback,
+            Some(AiFeedback::Success(_))
+        ));
+
+        // 4. Confirmed Run emits trailing \r + FocusPane.
+        let run_actions =
+            coordinator.execute_user_intent(UserCommandIntent::RunWithExplicitConfirmation {
+                confirmed: true,
+                elevated_confirmed: false,
+            });
+        assert!(run_actions.iter().any(|a| matches!(
+            a,
+            HostAction::SendSessionInput { session_id, bytes }
+                if *session_id == sid && bytes == b"Get-Process\r"
+        )));
+        assert!(
+            run_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::FocusPane(p) if *p == pid))
+        );
+
+        // 5. Clicking back into terminal pane (ActivePaneChanged) blurs AI drawer prompt focus.
+        coordinator.ui.write().inputs.focused = Some(AiInputFocus::Prompt);
+        let pane_actions = domain_plugin.on_host_event(&HostEvent::ActivePaneChanged(pid));
+        assert!(
+            pane_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        assert_eq!(coordinator.ui.read().inputs.focused, None);
+
+        // 6. UseExamplePrompt populates the prompt cleanly even before API key is configured.
+        let _ = ui_plugin.process_message(AiMessage::UseExamplePrompt(
+            "Find process on port 8080".to_string(),
+        ));
+        assert_eq!(
+            coordinator.ui.read().inputs.prompt.text(),
+            "Find process on port 8080"
+        );
+        assert_eq!(
+            coordinator.ui.read().inputs.focused,
+            Some(AiInputFocus::Prompt)
+        );
     }
 }

@@ -205,7 +205,8 @@ pub fn evaluate_command_action(
     }
 }
 
-/// Strips markdown backticks / trailing CR/LF from model-proposed commands.
+/// Strips markdown backticks, unambiguous leading shell prompts (`$ `, `PS> `), and trailing
+/// CR/LF from model-proposed commands.
 pub fn sanitize_proposed_command(raw: &str) -> String {
     let mut s = raw.trim();
     if let Some(rest) = s.strip_prefix("```") {
@@ -219,7 +220,23 @@ pub fn sanitize_proposed_command(raw: &str) -> String {
             s = &s[..end];
         }
     }
-    let s = s.trim().trim_matches('`').trim();
+    let mut s = s.trim().trim_matches('`').trim();
+    // Strip unambiguous leading shell prompt prefixes (`$ `, `PS> `, `PS C:\...> `),
+    // never touching `$VAR` or `$(...)`.
+    if let Some(rest) = s.strip_prefix("$ ") {
+        s = rest.trim_start();
+    } else if let Some(rest) = s.strip_prefix("PS> ") {
+        s = rest.trim_start();
+    } else if let Some(after_ps) = s.strip_prefix("PS ")
+        && let Some(gt_idx) = after_ps.find("> ")
+        && gt_idx < 80
+        && !after_ps[..gt_idx].contains('\n')
+    {
+        let candidate = after_ps[gt_idx + 2..].trim_start();
+        if !candidate.is_empty() {
+            s = candidate;
+        }
+    }
     s.trim_end_matches(['\r', '\n']).to_string()
 }
 

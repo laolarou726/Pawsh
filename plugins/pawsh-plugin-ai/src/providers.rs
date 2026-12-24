@@ -13,6 +13,7 @@ use crate::safety::AiCommandProposal;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Once;
 use std::time::Duration;
@@ -305,10 +306,9 @@ pub fn parse_chat_response(
         .map_err(|e| AiError::InvalidResponse(format!("malformed JSON response: {e}")))?;
 
     let text = match provider {
-        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => json
-            .pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
+        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => {
+            extract_openai_compatible_text(&json)
+        }
         AiProviderKind::Anthropic => json
             .get("content")
             .and_then(Value::as_array)
@@ -325,11 +325,21 @@ pub fn parse_chat_response(
             .pointer("/candidates/0/content/parts")
             .and_then(Value::as_array)
             .map(|parts| {
-                parts
+                let non_thought: Vec<&str> = parts
                     .iter()
+                    .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
                     .filter_map(|p| p.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                    .filter(|s| !s.trim().is_empty())
+                    .collect();
+                if non_thought.is_empty() {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    non_thought.join("\n")
+                }
             })
             .filter(|s| !s.is_empty()),
         AiProviderKind::Ollama => json
@@ -409,23 +419,224 @@ pub async fn execute_chat_request(
     parse_chat_response(config.provider, status, &body)
 }
 
-/// Extracts JSON payload from raw model text (handling optional ```json ... ``` markdown fences).
-fn extract_json_object(raw: &str) -> Option<Value> {
-    let trimmed = raw.trim();
+/// Extracts assistant text from OpenAI / OpenAI-compatible payloads, including:
+/// - standard string `choices[0].message.content`
+/// - multimodal array `choices[0].message.content: [{"type": "text", "text": "..."}]`
+/// - legacy completions `choices[0].text`
+/// - reasoning-model fallback `choices[0].message.reasoning_content` when `content` is empty/null
+/// - Ollama-shaped `message.content` fallback
+fn extract_openai_compatible_text(json: &Value) -> Option<String> {
+    if let Some(content) = json.pointer("/choices/0/message/content") {
+        if let Some(s) = content.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+        if let Some(parts) = content.as_array() {
+            let joined = parts
+                .iter()
+                .filter_map(|part| {
+                    part.as_str().or_else(|| {
+                        let ty = part.get("type").and_then(Value::as_str);
+                        if matches!(ty, None | Some("text" | "output_text")) {
+                            part.get("text").and_then(Value::as_str)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !joined.is_empty() {
+                return Some(joined);
+            }
+        }
+    }
+
+    for ptr in [
+        "/choices/0/text",
+        "/choices/0/message/reasoning_content",
+        "/choices/0/message/reasoning",
+        "/message/content",
+    ] {
+        if let Some(s) = json
+            .pointer(ptr)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+/// Strips reasoning tags (`<think>...</think>`, `<thinking>...</thinking>`) commonly emitted by
+/// DeepSeek-R1 / DeepSeek-Flash / QwQ and similar OpenAI-compatible reasoning models.
+pub fn strip_reasoning_blocks(raw: &str) -> Cow<'_, str> {
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("<think>") && !lower.contains("<thinking>") {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let rem_lower = &lower[cursor..];
+        let next_think = rem_lower.find("<think>").map(|i| (i, "</think>"));
+        let next_thinking = rem_lower.find("<thinking>").map(|i| (i, "</thinking>"));
+        let next = match (next_think, next_thinking) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some((rel_start, close_tag)) = next else {
+            out.push_str(&raw[cursor..]);
+            break;
+        };
+        out.push_str(&raw[cursor..cursor + rel_start]);
+        let search_after = cursor + rel_start;
+        if let Some(rel_close) = lower[search_after..].find(close_tag) {
+            cursor = search_after + rel_close + close_tag.len();
+        } else {
+            // Unclosed <think> tag: discard the remainder unless nothing precedes it.
+            cursor = raw.len();
+        }
+    }
+    let cleaned = out.trim();
+    if cleaned.is_empty() {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(cleaned.to_string())
+    }
+}
+
+/// Extracts all markdown fenced code blocks as `(language, body, before_offset, after_offset)`.
+fn extract_fenced_blocks(text: &str) -> Vec<(&str, &str, usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel_start) = text[cursor..].find("```") {
+        let start = cursor + rel_start;
+        let after_open = start + 3;
+        let Some(nl_rel) = text[after_open..].find('\n') else {
+            break;
+        };
+        let lang = text[after_open..after_open + nl_rel].trim();
+        let body_start = after_open + nl_rel + 1;
+        let Some(end_rel) = text[body_start..].find("```") else {
+            break;
+        };
+        let body = text[body_start..body_start + end_rel].trim();
+        let end = body_start + end_rel + 3;
+        blocks.push((lang, body, start, end));
+        cursor = end;
+    }
+    blocks
+}
+
+/// Extracts the best JSON object from raw model text, handling `<think>` tags, optional
+/// ```` ```json ... ``` ```` fences, and surrounding prose containing curly braces (`{...}`).
+fn extract_json_object(raw: &str, preferred_keys: &[&str]) -> Option<Value> {
+    let stripped = strip_reasoning_blocks(raw);
+    let trimmed = stripped.trim();
+
     if let Ok(v) = serde_json::from_str::<Value>(trimmed)
         && v.is_object()
     {
         return Some(v);
     }
-    if let Some(start) = trimmed.find('{')
-        && let Some(end) = trimmed.rfind('}')
-        && end > start
-        && let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end])
-        && v.is_object()
-    {
-        return Some(v);
+
+    // 1. Prefer valid JSON objects inside fenced code blocks (```json ... ``` or ``` ... ```).
+    let mut fallback_obj: Option<Value> = None;
+    for (_, body, _, _) in extract_fenced_blocks(trimmed) {
+        if let Ok(v) = serde_json::from_str::<Value>(body)
+            && v.is_object()
+        {
+            if preferred_keys.iter().any(|k| v.get(*k).is_some()) {
+                return Some(v);
+            }
+            if fallback_obj.is_none() {
+                fallback_obj = Some(v);
+            }
+        }
     }
-    None
+
+    // 2. Scan for balanced `{ ... }` objects respecting JSON string escapes so braces in prose
+    //    (e.g. `Use {name}: {"command": "ls"}`) never corrupt extraction.
+    let bytes = trimmed.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] != b'{' {
+            idx += 1;
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut escaped = false;
+        let mut end_idx = None;
+        for (pos, &b) in bytes.iter().enumerate().skip(idx) {
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_str = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end_idx = Some(pos);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(end) = end_idx {
+            if let Ok(v) = serde_json::from_str::<Value>(&trimmed[idx..=end])
+                && v.is_object()
+            {
+                if preferred_keys.iter().any(|k| v.get(*k).is_some()) {
+                    return Some(v);
+                }
+                if fallback_obj.is_none() {
+                    fallback_obj = Some(v);
+                }
+            }
+            idx = end + 1;
+        } else {
+            idx += 1;
+        }
+    }
+
+    fallback_obj
+}
+
+fn read_warnings_array(obj: &Value) -> Vec<String> {
+    if let Some(arr) = obj.get("warnings").and_then(Value::as_array) {
+        return arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+    }
+    if let Some(single) = obj
+        .get("warnings")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return vec![single.to_string()];
+    }
+    Vec::new()
 }
 
 /// Parses model output for NL-to-shell command synthesis into a preview-only [`AiCommandProposal`].
@@ -433,53 +644,84 @@ pub fn parse_command_synthesis_reply(
     raw: &str,
     env_tier: EnvironmentTier,
 ) -> Result<AiCommandProposal, AiError> {
-    if let Some(obj) = extract_json_object(raw)
-        && let Some(cmd) = obj.get("command").and_then(Value::as_str)
+    let stripped = strip_reasoning_blocks(raw);
+    let trimmed = stripped.trim();
+
+    if let Some(obj) = extract_json_object(trimmed, &["command", "cmd", "shell_command"])
+        && let Some(cmd) = obj
+            .get("command")
+            .or_else(|| obj.get("cmd"))
+            .or_else(|| obj.get("shell_command"))
+            .or_else(|| obj.get("fix_command"))
+            .and_then(Value::as_str)
         && !cmd.trim().is_empty()
     {
         let explanation = obj
             .get("explanation")
+            .or_else(|| obj.get("description"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let warnings: Vec<String> = obj
-            .get("warnings")
-            .and_then(Value::as_array)
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            });
+        let warnings = read_warnings_array(&obj);
         return Ok(AiCommandProposal::new(cmd, explanation, warnings, env_tier));
     }
 
-    // Graceful fallback: first fenced code block or first non-empty line.
-    let trimmed = raw.trim();
+    // Graceful fallback: first non-JSON fenced code block, single inline backtick span, or first line.
     if trimmed.is_empty() {
         return Err(AiError::InvalidResponse(
             "model returned an empty command response".to_string(),
         ));
     }
-    if let Some(start) = trimmed.find("```") {
-        let after = &trimmed[start + 3..];
-        if let Some(nl) = after.find('\n') {
-            let body = &after[nl + 1..];
-            if let Some(end) = body.find("```") {
-                let cmd = body[..end].trim();
-                let explanation = trimmed[..start].trim();
-                if !cmd.is_empty() {
-                    return Ok(AiCommandProposal::new(
-                        cmd,
-                        explanation,
-                        Vec::new(),
-                        env_tier,
-                    ));
-                }
-            }
+
+    let blocks = extract_fenced_blocks(trimmed);
+    if let Some((_, cmd, start, end)) = blocks
+        .iter()
+        .find(|(lang, body, _, _)| !lang.eq_ignore_ascii_case("json") && !body.is_empty())
+        .or_else(|| blocks.iter().find(|(_, body, _, _)| !body.is_empty()))
+    {
+        let before = trimmed[..*start].trim();
+        let after = trimmed[*end..].trim();
+        let explanation = match (before.is_empty(), after.is_empty()) {
+            (false, true) => before.to_string(),
+            (true, false) => after.to_string(),
+            (false, false) => format!("{before}\n{after}"),
+            (true, true) => String::new(),
+        };
+        return Ok(AiCommandProposal::new(
+            *cmd,
+            explanation,
+            Vec::new(),
+            env_tier,
+        ));
+    }
+
+    // Single inline backtick command embedded in prose (e.g. "Run `ls -la` to list files").
+    if let Some(open) = trimmed.find('`')
+        && let Some(rel_close) = trimmed[open + 1..].find('`')
+    {
+        let close = open + 1 + rel_close;
+        let inline_cmd = trimmed[open + 1..close].trim();
+        let rest_has_backtick = trimmed[close + 1..].contains('`');
+        if !inline_cmd.is_empty() && !inline_cmd.contains('\n') && !rest_has_backtick {
+            let explanation = if open > 0 || close + 1 < trimmed.len() {
+                trimmed
+            } else {
+                ""
+            };
+            return Ok(AiCommandProposal::new(
+                inline_cmd,
+                explanation,
+                Vec::new(),
+                env_tier,
+            ));
         }
     }
-    let first_line = trimmed.lines().next().unwrap_or(trimmed);
+
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(trimmed);
     Ok(AiCommandProposal::new(first_line, "", Vec::new(), env_tier))
 }
 
@@ -490,7 +732,12 @@ pub fn parse_explain_fix_reply(
     raw: &str,
     env_tier: EnvironmentTier,
 ) -> Result<FailedCommandDiagnosis, AiError> {
-    if let Some(obj) = extract_json_object(raw) {
+    let stripped = strip_reasoning_blocks(raw);
+    let trimmed = stripped.trim();
+
+    if let Some(obj) =
+        extract_json_object(trimmed, &["diagnosis", "fix_command", "suggested_command"])
+    {
         let diagnosis = obj
             .get("diagnosis")
             .and_then(Value::as_str)
@@ -500,6 +747,8 @@ pub fn parse_explain_fix_reply(
         let fix_cmd = obj
             .get("fix_command")
             .or_else(|| obj.get("suggested_command"))
+            .or_else(|| obj.get("command"))
+            .or_else(|| obj.get("cmd"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -508,15 +757,7 @@ pub fn parse_explain_fix_reply(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let warnings: Vec<String> = obj
-            .get("warnings")
-            .and_then(Value::as_array)
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            });
+        let warnings = read_warnings_array(&obj);
 
         let suggested_fix =
             fix_cmd.map(|c| AiCommandProposal::new(c, explanation, warnings, env_tier));
@@ -531,23 +772,48 @@ pub fn parse_explain_fix_reply(
         }
     }
 
-    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AiError::InvalidResponse(
             "model returned an empty diagnosis".to_string(),
         ));
     }
+
+    // Markdown fallback: extract a fenced fix command if present alongside diagnosis text.
+    let blocks = extract_fenced_blocks(trimmed);
+    let (diagnosis, suggested_fix) = if let Some((_, cmd, start, end)) = blocks
+        .iter()
+        .find(|(lang, body, _, _)| !lang.eq_ignore_ascii_case("json") && !body.is_empty())
+    {
+        let before = trimmed[..*start].trim();
+        let after = trimmed[*end..].trim();
+        let diag_text = match (before.is_empty(), after.is_empty()) {
+            (false, true) => before.to_string(),
+            (true, false) => after.to_string(),
+            (false, false) => format!("{before}\n{after}"),
+            (true, true) => trimmed.to_string(),
+        };
+        (
+            diag_text,
+            Some(AiCommandProposal::new(*cmd, "", Vec::new(), env_tier)),
+        )
+    } else {
+        (trimmed.to_string(), None)
+    };
+
     Ok(FailedCommandDiagnosis {
         failed_command: failed_command.to_string(),
         exit_code,
-        diagnosis: trimmed.to_string(),
-        suggested_fix: None,
+        diagnosis,
+        suggested_fix,
     })
 }
 
 /// Parses model output for terminal log summarization into an [`OutputSummary`].
 pub fn parse_output_summary_reply(raw: &str) -> Result<OutputSummary, AiError> {
-    if let Some(obj) = extract_json_object(raw) {
+    let stripped = strip_reasoning_blocks(raw);
+    let trimmed = stripped.trim();
+
+    if let Some(obj) = extract_json_object(trimmed, &["summary", "root_causes", "next_steps"]) {
         let summary = obj
             .get("summary")
             .and_then(Value::as_str)
@@ -577,7 +843,6 @@ pub fn parse_output_summary_reply(raw: &str) -> Result<OutputSummary, AiError> {
         }
     }
 
-    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AiError::InvalidResponse(
             "model returned an empty summary".to_string(),
@@ -756,5 +1021,73 @@ mod tests {
             ),
             Err(AiError::InvalidConfig(_))
         ));
+    }
+
+    #[test]
+    fn parses_openai_compatible_reasoning_tags_arrays_and_markdown_fallbacks() {
+        // 1. DeepSeek-style <think> block containing braces before JSON object
+        let raw_think = "<think>Maybe use {foo} or something.\nLet's output JSON.</think>\n\
+            ```json\n{\"command\": \"Get-NetTCPConnection -LocalPort 8080\", \"explanation\": \"Inspect port 8080\", \"warnings\": []}\n```";
+        let prop = parse_command_synthesis_reply(raw_think, EnvironmentTier::Local)
+            .expect("think + fenced json");
+        assert_eq!(prop.command, "Get-NetTCPConnection -LocalPort 8080");
+        assert_eq!(prop.explanation, "Inspect port 8080");
+
+        // 2. OpenAI-compatible reasoning_content fallback when content is empty/null
+        let reasoning_body = r#"{"choices":[{"message":{"content":"","reasoning_content":"{\"cmd\":\"git log --oneline -n 10\",\"explanation\":\"Recent commits\"}"}}]}"#;
+        let text = parse_chat_response(AiProviderKind::OpenAiCompatible, 200, reasoning_body)
+            .expect("reasoning_content fallback");
+        let prop =
+            parse_command_synthesis_reply(&text, EnvironmentTier::Local).expect("cmd alias json");
+        assert_eq!(prop.command, "git log --oneline -n 10");
+        assert_eq!(prop.explanation, "Recent commits");
+
+        // 3. Multimodal content parts array in OpenAI-compatible response
+        let array_body = r#"{"choices":[{"message":{"content":[{"type":"text","text":"{\"command\":\"du -sh * | sort -h\",\"explanation\":\"Folder sizes\"}"}]}}]}"#;
+        let text = parse_chat_response(AiProviderKind::OpenAiCompatible, 200, array_body)
+            .expect("array content parts");
+        let prop = parse_command_synthesis_reply(&text, EnvironmentTier::Local).unwrap();
+        assert_eq!(prop.command, "du -sh * | sort -h");
+
+        // 4. Prose with braces before valid JSON object
+        let prose_braces = "Replace {port} if needed:\n{\"command\":\"lsof -i :8080\",\"explanation\":\"Check port\"}";
+        let prop = parse_command_synthesis_reply(prose_braces, EnvironmentTier::Local).unwrap();
+        assert_eq!(prop.command, "lsof -i :8080");
+
+        // 5. Fenced PowerShell / bash without JSON + prompt prefix stripping
+        let fenced_pwsh = "Use this command:\n```powershell\nPS C:\\Users\\dev> Get-Process | Sort-Object CPU -Descending\n```";
+        let prop = parse_command_synthesis_reply(fenced_pwsh, EnvironmentTier::Local).unwrap();
+        assert_eq!(prop.command, "Get-Process | Sort-Object CPU -Descending");
+        assert_eq!(prop.explanation, "Use this command:");
+
+        let fenced_bash = "```bash\n$ echo $HOME\n```";
+        let prop = parse_command_synthesis_reply(fenced_bash, EnvironmentTier::Local).unwrap();
+        assert_eq!(prop.command, "echo $HOME");
+
+        // Preserves $env:PATH without stripping `$`
+        let env_cmd = "{\"command\":\"$env:PATH -split ';'\"}";
+        let prop = parse_command_synthesis_reply(env_cmd, EnvironmentTier::Local).unwrap();
+        assert_eq!(prop.command, "$env:PATH -split ';'");
+
+        // 6. Single inline backtick command embedded in prose
+        let inline = "Run `netstat -ano | findstr :8080` to find the PID.";
+        let prop = parse_command_synthesis_reply(inline, EnvironmentTier::Local).unwrap();
+        assert_eq!(prop.command, "netstat -ano | findstr :8080");
+
+        // 7. Markdown Explain & Fix fallback still extracts actionable suggested_fix
+        let md_diag = "<think>Check perms</think>\nThe port is already in use.\n```bash\nsudo lsof -i :8080\n```";
+        let diag =
+            parse_explain_fix_reply("npm start", 1, md_diag, EnvironmentTier::Staging).unwrap();
+        assert!(diag.diagnosis.contains("already in use"));
+        let fix = diag.suggested_fix.expect("markdown fix extracted");
+        assert_eq!(fix.command, "sudo lsof -i :8080");
+        assert_eq!(fix.env_tier, EnvironmentTier::Staging);
+
+        // 8. Gemini thought part is skipped in favor of final answer part
+        let gem_thought = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking {x}"},{"text":"{\"summary\":\"All green\",\"root_causes\":[],\"key_metrics\":[\"0 errors\"],\"next_steps\":[]}"}]}}]}"#;
+        let gem_text = parse_chat_response(AiProviderKind::Gemini, 200, gem_thought).unwrap();
+        let summary = parse_output_summary_reply(&gem_text).unwrap();
+        assert_eq!(summary.summary, "All green");
+        assert_eq!(summary.key_metrics, vec!["0 errors"]);
     }
 }

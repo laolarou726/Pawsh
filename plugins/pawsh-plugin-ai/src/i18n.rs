@@ -13,6 +13,14 @@ pawsh_core::define_catalog! {
             en: "AI Assistant",
             zh_cn: "AI 助手",
         },
+        SettingsQuickTip => "settings.quick_tip" (fn settings_quick_tip(shortcut)) {
+            en: "Press {shortcut} or click ✨ in the top bar anytime to open AI beside your terminal.",
+            zh_cn: "随时按 {shortcut} 或点击顶部栏 ✨ 图标，在终端侧边打开 AI 助手。",
+        },
+        HintOpenAiCompatUrl => "hint.openai_compat_url" {
+            en: "Examples: https://api.deepseek.com/v1, https://openrouter.ai/api/v1",
+            zh_cn: "示例：https://api.deepseek.com/v1、https://api.siliconflow.cn/v1",
+        },
         SectionProvider => "section.provider" {
             en: "Provider",
             zh_cn: "模型服务商",
@@ -58,8 +66,8 @@ pawsh_core::define_catalog! {
             zh_cn: "API 密钥",
         },
         PlaceholderModel => "placeholder.model" {
-            en: "gpt-4o-mini, claude-sonnet-4, llama3.2",
-            zh_cn: "gpt-4o-mini、claude-sonnet-4、llama3.2",
+            en: "gpt-4o-mini, deepseek-chat, claude-sonnet-4",
+            zh_cn: "gpt-4o-mini、deepseek-chat、claude-sonnet-4",
         },
         PlaceholderBaseUrl => "placeholder.base_url" {
             en: "https://api.openai.com/v1",
@@ -101,21 +109,25 @@ pawsh_core::define_catalog! {
             en: "Open AI Assistant",
             zh_cn: "打开 AI 助手",
         },
+        ActionConfigureAi => "action.configure_ai" {
+            en: "Configure AI",
+            zh_cn: "前往配置",
+        },
         ActionGenerate => "action.generate" {
-            en: "Generate Command",
-            zh_cn: "生成命令",
+            en: "Generate",
+            zh_cn: "生成",
         },
         ActionExplainFix => "action.explain_fix" {
             en: "Explain & Fix",
             zh_cn: "诊断并修复",
         },
         ActionSummarize => "action.summarize" {
-            en: "Summarize Output",
-            zh_cn: "总结输出",
+            en: "Summarize",
+            zh_cn: "总结",
         },
         ActionInsertPrompt => "action.insert_prompt" {
-            en: "Insert into Prompt",
-            zh_cn: "插入提示符",
+            en: "Insert",
+            zh_cn: "填入命令",
         },
         ActionCopy => "action.copy" {
             en: "Copy",
@@ -123,11 +135,11 @@ pawsh_core::define_catalog! {
         },
         ActionRunArm => "action.run_arm" {
             en: "Run",
-            zh_cn: "运行",
+            zh_cn: "执行",
         },
         ActionRunConfirm => "action.run_confirm" {
             en: "Confirm Run",
-            zh_cn: "确认运行",
+            zh_cn: "确认执行",
         },
         ActionCancel => "action.cancel" {
             en: "Cancel",
@@ -140,6 +152,26 @@ pawsh_core::define_catalog! {
         ActionResetDefaults => "action.reset_defaults" {
             en: "Reset to Defaults",
             zh_cn: "恢复默认设置",
+        },
+        ActionSwitchToGenerate => "action.switch_to_generate" {
+            en: "Generate a command",
+            zh_cn: "去生成命令",
+        },
+        TooltipToggleAssistant => "tooltip.toggle_assistant" {
+            en: "Toggle AI Assistant",
+            zh_cn: "打开/收起 AI 助手",
+        },
+        TooltipOpenSettings => "tooltip.open_settings" {
+            en: "AI Assistant Settings",
+            zh_cn: "AI 助手设置",
+        },
+        TooltipInsertPrompt => "tooltip.insert_prompt" {
+            en: "Insert into active terminal prompt without pressing Enter",
+            zh_cn: "填入当前终端命令行（不按回车，可继续编辑）",
+        },
+        TooltipRunCommand => "tooltip.run_command" {
+            en: "Requires a second confirmation click before running",
+            zh_cn: "需要二次确认后才会发送到终端执行",
         },
         ToggleAllowHttp => "toggle.allow_http" {
             en: "Allow insecure HTTP",
@@ -169,25 +201,73 @@ pawsh_core::define_catalog! {
             en: "AI Terminal Assistant",
             zh_cn: "AI 终端助手",
         },
+        DrawerTitle => "drawer.title" {
+            en: "AI Assistant",
+            zh_cn: "AI 助手",
+        },
+        SetupRequiredTitle => "setup.required_title" {
+            en: "API key not configured",
+            zh_cn: "尚未配置 API 密钥",
+        },
+        SetupRequiredBody => "setup.required_body" {
+            en: "Add your provider API key in Preferences to start generating commands.",
+            zh_cn: "请先在偏好设置中填写并保存 API 密钥，即可生成并填入命令。",
+        },
+        GuideGenerate => "guide.generate" {
+            en: "Describe what you want and press Enter. Review the preview, then click Insert to fill your terminal prompt safely.",
+            zh_cn: "描述你想执行的操作并按 Enter 生成；结果仅作预览，点击「填入命令」即可安全填充到当前终端，绝不自动执行。",
+        },
+        GuideExplain => "guide.explain" {
+            en: "When a command exits with a non-zero code in your terminal, it appears here automatically for one-click diagnosis and a preview-only fix.",
+            zh_cn: "当终端中命令以非零退出码失败时，这里会自动捕获命令与输出，支持一键分析原因并给出可填入的修复命令。",
+        },
+        GuideSummarize => "guide.summarize" {
+            en: "Click Summarize to analyze recent output from the active terminal automatically, or paste any logs above.",
+            zh_cn: "直接点击「总结」可自动分析当前终端的最近输出，也可以在上方粘贴任意日志。",
+        },
+        CapturedLinesHint => "guide.captured_lines" (fn captured_lines_hint(count)) {
+            en: "{count} recent terminal lines ready to summarize",
+            zh_cn: "已捕获当前终端最近 {count} 行输出，可直接总结",
+        },
+        QuickExamplesHeading => "examples.heading" {
+            en: "Try an example",
+            zh_cn: "快速示例（点击即试）",
+        },
+        ExamplePort => "examples.port" {
+            en: "Find which process is using port 8080",
+            zh_cn: "查看占用 8080 端口的进程",
+        },
+        ExampleRecentFiles => "examples.recent_files" {
+            en: "Find files modified in the last 24 hours",
+            zh_cn: "查找当前目录最近 24 小时修改的文件",
+        },
+        ExampleDiskUsage => "examples.disk_usage" {
+            en: "Show folder disk usage sorted by size",
+            zh_cn: "统计各子目录磁盘占用并按大小排序",
+        },
+        ExampleGitLog => "examples.git_log" {
+            en: "Show last 10 git commits in one line",
+            zh_cn: "查看最近 10 条简洁 Git 提交记录",
+        },
         ModeGenerate => "mode.generate" {
-            en: "Generate Command",
+            en: "Generate",
             zh_cn: "生成命令",
         },
         ModeExplain => "mode.explain" {
             en: "Explain & Fix",
-            zh_cn: "诊断并修复",
+            zh_cn: "诊断修复",
         },
         ModeSummarize => "mode.summarize" {
-            en: "Summarize Output",
+            en: "Summarize",
             zh_cn: "总结输出",
         },
         PlaceholderPrompt => "placeholder.prompt" {
-            en: "Describe the command you need…",
-            zh_cn: "描述你需要的命令…",
+            en: "Describe the command you need… (Enter to generate)",
+            zh_cn: "描述你需要的命令…（按 Enter 生成）",
         },
         PlaceholderOutput => "placeholder.output" {
-            en: "Paste output, or leave blank for recent output…",
-            zh_cn: "粘贴输出，或留空以总结最近输出…",
+            en: "Paste logs, or leave blank for recent terminal output…",
+            zh_cn: "粘贴日志，或留空总结当前终端最近输出…",
         },
         ContextShell => "context.shell" (fn context_shell(shell)) {
             en: "Shell: {shell}",
@@ -211,11 +291,11 @@ pawsh_core::define_catalog! {
         },
         StatusBusy => "status.busy" {
             en: "Thinking…",
-            zh_cn: "正在生成…",
+            zh_cn: "生成中…",
         },
         StatusTesting => "status.testing" {
-            en: "Testing connection…",
-            zh_cn: "正在测试连接…",
+            en: "Testing…",
+            zh_cn: "测试中…",
         },
         PreviewHeading => "preview.heading" {
             en: "Proposed Command",
@@ -294,16 +374,40 @@ pawsh_core::define_catalog! {
             zh_cn: "API 密钥已移除。",
         },
         FeedbackCopied => "feedback.copied" {
-            en: "Command copied.",
-            zh_cn: "已复制命令。",
+            en: "Command copied to clipboard.",
+            zh_cn: "命令已复制到剪贴板。",
         },
         FeedbackInserted => "feedback.inserted" {
-            en: "Inserted into prompt.",
-            zh_cn: "已插入提示符。",
+            en: "Inserted into terminal prompt — review or press Enter to run.",
+            zh_cn: "已填入当前终端命令行，可直接编辑或按 Enter 执行。",
         },
         FeedbackExecuted => "feedback.executed" {
-            en: "Sent to terminal.",
-            zh_cn: "已发送至终端。",
+            en: "Command sent to terminal.",
+            zh_cn: "命令已发送至终端执行。",
+        },
+        FeedbackNoActiveSession => "feedback.no_active_session" {
+            en: "No active terminal session. Switch to a terminal tab first.",
+            zh_cn: "当前没有活动的终端会话，请先切换到一个终端标签页。",
+        },
+        ErrorEnterApiKey => "error.enter_api_key" {
+            en: "Enter an API key before clicking Set Key.",
+            zh_cn: "请先输入 API 密钥，再点击保存。",
+        },
+        ErrorEnterPrompt => "error.enter_prompt" {
+            en: "Describe the command you want to generate.",
+            zh_cn: "请先描述你想要生成的命令。",
+        },
+        ErrorNoFailedCommand => "error.no_failed_command" {
+            en: "No failed command recorded in the active session yet.",
+            zh_cn: "当前会话尚未捕获到失败命令。",
+        },
+        ErrorNoOutputToSummarize => "error.no_output_to_summarize" {
+            en: "Paste terminal output or run a command first to summarize.",
+            zh_cn: "请先在终端运行命令，或粘贴需要总结的输出。",
+        },
+        ErrorRuntimeUnavailable => "error.runtime_unavailable" {
+            en: "Async runtime unavailable.",
+            zh_cn: "异步运行时暂不可用。",
         },
     }
 }

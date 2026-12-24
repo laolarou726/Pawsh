@@ -152,7 +152,17 @@ impl RenderOnce for Switch {
             sw = sw.on_change(move |_, window, cx| handler(window, cx));
         }
 
-        div().flex_shrink_0().child(sw)
+        let has_explicit_focus = focus_handle.is_some();
+        div()
+            .flex_shrink_0()
+            .when(interactive && !has_explicit_focus, |d| {
+                d.capture_any_mouse_down(|ev, window, _| {
+                    if ev.button == MouseButton::Left {
+                        window.prevent_default();
+                    }
+                })
+            })
+            .child(sw)
     }
 }
 

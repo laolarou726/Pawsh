@@ -1,13 +1,14 @@
 //! Preferences -> AI Assistant settings tab UI for `pawsh.ai`.
 //!
-//! Displays provider selection (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama),
-//! non-secret model & URL fields, OS Credential Store status (`Key stored in OS Keychain` vs
-//! `No API key stored`), **Set Key** / **Test Connection** / **Clear Key** actions, and
-//! context/safety preferences.
+//! Displays shortcut & shell entry guidance, provider selection (OpenAI, Anthropic, Gemini,
+//! OpenAI-Compatible, Ollama), non-secret model & URL fields, OS Credential Store status
+//! (`Key stored in OS Keychain` vs `No API key stored`), **Set Key** / **Test Connection** /
+//! **Clear Key** actions, and context/safety preferences.
 
 use crate::PLUGIN_ID;
 use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
+use crate::overlay::platform_ai_shortcut;
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
@@ -52,7 +53,11 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -65,22 +70,54 @@ pub fn render_settings_tab(
     let motion = view.effective_motion();
     let cfg = &snap.config;
     let provider = cfg.provider;
+    let shortcut = platform_ai_shortcut();
 
     let mut root = div().w_full().flex().flex_col().gap(px(14.0)).child(
-        div().w_full().flex().items_center().justify_end().child(
-            Button::new(
-                "ai-settings-open-assistant",
-                view.msg(AiKey::ActionOpenAssistant),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Sparkles)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                AiMessage::OpenOverlay(AiOverlayMode::GenerateCommand),
-            )),
+        Card::new(ct).gap(8.0).motion(motion).child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
+                            Badge::new(shortcut, ct)
+                                .tone(Tone::Accent)
+                                .size(ControlSize::Xs),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(120.0))
+                                .text_size(px(11.5))
+                                .text_color(ct.text_muted)
+                                .child(view.fmt(AiKey::settings_quick_tip(shortcut))),
+                        ),
+                )
+                .child(
+                    Button::new(
+                        "ai-settings-open-assistant",
+                        view.msg(AiKey::ActionOpenAssistant),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Sparkles)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
+                    )),
+                ),
         ),
     );
 
@@ -180,20 +217,28 @@ pub fn render_settings_tab(
             .into_any_element()
     };
 
+    let mut provider_card = Card::new(ct)
+        .gap(10.0)
+        .motion(motion)
+        .child(provider_chips)
+        .child(labeled_field(view.msg(AiKey::FieldModel), model_input, ct))
+        .child(labeled_field(
+            view.msg(AiKey::FieldBaseUrl),
+            base_url_input,
+            ct,
+        ));
+    if provider == AiProviderKind::OpenAiCompatible {
+        provider_card = provider_card.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(AiKey::HintOpenAiCompatUrl)),
+        );
+    }
+
     root = root
         .child(SectionHeader::new(view.msg(AiKey::SectionProvider), ct))
-        .child(
-            Card::new(ct)
-                .gap(10.0)
-                .motion(motion)
-                .child(provider_chips)
-                .child(labeled_field(view.msg(AiKey::FieldModel), model_input, ct))
-                .child(labeled_field(
-                    view.msg(AiKey::FieldBaseUrl),
-                    base_url_input,
-                    ct,
-                )),
-        );
+        .child(provider_card);
 
     // Section 2: OS Keychain Credentials (Set / Test / Clear)
     let (key_badge_label, key_badge_tone) = if !provider.supports_api_key() {
