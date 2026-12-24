@@ -4,11 +4,12 @@
 //! working directories, SSH/custom targets, and optional `pawsh.tabs` organization metadata into
 //! Wave 1 [`WorkspaceState`] / [`PersistedWindowState`] / [`ClosedTabEntry`] structs and back.
 
+use crate::cli::sanitize_cli_cwd_arg;
 use crate::workbench::state::{CoreSessionMeta, CoreState, WorkspaceTab};
 use gpui_kit::{Bounds, Pixels, Window, point, px, size};
 use pawsh_config::{
     ClosedTabEntry, PersistedLayoutNode, PersistedSessionRef, PersistedTab, PersistedTabGroup,
-    PersistedWindowState, WindowBoundsState,
+    PersistedWindowState, WindowBoundsState, normalize_workspace_folder_path,
 };
 use pawsh_core::{
     LayoutNode, LocalShellConfig, PaneId, SessionId, SessionTarget, TabId, TerminalSize,
@@ -64,9 +65,94 @@ pub fn gpui_bounds_from_persisted(b: &WindowBoundsState) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
 
+fn shell_program_basename_lower(program: Option<&str>) -> Option<String> {
+    let raw = program?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(
+        raw.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(raw)
+            .to_ascii_lowercase(),
+    )
+}
+
+/// Removes shell-specific directory-override arguments (such as `wsl.exe --cd ~` or
+/// `pwsh.exe -WorkingDirectory <dir>`) when an explicit working directory is applied to a
+/// local shell target.
+fn strip_conflicting_shell_cwd_args(program: Option<&str>, args: &mut Vec<String>) {
+    let Some(base) = shell_program_basename_lower(program) else {
+        return;
+    };
+
+    if matches!(base.as_str(), "wsl" | "wsl.exe") {
+        let mut cleaned = Vec::with_capacity(args.len());
+        let mut iter = std::mem::take(args).into_iter();
+        while let Some(arg) = iter.next() {
+            if arg.eq_ignore_ascii_case("--cd") {
+                let _ = iter.next();
+                continue;
+            }
+            if let Some((flag, _)) = arg.split_once('=')
+                && flag.eq_ignore_ascii_case("--cd")
+            {
+                continue;
+            }
+            cleaned.push(arg);
+        }
+        *args = cleaned;
+        return;
+    }
+
+    if matches!(
+        base.as_str(),
+        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe"
+    ) {
+        let mut cleaned = Vec::with_capacity(args.len());
+        let mut iter = std::mem::take(args).into_iter();
+        while let Some(arg) = iter.next() {
+            if arg.eq_ignore_ascii_case("-workingdirectory") || arg.eq_ignore_ascii_case("-wd") {
+                let _ = iter.next();
+                continue;
+            }
+            if let Some((flag, _)) = arg.split_once(':')
+                && (flag.eq_ignore_ascii_case("-workingdirectory")
+                    || flag.eq_ignore_ascii_case("-wd"))
+            {
+                continue;
+            }
+            cleaned.push(arg);
+        }
+        *args = cleaned;
+    }
+}
+
+/// Sanitizes, validates, and resolves an existing working directory path without leaving
+/// Windows extended-length verbatim prefixes (`\\?\`) that break `cmd.exe`, PowerShell, WSL,
+/// and Git Bash.
+pub fn resolve_existing_cwd_dir(raw: &Path) -> Option<PathBuf> {
+    let candidate = raw
+        .to_str()
+        .and_then(sanitize_cli_cwd_arg)
+        .unwrap_or_else(|| raw.to_path_buf());
+    if !candidate.is_dir() {
+        return None;
+    }
+    let canonical = candidate.canonicalize().unwrap_or(candidate);
+    if let Some(norm) = normalize_workspace_folder_path(&canonical.to_string_lossy()) {
+        let clean = PathBuf::from(norm);
+        if clean.is_dir() {
+            return Some(clean);
+        }
+    }
+    Some(canonical)
+}
+
 /// Applies an optional initial working directory onto a local [`SessionTarget`].
 ///
-/// Validates that `cwd` is an existing directory when `verify_exists` is `true`.
+/// Validates that `cwd` is an existing directory when `verify_exists` is `true`, strips Windows
+/// verbatim `\\?\` prefixes, and removes conflicting profile CWD flags (e.g. `wsl.exe --cd ~`).
 pub fn apply_cwd_to_local_target(
     target: &SessionTarget,
     cwd: &Path,
@@ -75,15 +161,26 @@ pub fn apply_cwd_to_local_target(
     if !target.is_local() {
         return target.clone();
     }
-    if verify_exists && !cwd.is_dir() {
-        tracing::warn!(
-            path = %cwd.display(),
-            "requested initial working directory does not exist; falling back to default shell directory"
-        );
-        return target.clone();
-    }
+    let resolved_cwd = if verify_exists {
+        let Some(clean) = resolve_existing_cwd_dir(cwd) else {
+            tracing::warn!(
+                path = %cwd.display(),
+                "requested initial working directory does not exist; falling back to default shell directory"
+            );
+            return target.clone();
+        };
+        clean
+    } else {
+        let sanitized = cwd
+            .to_str()
+            .and_then(sanitize_cli_cwd_arg)
+            .unwrap_or_else(|| cwd.to_path_buf());
+        normalize_workspace_folder_path(&sanitized.to_string_lossy())
+            .map_or(sanitized, PathBuf::from)
+    };
     let mut cfg: LocalShellConfig = target.as_local_config().unwrap_or_default();
-    cfg.working_dir = Some(cwd.to_path_buf());
+    strip_conflicting_shell_cwd_args(cfg.program.as_deref(), &mut cfg.args);
+    cfg.working_dir = Some(resolved_cwd);
     let mut next = SessionTarget::local(&cfg);
     next.label.clone_from(&target.label);
     next.subtitle.clone_from(&target.subtitle);
@@ -458,11 +555,11 @@ pub fn push_closed_tab_history(
     }
 }
 
-/// Validates and canonicalizes an explicit CLI working directory path.
+/// Validates, sanitizes, and resolves an explicit CLI working directory path.
 pub fn resolve_cli_initial_cwd(raw: Option<&PathBuf>) -> Option<PathBuf> {
     let dir = raw?;
-    if dir.is_dir() {
-        Some(dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+    if let Some(resolved) = resolve_existing_cwd_dir(dir) {
+        Some(resolved)
     } else {
         tracing::warn!(
             path = %dir.display(),
@@ -611,5 +708,59 @@ mod tests {
         assert_eq!(history.pop().unwrap().tab.title.as_deref(), Some("Tab 3"));
         assert_eq!(history.pop().unwrap().tab.title.as_deref(), Some("Tab 2"));
         assert_eq!(history.len(), 0);
+    }
+
+    #[test]
+    fn resolve_cli_initial_cwd_strips_verbatim_prefix_and_handles_wsl_and_pwsh_targets() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("pawsh-cwd-resolve-test-{}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp cwd dir");
+
+        let resolved =
+            resolve_cli_initial_cwd(Some(&temp_dir)).expect("existing dir should resolve");
+        let resolved_str = resolved.to_string_lossy();
+        assert!(
+            !resolved_str.starts_with(r"\\?\"),
+            "resolved CLI CWD must strip Windows verbatim prefix: {resolved_str}"
+        );
+        assert!(resolved.is_dir());
+
+        // WSL profile defaults to `--cd ~`; applying an explicit CWD must remove `--cd ~` so
+        // `wsl.exe` opens in the requested folder instead of `$HOME`.
+        let wsl_target = SessionTarget::local(&LocalShellConfig {
+            program: Some("wsl.exe".to_string()),
+            args: vec![
+                "-d".to_string(),
+                "Ubuntu".to_string(),
+                "--cd".to_string(),
+                "~".to_string(),
+            ],
+            ..LocalShellConfig::default()
+        });
+        let updated_wsl = apply_cwd_to_local_target(&wsl_target, &temp_dir, true);
+        let wsl_cfg = updated_wsl
+            .as_local_config()
+            .expect("WSL target stays local");
+        assert_eq!(wsl_cfg.args, vec!["-d", "Ubuntu"]);
+        assert_eq!(wsl_cfg.working_dir.as_deref(), Some(resolved.as_path()));
+
+        // PowerShell `-WorkingDirectory` profile override must also yield to explicit `--cwd`.
+        let pwsh_target = SessionTarget::local(&LocalShellConfig {
+            program: Some("pwsh.exe".to_string()),
+            args: vec![
+                "-NoLogo".to_string(),
+                "-WorkingDirectory".to_string(),
+                "~".to_string(),
+            ],
+            ..LocalShellConfig::default()
+        });
+        let updated_pwsh = apply_cwd_to_local_target(&pwsh_target, &temp_dir, true);
+        let pwsh_cfg = updated_pwsh
+            .as_local_config()
+            .expect("PowerShell target stays local");
+        assert_eq!(pwsh_cfg.args, vec!["-NoLogo"]);
+        assert_eq!(pwsh_cfg.working_dir.as_deref(), Some(resolved.as_path()));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

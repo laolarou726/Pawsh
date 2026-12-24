@@ -984,6 +984,7 @@ class OsShellIntegrationTests(unittest.TestCase):
         for base_subkey in (
             r"Software\Classes\Directory\shell\Pawsh",
             r"Software\Classes\Directory\Background\shell\Pawsh",
+            r"Software\Classes\Drive\shell\Pawsh",
         ):
             label_entry = by_key[("HKCU", base_subkey, "")]
             self.assertEqual(label_entry["Tasks"], "contextmenu")

@@ -5,9 +5,7 @@
 //! - Single-hop FIFO writer thread coalescing queued keystrokes/writes without `spawn_blocking`.
 
 use std::io::{Read, Write};
-#[cfg(not(target_os = "windows"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
@@ -196,11 +194,21 @@ impl LocalPtyTransport {
     }
 
     fn build_command(&self) -> (String, CommandBuilder) {
-        let (program, args) = Self::resolve_shell_command(&self.config);
-        let mut cmd = CommandBuilder::new(&program);
-        cmd.args(args);
+        let (program, mut args) = Self::resolve_shell_command(&self.config);
+        let explicit_cwd = self
+            .config
+            .working_dir
+            .as_deref()
+            .and_then(prepare_pty_working_dir);
 
-        if let Some(cwd) = self.config.working_dir.as_ref().filter(|p| p.is_dir()) {
+        if explicit_cwd.is_some() && is_wsl_program(&program) {
+            args = strip_wsl_default_home_cd_args(args);
+        }
+
+        let mut cmd = CommandBuilder::new(&program);
+        cmd.args(&args);
+
+        if let Some(ref cwd) = explicit_cwd {
             cmd.cwd(cwd);
         } else if let Some(home) = default_home_dir() {
             cmd.cwd(home);
@@ -234,6 +242,19 @@ impl LocalPtyTransport {
                 &["LESSCHARSET/u", "COLORTERM/u"],
             );
             cmd.env("WSLENV", merged_wslenv);
+
+            if let Some(ref cwd) = explicit_cwd {
+                // Git Bash / MSYS2 `/etc/profile` runs `cd "$HOME"` for login shells unless
+                // `CHERE_INVOKING=1` is present in the environment.
+                if is_windows_msys_posix_shell(&program) {
+                    cmd.env("CHERE_INVOKING", "1");
+                }
+                // Visual Studio `VsDevCmd.bat` changes directory to `%USERPROFILE%\source\repos`
+                // unless `VSCMD_START_DIR` pins the requested working directory.
+                if is_vs_dev_cmd(&program, &args) {
+                    cmd.env("VSCMD_START_DIR", cwd);
+                }
+            }
         }
 
         for (key, value) in &self.config.env {
@@ -660,6 +681,134 @@ fn default_home_dir() -> Option<PathBuf> {
     let var = std::env::var_os("HOME");
 
     var.map(PathBuf::from).filter(|p| p.is_dir())
+}
+
+/// Strips Windows extended-length verbatim path prefixes (`\\?\` / `\\?\UNC\`) that break
+/// `cmd.exe` (falls back to `C:\Windows`), PowerShell PSDrive resolution, `wsl.exe`, and MSYS2,
+/// and normalizes bare Windows drive specifiers (`E:`) to drive roots (`E:\`).
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    let stripped = if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    };
+
+    let bytes = stripped.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        format!(r"{stripped}\")
+    } else {
+        stripped
+    }
+}
+
+/// Prepares a shell `working_dir` for `portable-pty` / `CreateProcessW`, stripping Windows
+/// verbatim prefixes (`\\?\`) whenever the clean Win32 path is an accessible directory.
+fn prepare_pty_working_dir(raw: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(raw_str) = raw.to_str() {
+            let clean = PathBuf::from(strip_windows_verbatim_prefix(raw_str));
+            if clean.is_dir() {
+                return Some(clean);
+            }
+        }
+        raw.is_dir().then(|| raw.to_path_buf())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        raw.is_dir().then(|| raw.to_path_buf())
+    }
+}
+
+fn shell_exe_basename_lower(program: &str) -> String {
+    program
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase()
+}
+
+fn is_wsl_program(program: &str) -> bool {
+    matches!(
+        shell_exe_basename_lower(program).as_str(),
+        "wsl" | "wsl.exe"
+    )
+}
+
+/// Strips default home-directory `--cd ~` / `--cd=~` arguments from `wsl.exe` invocations when
+/// an explicit `working_dir` is provided so WSL opens in the requested folder.
+fn strip_wsl_default_home_cd_args(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.into_iter().peekable();
+    while let Some(arg) = iter.next() {
+        if arg.eq_ignore_ascii_case("--cd") {
+            if iter.peek().is_some_and(|next| next.trim() == "~") {
+                let _ = iter.next();
+                continue;
+            }
+            out.push(arg);
+            continue;
+        }
+        if let Some((flag, val)) = arg.split_once('=')
+            && flag.eq_ignore_ascii_case("--cd")
+            && val.trim() == "~"
+        {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    allow(dead_code, reason = "Windows Git Bash / MSYS2 shell helper")
+)]
+fn is_windows_msys_posix_shell(program: &str) -> bool {
+    matches!(
+        shell_exe_basename_lower(program).as_str(),
+        "bash"
+            | "bash.exe"
+            | "sh"
+            | "sh.exe"
+            | "zsh"
+            | "zsh.exe"
+            | "fish"
+            | "fish.exe"
+            | "dash"
+            | "dash.exe"
+            | "ash"
+            | "ash.exe"
+            | "ksh"
+            | "ksh.exe"
+            | "mksh"
+            | "mksh.exe"
+            | "mintty"
+            | "mintty.exe"
+    )
+}
+
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    allow(dead_code, reason = "Windows Visual Studio DevCmd helper")
+)]
+fn is_vs_dev_cmd(program: &str, args: &[String]) -> bool {
+    if !matches!(
+        shell_exe_basename_lower(program).as_str(),
+        "cmd" | "cmd.exe"
+    ) {
+        return false;
+    }
+    args.iter().any(|arg| {
+        let lower = arg.to_ascii_lowercase();
+        lower.contains("vsdevcmd.bat") || lower.contains("launchdevcmd.bat")
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -1935,5 +2084,221 @@ mod tests {
         );
         // Before `connect()`, no shell child PID exists so OS CWD safely returns None.
         assert!(transport.working_directory().is_none());
+    }
+
+    #[test]
+    fn pty_cwd_helpers_strip_windows_verbatim_wsl_home_cd_and_configure_shells() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\E:\GitHub\Pawsh"),
+            r"E:\GitHub\Pawsh"
+        );
+        assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\"), r"C:\");
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(strip_windows_verbatim_prefix("E:"), r"E:\");
+
+        assert_eq!(
+            strip_wsl_default_home_cd_args(vec![
+                "-d".into(),
+                "Ubuntu".into(),
+                "--cd".into(),
+                "~".into(),
+            ]),
+            vec!["-d".to_string(), "Ubuntu".to_string()]
+        );
+        assert_eq!(
+            strip_wsl_default_home_cd_args(vec!["-d".into(), "Ubuntu".into(), "--cd=~".into()]),
+            vec!["-d".to_string(), "Ubuntu".to_string()]
+        );
+        // Preserve explicit non-home `--cd` when not overridden via `apply_cwd_to_local_target`.
+        assert_eq!(
+            strip_wsl_default_home_cd_args(vec![
+                "-d".into(),
+                "Ubuntu".into(),
+                "--cd".into(),
+                "/opt/app".into(),
+            ]),
+            vec![
+                "-d".to_string(),
+                "Ubuntu".to_string(),
+                "--cd".to_string(),
+                "/opt/app".to_string(),
+            ]
+        );
+
+        let existing_dir = std::env::temp_dir();
+        let wsl_transport = LocalPtyTransport::new(
+            SessionId::new(),
+            LocalShellConfig {
+                program: Some("wsl.exe".to_string()),
+                args: vec![
+                    "-d".to_string(),
+                    "Ubuntu".to_string(),
+                    "--cd".to_string(),
+                    "~".to_string(),
+                ],
+                working_dir: Some(existing_dir.clone()),
+                env: std::collections::BTreeMap::new(),
+            },
+        );
+        let (_, wsl_cmd) = wsl_transport.build_command();
+        let argv: Vec<String> = wsl_cmd
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(argv, vec!["wsl.exe", "-d", "Ubuntu"]);
+
+        #[cfg(target_os = "windows")]
+        {
+            let bash_transport = LocalPtyTransport::new(
+                SessionId::new(),
+                LocalShellConfig {
+                    program: Some(r"C:\Program Files\Git\bin\bash.exe".to_string()),
+                    args: vec!["--login".to_string(), "-i".to_string()],
+                    working_dir: Some(existing_dir.clone()),
+                    env: std::collections::BTreeMap::new(),
+                },
+            );
+            let (_, bash_cmd) = bash_transport.build_command();
+            assert_eq!(
+                bash_cmd.get_env("CHERE_INVOKING").and_then(|v| v.to_str()),
+                Some("1")
+            );
+
+            let vs_transport = LocalPtyTransport::new(
+                SessionId::new(),
+                LocalShellConfig {
+                    program: Some("cmd.exe".to_string()),
+                    args: vec![
+                        "/k".to_string(),
+                        "call".to_string(),
+                        r"C:\VS\Common7\Tools\VsDevCmd.bat".to_string(),
+                    ],
+                    working_dir: Some(existing_dir),
+                    env: std::collections::BTreeMap::new(),
+                },
+            );
+            let (_, vs_cmd) = vs_transport.build_command();
+            assert!(
+                vs_cmd
+                    .get_env("VSCMD_START_DIR")
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| !v.starts_with(r"\\?\"))
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_conpty_honors_verbatim_cwd_for_cmd_and_powershell() {
+        let dir = std::env::temp_dir().join(format!(
+            "pawsh-win-cwd-test-{}-{}",
+            std::process::id(),
+            SessionId::new().as_u64()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp cwd test dir");
+        // `std::fs::canonicalize()` on Windows returns a verbatim `\\?\...` path.
+        let verbatim = dir.canonicalize().expect("canonicalize temp dir");
+        let expected_clean = strip_windows_verbatim_prefix(&verbatim.to_string_lossy());
+        assert!(
+            !expected_clean.starts_with(r"\\?\"),
+            "clean expected path must not keep verbatim prefix: {expected_clean}"
+        );
+
+        let run_one = |program: &'static str, args: Vec<String>, cwd: PathBuf| async move {
+            let mut transport = LocalPtyTransport::new(
+                SessionId::new(),
+                LocalShellConfig {
+                    program: Some(program.to_string()),
+                    args,
+                    working_dir: Some(cwd),
+                    env: std::collections::BTreeMap::new(),
+                },
+            );
+            let mut streams = transport
+                .start(TerminalSize::new(160, 24))
+                .await
+                .expect("ConPTY start should succeed");
+            let mut engine =
+                crate::TerminalEngine::with_default_scrollback(TerminalSize::new(160, 24));
+            let deadline = tokio::time::sleep(std::time::Duration::from_secs(10));
+            tokio::pin!(deadline);
+            let mut output_done = false;
+            loop {
+                tokio::select! {
+                    () = &mut deadline => break,
+                    maybe_bytes = streams.output_rx.recv(), if !output_done => {
+                        match maybe_bytes {
+                            Some(bytes) => {
+                                engine.process_bytes(&bytes);
+                                // Answer ConPTY's initial DSR (`\x1b[6n`) / DA queries just like SessionWorker.
+                                for reply in engine.take_pty_writes() {
+                                    let _ = transport.write(&reply).await;
+                                }
+                                let text = engine.export_plain_text(crate::ExportScope::All);
+                                if text.contains("PAWSH_CWD_END") {
+                                    break;
+                                }
+                            }
+                            None => output_done = true,
+                        }
+                    }
+                    maybe_ctrl = streams.control_rx.recv() => {
+                        if matches!(
+                            maybe_ctrl,
+                            Some(SessionControlEvent::Exited { .. }) | None
+                        ) && output_done
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = transport.close().await;
+            engine.export_plain_text(crate::ExportScope::All)
+        };
+
+        let cmd_out = run_one(
+            "cmd.exe",
+            vec!["/C".to_string(), "cd && echo PAWSH_CWD_END".to_string()],
+            verbatim.clone(),
+        )
+        .await;
+        assert!(
+            cmd_out
+                .to_ascii_lowercase()
+                .contains(&expected_clean.to_ascii_lowercase()),
+            "cmd.exe must open in requested folder {expected_clean:?}, got: {cmd_out:?}"
+        );
+        assert!(
+            !cmd_out.contains("UNC paths are not supported"),
+            "cmd.exe must not hit UNC verbatim path error, got: {cmd_out:?}"
+        );
+
+        let ps_out = run_one(
+            "powershell.exe",
+            vec![
+                "-NoProfile".to_string(),
+                "-NoLogo".to_string(),
+                "-Command".to_string(),
+                "Write-Output $PWD.Path; Write-Output PAWSH_CWD_END".to_string(),
+            ],
+            verbatim,
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            ps_out
+                .to_ascii_lowercase()
+                .contains(&expected_clean.to_ascii_lowercase()),
+            "powershell.exe must open in requested folder {expected_clean:?}, got: {ps_out:?}"
+        );
+        assert!(
+            !ps_out.contains(r"\\?\"),
+            "powershell.exe must not receive verbatim \\\\?\\ prefix, got: {ps_out:?}"
+        );
     }
 }

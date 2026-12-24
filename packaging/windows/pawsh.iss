@@ -100,6 +100,11 @@ Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Pawsh"; ValueTy
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Pawsh"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\pawsh.exe"",0"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Pawsh\command"; ValueType: string; ValueName: ""; ValueData: """{app}\pawsh.exe"" --cwd ""%V"""; Tasks: contextmenu; Flags: uninsdeletekey
 
+; Windows Explorer drive icon context menu integration (e.g. right-click C: / E: in This PC)
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\Pawsh"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenInPawshHere}"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\Pawsh"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\pawsh.exe"",0"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\Pawsh\command"; ValueType: string; ValueName: ""; ValueData: """{app}\pawsh.exe"" --cwd ""%V"""; Tasks: contextmenu; Flags: uninsdeletekey
+
 [Run]
 Filename: "{app}\pawsh.exe"; Description: "{cm:LaunchProgram,Pawsh}"; Flags: nowait postinstall skipifsilent
 

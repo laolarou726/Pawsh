@@ -176,6 +176,51 @@ pub fn env_single_instance_enabled() -> bool {
     })
 }
 
+/// Sanitizes a raw CLI working-directory argument into a clean [`PathBuf`].
+///
+/// Handles the classic Windows Explorer `"%V"` drive-root quoting bug: when Explorer invokes
+/// `pawsh.exe --cwd "%V"` on a drive root such as `E:\`, the command line expands to
+/// `--cwd "E:\"`, where `\"` escapes the closing quote so `std::env::args()` receives `E:"`
+/// (or `E:\dir"` for paths with a trailing backslash). Strips any such stray trailing quote
+/// and normalizes bare Windows drive specifiers (`E:`) to drive roots (`E:\`).
+pub fn sanitize_cli_cwd_arg(raw: &str) -> Option<PathBuf> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    // Strip matching outer quotes if explicitly passed.
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s = s[1..s.len() - 1].trim();
+        if s.is_empty() {
+            return None;
+        }
+    }
+
+    // Strip stray trailing `"` caused by Windows `CommandLineToArgvW` escaping `\"` in
+    // `"E:\"` -> `E:"` or `"E:\dir\"` -> `E:\dir"` (quotes are invalid in Windows paths).
+    let looks_like_windows_path = {
+        let bytes = s.as_bytes();
+        (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            || s.starts_with(r"\\")
+    };
+    if s.ends_with('"') && (cfg!(windows) || looks_like_windows_path) {
+        s = s.trim_end_matches('"').trim_end();
+        if s.is_empty() {
+            return None;
+        }
+    }
+
+    // A bare Windows drive specifier (`E:`) refers to the process's per-drive CWD, not the
+    // drive root (`E:\`); append `\` so drive roots resolve reliably.
+    let bytes = s.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Some(PathBuf::from(format!(r"{s}\")));
+    }
+
+    Some(PathBuf::from(s))
+}
+
 /// Parses raw process arguments (excluding `argv[0]`) using Core switches, `pawsh cli`
 /// subcommands, and any plugin-declared [`CliFlagSpec`]s.
 pub fn parse_cli_args<I, S>(args: I, plugin_flag_specs: &[CliFlagSpec]) -> CliLaunchOptions
@@ -201,8 +246,11 @@ where
         let arg = raw_arg.as_ref();
 
         if positional_only {
-            if !explicit_cwd && opts.initial_cwd.is_none() && !arg.trim().is_empty() {
-                opts.initial_cwd = Some(PathBuf::from(arg));
+            if !explicit_cwd
+                && opts.initial_cwd.is_none()
+                && let Some(dir) = sanitize_cli_cwd_arg(arg)
+            {
+                opts.initial_cwd = Some(dir);
             }
             continue;
         }
@@ -271,12 +319,11 @@ where
                 }
             }
             "--cwd" | "--working-directory" => {
-                if let Some(val) = iter.next() {
-                    let dir = val.as_ref();
-                    if !dir.trim().is_empty() {
-                        opts.initial_cwd = Some(PathBuf::from(dir));
-                        explicit_cwd = true;
-                    }
+                if let Some(val) = iter.next()
+                    && let Some(dir) = sanitize_cli_cwd_arg(val.as_ref())
+                {
+                    opts.initial_cwd = Some(dir);
+                    explicit_cwd = true;
                 }
             }
             _ => {
@@ -303,8 +350,8 @@ where
                             continue;
                         }
                         "--cwd" | "--working-directory" => {
-                            if !value.trim().is_empty() {
-                                opts.initial_cwd = Some(PathBuf::from(value));
+                            if let Some(dir) = sanitize_cli_cwd_arg(value) {
+                                opts.initial_cwd = Some(dir);
                                 explicit_cwd = true;
                             }
                             continue;
@@ -336,8 +383,11 @@ where
                     opts.plugin_flags.push((arg.to_string(), value));
                 } else if !arg.starts_with('-') && !arg.trim().is_empty() {
                     // Positional working directory argument (explicit `--cwd` always takes precedence).
-                    if !explicit_cwd && opts.initial_cwd.is_none() {
-                        opts.initial_cwd = Some(PathBuf::from(arg));
+                    if !explicit_cwd
+                        && opts.initial_cwd.is_none()
+                        && let Some(dir) = sanitize_cli_cwd_arg(arg)
+                    {
+                        opts.initial_cwd = Some(dir);
                     }
                 }
             }
@@ -397,22 +447,22 @@ fn parse_cli_new_window(args: &[String], opts: &mut CliLaunchOptions) {
                     opts.cli_error = Some(format!("missing directory argument after '{arg}'"));
                     return;
                 };
-                if val.trim().is_empty() {
+                let Some(dir) = sanitize_cli_cwd_arg(val) else {
                     opts.cli_error = Some(format!("empty directory argument after '{arg}'"));
                     return;
-                }
-                cwd = Some(PathBuf::from(val));
+                };
+                cwd = Some(dir);
                 i += 2;
             }
             _ => {
                 if let Some((flag, val)) = arg.split_once('=')
                     && matches!(flag, "--cwd" | "--working-directory")
                 {
-                    if val.trim().is_empty() {
+                    let Some(dir) = sanitize_cli_cwd_arg(val) else {
                         opts.cli_error = Some(format!("empty directory argument in '{arg}'"));
                         return;
-                    }
-                    cwd = Some(PathBuf::from(val));
+                    };
+                    cwd = Some(dir);
                     i += 1;
                 } else {
                     opts.cli_error = Some(format!("unexpected argument '{arg}' for `new-window`"));
@@ -445,11 +495,11 @@ fn parse_cli_new_tab(args: &[String], opts: &mut CliLaunchOptions) {
                     opts.cli_error = Some(format!("missing directory argument after '{arg}'"));
                     return;
                 };
-                if val.trim().is_empty() {
+                let Some(dir) = sanitize_cli_cwd_arg(val) else {
                     opts.cli_error = Some(format!("empty directory argument after '{arg}'"));
                     return;
-                }
-                cwd = Some(PathBuf::from(val));
+                };
+                cwd = Some(dir);
                 i += 2;
             }
             "--profile" => {
@@ -491,12 +541,12 @@ fn parse_cli_new_tab(args: &[String], opts: &mut CliLaunchOptions) {
                 if let Some((flag, val)) = arg.split_once('=') {
                     match flag {
                         "--cwd" | "--working-directory" => {
-                            if val.trim().is_empty() {
+                            let Some(dir) = sanitize_cli_cwd_arg(val) else {
                                 opts.cli_error =
                                     Some(format!("empty directory argument in '{arg}'"));
                                 return;
-                            }
-                            cwd = Some(PathBuf::from(val));
+                            };
+                            cwd = Some(dir);
                             i += 1;
                             continue;
                         }
@@ -561,11 +611,11 @@ fn parse_cli_split_pane(args: &[String], opts: &mut CliLaunchOptions) {
                     opts.cli_error = Some(format!("missing directory argument after '{arg}'"));
                     return;
                 };
-                if val.trim().is_empty() {
+                let Some(dir) = sanitize_cli_cwd_arg(val) else {
                     opts.cli_error = Some(format!("empty directory argument after '{arg}'"));
                     return;
-                }
-                cwd = Some(PathBuf::from(val));
+                };
+                cwd = Some(dir);
                 i += 2;
             }
             "-s" | "--session" => {
@@ -596,12 +646,12 @@ fn parse_cli_split_pane(args: &[String], opts: &mut CliLaunchOptions) {
                             continue;
                         }
                         "--cwd" | "--working-directory" => {
-                            if val.trim().is_empty() {
+                            let Some(dir) = sanitize_cli_cwd_arg(val) else {
                                 opts.cli_error =
                                     Some(format!("empty directory argument in '{arg}'"));
                                 return;
-                            }
-                            cwd = Some(PathBuf::from(val));
+                            };
+                            cwd = Some(dir);
                             i += 1;
                             continue;
                         }
@@ -1326,5 +1376,35 @@ mod tests {
         let extra = parse_cli_args(["cli", "toggle-quake", "--extra"], &[]);
         assert!(extra.cli_command.is_none());
         assert!(extra.cli_error.is_some());
+    }
+
+    #[test]
+    fn sanitizes_windows_explorer_drive_root_and_trailing_quote_cwd_args() {
+        // Explorer expands `--cwd "%V"` on drive roots to `--cwd "E:\"`, where `\"` escapes the
+        // closing quote so argv receives `E:"`.
+        let drive_root = parse_cli_args(["--cwd", r#"E:""#], &[]);
+        assert_eq!(drive_root.initial_cwd, Some(PathBuf::from(r"E:\")));
+
+        let drive_eq = parse_cli_args([r#"--cwd=C:""#], &[]);
+        assert_eq!(drive_eq.initial_cwd, Some(PathBuf::from(r"C:\")));
+
+        let bare_drive = parse_cli_args(["--cwd", "D:"], &[]);
+        assert_eq!(bare_drive.initial_cwd, Some(PathBuf::from(r"D:\")));
+
+        let trailing_quote_dir = parse_cli_args(["--cwd", r#"E:\My Projects""#], &[]);
+        assert_eq!(
+            trailing_quote_dir.initial_cwd,
+            Some(PathBuf::from(r"E:\My Projects"))
+        );
+
+        let cli_tab = parse_cli_args(["cli", "new-tab", "--cwd", r#"C:""#], &[]);
+        assert_eq!(
+            cli_tab.cli_command,
+            Some(CliSubcommand::NewTab {
+                cwd: Some(PathBuf::from(r"C:\")),
+                profile: None,
+                cmd: None,
+            })
+        );
     }
 }

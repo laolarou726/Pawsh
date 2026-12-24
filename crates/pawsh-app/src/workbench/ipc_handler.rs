@@ -6,7 +6,9 @@
 use crate::ipc::{
     IpcError, IpcRequest, IpcResponse, IpcResponseData, SessionSummary, SplitPaneDirection,
 };
-use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
+use crate::workbench::workspace_persistence::{
+    apply_cwd_to_local_target, resolve_existing_cwd_dir,
+};
 use crate::workbench::{
     PawshWorkbench, all_workbench_windows, select_quake_target_window, workbench_from_window,
 };
@@ -299,13 +301,9 @@ fn validate_optional_cwd(cwd: Option<&str>) -> Result<Option<PathBuf>, IpcError>
         return Ok(None);
     };
     let path = PathBuf::from(raw);
-    if !path.is_dir() {
-        return Err(IpcError::invalid_request(format!(
-            "directory does not exist: {}",
-            path.display()
-        )));
-    }
-    Ok(Some(path.canonicalize().unwrap_or(path)))
+    resolve_existing_cwd_dir(&path).map(Some).ok_or_else(|| {
+        IpcError::invalid_request(format!("directory does not exist: {}", path.display()))
+    })
 }
 
 /// Dispatches an authenticated [`IpcRequest`] on GPUI's main application thread against all live

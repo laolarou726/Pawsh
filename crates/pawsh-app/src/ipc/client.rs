@@ -351,6 +351,18 @@ pub fn run_cli_subcommand_blocking(
     run_cli_subcommand_with_client_blocking(&client, subcommand)
 }
 
+fn absolutize_ipc_cwd(cwd: &mut Option<String>) {
+    let Some(raw) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let path = Path::new(raw);
+    if path.is_relative()
+        && let Ok(current) = std::env::current_dir()
+    {
+        *cwd = Some(current.join(path).to_string_lossy().into_owned());
+    }
+}
+
 /// Executes a `pawsh cli <subcommand>` against an explicit [`IpcClient`].
 pub fn run_cli_subcommand_with_client_blocking(
     client: &IpcClient,
@@ -360,7 +372,13 @@ pub fn run_cli_subcommand_with_client_blocking(
         .enable_all()
         .build()
         .map_err(IpcClientError::Connect)?;
-    let req = subcommand_to_request(subcommand);
+    let mut req = subcommand_to_request(subcommand);
+    match &mut req {
+        IpcRequest::NewWindow { cwd }
+        | IpcRequest::NewTab { cwd, .. }
+        | IpcRequest::SplitPane { cwd, .. } => absolutize_ipc_cwd(cwd),
+        _ => {}
+    }
     if matches!(
         req,
         IpcRequest::ToggleQuake
@@ -427,10 +445,11 @@ pub fn try_forward_single_instance_launch(config_root: &Path, cli_opts: &CliLaun
             flags: cli_opts.plugin_flags.clone(),
         }
     } else {
-        let cwd = cli_opts
+        let mut cwd = cli_opts
             .initial_cwd
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned());
+        absolutize_ipc_cwd(&mut cwd);
         IpcRequest::NewTab {
             cwd,
             profile: None,
