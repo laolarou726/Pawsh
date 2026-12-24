@@ -10,16 +10,17 @@ use crate::conflict::{
     ConflictCategory, ConflictMeta, ConflictSession, FieldChoice, SyncDocumentSnapshot,
 };
 use crate::crypto::{
-    EncryptedEnvelope, EnvelopeMetadata, KdfParams, KdfProfile, PERSONAL_NAMESPACE,
+    CryptoError, EncryptedEnvelope, EnvelopeMetadata, KdfParams, KdfProfile, PERSONAL_NAMESPACE,
     PERSONAL_VAULT_ID, VaultCipher, decrypt_envelope, encrypt_envelope, load_encrypted_credentials,
-    save_encrypted_credentials, validate_passphrase,
+    open_encrypted_credentials_bytes, save_encrypted_credentials, seal_encrypted_credentials_bytes,
+    validate_passphrase,
 };
 use crate::history::{
     RecordSnapshotParams, RevisionHistoryStore, SnapshotItemSummary, SnapshotReason,
     history_file_path_for,
 };
 use crate::payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
-use crate::providers::{SyncProvider, build_provider, build_team_provider};
+use crate::providers::{SyncError, SyncProvider, build_provider, build_team_provider};
 use crate::team::{
     TeamPullOutcome, TeamPushOutcome, TeamSyncedItemRecord, execute_team_pull, execute_team_push,
     export_team_payload,
@@ -112,12 +113,123 @@ impl CloudSyncInputFocus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncOp {
     Unlocking,
+    Locking,
     Testing,
     Pushing,
     Pulling,
     Merging,
     RollingBack,
     TeamSyncing,
+}
+
+/// Non-secret boolean summary of which credentials are encrypted inside the local vault file
+/// (`credentials.enc`) or the in-memory sealed session blob.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedSecretHints {
+    /// `true` once exact per-field presence has been observed in this session; `false` when only
+    /// an unopened `credentials.enc` file from a prior run exists on disk.
+    pub known: bool,
+    pub github_pat: bool,
+    pub webdav_password: bool,
+    pub s3_secret_access_key: bool,
+    pub team_vault_ids: BTreeSet<String>,
+}
+
+impl SavedSecretHints {
+    pub fn from_secrets(secrets: &ProviderSecrets) -> Self {
+        Self {
+            known: true,
+            github_pat: !secrets.github_pat.trim().is_empty(),
+            webdav_password: !secrets.webdav_password.is_empty(),
+            s3_secret_access_key: !secrets.s3_secret_access_key.trim().is_empty(),
+            team_vault_ids: secrets
+                .team_passphrases
+                .iter()
+                .filter_map(|(k, v)| (!v.is_empty()).then_some(k.clone()))
+                .collect(),
+        }
+    }
+
+    /// Returns `true` if a saved/sealed encrypted credential is available for `focus`.
+    #[must_use]
+    pub fn has_secret_for(&self, focus: CloudSyncInputFocus, has_vault_on_disk: bool) -> bool {
+        if self.known {
+            match focus {
+                CloudSyncInputFocus::GithubPat => self.github_pat,
+                CloudSyncInputFocus::WebDavPassword => self.webdav_password,
+                CloudSyncInputFocus::S3SecretKey => self.s3_secret_access_key,
+                _ => false,
+            }
+        } else {
+            has_vault_on_disk
+                && matches!(
+                    focus,
+                    CloudSyncInputFocus::GithubPat
+                        | CloudSyncInputFocus::WebDavPassword
+                        | CloudSyncInputFocus::S3SecretKey
+                )
+        }
+    }
+}
+
+/// Structured localized notice backing [`SyncStatus`] banners in the Cloud Sync settings UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncNotice {
+    VaultUnlockedInMemory,
+    VaultUnlockedRestoredDisk,
+    VaultUnlockedRestoredSession,
+    CredentialsSaved,
+    CredentialsMemoryOnly,
+    NoRemoteVaultYet,
+    Pushed {
+        revision: u64,
+    },
+    Pulled {
+        remote_device: String,
+        revision: u64,
+    },
+    ConflictMergeApplied,
+    CheckpointSaved,
+    RolledBack {
+        revision: u64,
+    },
+    WeakPassphrase,
+    WrongPassphrase,
+    VaultLockedForSync,
+    VaultLockedForTest,
+    VaultLockedForSave,
+    VaultLockedForAction,
+    MissingS3Credentials,
+    MissingS3AccessKey,
+    MissingS3SecretKey,
+    MissingGithubPat,
+    MissingEndpointUrl,
+    InvalidS3Bucket,
+    MissingFolderPath,
+    HttpsRequired,
+}
+
+impl SyncNotice {
+    /// Maps well-known provider configuration errors into localized UI notices.
+    #[must_use]
+    pub fn from_sync_error(err: &SyncError) -> Option<Self> {
+        let SyncError::InvalidConfig(msg) = err else {
+            return None;
+        };
+        match msg.as_str() {
+            "S3 Access Key ID and Secret Access Key are required" => {
+                Some(Self::MissingS3Credentials)
+            }
+            "S3 Access Key ID is required" => Some(Self::MissingS3AccessKey),
+            "S3 Secret Access Key is required" => Some(Self::MissingS3SecretKey),
+            "GitHub Personal Access Token (gist scope) is required" => Some(Self::MissingGithubPat),
+            "endpoint URL must not be empty" => Some(Self::MissingEndpointUrl),
+            "invalid S3 bucket name" => Some(Self::InvalidS3Bucket),
+            "sync folder path must not be empty" => Some(Self::MissingFolderPath),
+            s if s.starts_with("HTTPS is required") => Some(Self::HttpsRequired),
+            _ => None,
+        }
+    }
 }
 
 /// Visible status state machine for the Cloud Sync Preferences tab.
@@ -438,12 +550,12 @@ impl CloudSyncInputs {
     }
 
     pub fn clear_secrets(&mut self) {
-        self.passphrase.clear();
-        self.github_pat.clear();
-        self.webdav_password.clear();
-        self.s3_secret_key.clear();
-        self.team_passphrase.clear();
-        self.team_unlock_passphrase.clear();
+        self.passphrase.zeroize_and_clear();
+        self.github_pat.zeroize_and_clear();
+        self.webdav_password.zeroize_and_clear();
+        self.s3_secret_key.zeroize_and_clear();
+        self.team_passphrase.zeroize_and_clear();
+        self.team_unlock_passphrase.zeroize_and_clear();
         self.reveal_passphrase = false;
         self.reveal_github_pat = false;
         self.reveal_webdav_password = false;
@@ -578,8 +690,20 @@ pub struct CloudSyncSharedState {
     pub passphrase: Option<Zeroizing<String>>,
     /// Decrypted provider secrets kept strictly in RAM (wiped on Lock / `deactivate()` / Drop).
     pub secrets: ProviderSecrets,
+    /// Authenticated AES-256-GCM ciphertext of session [`ProviderSecrets`] sealed under the sync
+    /// passphrase when locking in memory-only mode (`remember_encrypted_credentials == false` or
+    /// missing `config_root`). Never written to disk; wiped on `deactivate()`.
+    pub sealed_session_secrets: Option<Vec<u8>>,
+    /// Non-secret booleans indicating which credentials exist in `credentials.enc` or
+    /// `sealed_session_secrets` so the UI never displays fake mask dots for empty fields.
+    pub saved_secret_hints: SavedSecretHints,
+    /// Monotonic counter incremented whenever in-memory secrets change.
+    pub secrets_gen: u64,
+    /// Generation most recently persisted to `credentials.enc`.
+    pub persisted_secrets_gen: u64,
     pub inputs: CloudSyncInputs,
     pub status: SyncStatus,
+    pub status_notice: Option<SyncNotice>,
     pub runtime: Option<tokio::runtime::Handle>,
     pub snapshot_provider: Option<Arc<dyn SettingsSnapshotProvider>>,
     /// Active Wave-1 `SyncContributorRegistry` synced from Core `ServiceRegistry`.
@@ -616,8 +740,13 @@ impl Default for CloudSyncSharedState {
             config_root: PathBuf::new(),
             passphrase: None,
             secrets: ProviderSecrets::default(),
+            sealed_session_secrets: None,
+            saved_secret_hints: SavedSecretHints::default(),
+            secrets_gen: 0,
+            persisted_secrets_gen: 0,
             inputs: CloudSyncInputs::default(),
             status: SyncStatus::default(),
+            status_notice: None,
             runtime: None,
             snapshot_provider: None,
             sync_contributors: None,
@@ -651,12 +780,100 @@ impl CloudSyncSharedState {
         !self.config_root.as_os_str().is_empty() && self.credentials_vault_path().is_file()
     }
 
+    pub fn has_saved_credentials(&self) -> bool {
+        self.has_encrypted_vault_on_disk() || self.sealed_session_secrets.is_some()
+    }
+
+    pub fn has_unsaved_secrets(&self) -> bool {
+        !self.secrets.is_empty()
+            && (self.secrets_gen != self.persisted_secrets_gen
+                || !self.has_encrypted_vault_on_disk())
+    }
+
+    pub fn mark_secrets_dirty(&mut self) {
+        self.secrets_gen = self.secrets_gen.saturating_add(1);
+    }
+
+    /// Flushes UI inputs into `self.config` and `self.secrets`, merges unlocked `team_passphrases`,
+    /// bumps `secrets_gen` when secrets changed, and returns `(config_changed, secrets_snapshot)`.
+    pub fn collect_persistable_secrets(&mut self) -> (bool, ProviderSecrets) {
+        let mut cfg = self.config.clone();
+        let mut sec = self.secrets.clone();
+        let cfg_changed = self.inputs.flush_to_state(&mut cfg, &mut sec);
+        for (tid, tpass) in &self.team_passphrases {
+            if !tpass.is_empty() {
+                sec.team_passphrases.insert(tid.clone(), tpass.to_string());
+            }
+        }
+        sec.team_passphrases
+            .retain(|tid, pass| !pass.is_empty() && cfg.find_team_vault(tid).is_some());
+        if sec != self.secrets {
+            self.mark_secrets_dirty();
+        }
+        if cfg_changed {
+            self.config = cfg;
+        }
+        self.secrets = sec.clone();
+        (cfg_changed, sec)
+    }
+
     pub fn is_unlocked(&self) -> bool {
         self.passphrase.is_some()
     }
 
     pub fn is_busy(&self) -> bool {
         matches!(self.status, SyncStatus::Busy(_))
+    }
+
+    /// Returns `true` when the currently selected provider requires a credential that is empty in
+    /// RAM right now.
+    #[must_use]
+    pub fn active_provider_missing_secret(&self) -> bool {
+        match self.config.provider {
+            ProviderKind::GitHubGist => self.secrets.github_pat.trim().is_empty(),
+            ProviderKind::WebDav => {
+                (self.config.webdav_auth_mode == WebDavAuthMode::Bearer
+                    || !self.config.webdav_username.trim().is_empty())
+                    && self.secrets.webdav_password.is_empty()
+            }
+            ProviderKind::S3 => self.secrets.s3_secret_access_key.trim().is_empty(),
+            ProviderKind::LocalFolder => false,
+        }
+    }
+
+    pub fn set_error_notice(&mut self, notice: SyncNotice, fallback: impl Into<String>) {
+        self.status = SyncStatus::Error(fallback.into());
+        self.status_notice = Some(notice);
+    }
+
+    pub fn set_ready_notice(&mut self, notice: SyncNotice, fallback: impl Into<String>) {
+        self.status = SyncStatus::Ready(fallback.into());
+        self.status_notice = Some(notice);
+    }
+
+    pub fn set_synced_notice(
+        &mut self,
+        at: String,
+        revision: u64,
+        notice: SyncNotice,
+        fallback: impl Into<String>,
+    ) {
+        self.status = SyncStatus::Synced {
+            at,
+            revision,
+            message: fallback.into(),
+        };
+        self.status_notice = Some(notice);
+    }
+
+    pub fn set_raw_error(&mut self, err: impl Into<String>) {
+        self.status = SyncStatus::Error(err.into());
+        self.status_notice = None;
+    }
+
+    pub fn set_sync_error(&mut self, err: &SyncError) {
+        self.status = SyncStatus::Error(err.to_string());
+        self.status_notice = SyncNotice::from_sync_error(err);
     }
 
     pub fn effective_ssh_dir(&self) -> Option<PathBuf> {
@@ -680,6 +897,8 @@ impl CloudSyncSharedState {
             ProviderKind::S3 => {
                 !self.config.s3_endpoint.trim().is_empty()
                     && !self.config.s3_bucket.trim().is_empty()
+                    && !self.config.s3_access_key_id.trim().is_empty()
+                    && !self.secrets.s3_secret_access_key.trim().is_empty()
             }
             ProviderKind::LocalFolder => !self.config.folder_path.trim().is_empty(),
         }
@@ -707,6 +926,9 @@ impl CloudSyncSharedState {
             .map_or(0, |s| s.entries.len())
     }
 
+    /// Locks the vault by wiping all plaintext passphrases, secrets, conflict buffers, and input
+    /// buffers from RAM. Encrypted disk (`credentials.enc`) and in-memory sealed session bytes
+    /// (`sealed_session_secrets`) are preserved so unlocking restores provider credentials cleanly.
     pub fn lock(&mut self) {
         self.passphrase = None;
         self.secrets = ProviderSecrets::default();
@@ -719,8 +941,26 @@ impl CloudSyncSharedState {
         self.inspected_snapshot = None;
         self.pending_rollback_id = None;
         self.active_team_unlock_id = None;
+        if self
+            .inputs
+            .focused
+            .is_some_and(CloudSyncInputFocus::is_secret)
+        {
+            self.inputs.focused = None;
+        }
         self.inputs.clear_secrets();
         self.status = SyncStatus::Locked;
+        self.status_notice = None;
+    }
+
+    /// Full shutdown wipe called on plugin deactivation: wipes all plaintext RAM secrets AND
+    /// discards any in-memory sealed session ciphertext.
+    pub fn lock_and_wipe_session(&mut self) {
+        self.lock();
+        self.sealed_session_secrets = None;
+        self.saved_secret_hints = SavedSecretHints::default();
+        self.secrets_gen = 0;
+        self.persisted_secrets_gen = 0;
     }
 }
 
@@ -835,83 +1075,161 @@ impl CloudSyncCoordinator {
         self.auto_sync_seq.load(Ordering::Acquire)
     }
 
-    /// Unlocks the personal vault (and restores any saved encrypted provider + team passphrases).
+    /// Unlocks the personal vault and restores saved encrypted provider & team credentials from
+    /// either `credentials.enc` (disk) or the in-memory sealed session blob (`sealed_session_secrets`).
     pub fn unlock_vault(self: &Arc<Self>) -> Vec<HostAction> {
-        let (pass, vault_path, has_vault, runtime) = {
+        let (pass, vault_path, has_disk_vault, sealed_session, remember, has_config_root, runtime) = {
             let mut st = self.inner.write();
             if st.is_busy() {
                 return Vec::new();
             }
             let pass = Zeroizing::new(st.inputs.passphrase.text().to_string());
             if let Err(err) = validate_passphrase(&pass) {
-                st.status = SyncStatus::Error(err.to_string());
+                st.set_error_notice(SyncNotice::WeakPassphrase, err.to_string());
                 return vec![HostAction::NotifyPluginUi];
             }
             let vault_path = st.credentials_vault_path();
-            let has_vault = st.has_encrypted_vault_on_disk();
-            if has_vault {
+            let has_disk_vault = st.has_encrypted_vault_on_disk();
+            let sealed_session = st.sealed_session_secrets.clone();
+            let remember = st.config.remember_encrypted_credentials;
+            let has_config_root = !st.config_root.as_os_str().is_empty();
+
+            if has_disk_vault || sealed_session.is_some() {
                 st.status = SyncStatus::Busy(SyncOp::Unlocking);
+                st.status_notice = None;
+                (
+                    pass,
+                    vault_path,
+                    has_disk_vault,
+                    sealed_session,
+                    remember,
+                    has_config_root,
+                    st.runtime.clone(),
+                )
             } else {
-                let mut cfg = st.config.clone();
-                let mut sec = st.secrets.clone();
-                let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
-                st.config = cfg;
-                st.secrets = sec;
+                let (cfg_changed, sec) = st.collect_persistable_secrets();
+                let mut actions = Vec::new();
+                if cfg_changed {
+                    actions.push(HostAction::SavePluginConfig {
+                        plugin_id: PluginId::from(PLUGIN_ID),
+                        config: st.config.to_toml(),
+                    });
+                }
                 st.passphrase = Some(pass);
-                st.inputs.passphrase.clear();
-                st.status = SyncStatus::Ready("Vault unlocked in memory".to_string());
+                st.inputs.passphrase.zeroize_and_clear();
+                if st.inputs.focused == Some(CloudSyncInputFocus::Passphrase) {
+                    st.inputs.focused = None;
+                }
+                st.set_ready_notice(
+                    SyncNotice::VaultUnlockedInMemory,
+                    "Vault unlocked in memory",
+                );
+                let should_persist = remember && has_config_root && !sec.is_empty();
                 drop(st);
+                if should_persist {
+                    self.persist_credentials_quietly();
+                }
                 self.ensure_history_store_async(
                     PERSONAL_VAULT_ID.to_string(),
                     PERSONAL_NAMESPACE.to_string(),
                 );
-                return vec![HostAction::NotifyPluginUi];
+                actions.push(HostAction::NotifyPluginUi);
+                return actions;
             }
-            (pass, vault_path, has_vault, st.runtime.clone())
         };
-
-        if !has_vault {
-            return vec![HostAction::NotifyPluginUi];
-        }
 
         let coord = Arc::clone(self);
         let run = move || {
-            let res = load_encrypted_credentials(&vault_path, &pass);
-            let mut st = coord.inner.write();
-            match res {
-                Ok(loaded_secrets) => {
-                    let mut merged = loaded_secrets;
+            let from_disk = has_disk_vault;
+            let res = if has_disk_vault {
+                load_encrypted_credentials(&vault_path, &pass)
+            } else if let Some(ref raw) = sealed_session {
+                open_encrypted_credentials_bytes(raw, &pass)
+            } else {
+                Ok(ProviderSecrets::default())
+            };
+
+            let (loaded_secrets, typed_overrides) = match res {
+                Ok(loaded) => {
+                    let st = coord.inner.read();
                     let typed_pat = st.inputs.github_pat.text().trim().to_string();
                     let typed_dav = st.inputs.webdav_password.text().to_string();
                     let typed_s3 = st.inputs.s3_secret_key.text().trim().to_string();
-                    if !typed_pat.is_empty() {
-                        merged.github_pat = typed_pat;
-                    }
-                    if !typed_dav.is_empty() {
-                        merged.webdav_password = typed_dav;
-                    }
-                    if !typed_s3.is_empty() {
-                        merged.s3_secret_access_key = typed_s3;
-                    }
-                    for (tid, tpass) in &merged.team_passphrases {
-                        if !tpass.is_empty() {
-                            st.team_passphrases
-                                .entry(tid.clone())
-                                .or_insert_with(|| Zeroizing::new(tpass.clone()));
-                        }
-                    }
-                    st.inputs.sync_from_secrets(&merged);
-                    st.secrets = merged;
-                    st.passphrase = Some(pass);
-                    st.inputs.passphrase.clear();
-                    st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
-                    st.status = SyncStatus::Ready(
-                        "Unlocked vault & loaded encrypted credentials".to_string(),
-                    );
+                    (loaded, (typed_pat, typed_dav, typed_s3))
                 }
                 Err(err) => {
-                    st.status = SyncStatus::Error(err.to_string());
+                    let mut st = coord.inner.write();
+                    match err {
+                        CryptoError::DecryptionFailed => {
+                            st.set_error_notice(SyncNotice::WrongPassphrase, err.to_string());
+                        }
+                        other => {
+                            st.set_raw_error(other.to_string());
+                        }
+                    }
+                    drop(st);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+                    return;
                 }
+            };
+
+            let (typed_pat, typed_dav, typed_s3) = typed_overrides;
+            let mut merged = loaded_secrets.clone();
+            if !typed_pat.is_empty() {
+                merged.github_pat = typed_pat;
+            }
+            if !typed_dav.is_empty() {
+                merged.webdav_password = typed_dav;
+            }
+            if !typed_s3.is_empty() {
+                merged.s3_secret_access_key = typed_s3;
+            }
+            let typed_overrode = merged != loaded_secrets;
+
+            // If user typed updated credentials before unlocking (or restored from an in-memory
+            // seal while disk persistence is enabled), persist the merged credentials right away.
+            let persisted_to_disk = if remember
+                && has_config_root
+                && !merged.is_empty()
+                && (typed_overrode || !from_disk)
+            {
+                save_encrypted_credentials(&vault_path, &merged, &pass).is_ok()
+            } else {
+                from_disk
+            };
+
+            let mut st = coord.inner.write();
+            for (tid, tpass) in &merged.team_passphrases {
+                if !tpass.is_empty() {
+                    st.team_passphrases
+                        .entry(tid.clone())
+                        .or_insert_with(|| Zeroizing::new(tpass.clone()));
+                }
+            }
+            st.inputs.sync_from_secrets(&merged);
+            st.secrets = merged.clone();
+            st.saved_secret_hints = SavedSecretHints::from_secrets(&merged);
+            st.sealed_session_secrets = None;
+            st.secrets_gen = st.secrets_gen.saturating_add(1);
+            if persisted_to_disk {
+                st.persisted_secrets_gen = st.secrets_gen;
+            }
+            st.passphrase = Some(pass);
+            st.inputs.passphrase.zeroize_and_clear();
+            if st.inputs.focused == Some(CloudSyncInputFocus::Passphrase) {
+                st.inputs.focused = None;
+            }
+            st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
+            if from_disk {
+                st.set_ready_notice(
+                    SyncNotice::VaultUnlockedRestoredDisk,
+                    "Unlocked vault & restored saved encrypted credentials",
+                );
+            } else {
+                st.set_ready_notice(
+                    SyncNotice::VaultUnlockedRestoredSession,
+                    "Unlocked vault & restored session credentials",
+                );
             }
             drop(st);
             coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
@@ -925,45 +1243,278 @@ impl CloudSyncCoordinator {
         vec![HostAction::NotifyPluginUi]
     }
 
+    /// Safely locks the personal vault while preserving configured provider & team credentials:
+    /// - When `remember_encrypted_credentials` is enabled (and `config_root` is available), any
+    ///   unsaved secrets are encrypted atomically into `credentials.enc` before RAM is wiped.
+    /// - When `remember_encrypted_credentials` is disabled (memory-only mode), secrets are sealed
+    ///   under the sync passphrase into an in-memory authenticated ciphertext blob (never touching
+    ///   disk) before plaintext RAM is wiped, so unlocking within the same session restores them
+    ///   without forcing re-entry.
+    pub fn lock_vault(self: &Arc<Self>) -> Vec<HostAction> {
+        enum LockPlan {
+            Immediate,
+            PersistDisk {
+                pass: Zeroizing<String>,
+                secrets: ProviderSecrets,
+                vault_path: PathBuf,
+            },
+            SealSession {
+                pass: Zeroizing<String>,
+                secrets: ProviderSecrets,
+            },
+        }
+
+        let (plan, actions, runtime) = {
+            let mut st = self.inner.write();
+            if st.is_busy() {
+                return Vec::new();
+            }
+            let Some(pass) = st.passphrase.clone() else {
+                st.lock();
+                return vec![HostAction::NotifyPluginUi];
+            };
+
+            let (cfg_changed, secrets) = st.collect_persistable_secrets();
+            let mut actions = Vec::new();
+            if cfg_changed {
+                actions.push(HostAction::SavePluginConfig {
+                    plugin_id: PluginId::from(PLUGIN_ID),
+                    config: st.config.to_toml(),
+                });
+            }
+
+            let remember = st.config.remember_encrypted_credentials;
+            let has_config_root = !st.config_root.as_os_str().is_empty();
+            let vault_path = st.credentials_vault_path();
+            let has_disk_vault = st.has_encrypted_vault_on_disk();
+            let dirty = st.secrets_gen != st.persisted_secrets_gen;
+
+            let plan = if secrets.is_empty() {
+                if dirty && remember && has_disk_vault {
+                    let _ = std::fs::remove_file(&vault_path);
+                }
+                if dirty || !has_disk_vault {
+                    st.sealed_session_secrets = None;
+                    st.saved_secret_hints = SavedSecretHints::default();
+                }
+                st.lock();
+                LockPlan::Immediate
+            } else if remember && has_config_root {
+                if !dirty && has_disk_vault {
+                    st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
+                    st.sealed_session_secrets = None;
+                    st.lock();
+                    LockPlan::Immediate
+                } else {
+                    st.status = SyncStatus::Busy(SyncOp::Locking);
+                    st.status_notice = None;
+                    LockPlan::PersistDisk {
+                        pass,
+                        secrets,
+                        vault_path,
+                    }
+                }
+            } else {
+                st.status = SyncStatus::Busy(SyncOp::Locking);
+                st.status_notice = None;
+                LockPlan::SealSession { pass, secrets }
+            };
+
+            (plan, actions, st.runtime.clone())
+        };
+
+        let coord = Arc::clone(self);
+        match plan {
+            LockPlan::Immediate => {
+                let mut out = actions;
+                out.push(HostAction::NotifyPluginUi);
+                out
+            }
+            LockPlan::PersistDisk {
+                pass,
+                secrets,
+                vault_path,
+            } => {
+                let run = move || {
+                    let hints = SavedSecretHints::from_secrets(&secrets);
+                    let disk_res = save_encrypted_credentials(&vault_path, &secrets, &pass);
+                    let fallback_seal = match disk_res {
+                        Ok(()) => None,
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "failed to persist credentials.enc before lock; falling back to in-memory seal"
+                            );
+                            seal_encrypted_credentials_bytes(&secrets, &pass).ok()
+                        }
+                    };
+                    let mut st = coord.inner.write();
+                    st.saved_secret_hints = hints;
+                    st.sealed_session_secrets = fallback_seal;
+                    st.persisted_secrets_gen = st.secrets_gen;
+                    st.lock();
+                    drop(st);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+                };
+                if let Some(rt) = runtime {
+                    rt.spawn_blocking(run);
+                } else {
+                    run();
+                }
+                let mut out = actions;
+                out.push(HostAction::NotifyPluginUi);
+                out
+            }
+            LockPlan::SealSession { pass, secrets } => {
+                let run = move || {
+                    let hints = SavedSecretHints::from_secrets(&secrets);
+                    let sealed = seal_encrypted_credentials_bytes(&secrets, &pass).ok();
+                    let mut st = coord.inner.write();
+                    if let Some(bytes) = sealed {
+                        st.sealed_session_secrets = Some(bytes);
+                        st.saved_secret_hints = hints;
+                    }
+                    st.lock();
+                    drop(st);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+                };
+                if let Some(rt) = runtime {
+                    rt.spawn_blocking(run);
+                } else {
+                    run();
+                }
+                let mut out = actions;
+                out.push(HostAction::NotifyPluginUi);
+                out
+            }
+        }
+    }
+
+    /// Persists any unsaved encrypted credentials when disk persistence is enabled, then wipes all
+    /// plaintext and in-memory sealed session secrets on plugin deactivation / shutdown.
+    pub fn deactivate_and_lock(&self) {
+        let pending_disk = {
+            let mut st = self.inner.write();
+            let (_, secrets) = st.collect_persistable_secrets();
+            let save = if st.config.remember_encrypted_credentials
+                && !st.config_root.as_os_str().is_empty()
+                && !secrets.is_empty()
+                && st.has_unsaved_secrets()
+            {
+                st.passphrase
+                    .clone()
+                    .map(|pass| (st.credentials_vault_path(), secrets, pass))
+            } else {
+                None
+            };
+            st.active = false;
+            st.lock_and_wipe_session();
+            save
+        };
+        if let Some((path, secrets, pass)) = pending_disk {
+            let _ = save_encrypted_credentials(&path, &secrets, &pass);
+        }
+    }
+
+    /// Quietly persists current unlocked secrets to `credentials.enc` in the background without
+    /// overwriting the visible status banner.
+    pub fn persist_credentials_quietly(self: &Arc<Self>) {
+        let task_data = {
+            let mut st = self.inner.write();
+            if !st.config.remember_encrypted_credentials || st.config_root.as_os_str().is_empty() {
+                return;
+            }
+            let Some(pass) = st.passphrase.clone() else {
+                return;
+            };
+            let (_, secrets) = st.collect_persistable_secrets();
+            let vault_path = st.credentials_vault_path();
+            if secrets.is_empty() {
+                if st.has_encrypted_vault_on_disk() {
+                    let _ = std::fs::remove_file(&vault_path);
+                }
+                st.saved_secret_hints = SavedSecretHints::default();
+                st.persisted_secrets_gen = st.secrets_gen;
+                return;
+            }
+            if !st.has_unsaved_secrets() {
+                return;
+            }
+            (
+                pass,
+                secrets,
+                vault_path,
+                st.secrets_gen,
+                st.runtime.clone(),
+            )
+        };
+
+        let (pass, secrets, vault_path, gen_at_start, runtime) = task_data;
+        let coord = Arc::clone(self);
+        let run = move || {
+            if save_encrypted_credentials(&vault_path, &secrets, &pass).is_ok() {
+                let mut st = coord.inner.write();
+                st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
+                st.sealed_session_secrets = None;
+                if st.secrets_gen == gen_at_start {
+                    st.persisted_secrets_gen = gen_at_start;
+                }
+                drop(st);
+                coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+            }
+        };
+
+        if let Some(rt) = runtime {
+            rt.spawn_blocking(run);
+        } else {
+            run();
+        }
+    }
+
     /// Encrypts current RAM [`ProviderSecrets`] (including unlocked team vault passphrases) to
     /// `credentials.enc` (if unlocked & enabled).
     pub fn save_encrypted_credentials_async(self: &Arc<Self>) -> Vec<HostAction> {
-        let (pass_opt, secrets, vault_path, remember, runtime) = {
+        let (pass_opt, secrets, vault_path, remember, has_config_root, gen_at_start, runtime) = {
             let mut st = self.inner.write();
-            let mut cfg = st.config.clone();
-            let mut sec = st.secrets.clone();
-            let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
-            for (tid, tpass) in &st.team_passphrases {
-                sec.team_passphrases.insert(tid.clone(), tpass.to_string());
-            }
-            st.config = cfg;
-            st.secrets = sec.clone();
+            let (_, sec) = st.collect_persistable_secrets();
             let pass = st.passphrase.clone();
             let path = st.credentials_vault_path();
+            let has_root = !st.config_root.as_os_str().is_empty();
             (
                 pass,
                 sec,
                 path,
                 st.config.remember_encrypted_credentials,
+                has_root,
+                st.secrets_gen,
                 st.runtime.clone(),
             )
         };
 
         if !remember {
-            let _ = std::fs::remove_file(&vault_path);
+            if has_config_root {
+                let _ = std::fs::remove_file(&vault_path);
+            }
             let mut st = self.inner.write();
-            st.status = SyncStatus::Ready("Credentials kept in RAM only".to_string());
+            st.set_ready_notice(
+                SyncNotice::CredentialsMemoryOnly,
+                "Credentials kept in memory for this session only",
+            );
             return vec![HostAction::NotifyPluginUi];
         }
 
         let Some(pass) = pass_opt else {
             let mut st = self.inner.write();
-            st.status = SyncStatus::Error(
-                "Unlock the vault with your sync passphrase before saving encrypted credentials"
-                    .to_string(),
+            st.set_error_notice(
+                SyncNotice::VaultLockedForSave,
+                "Unlock the vault with your sync passphrase before saving encrypted credentials",
             );
             return vec![HostAction::NotifyPluginUi];
         };
+
+        if !has_config_root {
+            return vec![HostAction::NotifyPluginUi];
+        }
 
         let coord = Arc::clone(self);
         let run = move || {
@@ -971,12 +1522,18 @@ impl CloudSyncCoordinator {
             let mut st = coord.inner.write();
             match res {
                 Ok(()) => {
-                    st.status = SyncStatus::Ready(
-                        "Encrypted credentials saved to credentials.enc".to_string(),
+                    st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
+                    st.sealed_session_secrets = None;
+                    if st.secrets_gen == gen_at_start {
+                        st.persisted_secrets_gen = gen_at_start;
+                    }
+                    st.set_ready_notice(
+                        SyncNotice::CredentialsSaved,
+                        "Encrypted credentials saved locally",
                     );
                 }
                 Err(err) => {
-                    st.status = SyncStatus::Error(err.to_string());
+                    st.set_raw_error(err.to_string());
                 }
             }
             drop(st);
@@ -993,43 +1550,63 @@ impl CloudSyncCoordinator {
 
     /// Tests connectivity & authentication against the currently selected third-party provider.
     pub fn test_connection(self: &Arc<Self>) -> Vec<HostAction> {
-        let (cfg, secrets, runtime) = {
+        let (cfg, secrets, should_persist_on_ok, runtime) = {
             let mut st = self.inner.write();
             if st.is_busy() {
                 return Vec::new();
             }
-            let mut cfg = st.config.clone();
-            let mut sec = st.secrets.clone();
-            let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
-            cfg.sanitize();
-            st.config = cfg.clone();
-            st.secrets = sec.clone();
+            let (_, sec) = st.collect_persistable_secrets();
+            st.config.sanitize();
+            let cfg = st.config.clone();
+
+            // If vault is locked and saved credentials exist for a secret-requiring provider,
+            // give a direct actionable prompt to unlock instead of a cryptic missing-key error.
+            if !st.is_unlocked()
+                && st.active_provider_missing_secret()
+                && st.has_saved_credentials()
+            {
+                st.set_error_notice(
+                    SyncNotice::VaultLockedForTest,
+                    "Vault is locked. Unlock the vault first to restore saved provider credentials before testing connection.",
+                );
+                return vec![HostAction::NotifyPluginUi];
+            }
+
+            let should_persist = st.is_unlocked()
+                && cfg.remember_encrypted_credentials
+                && !sec.is_empty()
+                && !st.config_root.as_os_str().is_empty();
             st.status = SyncStatus::Busy(SyncOp::Testing);
-            (cfg, sec, st.runtime.clone())
+            st.status_notice = None;
+            (cfg, sec, should_persist, st.runtime.clone())
         };
 
         let Some(rt) = runtime else {
             let mut st = self.inner.write();
-            st.status = SyncStatus::Error("async runtime unavailable".to_string());
+            st.set_raw_error("async runtime unavailable");
             return vec![HostAction::NotifyPluginUi];
         };
 
         let coord = Arc::clone(self);
         rt.spawn(async move {
             let result = match build_provider(&cfg, &secrets) {
-                Ok(provider) => provider.test_connection().await.map_err(|e| e.to_string()),
-                Err(err) => Err(err.to_string()),
+                Ok(provider) => provider.test_connection().await,
+                Err(err) => Err(err),
             };
-            let mut st = coord.inner.write();
             match result {
                 Ok(msg) => {
-                    st.status = SyncStatus::Ready(msg);
-                    drop(st);
+                    {
+                        let mut st = coord.inner.write();
+                        st.status = SyncStatus::Ready(msg);
+                        st.status_notice = None;
+                    }
+                    if should_persist_on_ok {
+                        coord.persist_credentials_quietly();
+                    }
                     coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                 }
                 Err(err) => {
-                    st.status = SyncStatus::Error(err);
-                    drop(st);
+                    coord.inner.write().set_sync_error(&err);
                     coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                 }
             }
@@ -1051,6 +1628,8 @@ impl CloudSyncCoordinator {
             cred_store,
             ssh_dir,
             vault_path,
+            has_config_root,
+            secrets_gen,
             base_snap,
             runtime,
         ) = {
@@ -1059,22 +1638,22 @@ impl CloudSyncCoordinator {
                 return Vec::new();
             }
             let Some(pass) = st.passphrase.clone() else {
-                st.status = SyncStatus::Error(
-                    "Unlock the sync vault with your passphrase first".to_string(),
+                st.set_error_notice(
+                    SyncNotice::VaultLockedForSync,
+                    "Vault is locked. Unlock the sync vault with your passphrase first.",
                 );
                 return vec![HostAction::NotifyPluginUi];
             };
             let Some(snap_provider) = st.snapshot_provider.clone() else {
-                st.status = SyncStatus::Error("settings snapshot service unavailable".to_string());
+                st.set_raw_error("settings snapshot service unavailable");
                 return vec![HostAction::NotifyPluginUi];
             };
-            let mut cfg = st.config.clone();
-            let mut sec = st.secrets.clone();
-            let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
-            cfg.sanitize();
-            st.config = cfg.clone();
-            st.secrets = sec.clone();
+            let (_, sec) = st.collect_persistable_secrets();
+            st.config.sanitize();
+            let cfg = st.config.clone();
+            let has_root = !st.config_root.as_os_str().is_empty();
             st.status = SyncStatus::Busy(SyncOp::Pushing);
+            st.status_notice = None;
             (
                 cfg,
                 sec,
@@ -1084,6 +1663,8 @@ impl CloudSyncCoordinator {
                 Arc::clone(&st.credential_store),
                 st.effective_ssh_dir(),
                 st.credentials_vault_path(),
+                has_root,
+                st.secrets_gen,
                 st.last_synced_base.clone(),
                 st.runtime.clone(),
             )
@@ -1091,7 +1672,7 @@ impl CloudSyncCoordinator {
 
         let Some(rt) = runtime else {
             let mut st = self.inner.write();
-            st.status = SyncStatus::Error("async runtime unavailable".to_string());
+            st.set_raw_error("async runtime unavailable");
             return vec![HostAction::NotifyPluginUi];
         };
 
@@ -1100,7 +1681,8 @@ impl CloudSyncCoordinator {
             let provider = match build_provider(&cfg, &secrets) {
                 Ok(p) => p,
                 Err(err) => {
-                    coord.fail_sync(err.to_string());
+                    coord.inner.write().set_sync_error(&err);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                     return;
                 }
             };
@@ -1129,15 +1711,21 @@ impl CloudSyncCoordinator {
                     created_gist_id,
                     pushed_snapshot,
                 } => {
-                    if cfg.remember_encrypted_credentials && !secrets.is_empty() {
+                    let saved_creds = if cfg.remember_encrypted_credentials
+                        && has_config_root
+                        && !secrets.is_empty()
+                    {
                         let pass_c = pass.clone();
                         let sec_c = secrets.clone();
                         let vp = vault_path.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = save_encrypted_credentials(&vp, &sec_c, &pass_c);
+                        tokio::task::spawn_blocking(move || {
+                            save_encrypted_credentials(&vp, &sec_c, &pass_c).is_ok()
                         })
-                        .await;
-                    }
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
 
                     // Record encrypted revision snapshot on blocking pool.
                     if let Some(ref snap) = pushed_snapshot {
@@ -1162,6 +1750,13 @@ impl CloudSyncCoordinator {
 
                     let updated_toml = {
                         let mut st = coord.inner.write();
+                        if saved_creds {
+                            st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
+                            st.sealed_session_secrets = None;
+                            if st.secrets_gen == secrets_gen {
+                                st.persisted_secrets_gen = secrets_gen;
+                            }
+                        }
                         if let Some(gid) = created_gist_id {
                             st.config.gist_id.clone_from(&gid);
                             st.inputs.gist_id.set_text(gid);
@@ -1173,11 +1768,12 @@ impl CloudSyncCoordinator {
                         st.last_synced_base = pushed_snapshot;
                         st.active_conflict = None;
                         let msg = format!("Pushed encrypted vault (rev {revision})");
-                        st.status = SyncStatus::Synced {
-                            at: updated_at,
+                        st.set_synced_notice(
+                            updated_at,
                             revision,
-                            message: msg,
-                        };
+                            SyncNotice::Pushed { revision },
+                            msg,
+                        );
                         st.config.to_toml()
                     };
 
@@ -1193,6 +1789,10 @@ impl CloudSyncCoordinator {
                     remote_hash,
                     conflict_session,
                 } => {
+                    if cfg.remember_encrypted_credentials && has_config_root && !secrets.is_empty()
+                    {
+                        coord.persist_credentials_quietly();
+                    }
                     {
                         let mut st = coord.inner.write();
                         st.active_conflict = conflict_session.map(|c| *c);
@@ -1202,6 +1802,7 @@ impl CloudSyncCoordinator {
                             remote_revision,
                             remote_hash,
                         };
+                        st.status_notice = None;
                     }
                     coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                 }
@@ -1216,28 +1817,40 @@ impl CloudSyncCoordinator {
 
     /// Downloads, authenticates, decrypts, and live-applies the remote encrypted envelope/vault.
     pub fn pull_now(self: &Arc<Self>) -> Vec<HostAction> {
-        let (cfg, secrets, pass, snap_provider, contributors, cred_store, ssh_dir, runtime) = {
+        let (
+            cfg,
+            secrets,
+            pass,
+            snap_provider,
+            contributors,
+            cred_store,
+            ssh_dir,
+            vault_path,
+            has_config_root,
+            secrets_gen,
+            runtime,
+        ) = {
             let mut st = self.inner.write();
             if st.is_busy() {
                 return Vec::new();
             }
             let Some(pass) = st.passphrase.clone() else {
-                st.status = SyncStatus::Error(
-                    "Unlock the sync vault with your passphrase first".to_string(),
+                st.set_error_notice(
+                    SyncNotice::VaultLockedForSync,
+                    "Vault is locked. Unlock the sync vault with your passphrase first.",
                 );
                 return vec![HostAction::NotifyPluginUi];
             };
             let Some(snap_provider) = st.snapshot_provider.clone() else {
-                st.status = SyncStatus::Error("settings snapshot service unavailable".to_string());
+                st.set_raw_error("settings snapshot service unavailable");
                 return vec![HostAction::NotifyPluginUi];
             };
-            let mut cfg = st.config.clone();
-            let mut sec = st.secrets.clone();
-            let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
-            cfg.sanitize();
-            st.config = cfg.clone();
-            st.secrets = sec.clone();
+            let (_, sec) = st.collect_persistable_secrets();
+            st.config.sanitize();
+            let cfg = st.config.clone();
+            let has_root = !st.config_root.as_os_str().is_empty();
             st.status = SyncStatus::Busy(SyncOp::Pulling);
+            st.status_notice = None;
             (
                 cfg,
                 sec,
@@ -1246,13 +1859,16 @@ impl CloudSyncCoordinator {
                 st.sync_contributors.clone(),
                 Arc::clone(&st.credential_store),
                 st.effective_ssh_dir(),
+                st.credentials_vault_path(),
+                has_root,
+                st.secrets_gen,
                 st.runtime.clone(),
             )
         };
 
         let Some(rt) = runtime else {
             let mut st = self.inner.write();
-            st.status = SyncStatus::Error("async runtime unavailable".to_string());
+            st.set_raw_error("async runtime unavailable");
             return vec![HostAction::NotifyPluginUi];
         };
 
@@ -1261,7 +1877,8 @@ impl CloudSyncCoordinator {
             let provider = match build_provider(&cfg, &secrets) {
                 Ok(p) => p,
                 Err(err) => {
-                    coord.fail_sync(err.to_string());
+                    coord.inner.write().set_sync_error(&err);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                     return;
                 }
             };
@@ -1280,9 +1897,29 @@ impl CloudSyncCoordinator {
 
             match outcome {
                 PullOutcome::Empty => {
-                    let msg = "No remote encrypted vault found yet — push from this device first"
-                        .to_string();
-                    coord.inner.write().status = SyncStatus::Ready(msg);
+                    if cfg.remember_encrypted_credentials && has_config_root && !secrets.is_empty()
+                    {
+                        let pass_c = pass.clone();
+                        let sec_c = secrets.clone();
+                        let vp = vault_path.clone();
+                        let saved = tokio::task::spawn_blocking(move || {
+                            save_encrypted_credentials(&vp, &sec_c, &pass_c).is_ok()
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if saved {
+                            let mut st = coord.inner.write();
+                            st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
+                            st.sealed_session_secrets = None;
+                            if st.secrets_gen == secrets_gen {
+                                st.persisted_secrets_gen = secrets_gen;
+                            }
+                        }
+                    }
+                    coord.inner.write().set_ready_notice(
+                        SyncNotice::NoRemoteVaultYet,
+                        "No remote encrypted vault found yet — push from this device first",
+                    );
                     coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                 }
                 PullOutcome::Pulled {
@@ -1297,6 +1934,22 @@ impl CloudSyncCoordinator {
                     pre_pull_snapshot,
                     pulled_snapshot,
                 } => {
+                    let saved_creds = if cfg.remember_encrypted_credentials
+                        && has_config_root
+                        && !secrets.is_empty()
+                    {
+                        let pass_c = pass.clone();
+                        let sec_c = secrets.clone();
+                        let vp = vault_path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            save_encrypted_credentials(&vp, &sec_c, &pass_c).is_ok()
+                        })
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+
                     if let Some(pre) = pre_pull_snapshot {
                         coord
                             .record_history_entry_async(
@@ -1319,6 +1972,13 @@ impl CloudSyncCoordinator {
 
                     let updated_toml = {
                         let mut st = coord.inner.write();
+                        if saved_creds {
+                            st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
+                            st.sealed_session_secrets = None;
+                            if st.secrets_gen == secrets_gen {
+                                st.persisted_secrets_gen = secrets_gen;
+                            }
+                        }
                         st.config.last_synced_hash = Some(envelope_hash);
                         st.config.last_synced_revision = revision;
                         st.config.last_synced_at = Some(updated_at.clone());
@@ -1328,11 +1988,15 @@ impl CloudSyncCoordinator {
                         let msg = format!(
                             "Pulled & applied encrypted vault from {remote_device} (rev {revision})"
                         );
-                        st.status = SyncStatus::Synced {
-                            at: updated_at,
+                        st.set_synced_notice(
+                            updated_at,
                             revision,
-                            message: msg,
-                        };
+                            SyncNotice::Pulled {
+                                remote_device,
+                                revision,
+                            },
+                            msg,
+                        );
                         st.config.to_toml()
                     };
 
@@ -1366,11 +2030,14 @@ impl CloudSyncCoordinator {
                 return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
             };
             let Some(pass) = st.passphrase.clone() else {
-                st.status =
-                    SyncStatus::Error("Unlock vault before applying conflict merge".to_string());
+                st.set_error_notice(
+                    SyncNotice::VaultLockedForAction,
+                    "Unlock vault before applying conflict merge",
+                );
                 return vec![HostAction::NotifyPluginUi];
             };
             st.status = SyncStatus::Busy(SyncOp::Merging);
+            st.status_notice = None;
             (
                 session,
                 st.config.clone(),
@@ -1475,9 +2142,9 @@ impl CloudSyncCoordinator {
                     active.wipe_secrets();
                 }
                 st.active_conflict = None;
-                st.status = SyncStatus::Ready(
-                    "Merged conflict resolution applied locally — click Push Now to publish"
-                        .to_string(),
+                st.set_ready_notice(
+                    SyncNotice::ConflictMergeApplied,
+                    "Merged conflict resolution applied locally — click Push Now to publish",
                 );
                 st.config.to_toml()
             };
@@ -1529,8 +2196,10 @@ impl CloudSyncCoordinator {
                 )
             };
             let Some(pass) = pass else {
-                st.status =
-                    SyncStatus::Error("Unlock the vault before creating a snapshot".to_string());
+                st.set_error_notice(
+                    SyncNotice::VaultLockedForAction,
+                    "Unlock the vault before creating a snapshot",
+                );
                 return vec![HostAction::NotifyPluginUi];
             };
             (
@@ -1591,8 +2260,10 @@ impl CloudSyncCoordinator {
                     },
                 )
                 .await;
-            coord.inner.write().status =
-                SyncStatus::Ready("Saved encrypted checkpoint snapshot".to_string());
+            coord.inner.write().set_ready_notice(
+                SyncNotice::CheckpointSaved,
+                "Saved encrypted checkpoint snapshot",
+            );
             coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
         });
 
@@ -1624,8 +2295,10 @@ impl CloudSyncCoordinator {
         };
 
         let (Some(entry), Some(pass)) = (entry_opt, pass_opt) else {
-            self.inner.write().status =
-                SyncStatus::Error("Unlock the vault to inspect encrypted snapshots".to_string());
+            self.inner.write().set_error_notice(
+                SyncNotice::VaultLockedForAction,
+                "Unlock the vault to inspect encrypted snapshots",
+            );
             return vec![HostAction::NotifyPluginUi];
         };
 
@@ -1690,13 +2363,17 @@ impl CloudSyncCoordinator {
                 )
             };
             let Some(pass) = pass else {
-                st.status = SyncStatus::Error("Unlock the vault before rolling back".to_string());
+                st.set_error_notice(
+                    SyncNotice::VaultLockedForAction,
+                    "Unlock the vault before rolling back",
+                );
                 return vec![HostAction::NotifyPluginUi];
             };
             let store = st.ensure_history_store(&vault_id, &namespace).clone();
             let hpath = (!st.config_root.as_os_str().is_empty())
                 .then(|| history_file_path_for(&st.config_root, &vault_id));
             st.status = SyncStatus::Busy(SyncOp::RollingBack);
+            st.status_notice = None;
             st.pending_rollback_id = None;
             (
                 vault_id,
@@ -1766,7 +2443,7 @@ impl CloudSyncCoordinator {
                 if let Some(ref p) = hpath_clone {
                     let _ = store_mut.save_to_disk(p);
                 }
-                Ok::<_, crate::crypto::CryptoError>((store_mut, res))
+                Ok::<_, CryptoError>((store_mut, res))
             })
             .await;
 
@@ -1830,10 +2507,15 @@ impl CloudSyncCoordinator {
             {
                 let mut st = coord.inner.write();
                 st.history_stores.insert(vault_id, updated_store);
-                st.status = SyncStatus::Ready(format!(
-                    "Rolled back to rev {} (safety backup saved automatically)",
-                    rollback.target_entry.revision
-                ));
+                st.set_ready_notice(
+                    SyncNotice::RolledBack {
+                        revision: rollback.target_entry.revision,
+                    },
+                    format!(
+                        "Rolled back to rev {} (safety backup saved automatically)",
+                        rollback.target_entry.revision
+                    ),
+                );
                 let _ = namespace;
             }
 
@@ -1862,21 +2544,23 @@ impl CloudSyncCoordinator {
                 return Vec::new();
             }
             let Some(team) = st.config.find_team_vault(&vault_id).cloned() else {
-                st.status = SyncStatus::Error(format!("Team vault '{vault_id}' not found"));
+                st.set_raw_error(format!("Team vault '{vault_id}' not found"));
                 return vec![HostAction::NotifyPluginUi];
             };
             let Some(team_pass) = st.team_passphrases.get(&vault_id).cloned() else {
                 st.active_team_unlock_id = Some(vault_id);
-                st.status = SyncStatus::Error(format!(
+                st.set_raw_error(format!(
                     "Unlock team vault '{}' with its passphrase first",
                     team.name
                 ));
                 return vec![HostAction::NotifyPluginUi];
             };
+            let (_, sec) = st.collect_persistable_secrets();
             st.status = SyncStatus::Busy(SyncOp::TeamSyncing);
+            st.status_notice = None;
             (
                 st.config.clone(),
-                st.secrets.clone(),
+                sec,
                 team,
                 team_pass,
                 st.snapshot_provider.clone(),
@@ -1991,7 +2675,7 @@ impl CloudSyncCoordinator {
                 return Vec::new();
             }
             let Some(team) = st.config.find_team_vault(&vault_id).cloned() else {
-                st.status = SyncStatus::Error(format!("Team vault '{vault_id}' not found"));
+                st.set_raw_error(format!("Team vault '{vault_id}' not found"));
                 return vec![HostAction::NotifyPluginUi];
             };
             // Immediate UI-layer ReadOnly policy block (in addition to engine-layer enforcement!)
@@ -2001,21 +2685,23 @@ impl CloudSyncCoordinator {
                     team.name
                 );
                 st.team_statuses.insert(vault_id, err_msg.clone());
-                st.status = SyncStatus::Error(err_msg);
+                st.set_raw_error(err_msg);
                 return vec![HostAction::NotifyPluginUi];
             }
             let Some(team_pass) = st.team_passphrases.get(&vault_id).cloned() else {
                 st.active_team_unlock_id = Some(vault_id);
-                st.status = SyncStatus::Error(format!(
+                st.set_raw_error(format!(
                     "Unlock team vault '{}' with its passphrase first",
                     team.name
                 ));
                 return vec![HostAction::NotifyPluginUi];
             };
+            let (_, sec) = st.collect_persistable_secrets();
             st.status = SyncStatus::Busy(SyncOp::TeamSyncing);
+            st.status_notice = None;
             (
                 st.config.clone(),
-                st.secrets.clone(),
+                sec,
                 team,
                 team_pass,
                 st.snapshot_provider.clone(),
@@ -2143,87 +2829,99 @@ impl CloudSyncCoordinator {
     }
 
     /// Saves the currently open Team Vault Editor modal into `config.team_vaults`.
-    pub fn save_team_editor(&self) -> Vec<HostAction> {
-        let mut st = self.inner.write();
-        let Some(editor) = st.team_editor.clone() else {
-            return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
-        };
-
-        let raw_name = st.inputs.team_name.text().trim().to_string();
-        let raw_id = st.inputs.team_vault_id.text().trim().to_string();
-        let raw_pass = st.inputs.team_passphrase.text().to_string();
-        let folder_override = st.inputs.team_folder_override.text().trim().to_string();
-        let gist_override = st.inputs.team_gist_override.text().trim().to_string();
-
-        if raw_name.is_empty() {
-            if let Some(ref mut ed) = st.team_editor {
-                ed.validation_error = Some("Team vault name must not be empty".to_string());
-            }
-            return vec![HostAction::NotifyPluginUi];
-        }
-        if !editor.categories.any_selected() {
-            if let Some(ref mut ed) = st.team_editor {
-                ed.validation_error = Some("Select at least one team sync category".to_string());
-            }
-            return vec![HostAction::NotifyPluginUi];
-        }
-        if !raw_pass.is_empty()
-            && let Err(err) = validate_passphrase(&raw_pass)
-        {
-            if let Some(ref mut ed) = st.team_editor {
-                ed.validation_error = Some(err.to_string());
-            }
-            return vec![HostAction::NotifyPluginUi];
-        }
-
-        let vault_id = if let Some(ref existing) = editor.editing_vault_id {
-            existing.clone()
-        } else if raw_id.is_empty() {
-            sanitize_vault_id(&raw_name.to_ascii_lowercase().replace(' ', "-"))
-        } else {
-            sanitize_vault_id(&raw_id)
-        };
-
-        let folder_opt = (!folder_override.is_empty()).then_some(folder_override);
-        let gist_opt = (!gist_override.is_empty()).then_some(gist_override);
-
-        if let Some(existing) = st.config.find_team_vault_mut(&vault_id) {
-            existing.name = raw_name;
-            existing.role = editor.role;
-            existing.categories = editor.categories;
-            existing.cipher = editor.cipher;
-            existing.folder_override = folder_opt;
-            existing.gist_id_override = gist_opt;
-        } else {
-            let mut tv = TeamVaultConfig {
-                vault_id: vault_id.clone(),
-                name: raw_name,
-                enabled: true,
-                role: editor.role,
-                categories: editor.categories,
-                cipher: editor.cipher,
-                kdf_profile: st.config.vault_kdf_profile,
-                folder_override: folder_opt,
-                gist_id_override: gist_opt,
-                ..TeamVaultConfig::default()
+    pub fn save_team_editor(self: &Arc<Self>) -> Vec<HostAction> {
+        let (save, should_persist) = {
+            let mut st = self.inner.write();
+            let Some(editor) = st.team_editor.clone() else {
+                return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
             };
-            tv.sanitize();
-            st.config.team_vaults.push(tv);
-        }
 
-        if !raw_pass.is_empty() {
-            st.team_passphrases
-                .insert(vault_id.clone(), Zeroizing::new(raw_pass.clone()));
-            st.secrets.team_passphrases.insert(vault_id, raw_pass);
-        }
-        st.inputs.team_passphrase.clear();
-        st.inputs.focused = None;
-        st.team_editor = None;
+            let raw_name = st.inputs.team_name.text().trim().to_string();
+            let raw_id = st.inputs.team_vault_id.text().trim().to_string();
+            let raw_pass = st.inputs.team_passphrase.text().to_string();
+            let folder_override = st.inputs.team_folder_override.text().trim().to_string();
+            let gist_override = st.inputs.team_gist_override.text().trim().to_string();
 
-        let save = HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: st.config.to_toml(),
+            if raw_name.is_empty() {
+                if let Some(ref mut ed) = st.team_editor {
+                    ed.validation_error = Some("Team vault name must not be empty".to_string());
+                }
+                return vec![HostAction::NotifyPluginUi];
+            }
+            if !editor.categories.any_selected() {
+                if let Some(ref mut ed) = st.team_editor {
+                    ed.validation_error =
+                        Some("Select at least one team sync category".to_string());
+                }
+                return vec![HostAction::NotifyPluginUi];
+            }
+            if !raw_pass.is_empty()
+                && let Err(err) = validate_passphrase(&raw_pass)
+            {
+                if let Some(ref mut ed) = st.team_editor {
+                    ed.validation_error = Some(err.to_string());
+                }
+                return vec![HostAction::NotifyPluginUi];
+            }
+
+            let vault_id = if let Some(ref existing) = editor.editing_vault_id {
+                existing.clone()
+            } else if raw_id.is_empty() {
+                sanitize_vault_id(&raw_name.to_ascii_lowercase().replace(' ', "-"))
+            } else {
+                sanitize_vault_id(&raw_id)
+            };
+
+            let folder_opt = (!folder_override.is_empty()).then_some(folder_override);
+            let gist_opt = (!gist_override.is_empty()).then_some(gist_override);
+
+            if let Some(existing) = st.config.find_team_vault_mut(&vault_id) {
+                existing.name = raw_name;
+                existing.role = editor.role;
+                existing.categories = editor.categories;
+                existing.cipher = editor.cipher;
+                existing.folder_override = folder_opt;
+                existing.gist_id_override = gist_opt;
+            } else {
+                let mut tv = TeamVaultConfig {
+                    vault_id: vault_id.clone(),
+                    name: raw_name,
+                    enabled: true,
+                    role: editor.role,
+                    categories: editor.categories,
+                    cipher: editor.cipher,
+                    kdf_profile: st.config.vault_kdf_profile,
+                    folder_override: folder_opt,
+                    gist_id_override: gist_opt,
+                    ..TeamVaultConfig::default()
+                };
+                tv.sanitize();
+                st.config.team_vaults.push(tv);
+            }
+
+            let mut pass_updated = false;
+            if !raw_pass.is_empty() {
+                st.team_passphrases
+                    .insert(vault_id.clone(), Zeroizing::new(raw_pass.clone()));
+                st.secrets.team_passphrases.insert(vault_id, raw_pass);
+                st.mark_secrets_dirty();
+                pass_updated = true;
+            }
+            st.inputs.team_passphrase.zeroize_and_clear();
+            st.inputs.focused = None;
+            st.team_editor = None;
+
+            let save = HostAction::SavePluginConfig {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                config: st.config.to_toml(),
+            };
+            let persist =
+                pass_updated && st.is_unlocked() && st.config.remember_encrypted_credentials;
+            (save, persist)
         };
+        if should_persist {
+            self.persist_credentials_quietly();
+        }
         vec![save, HostAction::CloseOverlay, HostAction::NotifyPluginUi]
     }
 
@@ -2313,7 +3011,7 @@ impl CloudSyncCoordinator {
     }
 
     fn fail_sync(&self, err: String) {
-        self.inner.write().status = SyncStatus::Error(err);
+        self.inner.write().set_raw_error(err);
         self.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
     }
 }
@@ -3334,5 +4032,369 @@ username = "deploy"
         let _ = std::fs::remove_dir_all(&sync_dir);
         let _ = std::fs::remove_dir_all(&dev_a_root);
         let _ = std::fs::remove_dir_all(&dev_b_root);
+    }
+
+    fn sample_multi_provider_config() -> CloudSyncConfig {
+        CloudSyncConfig {
+            provider: ProviderKind::S3,
+            s3_endpoint: "http://10.0.0.100:9001".to_string(),
+            s3_region: "auto".to_string(),
+            s3_bucket: "backup-desktop".to_string(),
+            s3_object_key: "pawsh-sync".to_string(),
+            s3_access_key_id: "S0CE2719GbTSJ3P2aYsT".to_string(),
+            s3_force_path_style: true,
+            s3_allow_insecure_http: true,
+            webdav_url: "https://dav.example.com/remote.php/dav/files/alice".to_string(),
+            webdav_path: "pawsh-sync-v1.json".to_string(),
+            webdav_username: "alice".to_string(),
+            webdav_auth_mode: WebDavAuthMode::Basic,
+            gist_id: "gist-12345".to_string(),
+            gist_filename: "pawsh-sync-v1.json".to_string(),
+            team_vaults: vec![TeamVaultConfig {
+                vault_id: "sre-prod".to_string(),
+                name: "SRE Prod".to_string(),
+                ..TeamVaultConfig::default()
+            }],
+            ..CloudSyncConfig::default()
+        }
+    }
+
+    fn assert_all_providers_build(cfg_base: &CloudSyncConfig, secrets: &ProviderSecrets) {
+        let mut s3_cfg = cfg_base.clone();
+        s3_cfg.provider = ProviderKind::S3;
+        assert!(
+            build_provider(&s3_cfg, secrets).is_ok(),
+            "S3 provider must build after unlock"
+        );
+
+        let mut dav_cfg = cfg_base.clone();
+        dav_cfg.provider = ProviderKind::WebDav;
+        assert!(
+            build_provider(&dav_cfg, secrets).is_ok(),
+            "WebDAV provider must build after unlock"
+        );
+
+        let mut gist_cfg = cfg_base.clone();
+        gist_cfg.provider = ProviderKind::GitHubGist;
+        assert!(
+            build_provider(&gist_cfg, secrets).is_ok(),
+            "GitHub Gist provider must build after unlock"
+        );
+    }
+
+    #[test]
+    fn disk_mode_lock_and_unlock_preserves_s3_webdav_gist_and_team_credentials() {
+        let root = std::env::temp_dir().join(format!("pawsh-lock-disk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let coord = Arc::new(CloudSyncCoordinator::default());
+        let cfg = sample_multi_provider_config();
+        {
+            let mut st = coord.inner.write();
+            st.active = true;
+            st.config_root = root.clone();
+            st.config = cfg.clone();
+            st.config.remember_encrypted_credentials = true;
+            st.inputs.sync_from_config(&cfg);
+            st.inputs.passphrase.set_text("master-pass-2026");
+        }
+
+        // 1. Unlock vault, then enter S3/WebDAV/Gist/Team secrets (without pushing first!).
+        coord.unlock_vault();
+        assert!(coord.inner.read().is_unlocked());
+        {
+            let mut st = coord.inner.write();
+            st.inputs
+                .s3_secret_key
+                .set_text("s3-secret-key-super-secret-01");
+            st.inputs.webdav_password.set_text("webdav-app-password-02");
+            st.inputs.github_pat.set_text("ghp_github_gist_token_03");
+            st.team_passphrases.insert(
+                "sre-prod".to_string(),
+                Zeroizing::new("team-sre-passphrase-04".to_string()),
+            );
+            st.mark_secrets_dirty();
+        }
+
+        // 2. Lock vault -> must persist credentials.enc atomically BEFORE wiping RAM!
+        coord.lock_vault();
+        {
+            let st = coord.inner.read();
+            assert!(!st.is_unlocked());
+            assert!(st.passphrase.is_none());
+            assert!(st.secrets.is_empty());
+            assert!(st.team_passphrases.is_empty());
+            assert!(st.inputs.s3_secret_key.is_empty());
+            assert!(st.inputs.webdav_password.is_empty());
+            assert!(st.inputs.github_pat.is_empty());
+            assert!(st.has_encrypted_vault_on_disk());
+            assert!(st.sealed_session_secrets.is_none());
+            assert!(st.saved_secret_hints.s3_secret_access_key);
+            assert!(st.saved_secret_hints.webdav_password);
+            assert!(st.saved_secret_hints.github_pat);
+            assert!(st.saved_secret_hints.team_vault_ids.contains("sre-prod"));
+            assert_eq!(st.status, SyncStatus::Locked);
+        }
+
+        // Verify disk file has ZERO plaintext secret strings.
+        let disk_raw = std::fs::read_to_string(credentials_vault_path_for(&root)).unwrap();
+        assert!(!disk_raw.contains("s3-secret-key-super-secret-01"));
+        assert!(!disk_raw.contains("webdav-app-password-02"));
+        assert!(!disk_raw.contains("ghp_github_gist_token_03"));
+        assert!(!disk_raw.contains("team-sre-passphrase-04"));
+
+        // 3. Attempting TestConnection / PushNow / PullNow while locked gives actionable notices.
+        coord.test_connection();
+        assert_eq!(
+            coord.inner.read().status_notice,
+            Some(SyncNotice::VaultLockedForTest)
+        );
+        coord.push_now(false);
+        assert_eq!(
+            coord.inner.read().status_notice,
+            Some(SyncNotice::VaultLockedForSync)
+        );
+        coord.pull_now();
+        assert_eq!(
+            coord.inner.read().status_notice,
+            Some(SyncNotice::VaultLockedForSync)
+        );
+
+        // 4. Wrong passphrase fails cleanly without unlocking.
+        coord
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("wrong-passphrase-999");
+        coord.unlock_vault();
+        assert!(!coord.inner.read().is_unlocked());
+        assert_eq!(
+            coord.inner.read().status_notice,
+            Some(SyncNotice::WrongPassphrase)
+        );
+
+        // 5. Right passphrase unlocks & restores ALL provider + team credentials!
+        coord
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("master-pass-2026");
+        coord.unlock_vault();
+        {
+            let st = coord.inner.read();
+            assert!(st.is_unlocked());
+            assert_eq!(
+                st.status_notice,
+                Some(SyncNotice::VaultUnlockedRestoredDisk)
+            );
+            assert_eq!(
+                st.secrets.s3_secret_access_key,
+                "s3-secret-key-super-secret-01"
+            );
+            assert_eq!(
+                st.inputs.s3_secret_key.text(),
+                "s3-secret-key-super-secret-01"
+            );
+            assert_eq!(st.secrets.webdav_password, "webdav-app-password-02");
+            assert_eq!(st.inputs.webdav_password.text(), "webdav-app-password-02");
+            assert_eq!(st.secrets.github_pat, "ghp_github_gist_token_03");
+            assert_eq!(st.inputs.github_pat.text(), "ghp_github_gist_token_03");
+            assert_eq!(
+                st.team_passphrases.get("sre-prod").map(|p| p.as_str()),
+                Some("team-sre-passphrase-04")
+            );
+            assert!(st.is_provider_configured());
+            assert_all_providers_build(&st.config, &st.secrets);
+        }
+
+        // 6. Simulate app restart with a brand-new coordinator pointing at the same config_root.
+        let coord2 = Arc::new(CloudSyncCoordinator::default());
+        {
+            let mut st = coord2.inner.write();
+            st.active = true;
+            st.config_root = root.clone();
+            st.config = cfg.clone();
+            st.inputs.sync_from_config(&cfg);
+            assert!(st.has_encrypted_vault_on_disk());
+            assert!(
+                st.saved_secret_hints
+                    .has_secret_for(CloudSyncInputFocus::S3SecretKey, true)
+            );
+            st.inputs.passphrase.set_text("master-pass-2026");
+        }
+        coord2.unlock_vault();
+        {
+            let st = coord2.inner.read();
+            assert!(st.is_unlocked());
+            assert_eq!(
+                st.secrets.s3_secret_access_key,
+                "s3-secret-key-super-secret-01"
+            );
+            assert_eq!(st.secrets.webdav_password, "webdav-app-password-02");
+            assert_eq!(st.secrets.github_pat, "ghp_github_gist_token_03");
+            assert_all_providers_build(&st.config, &st.secrets);
+        }
+
+        // 7. Editing secret while unlocked -> lock -> unlock preserves the NEW secret.
+        {
+            let mut st = coord2.inner.write();
+            st.inputs.s3_secret_key.set_text("s3-rotated-secret-v2");
+            st.mark_secrets_dirty();
+        }
+        coord2.lock_vault();
+        coord2
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("master-pass-2026");
+        coord2.unlock_vault();
+        {
+            let st = coord2.inner.read();
+            assert_eq!(st.secrets.s3_secret_access_key, "s3-rotated-secret-v2");
+            assert_eq!(st.inputs.s3_secret_key.text(), "s3-rotated-secret-v2");
+            assert_all_providers_build(&st.config, &st.secrets);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn memory_only_mode_lock_and_unlock_preserves_credentials_without_touching_disk() {
+        let root = std::env::temp_dir().join(format!("pawsh-lock-ram-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let coord = Arc::new(CloudSyncCoordinator::default());
+        let mut cfg = sample_multi_provider_config();
+        cfg.remember_encrypted_credentials = false;
+        {
+            let mut st = coord.inner.write();
+            st.active = true;
+            st.config_root = root.clone();
+            st.config = cfg.clone();
+            st.inputs.sync_from_config(&cfg);
+            st.inputs.passphrase.set_text("session-master-pass-88");
+        }
+
+        // 1. Unlock in memory-only mode and configure S3 + WebDAV + GitHub Gist secrets.
+        coord.unlock_vault();
+        {
+            let mut st = coord.inner.write();
+            assert!(st.is_unlocked());
+            st.inputs.s3_secret_key.set_text("ram-only-s3-secret");
+            st.inputs.webdav_password.set_text("ram-only-dav-pass");
+            st.inputs.github_pat.set_text("ghp_ram_only_token");
+            st.mark_secrets_dirty();
+        }
+
+        // 2. Lock vault -> must NOT create credentials.enc, MUST wipe plaintext RAM, MUST seal in-memory!
+        coord.lock_vault();
+        assert!(!credentials_vault_path_for(&root).exists());
+        {
+            let st = coord.inner.read();
+            assert!(!st.is_unlocked());
+            assert!(st.passphrase.is_none());
+            assert!(st.secrets.is_empty());
+            assert!(st.inputs.s3_secret_key.is_empty());
+            assert!(st.inputs.webdav_password.is_empty());
+            assert!(st.inputs.github_pat.is_empty());
+            let sealed = st
+                .sealed_session_secrets
+                .as_ref()
+                .expect("session secrets must be sealed encrypted in memory");
+            let sealed_str = String::from_utf8_lossy(sealed);
+            assert!(!sealed_str.contains("ram-only-s3-secret"));
+            assert!(!sealed_str.contains("ram-only-dav-pass"));
+            assert!(!sealed_str.contains("ghp_ram_only_token"));
+            assert!(st.has_saved_credentials());
+            assert!(st.saved_secret_hints.s3_secret_access_key);
+        }
+
+        // 3. Wrong passphrase fails and preserves the sealed blob.
+        coord
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("wrong-session-pass");
+        coord.unlock_vault();
+        assert!(!coord.inner.read().is_unlocked());
+        assert_eq!(
+            coord.inner.read().status_notice,
+            Some(SyncNotice::WrongPassphrase)
+        );
+        assert!(coord.inner.read().sealed_session_secrets.is_some());
+
+        // 4. Correct passphrase restores all 3 provider secrets cleanly without disk persistence!
+        coord
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("session-master-pass-88");
+        coord.unlock_vault();
+        assert!(!credentials_vault_path_for(&root).exists());
+        {
+            let st = coord.inner.read();
+            assert!(st.is_unlocked());
+            assert_eq!(
+                st.status_notice,
+                Some(SyncNotice::VaultUnlockedRestoredSession)
+            );
+            assert_eq!(st.secrets.s3_secret_access_key, "ram-only-s3-secret");
+            assert_eq!(st.inputs.s3_secret_key.text(), "ram-only-s3-secret");
+            assert_eq!(st.secrets.webdav_password, "ram-only-dav-pass");
+            assert_eq!(st.inputs.webdav_password.text(), "ram-only-dav-pass");
+            assert_eq!(st.secrets.github_pat, "ghp_ram_only_token");
+            assert_eq!(st.inputs.github_pat.text(), "ghp_ram_only_token");
+            assert_all_providers_build(&st.config, &st.secrets);
+        }
+
+        // 5. Deactivation wipes both RAM and in-memory sealed session bytes and still writes no file.
+        coord.lock_vault();
+        assert!(coord.inner.read().sealed_session_secrets.is_some());
+        coord.deactivate_and_lock();
+        assert!(coord.inner.read().sealed_session_secrets.is_none());
+        assert!(!credentials_vault_path_for(&root).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s3_missing_credential_errors_are_distinct_and_map_to_localized_notices() {
+        let mut cfg = sample_multi_provider_config();
+        let empty = ProviderSecrets::default();
+
+        // Access Key ID present, Secret Access Key missing:
+        let err = build_provider(&cfg, &empty)
+            .err()
+            .expect("missing secret must fail");
+        assert_eq!(
+            SyncNotice::from_sync_error(&err),
+            Some(SyncNotice::MissingS3SecretKey)
+        );
+
+        // Access Key ID missing, Secret Access Key present:
+        cfg.s3_access_key_id.clear();
+        let mut with_secret = ProviderSecrets::default();
+        with_secret.s3_secret_access_key = "secret-only".to_string();
+        let err_ak = build_provider(&cfg, &with_secret)
+            .err()
+            .expect("missing access key must fail");
+        assert_eq!(
+            SyncNotice::from_sync_error(&err_ak),
+            Some(SyncNotice::MissingS3AccessKey)
+        );
+
+        // Both missing:
+        let err_both = build_provider(&cfg, &empty)
+            .err()
+            .expect("missing both must fail");
+        assert_eq!(
+            SyncNotice::from_sync_error(&err_both),
+            Some(SyncNotice::MissingS3Credentials)
+        );
     }
 }

@@ -66,10 +66,23 @@ impl S3Provider {
         }
         let access = access_key_id.trim().to_string();
         let secret = secret_access_key.trim().to_string();
-        if access.is_empty() || secret.is_empty() {
-            return Err(SyncError::InvalidConfig(
-                "S3 Access Key ID and Secret Access Key are required".to_string(),
-            ));
+        match (access.is_empty(), secret.is_empty()) {
+            (true, true) => {
+                return Err(SyncError::InvalidConfig(
+                    "S3 Access Key ID and Secret Access Key are required".to_string(),
+                ));
+            }
+            (true, false) => {
+                return Err(SyncError::InvalidConfig(
+                    "S3 Access Key ID is required".to_string(),
+                ));
+            }
+            (false, true) => {
+                return Err(SyncError::InvalidConfig(
+                    "S3 Secret Access Key is required".to_string(),
+                ));
+            }
+            (false, false) => {}
         }
 
         let client = build_http_client()?;

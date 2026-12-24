@@ -4,14 +4,18 @@ use crate::PLUGIN_ID;
 use crate::config::{CloudSyncConfig, ProviderKind, WebDavAuthMode};
 use crate::crypto::{KdfProfile, PERSONAL_VAULT_ID, VaultCipher};
 use crate::i18n::CloudSyncKey;
-use crate::state::{CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SyncOp, SyncStatus};
+use crate::state::{
+    CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SavedSecretHints, SyncNotice, SyncOp,
+    SyncStatus,
+};
 use crate::team::TeamSyncedItemRecord;
 use crate::team_ui::{TeamVaultsRenderSnapshot, render_team_vaults_section};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::{HostAction, SyncScopeDescriptor};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, Divider, SecretInput, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, SecretInput,
+    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,9 +26,13 @@ pub struct SettingsRenderSnapshot {
     pub config: CloudSyncConfig,
     pub inputs: CloudSyncInputs,
     pub status: SyncStatus,
+    pub status_notice: Option<SyncNotice>,
     pub unlocked: bool,
     pub has_vault_on_disk: bool,
+    pub has_sealed_session_secrets: bool,
     pub has_ram_secrets: bool,
+    pub secrets_dirty: bool,
+    pub saved_secret_hints: SavedSecretHints,
     pub has_active_conflict: bool,
     pub personal_history_count: usize,
     pub discovered_contributors: Vec<SyncScopeDescriptor>,
@@ -32,6 +40,46 @@ pub struct SettingsRenderSnapshot {
     pub team_statuses: BTreeMap<String, String>,
     pub team_synced_items: BTreeMap<String, Vec<TeamSyncedItemRecord>>,
     pub active_team_unlock_id: Option<String>,
+}
+
+fn localize_notice(notice: &SyncNotice, view: &WorkspaceRenderView<'_>) -> SharedString {
+    match notice {
+        SyncNotice::VaultUnlockedInMemory => view.msg(CloudSyncKey::NoticeUnlockedInMemory),
+        SyncNotice::VaultUnlockedRestoredDisk => view.msg(CloudSyncKey::NoticeUnlockedRestoredDisk),
+        SyncNotice::VaultUnlockedRestoredSession => {
+            view.msg(CloudSyncKey::NoticeUnlockedRestoredSession)
+        }
+        SyncNotice::CredentialsSaved => view.msg(CloudSyncKey::NoticeCredsSaved),
+        SyncNotice::CredentialsMemoryOnly => view.msg(CloudSyncKey::NoticeCredsMemoryOnly),
+        SyncNotice::NoRemoteVaultYet => view.msg(CloudSyncKey::NoticeNoRemoteVault),
+        SyncNotice::Pushed { revision } => view.fmt(CloudSyncKey::notice_pushed(*revision)),
+        SyncNotice::Pulled {
+            remote_device,
+            revision,
+        } => view.fmt(CloudSyncKey::notice_pulled(
+            remote_device.as_str(),
+            *revision,
+        )),
+        SyncNotice::ConflictMergeApplied => view.msg(CloudSyncKey::NoticeConflictMerged),
+        SyncNotice::CheckpointSaved => view.msg(CloudSyncKey::NoticeCheckpointSaved),
+        SyncNotice::RolledBack { revision } => {
+            view.fmt(CloudSyncKey::notice_rolled_back(*revision))
+        }
+        SyncNotice::WeakPassphrase => view.msg(CloudSyncKey::ErrWeakPassphrase),
+        SyncNotice::WrongPassphrase => view.msg(CloudSyncKey::ErrWrongPassphrase),
+        SyncNotice::VaultLockedForSync => view.msg(CloudSyncKey::ErrUnlockRequiredForSync),
+        SyncNotice::VaultLockedForTest => view.msg(CloudSyncKey::ErrUnlockRequiredForTest),
+        SyncNotice::VaultLockedForSave => view.msg(CloudSyncKey::ErrUnlockRequiredForSave),
+        SyncNotice::VaultLockedForAction => view.msg(CloudSyncKey::ErrUnlockRequiredForAction),
+        SyncNotice::MissingS3Credentials => view.msg(CloudSyncKey::ErrMissingS3Credentials),
+        SyncNotice::MissingS3AccessKey => view.msg(CloudSyncKey::ErrMissingS3AccessKey),
+        SyncNotice::MissingS3SecretKey => view.msg(CloudSyncKey::ErrMissingS3SecretKey),
+        SyncNotice::MissingGithubPat => view.msg(CloudSyncKey::ErrMissingGithubPat),
+        SyncNotice::MissingEndpointUrl => view.msg(CloudSyncKey::ErrMissingEndpointUrl),
+        SyncNotice::InvalidS3Bucket => view.msg(CloudSyncKey::ErrInvalidS3Bucket),
+        SyncNotice::MissingFolderPath => view.msg(CloudSyncKey::ErrMissingFolderPath),
+        SyncNotice::HttpsRequired => view.msg(CloudSyncKey::ErrHttpsRequired),
+    }
 }
 
 pub fn render_settings_tab(
@@ -45,13 +93,23 @@ pub fn render_settings_tab(
     let busy = matches!(snap.status, SyncStatus::Busy(_));
     let cfg = &snap.config;
 
-    // 1. Status badge & subtitle
-    let (status_label, status_tone) = match &snap.status {
-        SyncStatus::Locked => (view.msg(CloudSyncKey::StatusLocked), Tone::Neutral),
-        SyncStatus::Ready(_) => (view.msg(CloudSyncKey::StatusReady), Tone::Accent),
-        SyncStatus::Busy(op) => (
+    // 1. Vault lock state badge + optional live operation/sync state badge
+    let vault_badge = if snap.unlocked {
+        Badge::new(view.msg(CloudSyncKey::StatusReady), comp)
+            .tone(Tone::Success)
+            .icon(IconName::Unlock)
+    } else {
+        Badge::new(view.msg(CloudSyncKey::StatusLocked), comp)
+            .tone(Tone::Neutral)
+            .icon(IconName::Lock)
+    };
+
+    let secondary_badge: Option<(SharedString, Tone)> = match &snap.status {
+        SyncStatus::Locked | SyncStatus::Ready(_) => None,
+        SyncStatus::Busy(op) => Some((
             match op {
                 SyncOp::Unlocking => view.msg(CloudSyncKey::StatusUnlocking),
+                SyncOp::Locking => view.msg(CloudSyncKey::StatusLocking),
                 SyncOp::Testing => view.msg(CloudSyncKey::StatusTesting),
                 SyncOp::Pushing => view.msg(CloudSyncKey::StatusPushing),
                 SyncOp::Pulling => view.msg(CloudSyncKey::StatusPulling),
@@ -60,11 +118,23 @@ pub fn render_settings_tab(
                 SyncOp::TeamSyncing => view.msg(CloudSyncKey::StatusTeamSyncing),
             },
             Tone::Accent,
-        ),
-        SyncStatus::Synced { .. } => (view.msg(CloudSyncKey::StatusSynced), Tone::Success),
-        SyncStatus::Conflict { .. } => (view.msg(CloudSyncKey::StatusConflict), Tone::Warning),
-        SyncStatus::Error(_) => (view.msg(CloudSyncKey::StatusError), Tone::Danger),
+        )),
+        SyncStatus::Synced { .. } => Some((view.msg(CloudSyncKey::StatusSynced), Tone::Success)),
+        SyncStatus::Conflict { .. } => {
+            Some((view.msg(CloudSyncKey::StatusConflict), Tone::Warning))
+        }
+        SyncStatus::Error(_) => Some((view.msg(CloudSyncKey::StatusError), Tone::Danger)),
     };
+
+    let mut status_badges = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(vault_badge);
+    if let Some((label, tone)) = secondary_badge {
+        status_badges = status_badges.child(Badge::new(label, comp).tone(tone));
+    }
 
     let last_sync_line = match &cfg.last_synced_at {
         Some(at) => view.fmt(CloudSyncKey::meta_last_sync(
@@ -194,11 +264,7 @@ pub fn render_settings_tab(
                                 .child(last_sync_line),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(Badge::new(status_label, comp).tone(status_tone)),
-                ),
+                .child(status_badges),
         )
         .child(action_bar);
 
@@ -322,25 +388,43 @@ pub fn render_settings_tab(
             );
         }
         SyncStatus::Error(err) => {
+            let text = snap.status_notice.as_ref().map_or_else(
+                || SharedString::from(err.clone()),
+                |n| localize_notice(n, view),
+            );
             root = root.child(
-                Banner::new("cloud-sync-error-banner", err.clone(), comp)
+                Banner::new("cloud-sync-error-banner", text, comp)
                     .tone(Tone::Danger)
                     .motion(motion),
             );
         }
-        SyncStatus::Ready(msg) if !msg.is_empty() => {
-            root = root.child(
-                Banner::new("cloud-sync-ready-banner", msg.clone(), comp)
-                    .tone(Tone::Accent)
-                    .motion(motion),
+        SyncStatus::Ready(msg) if !msg.is_empty() || snap.status_notice.is_some() => {
+            let text = snap.status_notice.as_ref().map_or_else(
+                || SharedString::from(msg.clone()),
+                |n| localize_notice(n, view),
             );
+            if !text.is_empty() {
+                root = root.child(
+                    Banner::new("cloud-sync-ready-banner", text, comp)
+                        .tone(Tone::Accent)
+                        .motion(motion),
+                );
+            }
         }
-        SyncStatus::Synced { message, .. } if !message.is_empty() => {
-            root = root.child(
-                Banner::new("cloud-sync-synced-banner", message.clone(), comp)
-                    .tone(Tone::Success)
-                    .motion(motion),
+        SyncStatus::Synced { message, .. }
+            if !message.is_empty() || snap.status_notice.is_some() =>
+        {
+            let text = snap.status_notice.as_ref().map_or_else(
+                || SharedString::from(message.clone()),
+                |n| localize_notice(n, view),
             );
+            if !text.is_empty() {
+                root = root.child(
+                    Banner::new("cloud-sync-synced-banner", text, comp)
+                        .tone(Tone::Success)
+                        .motion(motion),
+                );
+            }
         }
         _ => {}
     }
@@ -357,14 +441,115 @@ pub fn render_settings_tab(
         .child(SectionHeader::new(
             view.msg(CloudSyncKey::SectionEncryption),
             comp,
-        ))
-        .child(
+        ));
+
+    if snap.unlocked {
+        let summary_text = if cfg.remember_encrypted_credentials {
+            if snap.has_ram_secrets && snap.secrets_dirty {
+                view.msg(CloudSyncKey::VaultUnlockedSummaryPendingSave)
+            } else if snap.has_vault_on_disk || snap.has_ram_secrets {
+                view.msg(CloudSyncKey::VaultUnlockedSummaryDisk)
+            } else {
+                view.msg(CloudSyncKey::VaultUnlockedSummaryEmpty)
+            }
+        } else if snap.has_ram_secrets {
+            view.msg(CloudSyncKey::VaultUnlockedSummarySession)
+        } else {
+            view.msg(CloudSyncKey::VaultUnlockedSummaryEmpty)
+        };
+
+        let mut unlocked_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(view.msg(CloudSyncKey::StatusReady)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(summary_text),
+                    ),
+            );
+
+        if cfg.remember_encrypted_credentials && snap.has_ram_secrets && snap.secrets_dirty {
+            unlocked_row = unlocked_row.child(
+                div().flex_shrink_0().child(
+                    Button::new(
+                        "cloud-sync-btn-save-creds",
+                        view.msg(CloudSyncKey::ActionSaveCreds),
+                        comp,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Lock)
+                    .disabled(busy)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        s_save_creds(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::SaveCredentials,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
+            );
+        }
+
+        enc_section = enc_section.child(
+            Card::new(comp)
+                .tone(Tone::Success)
+                .padding(10.0)
+                .child(unlocked_row),
+        );
+    } else {
+        if snap.has_vault_on_disk {
+            enc_section = enc_section.child(
+                Banner::new(
+                    "cloud-sync-vault-detected",
+                    view.msg(CloudSyncKey::HintVaultPresent),
+                    comp,
+                )
+                .tone(Tone::Accent)
+                .motion(motion),
+            );
+        } else if snap.has_sealed_session_secrets {
+            enc_section = enc_section.child(
+                Banner::new(
+                    "cloud-sync-session-sealed",
+                    view.msg(CloudSyncKey::HintSessionVaultSealed),
+                    comp,
+                )
+                .tone(Tone::Accent)
+                .motion(motion),
+            );
+        }
+
+        enc_section = enc_section.child(
             div()
                 .flex()
                 .items_end()
                 .gap(px(8.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_secret_field(
                     view.msg(CloudSyncKey::FieldPassphrase),
+                    None,
                     CloudSyncInputFocus::Passphrase,
                     view.msg(CloudSyncKey::PlaceholderPassphrase),
                     &snap.inputs,
@@ -392,122 +577,99 @@ pub fn render_settings_tab(
                         );
                     }),
                 ),
-        )
-        .child({
-            let s_cipher = Rc::clone(sink);
-            let s_kdf = Rc::clone(sink);
-            SettingsGroup::new(comp)
-                .motion(motion)
-                .child(
-                    SettingRow::new(
-                        "cloud-sync-cipher-row",
-                        view.msg(CloudSyncKey::FieldCipher),
-                        comp,
-                    )
-                    .stacked(true)
-                    .control(
-                        SegmentedControl::new(
-                            "cloud-sync-cipher-seg",
-                            vec![
-                                SegmentedItem::new(view.msg(CloudSyncKey::CipherAes256Gcm)),
-                                SegmentedItem::new(view.msg(CloudSyncKey::CipherChaCha20)),
-                            ],
-                            cfg.vault_cipher.index(),
-                            comp,
-                        )
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_change(move |idx, w, cx| {
-                            s_cipher(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    CloudSyncMessage::SetVaultCipher(VaultCipher::from_index(idx)),
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
-                    )
-                    .motion(motion),
+        );
+    }
+
+    enc_section = enc_section.child({
+        let s_cipher = Rc::clone(sink);
+        let s_kdf = Rc::clone(sink);
+        SettingsGroup::new(comp)
+            .motion(motion)
+            .child(
+                SettingRow::new(
+                    "cloud-sync-cipher-row",
+                    view.msg(CloudSyncKey::FieldCipher),
+                    comp,
                 )
-                .child(
-                    SettingRow::new(
-                        "cloud-sync-kdf-row",
-                        view.msg(CloudSyncKey::FieldKdfProfile),
+                .stacked(true)
+                .control(
+                    SegmentedControl::new(
+                        "cloud-sync-cipher-seg",
+                        vec![
+                            SegmentedItem::new(view.msg(CloudSyncKey::CipherAes256Gcm)),
+                            SegmentedItem::new(view.msg(CloudSyncKey::CipherChaCha20)),
+                        ],
+                        cfg.vault_cipher.index(),
                         comp,
                     )
-                    .stacked(true)
-                    .control(
-                        SegmentedControl::new(
-                            "cloud-sync-kdf-seg",
-                            vec![
-                                SegmentedItem::new(view.msg(CloudSyncKey::KdfInteractive)),
-                                SegmentedItem::new(view.msg(CloudSyncKey::KdfSensitive)),
-                            ],
-                            cfg.vault_kdf_profile.index(),
-                            comp,
-                        )
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_change(move |idx, w, cx| {
-                            s_kdf(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    CloudSyncMessage::SetVaultKdfProfile(KdfProfile::from_index(
-                                        idx,
-                                    )),
-                                ),
-                                w,
-                                cx,
-                            );
-                        }),
-                    )
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-toggle-remember-creds",
-                        view.msg(CloudSyncKey::ToggleRememberCreds),
-                        cfg.remember_encrypted_credentials,
-                        comp,
-                    )
+                    .size(ControlSize::Sm)
                     .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_rem(
+                    .on_change(move |idx, w, cx| {
+                        s_cipher(
                             HostAction::plugin_message(
                                 PLUGIN_ID,
-                                CloudSyncMessage::ToggleRememberCreds,
+                                CloudSyncMessage::SetVaultCipher(VaultCipher::from_index(idx)),
                             ),
-                            window,
+                            w,
                             cx,
                         );
                     }),
                 )
-        });
-
-    if snap.unlocked && cfg.remember_encrypted_credentials && snap.has_ram_secrets {
-        enc_section = enc_section.child(
-            div().flex().items_center().child(
-                Button::new(
-                    "cloud-sync-btn-save-creds",
-                    view.msg(CloudSyncKey::ActionSaveCreds),
+                .motion(motion),
+            )
+            .child(
+                SettingRow::new(
+                    "cloud-sync-kdf-row",
+                    view.msg(CloudSyncKey::FieldKdfProfile),
                     comp,
                 )
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Xs)
-                .icon(IconName::Lock)
-                .disabled(busy)
+                .stacked(true)
+                .control(
+                    SegmentedControl::new(
+                        "cloud-sync-kdf-seg",
+                        vec![
+                            SegmentedItem::new(view.msg(CloudSyncKey::KdfInteractive)),
+                            SegmentedItem::new(view.msg(CloudSyncKey::KdfSensitive)),
+                        ],
+                        cfg.vault_kdf_profile.index(),
+                        comp,
+                    )
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_change(move |idx, w, cx| {
+                        s_kdf(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::SetVaultKdfProfile(KdfProfile::from_index(idx)),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .motion(motion),
+            )
+            .child(
+                ToggleRow::new(
+                    "cloud-sync-toggle-remember-creds",
+                    view.msg(CloudSyncKey::ToggleRememberCreds),
+                    cfg.remember_encrypted_credentials,
+                    comp,
+                )
+                .subtitle(view.msg(CloudSyncKey::ToggleRememberCredsDesc))
                 .motion(motion)
-                .on_click(move |window, cx| {
-                    s_save_creds(
-                        HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::SaveCredentials),
+                .on_toggle(move |window, cx| {
+                    s_rem(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            CloudSyncMessage::ToggleRememberCreds,
+                        ),
                         window,
                         cx,
                     );
                 }),
-            ),
-        );
-    }
+            )
+    });
 
     // 3. Third-Party Provider Section
     let providers = [
@@ -544,7 +706,7 @@ pub fn render_settings_tab(
         );
     }
 
-    let provider_fields = render_provider_fields(cfg, &snap.inputs, view, theme, motion, sink);
+    let provider_fields = render_provider_fields(snap, view, theme, motion, sink);
 
     // 4. Sync Scopes & Auto-Sync Section
     let s_core = Rc::clone(sink);
@@ -887,56 +1049,151 @@ pub fn render_settings_tab(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecretFieldState {
+    /// Non-empty secret saved cleanly in `credentials.enc`.
+    SavedOnDisk,
+    /// Non-empty secret in RAM with disk persistence enabled (pending save on sync/lock).
+    ConfiguredPendingSave,
+    /// Non-empty secret in RAM in session-only mode (`remember_encrypted_credentials == false`).
+    SessionOnly,
+    /// Empty input while vault is locked, and a saved/sealed encrypted secret will auto-restore.
+    LockedSaved,
+    /// Empty input and required for this provider.
+    MissingRequired,
+    /// Empty input and optional for this provider (e.g. anonymous WebDAV).
+    MissingOptional,
+}
+
+fn classify_provider_secret(
+    snap: &SettingsRenderSnapshot,
+    focus: CloudSyncInputFocus,
+    required: bool,
+) -> SecretFieldState {
+    if !snap.inputs.field_ref(focus).is_empty() {
+        if snap.config.remember_encrypted_credentials {
+            if snap.has_vault_on_disk && !snap.secrets_dirty {
+                return SecretFieldState::SavedOnDisk;
+            }
+            return SecretFieldState::ConfiguredPendingSave;
+        }
+        return SecretFieldState::SessionOnly;
+    }
+
+    let locked_with_saved = !snap.unlocked
+        && (snap.has_vault_on_disk || snap.has_sealed_session_secrets)
+        && snap
+            .saved_secret_hints
+            .has_secret_for(focus, snap.has_vault_on_disk);
+    if locked_with_saved {
+        return SecretFieldState::LockedSaved;
+    }
+
+    if required {
+        SecretFieldState::MissingRequired
+    } else {
+        SecretFieldState::MissingOptional
+    }
+}
+
+/// Computes the honest status badge `(label, tone)` and state-aware placeholder for a provider
+/// secret field — never showing fake `"••••••••"` mask dots when the secret is empty.
+fn provider_secret_status(
+    snap: &SettingsRenderSnapshot,
+    focus: CloudSyncInputFocus,
+    required: bool,
+    empty_placeholder: SharedString,
+    view: &WorkspaceRenderView<'_>,
+) -> (Option<(SharedString, Tone)>, SharedString) {
+    match classify_provider_secret(snap, focus, required) {
+        SecretFieldState::SavedOnDisk => (
+            Some((view.msg(CloudSyncKey::SecretBadgeSaved), Tone::Success)),
+            empty_placeholder,
+        ),
+        SecretFieldState::ConfiguredPendingSave => (
+            Some((view.msg(CloudSyncKey::SecretBadgeReady), Tone::Accent)),
+            empty_placeholder,
+        ),
+        SecretFieldState::SessionOnly => (
+            Some((view.msg(CloudSyncKey::SecretBadgeSession), Tone::Accent)),
+            empty_placeholder,
+        ),
+        SecretFieldState::LockedSaved => (
+            Some((
+                view.msg(CloudSyncKey::SecretBadgeLockedSaved),
+                Tone::Neutral,
+            )),
+            view.msg(CloudSyncKey::PlaceholderSecretLockedSaved),
+        ),
+        SecretFieldState::MissingRequired => (
+            Some((view.msg(CloudSyncKey::SecretBadgeRequired), Tone::Warning)),
+            empty_placeholder,
+        ),
+        SecretFieldState::MissingOptional => (None, empty_placeholder),
+    }
+}
+
 fn render_provider_fields(
-    cfg: &CloudSyncConfig,
-    inputs: &CloudSyncInputs,
+    snap: &SettingsRenderSnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let cfg = &snap.config;
+    let inputs = &snap.inputs;
     let comp = &theme.components;
     match cfg.provider {
-        ProviderKind::GitHubGist => div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(render_secret_field(
-                view.msg(CloudSyncKey::FieldGithubPat),
+        ProviderKind::GitHubGist => {
+            let (pat_badge, pat_placeholder) = provider_secret_status(
+                snap,
                 CloudSyncInputFocus::GithubPat,
+                true,
                 view.msg(CloudSyncKey::PlaceholderGithubPat),
-                inputs,
                 view,
-                theme,
-                motion,
-                sink,
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(div().flex_1().min_w(px(160.0)).child(render_text_field(
-                        view.msg(CloudSyncKey::FieldGistId),
-                        CloudSyncInputFocus::GistId,
-                        view.msg(CloudSyncKey::PlaceholderGistId),
-                        inputs,
-                        theme,
-                        motion,
-                        sink,
-                    )))
-                    .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
-                        view.msg(CloudSyncKey::FieldGistFilename),
-                        CloudSyncInputFocus::GistFilename,
-                        "pawsh-sync-v1.json",
-                        inputs,
-                        theme,
-                        motion,
-                        sink,
-                    ))),
-            )
-            .into_any_element(),
+            );
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(render_secret_field(
+                    view.msg(CloudSyncKey::FieldGithubPat),
+                    pat_badge,
+                    CloudSyncInputFocus::GithubPat,
+                    pat_placeholder,
+                    inputs,
+                    view,
+                    theme,
+                    motion,
+                    sink,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(div().flex_1().min_w(px(160.0)).child(render_text_field(
+                            view.msg(CloudSyncKey::FieldGistId),
+                            CloudSyncInputFocus::GistId,
+                            view.msg(CloudSyncKey::PlaceholderGistId),
+                            inputs,
+                            theme,
+                            motion,
+                            sink,
+                        )))
+                        .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
+                            view.msg(CloudSyncKey::FieldGistFilename),
+                            CloudSyncInputFocus::GistFilename,
+                            "pawsh-sync-v1.json",
+                            inputs,
+                            theme,
+                            motion,
+                            sink,
+                        ))),
+                )
+                .into_any_element()
+        }
 
         ProviderKind::WebDav => {
             let auth_items = vec![
@@ -1001,9 +1258,17 @@ fn render_provider_fields(
                 );
 
             if cfg.webdav_auth_mode == WebDavAuthMode::Basic {
+                let (dav_badge, dav_placeholder) = provider_secret_status(
+                    snap,
+                    CloudSyncInputFocus::WebDavPassword,
+                    !cfg.webdav_username.trim().is_empty(),
+                    view.msg(CloudSyncKey::PlaceholderWebDavPassword),
+                    view,
+                );
                 col = col.child(
                     div()
                         .flex()
+                        .items_end()
                         .gap(px(8.0))
                         .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldWebDavUsername),
@@ -1016,8 +1281,9 @@ fn render_provider_fields(
                         )))
                         .child(div().flex_1().min_w(px(0.0)).child(render_secret_field(
                             view.msg(CloudSyncKey::FieldWebDavPassword),
+                            dav_badge,
                             CloudSyncInputFocus::WebDavPassword,
-                            "••••••••",
+                            dav_placeholder,
                             inputs,
                             view,
                             theme,
@@ -1026,10 +1292,18 @@ fn render_provider_fields(
                         ))),
                 );
             } else {
+                let (tok_badge, tok_placeholder) = provider_secret_status(
+                    snap,
+                    CloudSyncInputFocus::WebDavPassword,
+                    true,
+                    view.msg(CloudSyncKey::PlaceholderWebDavToken),
+                    view,
+                );
                 col = col.child(render_secret_field(
                     view.msg(CloudSyncKey::FieldWebDavToken),
+                    tok_badge,
                     CloudSyncInputFocus::WebDavPassword,
-                    "Bearer token",
+                    tok_placeholder,
                     inputs,
                     view,
                     theme,
@@ -1063,6 +1337,13 @@ fn render_provider_fields(
         ProviderKind::S3 => {
             let s_path = Rc::clone(sink);
             let s_http = Rc::clone(sink);
+            let (s3_badge, s3_placeholder) = provider_secret_status(
+                snap,
+                CloudSyncInputFocus::S3SecretKey,
+                true,
+                view.msg(CloudSyncKey::PlaceholderS3SecretKey),
+                view,
+            );
             div()
                 .flex()
                 .flex_col()
@@ -1114,6 +1395,7 @@ fn render_provider_fields(
                     div()
                         .w_full()
                         .flex()
+                        .items_end()
                         .flex_wrap()
                         .gap(px(8.0))
                         .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
@@ -1127,8 +1409,9 @@ fn render_provider_fields(
                         )))
                         .child(div().flex_1().min_w(px(150.0)).child(render_secret_field(
                             view.msg(CloudSyncKey::FieldS3SecretKey),
+                            s3_badge,
                             CloudSyncInputFocus::S3SecretKey,
-                            "••••••••",
+                            s3_placeholder,
                             inputs,
                             view,
                             theme,
@@ -1236,6 +1519,11 @@ fn render_text_field(
         .gap(px(4.0))
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .min_h(px(18.0))
+                .flex()
+                .items_center()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
@@ -1286,10 +1574,11 @@ fn render_text_field(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "secret field renderer takes label, focus target, placeholder, input state, view, theme, motion, and action sink"
+    reason = "secret field renderer takes label, optional status badge, focus target, placeholder, input state, view, theme, motion, and action sink"
 )]
 fn render_secret_field(
     label: impl Into<SharedString>,
+    status_badge: Option<(SharedString, Tone)>,
     focus: CloudSyncInputFocus,
     placeholder: impl Into<SharedString>,
     inputs: &CloudSyncInputs,
@@ -1307,14 +1596,18 @@ fn render_secret_field(
     let s_sink = Rc::clone(sink);
     let r_sink = Rc::clone(sink);
 
-    div()
+    let mut label_row = div()
         .w_full()
         .min_w_0()
+        .min_h(px(18.0))
         .flex()
-        .flex_col()
-        .gap(px(4.0))
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
@@ -1323,7 +1616,22 @@ fn render_secret_field(
                     theme.text_muted
                 })
                 .child(label.into()),
-        )
+        );
+    if let Some((badge_label, badge_tone)) = status_badge {
+        label_row = label_row.child(
+            div()
+                .flex_shrink_0()
+                .child(Badge::new(badge_label, ct).tone(badge_tone)),
+        );
+    }
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(label_row)
         .child(
             SecretInput::new(
                 ("cloud-sync-secret", focus.idx()),
@@ -1375,4 +1683,86 @@ fn render_secret_field(
             }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderSecrets;
+
+    fn base_snapshot() -> SettingsRenderSnapshot {
+        SettingsRenderSnapshot {
+            config: CloudSyncConfig::default(),
+            inputs: CloudSyncInputs::default(),
+            status: SyncStatus::Locked,
+            status_notice: None,
+            unlocked: false,
+            has_vault_on_disk: false,
+            has_sealed_session_secrets: false,
+            has_ram_secrets: false,
+            secrets_dirty: false,
+            saved_secret_hints: SavedSecretHints::default(),
+            has_active_conflict: false,
+            personal_history_count: 0,
+            discovered_contributors: Vec::new(),
+            team_unlocked_ids: BTreeSet::new(),
+            team_statuses: BTreeMap::new(),
+            team_synced_items: BTreeMap::new(),
+            active_team_unlock_id: None,
+        }
+    }
+
+    #[test]
+    fn secret_field_indicator_accurately_reflects_locked_saved_session_and_missing_states() {
+        let mut snap = base_snapshot();
+
+        // Empty & unlocked -> MissingRequired (never pretends saved).
+        snap.unlocked = true;
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::S3SecretKey, true),
+            SecretFieldState::MissingRequired
+        );
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::WebDavPassword, false),
+            SecretFieldState::MissingOptional
+        );
+
+        // Filled, remember ON, dirty -> ConfiguredPendingSave; clean & on disk -> SavedOnDisk.
+        snap.inputs.s3_secret_key.set_text("real-secret");
+        snap.secrets_dirty = true;
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::S3SecretKey, true),
+            SecretFieldState::ConfiguredPendingSave
+        );
+        snap.has_vault_on_disk = true;
+        snap.secrets_dirty = false;
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::S3SecretKey, true),
+            SecretFieldState::SavedOnDisk
+        );
+
+        // Memory-only mode -> SessionOnly.
+        snap.config.remember_encrypted_credentials = false;
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::S3SecretKey, true),
+            SecretFieldState::SessionOnly
+        );
+
+        // Locked with sealed session secrets -> S3 is LockedSaved, unconfigured WebDAV is MissingRequired.
+        let mut sec = ProviderSecrets::default();
+        sec.s3_secret_access_key = "real-secret".to_string();
+        snap.unlocked = false;
+        snap.has_vault_on_disk = false;
+        snap.has_sealed_session_secrets = true;
+        snap.inputs.clear_secrets();
+        snap.saved_secret_hints = SavedSecretHints::from_secrets(&sec);
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::S3SecretKey, true),
+            SecretFieldState::LockedSaved
+        );
+        assert_eq!(
+            classify_provider_secret(&snap, CloudSyncInputFocus::WebDavPassword, true),
+            SecretFieldState::MissingRequired
+        );
+    }
 }

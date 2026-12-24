@@ -36,6 +36,10 @@ pawsh_core::define_catalog! {
             en: "Unlocking…",
             zh_cn: "正在解锁…",
         },
+        StatusLocking => "status.locking" {
+            en: "Locking…",
+            zh_cn: "正在锁定…",
+        },
         StatusMerging => "status.merging" {
             en: "Applying merge…",
             zh_cn: "正在合并…",
@@ -165,16 +169,172 @@ pawsh_core::define_catalog! {
             zh_cn: "隐藏密钥",
         },
         HintVaultPresent => "hint.vault_present" {
-            en: "Local vault found. Enter passphrase to unlock.",
-            zh_cn: "检测到本地保险库，输入口令即可解锁。",
+            en: "Saved encrypted credentials found. Enter your passphrase to unlock and restore them.",
+            zh_cn: "检测到本地加密凭据，输入同步口令解锁后将自动恢复。",
+        },
+        HintSessionVaultSealed => "hint.session_vault_sealed" {
+            en: "Vault locked. Enter your passphrase to unlock and restore session credentials.",
+            zh_cn: "保险库已锁定，输入同步口令解锁后将自动恢复本次会话凭据。",
+        },
+        VaultUnlockedSummaryDisk => "vault.unlocked_summary_disk" {
+            en: "Provider and team credentials are encrypted locally and restore automatically on unlock.",
+            zh_cn: "服务商与团队凭据已加密保存至本地，下次解锁时自动恢复。",
+        },
+        VaultUnlockedSummaryPendingSave => "vault.unlocked_summary_pending_save" {
+            en: "Provider and team credentials will be encrypted and saved automatically on sync or lock.",
+            zh_cn: "服务商与团队凭据将在同步或锁定保险库时自动加密保存。",
+        },
+        VaultUnlockedSummarySession => "vault.unlocked_summary_session" {
+            en: "Memory-only mode: credentials stay encrypted in memory across lock/unlock and clear on exit.",
+            zh_cn: "仅内存模式：凭据在锁定与解锁间加密保留于内存中，退出应用后清除。",
+        },
+        VaultUnlockedSummaryEmpty => "vault.unlocked_summary_empty" {
+            en: "Vault is unlocked and ready to encrypt and sync settings.",
+            zh_cn: "保险库已解锁，可加密并同步配置。",
         },
         ToggleRememberCreds => "toggle.remember_creds" {
             en: "Save provider and team credentials",
             zh_cn: "保存服务商与团队凭据",
         },
         ToggleRememberCredsDesc => "toggle.remember_creds_desc" {
-            en: "Off keeps credentials in memory only.",
-            zh_cn: "关闭则仅保留在内存中。",
+            en: "Encrypts credentials locally with your passphrase across restarts. Off keeps them in memory for this session only.",
+            zh_cn: "使用同步口令在本地加密保存凭据，重启后自动恢复；关闭则仅保留在当前会话内存中。",
+        },
+        SecretBadgeSaved => "secret.badge.saved" {
+            en: "Saved",
+            zh_cn: "已保存",
+        },
+        SecretBadgeReady => "secret.badge.ready" {
+            en: "Configured",
+            zh_cn: "已填写",
+        },
+        SecretBadgeSession => "secret.badge.session" {
+            en: "Session",
+            zh_cn: "仅本次会话",
+        },
+        SecretBadgeLockedSaved => "secret.badge.locked_saved" {
+            en: "Saved · Locked",
+            zh_cn: "已保存 · 已锁定",
+        },
+        SecretBadgeRequired => "secret.badge.required" {
+            en: "Required",
+            zh_cn: "必填",
+        },
+        PlaceholderSecretLockedSaved => "placeholder.secret_locked_saved" {
+            en: "Locked — unlock vault to restore",
+            zh_cn: "已锁定 — 解锁保险库后自动恢复",
+        },
+        PlaceholderWebDavPassword => "placeholder.webdav_password" {
+            en: "Enter password or app password",
+            zh_cn: "输入密码或应用专用密码",
+        },
+        PlaceholderWebDavToken => "placeholder.webdav_token" {
+            en: "Enter bearer token",
+            zh_cn: "输入 Bearer 令牌",
+        },
+        PlaceholderS3SecretKey => "placeholder.s3_secret_key" {
+            en: "Enter Secret Access Key",
+            zh_cn: "输入 Secret Access Key",
+        },
+        NoticeUnlockedInMemory => "notice.unlocked_in_memory" {
+            en: "Vault unlocked.",
+            zh_cn: "保险库已解锁。",
+        },
+        NoticeUnlockedRestoredDisk => "notice.unlocked_restored_disk" {
+            en: "Vault unlocked and saved credentials restored.",
+            zh_cn: "保险库已解锁，已自动恢复本地保存的凭据。",
+        },
+        NoticeUnlockedRestoredSession => "notice.unlocked_restored_session" {
+            en: "Vault unlocked and session credentials restored.",
+            zh_cn: "保险库已解锁，已自动恢复本次会话凭据。",
+        },
+        NoticeCredsSaved => "notice.creds_saved" {
+            en: "Encrypted credentials saved locally.",
+            zh_cn: "加密凭据已保存至本地。",
+        },
+        NoticeCredsMemoryOnly => "notice.creds_memory_only" {
+            en: "Local credential file removed; credentials kept in memory for this session.",
+            zh_cn: "已删除本地加密凭据文件，凭据仅保留在当前会话内存中。",
+        },
+        NoticeNoRemoteVault => "notice.no_remote_vault" {
+            en: "No remote encrypted vault found yet — click Push Now to initialize it.",
+            zh_cn: "远端尚未找到加密同步数据，请先点击“立即推送”初始化。",
+        },
+        NoticePushed => "notice.pushed" (fn notice_pushed(rev)) {
+            en: "Pushed encrypted vault (rev {rev}).",
+            zh_cn: "已加密推送至云端（版本 {rev}）。",
+        },
+        NoticePulled => "notice.pulled" (fn notice_pulled(device, rev)) {
+            en: "Pulled and applied encrypted vault from {device} (rev {rev}).",
+            zh_cn: "已从 {device} 拉取并应用加密配置（版本 {rev}）。",
+        },
+        NoticeConflictMerged => "notice.conflict_merged" {
+            en: "Merged conflict resolution applied locally — click Push Now to publish.",
+            zh_cn: "已在本地应用冲突合并结果，点击“立即推送”即可发布到云端。",
+        },
+        NoticeCheckpointSaved => "notice.checkpoint_saved" {
+            en: "Saved encrypted checkpoint snapshot.",
+            zh_cn: "已保存加密手动快照。",
+        },
+        NoticeRolledBack => "notice.rolled_back" (fn notice_rolled_back(rev)) {
+            en: "Rolled back to rev {rev} (safety backup saved automatically).",
+            zh_cn: "已回滚至版本 {rev}（已自动创建回滚前安全备份）。",
+        },
+        ErrWeakPassphrase => "err.weak_passphrase" {
+            en: "Sync passphrase must be at least 8 characters.",
+            zh_cn: "同步口令长度至少需要 8 个字符。",
+        },
+        ErrWrongPassphrase => "err.wrong_passphrase" {
+            en: "Failed to unlock vault: incorrect passphrase or corrupted credentials.",
+            zh_cn: "解锁失败：同步口令不正确或本地加密凭据已损坏。",
+        },
+        ErrUnlockRequiredForSync => "err.unlock_required_for_sync" {
+            en: "Vault is locked. Enter your sync passphrase and click Unlock Vault before syncing.",
+            zh_cn: "保险库已锁定，请先输入同步口令并点击“解锁保险库”后再执行同步。",
+        },
+        ErrUnlockRequiredForTest => "err.unlock_required_for_test" {
+            en: "Vault is locked. Unlock the vault first to restore your saved provider credentials before testing connection.",
+            zh_cn: "保险库已锁定，请先解锁保险库以恢复已保存的服务商凭据后再测试连接。",
+        },
+        ErrUnlockRequiredForSave => "err.unlock_required_for_save" {
+            en: "Unlock the vault with your sync passphrase before saving credentials.",
+            zh_cn: "请先使用同步口令解锁保险库，再保存加密凭据。",
+        },
+        ErrUnlockRequiredForAction => "err.unlock_required_for_action" {
+            en: "Unlock the vault with your sync passphrase first.",
+            zh_cn: "请先使用同步口令解锁保险库。",
+        },
+        ErrMissingS3Credentials => "err.missing_s3_credentials" {
+            en: "S3 Access Key ID and Secret Access Key are required.",
+            zh_cn: "请填写 S3 Access Key ID 和 Secret Access Key。",
+        },
+        ErrMissingS3AccessKey => "err.missing_s3_access_key" {
+            en: "S3 Access Key ID is required.",
+            zh_cn: "请填写 S3 Access Key ID。",
+        },
+        ErrMissingS3SecretKey => "err.missing_s3_secret_key" {
+            en: "S3 Secret Access Key is required.",
+            zh_cn: "请填写 S3 Secret Access Key。",
+        },
+        ErrMissingGithubPat => "err.missing_github_pat" {
+            en: "GitHub Personal Access Token (gist scope) is required.",
+            zh_cn: "请填写具备 gist 权限的 GitHub 个人访问令牌。",
+        },
+        ErrMissingEndpointUrl => "err.missing_endpoint_url" {
+            en: "Storage endpoint URL must not be empty.",
+            zh_cn: "存储服务端点 URL 不能为空。",
+        },
+        ErrInvalidS3Bucket => "err.invalid_s3_bucket" {
+            en: "Enter a valid S3 bucket name.",
+            zh_cn: "请填写有效的 S3 存储桶名称。",
+        },
+        ErrMissingFolderPath => "err.missing_folder_path" {
+            en: "Sync folder path must not be empty.",
+            zh_cn: "同步文件夹路径不能为空。",
+        },
+        ErrHttpsRequired => "err.https_required" {
+            en: "HTTPS is required (enable 'Allow insecure HTTP' only for trusted LAN servers).",
+            zh_cn: "需要 HTTPS 连接（仅在受信任的局域网服务中启用“允许不安全的 HTTP”）。",
         },
         SectionProvider => "section.provider" {
             en: "Storage Provider",
@@ -827,6 +987,30 @@ mod tests {
         assert_eq!(
             zh_snap.fmt(CloudSyncKey::history_summary(1usize, 32usize)),
             "本地保留 1 个快照（上限 32 个）。"
+        );
+        assert_eq!(
+            en_snap.t("cloud_sync.err.unlock_required_for_sync"),
+            "Vault is locked. Enter your sync passphrase and click Unlock Vault before syncing."
+        );
+        assert_eq!(
+            zh_snap.t("cloud_sync.err.unlock_required_for_sync"),
+            "保险库已锁定，请先输入同步口令并点击“解锁保险库”后再执行同步。"
+        );
+        assert_eq!(
+            en_snap.t("cloud_sync.secret.badge.locked_saved"),
+            "Saved · Locked"
+        );
+        assert_eq!(
+            zh_snap.t("cloud_sync.secret.badge.locked_saved"),
+            "已保存 · 已锁定"
+        );
+        assert_eq!(
+            en_snap.fmt(CloudSyncKey::notice_pushed(5usize)),
+            "Pushed encrypted vault (rev 5)."
+        );
+        assert_eq!(
+            zh_snap.fmt(CloudSyncKey::notice_pushed(5usize)),
+            "已加密推送至云端（版本 5）。"
         );
     }
 }

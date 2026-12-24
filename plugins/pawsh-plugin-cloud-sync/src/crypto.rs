@@ -923,22 +923,21 @@ impl LocalCredentialsEnvelope {
     }
 }
 
-/// Encrypts [`ProviderSecrets`] with the domain-separated `local_creds` subkey and writes
-/// atomically to `path` (mode `0600` on Unix).
-pub fn save_encrypted_credentials(
-    path: &Path,
+/// Encrypts [`ProviderSecrets`] with the domain-separated `local_creds` subkey into serialized
+/// authenticated envelope JSON bytes (usable both for `credentials.enc` on disk and in-memory
+/// session sealing when disk persistence is disabled).
+pub fn seal_encrypted_credentials_bytes(
     secrets: &ProviderSecrets,
     passphrase: &str,
-) -> Result<(), CryptoError> {
-    save_encrypted_credentials_with_kdf(path, secrets, passphrase, KdfParams::PRODUCTION)
+) -> Result<Vec<u8>, CryptoError> {
+    seal_encrypted_credentials_bytes_with_kdf(secrets, passphrase, KdfParams::PRODUCTION)
 }
 
-pub(crate) fn save_encrypted_credentials_with_kdf(
-    path: &Path,
+pub(crate) fn seal_encrypted_credentials_bytes_with_kdf(
     secrets: &ProviderSecrets,
     passphrase: &str,
     kdf_params: KdfParams,
-) -> Result<(), CryptoError> {
+) -> Result<Vec<u8>, CryptoError> {
     validate_passphrase(passphrase)?;
     let salt = random_bytes::<16>()?;
     let nonce_bytes = random_bytes::<12>()?;
@@ -966,26 +965,25 @@ pub(crate) fn save_encrypted_credentials_with_kdf(
         .map_err(|_| CryptoError::EncryptionFailed)?;
     env.ciphertext_b64 = BASE64.encode(plain_buf.as_slice());
 
-    let serialized = serde_json::to_vec_pretty(&env).map_err(|_| CryptoError::EncryptionFailed)?;
-    write_private_file_atomic(path, &serialized)
+    serde_json::to_vec_pretty(&env).map_err(|_| CryptoError::EncryptionFailed)
 }
 
-/// Loads and decrypts [`ProviderSecrets`] from `path` using the domain-separated `local_creds` key.
-pub fn load_encrypted_credentials(
-    path: &Path,
+/// Decrypts [`ProviderSecrets`] from serialized local-credentials envelope JSON bytes using the
+/// domain-separated `local_creds` key.
+pub fn open_encrypted_credentials_bytes(
+    raw: &[u8],
     passphrase: &str,
 ) -> Result<ProviderSecrets, CryptoError> {
-    load_encrypted_credentials_inner(path, passphrase, true)
+    open_encrypted_credentials_bytes_inner(raw, passphrase, true)
 }
 
-pub(crate) fn load_encrypted_credentials_inner(
-    path: &Path,
+pub(crate) fn open_encrypted_credentials_bytes_inner(
+    raw: &[u8],
     passphrase: &str,
     enforce_production_kdf: bool,
 ) -> Result<ProviderSecrets, CryptoError> {
-    let raw = std::fs::read(path).map_err(|e| CryptoError::Io(e.to_string()))?;
     let env: LocalCredentialsEnvelope =
-        serde_json::from_slice(&raw).map_err(|_| CryptoError::DecryptionFailed)?;
+        serde_json::from_slice(raw).map_err(|_| CryptoError::DecryptionFailed)?;
     if env.format != LOCAL_CREDS_FORMAT {
         return Err(CryptoError::UnsupportedFormat(env.format));
     }
@@ -1033,6 +1031,43 @@ pub(crate) fn load_encrypted_credentials_inner(
     let secrets: ProviderSecrets =
         serde_json::from_slice(plain_slice).map_err(|_| CryptoError::DecryptionFailed)?;
     Ok(secrets)
+}
+
+/// Encrypts [`ProviderSecrets`] with the domain-separated `local_creds` subkey and writes
+/// atomically to `path` (mode `0600` on Unix).
+pub fn save_encrypted_credentials(
+    path: &Path,
+    secrets: &ProviderSecrets,
+    passphrase: &str,
+) -> Result<(), CryptoError> {
+    save_encrypted_credentials_with_kdf(path, secrets, passphrase, KdfParams::PRODUCTION)
+}
+
+pub(crate) fn save_encrypted_credentials_with_kdf(
+    path: &Path,
+    secrets: &ProviderSecrets,
+    passphrase: &str,
+    kdf_params: KdfParams,
+) -> Result<(), CryptoError> {
+    let serialized = seal_encrypted_credentials_bytes_with_kdf(secrets, passphrase, kdf_params)?;
+    write_private_file_atomic(path, &serialized)
+}
+
+/// Loads and decrypts [`ProviderSecrets`] from `path` using the domain-separated `local_creds` key.
+pub fn load_encrypted_credentials(
+    path: &Path,
+    passphrase: &str,
+) -> Result<ProviderSecrets, CryptoError> {
+    load_encrypted_credentials_inner(path, passphrase, true)
+}
+
+pub(crate) fn load_encrypted_credentials_inner(
+    path: &Path,
+    passphrase: &str,
+    enforce_production_kdf: bool,
+) -> Result<ProviderSecrets, CryptoError> {
+    let raw = std::fs::read(path).map_err(|e| CryptoError::Io(e.to_string()))?;
+    open_encrypted_credentials_bytes_inner(&raw, passphrase, enforce_production_kdf)
 }
 
 /// Writes `bytes` atomically via a unique sibling temp file, restricting permissions to `0600` on Unix.

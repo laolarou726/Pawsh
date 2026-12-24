@@ -36,7 +36,7 @@ pub use crypto::{
     PERSONAL_VAULT_ID, VaultAadContext, VaultCipher, VaultEncryptedEnvelope, decrypt_envelope,
     decrypt_vault_envelope, decrypt_vault_envelope_checked, derive_scope_dek,
     derive_vault_master_kek, encrypt_envelope, encrypt_vault_envelope, load_encrypted_credentials,
-    save_encrypted_credentials,
+    open_encrypted_credentials_bytes, save_encrypted_credentials, seal_encrypted_credentials_bytes,
 };
 pub use history::{
     DEFAULT_MAX_SNAPSHOTS, RecordSnapshotParams, RevisionHistoryStore, RevisionSnapshotEntry,
@@ -44,8 +44,8 @@ pub use history::{
 };
 pub use payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
 pub use state::{
-    CloudSyncCoordinator, CloudSyncInputFocus, CloudSyncMessage, SnapshotInspectionView, SyncOp,
-    SyncStatus, TeamCategoryKind, TeamVaultEditorState,
+    CloudSyncCoordinator, CloudSyncInputFocus, CloudSyncMessage, SavedSecretHints,
+    SnapshotInspectionView, SyncNotice, SyncOp, SyncStatus, TeamCategoryKind, TeamVaultEditorState,
 };
 pub use team::{
     TeamPullOutcome, TeamPushOutcome, TeamSyncError, TeamSyncedItemRecord, TeamVaultPayload,
@@ -208,9 +208,7 @@ impl PawshPlugin for CloudSyncPlugin {
     }
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
-        let mut st = self.coordinator.inner.write();
-        st.active = false;
-        st.lock();
+        self.coordinator.deactivate_and_lock();
         Ok(())
     }
 
@@ -447,26 +445,54 @@ impl CloudSyncUiPlugin {
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleRememberCreds => {
-                let (save, vault_path, remove) = {
+                let (save, vault_path, has_root, enabled_now, should_save_now) = {
                     let mut st = self.coordinator.inner.write();
                     st.config.remember_encrypted_credentials =
                         !st.config.remember_encrypted_credentials;
+                    let enabled = st.config.remember_encrypted_credentials;
+                    let path = st.credentials_vault_path();
+                    let has_root = !st.config_root.as_os_str().is_empty();
+                    if !enabled {
+                        if !st.is_unlocked() {
+                            // Toggling off while locked gives a clean reset escape hatch.
+                            st.sealed_session_secrets = None;
+                            st.saved_secret_hints = SavedSecretHints::default();
+                        }
+                        st.persisted_secrets_gen = 0;
+                    }
+                    let should_save =
+                        enabled && st.is_unlocked() && has_root && !st.secrets.is_empty();
                     (
                         Self::save_config_action(&st.config),
-                        st.credentials_vault_path(),
-                        !st.config.remember_encrypted_credentials,
+                        path,
+                        has_root,
+                        enabled,
+                        should_save,
                     )
                 };
-                if remove {
-                    let _ = std::fs::remove_file(&vault_path);
+                if !enabled_now {
+                    if has_root {
+                        let _ = std::fs::remove_file(&vault_path);
+                    }
+                    let mut st = self.coordinator.inner.write();
+                    if st.is_unlocked() {
+                        st.set_ready_notice(
+                            SyncNotice::CredentialsMemoryOnly,
+                            "Credentials kept in memory for this session only",
+                        );
+                    }
+                    return vec![save, HostAction::NotifyPluginUi];
                 }
-                vec![save, HostAction::NotifyPluginUi]
+                let mut actions = vec![save];
+                if should_save_now {
+                    actions.extend(self.coordinator.save_encrypted_credentials_async());
+                } else {
+                    actions.push(HostAction::NotifyPluginUi);
+                }
+                actions
             }
             CloudSyncMessage::UnlockVault => self.coordinator.unlock_vault(),
-            CloudSyncMessage::LockVault => {
-                self.coordinator.inner.write().lock();
-                vec![HostAction::NotifyPluginUi]
-            }
+            CloudSyncMessage::LockVault => self.coordinator.lock_vault(),
             CloudSyncMessage::SaveCredentials => {
                 self.coordinator.save_encrypted_credentials_async()
             }
@@ -480,6 +506,7 @@ impl CloudSyncUiPlugin {
                 }
                 st.active_conflict = None;
                 if matches!(st.status, SyncStatus::Conflict { .. }) {
+                    st.status_notice = None;
                     st.status = if st.is_unlocked() {
                         SyncStatus::Ready(String::new())
                     } else {
@@ -672,20 +699,27 @@ impl CloudSyncUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::TeamUnlock(vault_id) => {
-                let mut st = self.coordinator.inner.write();
-                let pass = st.inputs.team_unlock_passphrase.text().to_string();
-                if let Err(err) = crypto::validate_passphrase(&pass) {
-                    st.team_statuses.insert(vault_id, err.to_string());
-                    st.status = SyncStatus::Error(err.to_string());
-                    return vec![HostAction::NotifyPluginUi];
+                let should_persist = {
+                    let mut st = self.coordinator.inner.write();
+                    let pass = st.inputs.team_unlock_passphrase.text().to_string();
+                    if let Err(err) = crypto::validate_passphrase(&pass) {
+                        st.team_statuses.insert(vault_id, err.to_string());
+                        st.set_error_notice(SyncNotice::WeakPassphrase, err.to_string());
+                        return vec![HostAction::NotifyPluginUi];
+                    }
+                    st.team_passphrases
+                        .insert(vault_id.clone(), Zeroizing::new(pass.clone()));
+                    st.secrets.team_passphrases.insert(vault_id.clone(), pass);
+                    st.mark_secrets_dirty();
+                    st.inputs.team_unlock_passphrase.zeroize_and_clear();
+                    st.active_team_unlock_id = None;
+                    st.team_statuses
+                        .insert(vault_id, "Team vault unlocked in memory".to_string());
+                    st.is_unlocked() && st.config.remember_encrypted_credentials
+                };
+                if should_persist {
+                    self.coordinator.persist_credentials_quietly();
                 }
-                st.team_passphrases
-                    .insert(vault_id.clone(), Zeroizing::new(pass.clone()));
-                st.secrets.team_passphrases.insert(vault_id.clone(), pass);
-                st.inputs.team_unlock_passphrase.clear();
-                st.active_team_unlock_id = None;
-                st.team_statuses
-                    .insert(vault_id, "Team vault unlocked in memory".to_string());
                 vec![HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::TeamLock(vault_id) => {
@@ -715,17 +749,28 @@ impl CloudSyncUiPlugin {
                 self.coordinator.team_push(vault_id, force)
             }
             CloudSyncMessage::TeamRemove(vault_id) => {
-                let mut st = self.coordinator.inner.write();
-                st.config.team_vaults.retain(|t| t.vault_id != vault_id);
-                st.team_passphrases.remove(&vault_id);
-                st.secrets.team_passphrases.remove(&vault_id);
-                st.team_statuses.remove(&vault_id);
-                st.team_synced_items.remove(&vault_id);
-                st.history_stores.remove(&vault_id);
-                if st.active_team_unlock_id.as_deref() == Some(vault_id.as_str()) {
-                    st.active_team_unlock_id = None;
+                let (save, should_persist) = {
+                    let mut st = self.coordinator.inner.write();
+                    st.config.team_vaults.retain(|t| t.vault_id != vault_id);
+                    let removed_pass = st.team_passphrases.remove(&vault_id).is_some()
+                        | st.secrets.team_passphrases.remove(&vault_id).is_some();
+                    if removed_pass {
+                        st.mark_secrets_dirty();
+                    }
+                    st.team_statuses.remove(&vault_id);
+                    st.team_synced_items.remove(&vault_id);
+                    st.history_stores.remove(&vault_id);
+                    if st.active_team_unlock_id.as_deref() == Some(vault_id.as_str()) {
+                        st.active_team_unlock_id = None;
+                    }
+                    let persist = removed_pass
+                        && st.is_unlocked()
+                        && st.config.remember_encrypted_credentials;
+                    (Self::save_config_action(&st.config), persist)
+                };
+                if should_persist {
+                    self.coordinator.persist_credentials_quietly();
                 }
-                let save = Self::save_config_action(&st.config);
                 vec![save, HostAction::NotifyPluginUi]
             }
         }
@@ -739,7 +784,10 @@ impl CloudSyncUiPlugin {
         let mut cfg = st.config.clone();
         let mut sec = st.secrets.clone();
         let cfg_changed = st.inputs.flush_to_state(&mut cfg, &mut sec);
-        st.secrets = sec;
+        if sec != st.secrets {
+            st.secrets = sec;
+            st.mark_secrets_dirty();
+        }
         if cfg_changed && !focus.is_secret() {
             st.config = cfg;
             vec![
@@ -801,11 +849,7 @@ impl UiPlugin for CloudSyncUiPlugin {
         self.wakeup_task = None;
         *self.sink_slot.borrow_mut() = None;
         self.coordinator.pending_actions.lock().clear();
-        {
-            let mut st = self.coordinator.inner.write();
-            st.active = false;
-            st.lock();
-        }
+        self.coordinator.deactivate_and_lock();
         self.coordinator.result_notify.notify_waiters();
         Vec::new()
     }
@@ -1079,9 +1123,13 @@ impl UiPlugin for CloudSyncUiPlugin {
                 config: st.config.clone(),
                 inputs: st.inputs.clone(),
                 status: st.status.clone(),
+                status_notice: st.status_notice.clone(),
                 unlocked: st.is_unlocked(),
                 has_vault_on_disk: st.has_encrypted_vault_on_disk(),
+                has_sealed_session_secrets: st.sealed_session_secrets.is_some(),
                 has_ram_secrets: !st.secrets.is_empty(),
+                secrets_dirty: st.has_unsaved_secrets(),
+                saved_secret_hints: st.saved_secret_hints.clone(),
                 has_active_conflict: st.active_conflict.is_some(),
                 personal_history_count: st.personal_history_count(),
                 discovered_contributors: st.discovered_contributors(),
@@ -1388,5 +1436,161 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn toggle_remember_creds_auto_saves_and_lock_unlock_works_via_ui_messages() {
+        let root = std::env::temp_dir().join(format!("pawsh-ui-rem-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let coordinator = Arc::new(CloudSyncCoordinator::default());
+        let ui = CloudSyncUiPlugin::new(Arc::clone(&coordinator));
+        {
+            let mut st = coordinator.inner.write();
+            st.active = true;
+            st.config_root = root.clone();
+            st.config.provider = ProviderKind::S3;
+            st.config.s3_endpoint = "http://10.0.0.100:9001".to_string();
+            st.config.s3_bucket = "backup-desktop".to_string();
+            st.config.s3_access_key_id = "AKIA12345".to_string();
+            st.config.s3_allow_insecure_http = true;
+            st.config.remember_encrypted_credentials = false;
+            let cfg_clone = st.config.clone();
+            st.inputs.sync_from_config(&cfg_clone);
+            st.inputs.passphrase.set_text("ui-passphrase-2026");
+        }
+
+        // Unlock, type S3 secret, toggle Remember ON -> must immediately persist credentials.enc!
+        ui.process_message(CloudSyncMessage::UnlockVault);
+        {
+            let mut st = coordinator.inner.write();
+            st.inputs.s3_secret_key.set_text("s3-ui-secret-key");
+            st.inputs.focused = Some(CloudSyncInputFocus::S3SecretKey);
+        }
+        ui.flush_focused_edit(CloudSyncInputFocus::S3SecretKey);
+        ui.process_message(CloudSyncMessage::ToggleRememberCreds);
+        assert!(
+            coordinator
+                .inner
+                .read()
+                .config
+                .remember_encrypted_credentials
+        );
+        assert!(coordinator.inner.read().has_encrypted_vault_on_disk());
+
+        // Toggle Remember OFF while unlocked -> deletes credentials.enc, but Lock -> Unlock still restores!
+        ui.process_message(CloudSyncMessage::ToggleRememberCreds);
+        assert!(
+            !coordinator
+                .inner
+                .read()
+                .config
+                .remember_encrypted_credentials
+        );
+        assert!(!coordinator.inner.read().has_encrypted_vault_on_disk());
+        assert_eq!(
+            coordinator.inner.read().status_notice,
+            Some(SyncNotice::CredentialsMemoryOnly)
+        );
+
+        ui.process_message(CloudSyncMessage::LockVault);
+        assert!(!coordinator.inner.read().is_unlocked());
+        assert!(!coordinator.inner.read().has_encrypted_vault_on_disk());
+        assert!(coordinator.inner.read().sealed_session_secrets.is_some());
+
+        coordinator
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("ui-passphrase-2026");
+        ui.process_message(CloudSyncMessage::UnlockVault);
+        assert!(coordinator.inner.read().is_unlocked());
+        assert_eq!(
+            coordinator.inner.read().secrets.s3_secret_access_key,
+            "s3-ui-secret-key"
+        );
+        providers::build_provider(
+            &coordinator.inner.read().config,
+            &coordinator.inner.read().secrets,
+        )
+        .expect("S3 provider must build after lock/unlock");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn async_runtime_lock_and_unlock_roundtrip_restores_all_provider_credentials() {
+        let root = std::env::temp_dir().join(format!("pawsh-async-lock-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let coordinator = Arc::new(CloudSyncCoordinator::default());
+        let ui = CloudSyncUiPlugin::new(Arc::clone(&coordinator));
+        {
+            let mut st = coordinator.inner.write();
+            st.active = true;
+            st.config_root = root.clone();
+            st.runtime = Some(tokio::runtime::Handle::current());
+            st.config.provider = ProviderKind::S3;
+            st.config.s3_endpoint = "https://r2.example.com".to_string();
+            st.config.s3_bucket = "pawsh".to_string();
+            st.config.s3_access_key_id = "AKIAASYNC".to_string();
+            st.config.webdav_url = "https://dav.example.com".to_string();
+            st.config.webdav_username = "bob".to_string();
+            st.config.remember_encrypted_credentials = true;
+            let cfg_clone = st.config.clone();
+            st.inputs.sync_from_config(&cfg_clone);
+            st.inputs.passphrase.set_text("async-vault-pass-99");
+        }
+
+        ui.process_message(CloudSyncMessage::UnlockVault);
+        {
+            let mut st = coordinator.inner.write();
+            st.inputs.s3_secret_key.set_text("async-s3-secret");
+            st.inputs.webdav_password.set_text("async-dav-pass");
+            st.inputs.github_pat.set_text("ghp_async_pat");
+            st.mark_secrets_dirty();
+        }
+
+        // Trigger async lock_vault and await completion notification.
+        ui.process_message(CloudSyncMessage::LockVault);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while coordinator.inner.read().is_busy() || coordinator.inner.read().is_unlocked() {
+                coordinator.result_notify.notified().await;
+            }
+        })
+        .await
+        .expect("async lock_vault must complete cleanly");
+
+        assert!(!coordinator.inner.read().is_unlocked());
+        assert!(coordinator.inner.read().secrets.is_empty());
+        assert!(coordinator.inner.read().has_encrypted_vault_on_disk());
+
+        // Trigger async unlock_vault and await restoration.
+        coordinator
+            .inner
+            .write()
+            .inputs
+            .passphrase
+            .set_text("async-vault-pass-99");
+        ui.process_message(CloudSyncMessage::UnlockVault);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while coordinator.inner.read().is_busy() || !coordinator.inner.read().is_unlocked() {
+                coordinator.result_notify.notified().await;
+            }
+        })
+        .await
+        .expect("async unlock_vault must complete cleanly");
+
+        let st = coordinator.inner.read();
+        assert!(st.is_unlocked());
+        assert_eq!(st.secrets.s3_secret_access_key, "async-s3-secret");
+        assert_eq!(st.secrets.webdav_password, "async-dav-pass");
+        assert_eq!(st.secrets.github_pat, "ghp_async_pat");
+        providers::build_provider(&st.config, &st.secrets)
+            .expect("S3 provider must build after async lock/unlock");
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
