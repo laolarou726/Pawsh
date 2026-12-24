@@ -38,7 +38,10 @@ pub use terminal::{
 };
 pub use ui::{ActiveSessionsDisplay, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};
-pub use window::{QuakeEdge, QuakeMonitor, QuakeSettings, WindowSettings};
+pub use window::{
+    QuakeEdge, QuakeLayoutPreset, QuakeLayoutSettings, QuakeMonitor, QuakeSettings,
+    QuakeStatusBarMode, QuakeTabBarMode, WindowSettings,
+};
 pub use workspace::{
     ClosedTabEntry, PersistedLayoutNode, PersistedSessionRef, PersistedTab, PersistedTabGroup,
     PersistedWindowState, WORKSPACE_STATE_VERSION, WindowBoundsState, WorkspaceSettings,
