@@ -167,6 +167,7 @@ pub struct WorkspaceRenderView<'a> {
     pub system_accent: Option<RgbColor>,
     pub terminal_settings: &'a TerminalSettings,
     pub active_sessions_display: ActiveSessionsDisplay,
+    pub chrome_layout: crate::window_chrome::ChromeLayoutState,
     pub tabs: &'a [TabSummary],
     pub active_tab: TabId,
     pub active_pane: Option<PaneId>,
@@ -1464,22 +1465,24 @@ impl UiExtensionRegistry {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
-        if self.active_bottom_bar.is_empty() {
+        if self.active_bottom_bar.is_empty() || !view.chrome_layout.show_status_bar {
             return None;
         }
         let mut left = Vec::new();
         let mut right = Vec::new();
-        for &idx in &self.active_status_segments {
-            left.extend(self.slots[idx].plugin.render_status_segments(
-                StatusAlign::Left,
-                view,
-                sink,
-            ));
-            right.extend(self.slots[idx].plugin.render_status_segments(
-                StatusAlign::Right,
-                view,
-                sink,
-            ));
+        if !view.chrome_layout.hide_status_plugins {
+            for &idx in &self.active_status_segments {
+                left.extend(self.slots[idx].plugin.render_status_segments(
+                    StatusAlign::Left,
+                    view,
+                    sink,
+                ));
+                right.extend(self.slots[idx].plugin.render_status_segments(
+                    StatusAlign::Right,
+                    view,
+                    sink,
+                ));
+            }
         }
         for &idx in &self.active_bottom_bar {
             if let Some(el) = self.slots[idx]
@@ -2402,6 +2405,7 @@ mod tests {
             system_accent: None,
             terminal_settings: &terminal_settings,
             active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
             tabs: &[],
             active_tab: TabId::new(),
             active_pane: None,
@@ -2675,6 +2679,7 @@ mod tests {
             system_accent: None,
             terminal_settings: &terminal_settings,
             active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
             tabs: &[],
             active_tab: TabId::new(),
             active_pane: None,
@@ -2763,6 +2768,7 @@ mod tests {
             system_accent: None,
             terminal_settings: &terminal_settings,
             active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
             tabs: &[],
             active_tab: TabId::new(),
             active_pane: None,

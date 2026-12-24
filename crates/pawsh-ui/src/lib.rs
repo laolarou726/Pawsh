@@ -152,7 +152,10 @@ pub use pawsh_components::{
     hsla_relative_luminance, is_activation_key, is_escape_key, resolve_focus_ring_color,
     roving_direction_for_key, step_roving_index,
 };
-pub use pawsh_config::{ActiveSessionsDisplay, TerminalSettings};
+pub use pawsh_config::{
+    ActiveSessionsDisplay, QuakeLayoutPreset, QuakeLayoutSettings, QuakeStatusBarMode,
+    QuakeTabBarMode, TerminalSettings,
+};
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, cached_system_accent, detect_system_accent,
     detect_system_accent_cached, parse_gnome_accent_name, parse_kde_globals_accent,
@@ -174,8 +177,9 @@ pub use widgets::{
     section_header, segmented_option, thumb_shadow, toggle_row,
 };
 pub use window_chrome::{
-    LINUX_RIGHT_CONTROLS_WIDTH, MACOS_RIGHT_CONTROLS_WIDTH, MACOS_TRAFFIC_LIGHT_INSET,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NON_MACOS_LEFT_BRAND_INSET, PANE_HEADER_HEIGHT,
+    ChromeLayoutState, LINUX_RIGHT_CONTROLS_WIDTH, MACOS_RIGHT_CONTROLS_WIDTH,
+    MACOS_TRAFFIC_LIGHT_INSET, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NON_MACOS_LEFT_BRAND_INSET,
+    PANE_HEADER_HEIGHT, QUAKE_COMPACT_STATUSBAR_HEIGHT, QUAKE_COMPACT_TITLEBAR_HEIGHT,
     SIDEBAR_DEFAULT_WIDTH, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WINDOWS_RIGHT_CONTROLS_WIDTH,
     appearance_is_light, appearance_tone, apply_opaque_surface, apply_surface_backdrop,
     gpui_background_appearance, handle_titlebar_drag_mouse_down, pawsh_window_options,
