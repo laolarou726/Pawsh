@@ -2349,4 +2349,145 @@ mod tests {
             );
         }
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn live_disabling_ai_plugin_hides_right_drawer_and_titlebar_toggle(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use pawsh_core::PluginId;
+        use pawsh_plugin_ai::{AiMessage, AiOverlayMode, PLUGIN_ID};
+        use pawsh_plugin_api::{HostAction, TitlebarSlot};
+
+        let window = cx.open_window(size(px(1080.0), px(720.0)), move |window, cx| {
+            let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.focus_handle.focus(window, cx);
+            let (domain, ui) = pawsh_plugin_ai::create_plugin();
+            wb.plugin_host.register(domain).expect("register ai");
+            wb.ui_extensions.register(ui);
+            wb
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 1. Enable pawsh.ai live and open its right-docked drawer.
+        window
+            .update(cx, |wb, window, cx| {
+                let sink = PawshWorkbench::make_action_sink(cx);
+                wb.dispatch_host_action(
+                    HostAction::SetPluginEnabled {
+                        plugin_id: PluginId::from(PLUGIN_ID),
+                        enabled: true,
+                    },
+                    window,
+                    cx,
+                );
+                wb.dispatch_host_action(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
+                    ),
+                    window,
+                    cx,
+                );
+
+                let (is_active, titlebar_count, drawer_count) =
+                    wb.with_render_view(window, cx, |ui_ext, view, window, _| {
+                        (
+                            view.is_plugin_active(PLUGIN_ID),
+                            ui_ext
+                                .render_titlebar_slot(TitlebarSlot::Right, view, &sink)
+                                .len(),
+                            ui_ext.render_right_drawers(view, window, &sink).len(),
+                        )
+                    });
+                assert!(is_active, "pawsh.ai should be reported active in view");
+                assert_eq!(
+                    titlebar_count, 1,
+                    "AI titlebar Sparkles button should render when enabled"
+                );
+                assert_eq!(
+                    drawer_count, 1,
+                    "AI right-docked drawer should render when opened"
+                );
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 2. Disable pawsh.ai live -> right drawer, titlebar toggle, and active flag all clear immediately.
+        window
+            .update(cx, |wb, window, cx| {
+                let sink = PawshWorkbench::make_action_sink(cx);
+                wb.dispatch_host_action(
+                    HostAction::SetPluginEnabled {
+                        plugin_id: PluginId::from(PLUGIN_ID),
+                        enabled: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert!(
+                    wb.focus_handle.is_focused(window),
+                    "workbench focus must remain intact after disabling pawsh.ai live"
+                );
+
+                let (is_active, titlebar_count, drawer_count) =
+                    wb.with_render_view(window, cx, |ui_ext, view, window, _| {
+                        (
+                            view.is_plugin_active(PLUGIN_ID),
+                            ui_ext
+                                .render_titlebar_slot(TitlebarSlot::Right, view, &sink)
+                                .len(),
+                            ui_ext.render_right_drawers(view, window, &sink).len(),
+                        )
+                    });
+                assert!(!is_active, "pawsh.ai must be inactive immediately");
+                assert_eq!(
+                    titlebar_count, 0,
+                    "AI titlebar Sparkles button must disappear immediately when disabled"
+                );
+                assert_eq!(
+                    drawer_count, 0,
+                    "AI right-docked drawer must close immediately when disabled"
+                );
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 3. Re-enabling restores titlebar toggle cleanly while keeping the drawer closed until opened.
+        window
+            .update(cx, |wb, window, cx| {
+                let sink = PawshWorkbench::make_action_sink(cx);
+                wb.dispatch_host_action(
+                    HostAction::SetPluginEnabled {
+                        plugin_id: PluginId::from(PLUGIN_ID),
+                        enabled: true,
+                    },
+                    window,
+                    cx,
+                );
+
+                let (is_active, titlebar_count, drawer_count) =
+                    wb.with_render_view(window, cx, |ui_ext, view, window, _| {
+                        (
+                            view.is_plugin_active(PLUGIN_ID),
+                            ui_ext
+                                .render_titlebar_slot(TitlebarSlot::Right, view, &sink)
+                                .len(),
+                            ui_ext.render_right_drawers(view, window, &sink).len(),
+                        )
+                    });
+                assert!(is_active);
+                assert_eq!(titlebar_count, 1);
+                assert_eq!(
+                    drawer_count, 0,
+                    "re-enabling pawsh.ai should keep the right drawer closed until requested"
+                );
+            })
+            .unwrap();
+    }
 }
