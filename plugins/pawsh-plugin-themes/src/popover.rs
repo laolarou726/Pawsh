@@ -66,8 +66,14 @@ pub fn render_theme_popover_with_scroll(
     } else {
         288.0
     };
+    let status_h = if view.chrome_layout.show_status_bar {
+        view.chrome_layout.status_bar_height()
+    } else {
+        STATUSBAR_HEIGHT
+    };
+    let anchored_top = view.chrome_layout.status_bar_at_top();
     let list_max_h = if vh > 1.0 {
-        (vh - STATUSBAR_HEIGHT - 208.0).clamp(96.0, 248.0)
+        (vh - status_h - 208.0).clamp(96.0, 248.0)
     } else {
         248.0
     };
@@ -297,7 +303,11 @@ pub fn render_theme_popover_with_scroll(
     });
 
     let popover = Popover::new("theme-popover-card", ct)
-        .edge(PopoverEdge::Bottom)
+        .edge(if anchored_top {
+            PopoverEdge::Top
+        } else {
+            PopoverEdge::Bottom
+        })
         .width(card_w)
         .padding(10.0)
         .motion(motion)
@@ -313,10 +323,12 @@ pub fn render_theme_popover_with_scroll(
         .active_popover
         .is_none_or(|id| id.as_str() != crate::OVERLAY_THEME_POPOVER);
 
-    let mut container = div()
-        .absolute()
-        .right(px(right_offset))
-        .bottom(px(STATUSBAR_HEIGHT + 6.0));
+    let mut container = div().absolute().right(px(right_offset));
+    container = if anchored_top {
+        container.top(px(status_h + 6.0))
+    } else {
+        container.bottom(px(status_h + 6.0))
+    };
     if !exiting {
         container = container
             .occlude()

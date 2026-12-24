@@ -117,8 +117,19 @@ pub fn render_acrylic_popover(
         );
     });
 
+    let status_h = if view.chrome_layout.show_status_bar {
+        view.chrome_layout.status_bar_height()
+    } else {
+        STATUSBAR_HEIGHT
+    };
+    let anchored_top = view.chrome_layout.status_bar_at_top();
+
     let popover = Popover::new("acrylic-popover-card", ct)
-        .edge(PopoverEdge::Bottom)
+        .edge(if anchored_top {
+            PopoverEdge::Top
+        } else {
+            PopoverEdge::Bottom
+        })
         .width(card_w)
         .padding(10.0)
         .motion(motion)
@@ -132,10 +143,12 @@ pub fn render_acrylic_popover(
         .active_popover
         .is_none_or(|id| id.as_str() != crate::OVERLAY_ACRYLIC_POPOVER);
 
-    let mut container = div()
-        .absolute()
-        .right(px(12.0))
-        .bottom(px(STATUSBAR_HEIGHT + 6.0));
+    let mut container = div().absolute().right(px(12.0));
+    container = if anchored_top {
+        container.top(px(status_h + 6.0))
+    } else {
+        container.bottom(px(status_h + 6.0))
+    };
     if !exiting {
         container = container
             .occlude()

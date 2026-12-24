@@ -1798,6 +1798,7 @@ mod tests {
                 system_accent: None,
                 terminal_settings: &term_settings,
                 active_sessions_display: display,
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                 tabs: &tabs,
                 active_tab: t1,
                 active_pane: None,

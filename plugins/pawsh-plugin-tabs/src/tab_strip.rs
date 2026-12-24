@@ -179,6 +179,7 @@ pub fn render_enhanced_tab_strip(
 
     let strip_drop_sink = Rc::clone(sink);
     let target_window_id = view.window_id;
+    let compact = view.chrome_layout.compact_bars;
     let mut strip = div()
         .id("pawsh-tabs-strip")
         .min_w(px(0.0))
@@ -188,7 +189,7 @@ pub fn render_enhanced_tab_strip(
         .items_center()
         .gap(px(3.0))
         .h_full()
-        .py(px(5.0))
+        .py(px(if compact { 3.0 } else { 5.0 }))
         .overflow_x_scroll()
         .can_drop(|value, _, _| value.is::<TabDragPayload>())
         .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
@@ -456,6 +457,11 @@ fn render_group_chip(
     };
     let tip_ct = *ct;
     let tip_policy = *policy;
+    let chip_h = if view.chrome_layout.compact_bars {
+        21.0
+    } else {
+        24.0
+    };
     let chip = with_hover_motion(
         ("tabs-group-chip-hover", group_id),
         true,
@@ -464,7 +470,7 @@ fn render_group_chip(
             let mut el = div()
                 .id(ElementId::from(("tabs-group-chip", group_id)))
                 .relative()
-                .h(px(24.0))
+                .h(px(chip_h))
                 .px(px(8.0))
                 .rounded(px(radius_sm))
                 .bg(lerp_hsla(chip_bg, chip_hover_bg, hover_t))
@@ -744,7 +750,11 @@ fn render_tab_item(
         .animate_enter(state.config.animate_tabs)
         .min_width(if is_pinned { 92.0 } else { 116.0 })
         .max_width(if is_pinned { 148.0 } else { 210.0 })
-        .height(26.0)
+        .height(if view.chrome_layout.compact_bars {
+            22.0
+        } else {
+            26.0
+        })
         .motion(*policy)
         .on_select(move |window, cx| {
             select_sink(HostAction::SelectTab(tab_id), window, cx);
@@ -1014,6 +1024,11 @@ fn render_compact_pinned_pill(
     let is_active_tab = tab.is_active;
     let is_unread_dot = has_unread && hint_style.is_enabled();
     let theme_accent = view.theme.accent;
+    let pill_h = if view.chrome_layout.compact_bars {
+        22.0
+    } else {
+        26.0
+    };
     let pill = with_hover_motion(
         ("tabs-pinned-pill-hover", tab_num),
         !is_active_tab,
@@ -1022,7 +1037,7 @@ fn render_compact_pinned_pill(
             let mut el = div()
                 .id(ElementId::from(("tabs-pinned-pill", tab_num)))
                 .relative()
-                .h(px(26.0))
+                .h(px(pill_h))
                 .w(px(36.0))
                 .rounded(px(radius_sm))
                 .bg(lerp_hsla(bg, hover_bg, hover_t))

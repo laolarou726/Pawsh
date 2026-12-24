@@ -83,13 +83,34 @@ pub fn render_context_menu_popover(
                 });
             let wm_enabled = current_wm.as_ref().is_some_and(|w| w.enabled);
 
+            let chrome = view.chrome_layout;
+            let bar_bottom = chrome.titlebar_at_bottom();
+            let top_pad = if chrome.status_bar_at_top() {
+                chrome.status_bar_height() + 6.0
+            } else if !bar_bottom {
+                chrome.titlebar_height() + 2.0
+            } else {
+                8.0
+            };
+            let bottom_pad = if bar_bottom {
+                chrome.titlebar_height() + 8.0
+            } else {
+                8.0
+            };
             let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
-            let top = anchor_y.clamp(40.0, (vh - TAB_MENU_EST_HEIGHT_PX - 8.0).max(40.0));
+            let top = anchor_y.clamp(
+                top_pad,
+                (vh - TAB_MENU_EST_HEIGHT_PX - bottom_pad).max(top_pad),
+            );
 
             let mut pop = Popover::new("tabs-context-menu-popover", ct)
-                .edge(PopoverEdge::Top)
+                .edge(if bar_bottom {
+                    PopoverEdge::Bottom
+                } else {
+                    PopoverEdge::Top
+                })
                 .width(MENU_WIDTH_PX)
-                .max_height((vh - 56.0).max(200.0))
+                .max_height((vh - top_pad - bottom_pad - 8.0).max(200.0))
                 .padding(6.0)
                 .motion(motion);
 
@@ -97,7 +118,7 @@ pub fn render_context_menu_popover(
                 .id("tabs-context-menu-scroll")
                 .w_full()
                 .min_h(px(0.0))
-                .max_h(px((vh - 72.0).max(160.0)))
+                .max_h(px((vh - top_pad - bottom_pad - 24.0).max(160.0)))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col();
@@ -430,12 +451,33 @@ pub fn render_context_menu_popover(
             anchor_x,
             anchor_y,
         } => {
+            let chrome = view.chrome_layout;
+            let bar_bottom = chrome.titlebar_at_bottom();
+            let top_pad = if chrome.status_bar_at_top() {
+                chrome.status_bar_height() + 6.0
+            } else if !bar_bottom {
+                chrome.titlebar_height() + 2.0
+            } else {
+                8.0
+            };
+            let bottom_pad = if bar_bottom {
+                chrome.titlebar_height() + 8.0
+            } else {
+                8.0
+            };
             let group = state.group_by_id(*group_id)?;
             let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
-            let top = anchor_y.clamp(40.0, (vh - GROUP_MENU_EST_HEIGHT_PX - 8.0).max(40.0));
+            let top = anchor_y.clamp(
+                top_pad,
+                (vh - GROUP_MENU_EST_HEIGHT_PX - bottom_pad).max(top_pad),
+            );
 
             let mut pop = Popover::new("tabs-group-menu-popover", ct)
-                .edge(PopoverEdge::Top)
+                .edge(if bar_bottom {
+                    PopoverEdge::Bottom
+                } else {
+                    PopoverEdge::Top
+                })
                 .width(MENU_WIDTH_PX)
                 .padding(6.0)
                 .motion(motion);

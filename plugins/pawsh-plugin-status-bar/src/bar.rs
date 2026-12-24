@@ -230,6 +230,13 @@ pub fn render_status_bar_with_progress(
     let components = &theme.components;
     let policy = view.effective_motion();
     let glass = GlassTokens::from_theme(theme);
+    let chrome = view.chrome_layout;
+    let bar_h = if chrome.status_bar_height() > 0.0 {
+        chrome.status_bar_height()
+    } else {
+        STATUSBAR_HEIGHT
+    };
+    let status_at_top = chrome.status_bar_at_top();
 
     let (is_remote, icon_path, session_label, detail_text, connection_state, dimensions) =
         match view.active_session {
@@ -320,8 +327,10 @@ pub fn render_status_bar_with_progress(
                 .whitespace_nowrap()
                 .truncate()
                 .child(session_label),
-        )
-        .child(
+        );
+
+    if !chrome.hide_status_dimensions {
+        left = left.child(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
@@ -329,6 +338,7 @@ pub fn render_status_bar_with_progress(
                 .text_color(theme.text_muted)
                 .child(format_dimensions(dimensions)),
         );
+    }
 
     if !is_connected {
         left = left.child(
@@ -347,7 +357,9 @@ pub fn render_status_bar_with_progress(
                     .max_width(140.0),
                 ),
         );
-    } else if let Some(detail) = detail_text {
+    } else if !chrome.hide_status_detail
+        && let Some(detail) = detail_text
+    {
         left = left.child(
             div()
                 .flex_shrink(1.0)
@@ -361,7 +373,7 @@ pub fn render_status_bar_with_progress(
         );
     }
 
-    if !left_segments.is_empty() {
+    if !chrome.hide_status_plugins && !left_segments.is_empty() {
         left = left.child(
             div()
                 .h(px(12.0))
@@ -378,8 +390,9 @@ pub fn render_status_bar_with_progress(
     let progress_spec =
         active_progress.and_then(|update| build_progress_display(update, view.i18n.as_ref()));
     let vw = f32::from(view.viewport_size.width);
+    let show_right_plugins = !chrome.hide_status_plugins && !right_segments.is_empty();
     let has_leading_right =
-        progress_spec.is_some() || view.font_zoom_percent.is_some() || !right_segments.is_empty();
+        progress_spec.is_some() || view.font_zoom_percent.is_some() || show_right_plugins;
 
     let mut right = div()
         .h_full()
@@ -425,8 +438,10 @@ pub fn render_status_bar_with_progress(
             );
         }
 
-        for seg in right_segments {
-            right_items = right_items.child(seg);
+        if !chrome.hide_status_plugins {
+            for seg in right_segments {
+                right_items = right_items.child(seg);
+            }
         }
 
         right = right.child(right_items).child(
@@ -441,7 +456,7 @@ pub fn render_status_bar_with_progress(
     right = right.child(
         IconButton::new("statusbar-settings", IconName::Settings, components)
             .variant(ButtonVariant::Ghost)
-            .box_size(20.0)
+            .box_size(if chrome.compact_bars { 18.0 } else { 20.0 })
             .icon_size(ICON_SM)
             .radius(4.0)
             .active(view.settings_open)
@@ -454,28 +469,46 @@ pub fn render_status_bar_with_progress(
             }),
     );
 
-    div()
+    let mut bar = div()
         .id("pawsh-status-bar")
         .relative()
-        .h(px(STATUSBAR_HEIGHT))
+        .h(px(bar_h))
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
-        .px(px(10.0))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(10.0))
         .bg(glass.status_bar_bg)
-        .border_t_1()
-        .border_color(components.border_divider)
-        .child(AcrylicBackdrop::new(
-            AcrylicSurfaceKind::DockedPanel,
-            glass.status_bar_bg,
-            components,
-        ))
-        .child(left)
-        .child(right)
-        .motion_enter("pawsh-status-bar-enter", &policy, TransitionPreset::Fade)
+        .border_color(components.border_divider);
+
+    #[cfg(target_os = "macos")]
+    {
+        bar = if status_at_top {
+            bar.pl(px(pawsh_ui::MACOS_TRAFFIC_LIGHT_INSET)).pr(px(10.0))
+        } else {
+            bar.px(px(10.0))
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        bar = bar.px(px(10.0));
+    }
+
+    bar = if status_at_top {
+        bar.border_b_1()
+    } else {
+        bar.border_t_1()
+    };
+
+    bar.child(AcrylicBackdrop::new(
+        AcrylicSurfaceKind::DockedPanel,
+        glass.status_bar_bg,
+        components,
+    ))
+    .child(left)
+    .child(right)
+    .motion_enter("pawsh-status-bar-enter", &policy, TransitionPreset::Fade)
 }

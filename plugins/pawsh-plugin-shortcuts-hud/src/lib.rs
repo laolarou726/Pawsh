@@ -782,6 +782,7 @@ mod tests {
                 system_accent: None,
                 terminal_settings: &self.terminal_settings,
                 active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
                 tabs: &[],
                 active_tab: self.active_tab,
                 active_pane: None,
