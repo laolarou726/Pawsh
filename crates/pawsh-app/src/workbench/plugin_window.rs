@@ -97,6 +97,13 @@ impl PluginWindowView {
         }
     }
 
+    /// Returns the plugin ID that owns this standalone workspace window.
+    #[inline]
+    #[must_use]
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
     fn act_copy(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
         let owner = self.owner.clone();
         let plugin_id = self.plugin_id.clone();

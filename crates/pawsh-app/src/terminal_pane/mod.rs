@@ -424,6 +424,7 @@ pub struct TerminalPaneView {
     active_env_style: Option<EnvironmentVisualStyle>,
     session_watermark: Option<SessionWatermark>,
     search_overlay_store: Option<Arc<SearchOverlayStore>>,
+    search_available: bool,
     custom_scrollbar_active: bool,
     custom_scrollbar_inset_px: f32,
     is_local: bool,
@@ -592,6 +593,7 @@ impl TerminalPaneView {
             active_env_style: None,
             session_watermark: None,
             search_overlay_store: None,
+            search_available: true,
             custom_scrollbar_active: false,
             custom_scrollbar_inset_px: 0.0,
             is_local: true,
@@ -1207,6 +1209,22 @@ impl TerminalPaneView {
     ) {
         self.search_overlay_store = store;
         cx.notify();
+    }
+
+    /// Updates whether the `pawsh.search` plugin is currently active so the terminal pane's
+    /// right-click context menu hides the `Find` action whenever search is disabled.
+    pub fn set_search_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.search_available != available {
+            self.search_available = available;
+            cx.notify();
+        }
+    }
+
+    /// Returns whether the terminal context menu currently exposes the `Find` action.
+    #[inline]
+    #[must_use]
+    pub const fn is_search_available(&self) -> bool {
+        self.search_available
     }
 
     /// Triggers a lightweight repaint when search highlights for this session update.
@@ -3502,7 +3520,12 @@ impl TerminalPaneView {
         let pane_h = f32::from(bounds.size.height).max(200.0);
         let has_link = menu.link.is_some();
         let menu_w = 212.0f32;
-        let menu_h = if has_link { 286.0f32 } else { 232.0f32 };
+        let base_h = if self.search_available {
+            232.0f32
+        } else {
+            204.0f32
+        };
+        let menu_h = if has_link { base_h + 54.0f32 } else { base_h };
 
         let x = f32::from(menu.local_pos.x).clamp(6.0, (pane_w - menu_w - 6.0).max(6.0));
         let y = f32::from(menu.local_pos.y).clamp(6.0, (pane_h - menu_h - 6.0).max(6.0));
@@ -3572,24 +3595,26 @@ impl TerminalPaneView {
             }),
         );
 
-        let find_row = context_menu_item(
-            ("pane-ctx-find", self.pane_id.as_u64()),
-            IconName::Search,
-            i18n.msg_shared(WorkbenchKey::ContextMenuFind),
-            Some(find_hint),
-            true,
-            interactive,
-            theme,
-            cx.listener(|this, _, window, cx| {
-                let _ = this.close_context_menu(cx);
-                (this.action_sink)(
-                    HostAction::InvokeCommand(CommandId::new("search.open")),
-                    window,
-                    cx,
-                );
-                cx.notify();
-            }),
-        );
+        let find_row = self.search_available.then(|| {
+            context_menu_item(
+                ("pane-ctx-find", self.pane_id.as_u64()),
+                IconName::Search,
+                i18n.msg_shared(WorkbenchKey::ContextMenuFind),
+                Some(find_hint),
+                true,
+                interactive,
+                theme,
+                cx.listener(|this, _, window, cx| {
+                    let _ = this.close_context_menu(cx);
+                    (this.action_sink)(
+                        HostAction::InvokeCommand(CommandId::new("search.open")),
+                        window,
+                        cx,
+                    );
+                    cx.notify();
+                }),
+            )
+        });
 
         let vi_row = context_menu_item(
             ("pane-ctx-vi", self.pane_id.as_u64()),
@@ -3720,7 +3745,7 @@ impl TerminalPaneView {
             .child(paste_row)
             .child(select_all_row)
             .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(ct.border_divider))
-            .child(find_row)
+            .when_some(find_row, ParentElement::child)
             .child(vi_row)
             .child(hints_row)
             .child(clear_row);

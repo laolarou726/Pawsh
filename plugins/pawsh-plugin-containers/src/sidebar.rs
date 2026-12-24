@@ -729,25 +729,27 @@ fn render_container_row(
         .gap(px(4.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
+    let split_enabled = view.is_plugin_active("pawsh.split_panes");
+
     if container.state.is_running() {
-        actions = actions
-            .child(
-                Button::new(
-                    ("ctr-exec", row_idx),
-                    view.msg(ContainersKey::SidebarActionExec),
-                    ct,
-                )
-                .variant(ButtonVariant::Subtle)
-                .size(ControlSize::Xs)
-                .icon(IconName::Terminal)
-                .tooltip(view.msg(ContainersKey::TooltipExecShell))
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    cx.stop_propagation();
-                    exec_sink(HostAction::OpenTab(exec_target.clone()), window, cx);
-                }),
+        actions = actions.child(
+            Button::new(
+                ("ctr-exec", row_idx),
+                view.msg(ContainersKey::SidebarActionExec),
+                ct,
             )
-            .child(
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Xs)
+            .icon(IconName::Terminal)
+            .tooltip(view.msg(ContainersKey::TooltipExecShell))
+            .motion(motion)
+            .on_click(move |window, cx| {
+                cx.stop_propagation();
+                exec_sink(HostAction::OpenTab(exec_target.clone()), window, cx);
+            }),
+        );
+        if split_enabled {
+            actions = actions.child(
                 IconButton::new(("ctr-split", row_idx), IconName::SplitHorizontal, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(20.0)
@@ -766,6 +768,7 @@ fn render_container_row(
                         );
                     }),
             );
+        }
     }
 
     actions = actions.child(

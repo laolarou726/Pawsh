@@ -328,6 +328,7 @@ pub fn render_core_settings_modal(
     nav_scroll = nav_scroll.child(
         div()
             .w_full()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -381,6 +382,7 @@ pub fn render_core_settings_modal(
         }
         let mut section = div()
             .w_full()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(2.0))

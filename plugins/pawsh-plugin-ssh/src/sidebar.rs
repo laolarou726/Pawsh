@@ -11,7 +11,10 @@ use crate::quick_connect::{build_quick_connect_profile, parse_quick_connect_targ
 use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
 };
-use crate::{CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TYPE_FILTER_MENU, PLUGIN_ID};
+use crate::{
+    CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TYPE_FILTER_MENU, PEER_SFTP_PLUGIN_ID,
+    PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID,
+};
 use gpui_kit::{
     AnyElement, AppContext, Context, DragMoveEvent, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
@@ -49,6 +52,43 @@ static ACTIVE_SESSIONS_TREE_MODE: AtomicBool = AtomicBool::new(true);
 const SECTION_ACTIVE_SESSIONS: &str = "active_sessions";
 const SECTION_SSH_SAVED: &str = "ssh_saved";
 const SECTION_SSH_CONFIG: &str = "ssh_config";
+const PEER_SPLIT_PANES_PLUGIN_ID: &str = "pawsh.split_panes";
+
+/// Resolved visibility flags for peer-plugin UI triggers rendered inside the SSH sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SidebarPeerVisibility {
+    pub show_sftp: bool,
+    pub show_tunnels: bool,
+    pub show_split: bool,
+}
+
+impl SidebarPeerVisibility {
+    #[inline]
+    #[must_use]
+    pub(crate) fn from_view(view: &WorkspaceRenderView<'_>) -> Self {
+        Self {
+            show_sftp: view.is_plugin_active(PEER_SFTP_PLUGIN_ID),
+            show_tunnels: view.is_plugin_active(PEER_TUNNELS_PLUGIN_ID),
+            show_split: view.is_plugin_active(PEER_SPLIT_PANES_PLUGIN_ID),
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn has_footer_peer_actions(self) -> bool {
+        self.show_sftp || self.show_tunnels
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn has_ssh_session_hover_actions(
+        self,
+        is_ssh: bool,
+        allow_close: bool,
+    ) -> bool {
+        allow_close || (is_ssh && (self.show_sftp || self.show_tunnels))
+    }
+}
 
 /// Floating translucent ghost preview shown while dragging an active session tab or tab group
 /// inside the left sidebar.
@@ -1606,7 +1646,9 @@ pub fn render_ssh_sidebar(
         }
     }
 
-    // Quiet borderless utility footer: SFTP & Tunnels on left, Key Manager & Import Hosts on right
+    // Quiet borderless utility footer: peer SFTP / Tunnels links (only when enabled) on left,
+    // SSH-owned Key Manager & Import Hosts on right.
+    let peers = SidebarPeerVisibility::from_view(view);
     let sftp_footer_sink = Rc::clone(sink);
     let tunnels_footer_sink = Rc::clone(sink);
     let keymgr_footer_sink = Rc::clone(sink);
@@ -1620,7 +1662,7 @@ pub fn render_ssh_sidebar(
         .filter(|s| s.target.transport_id == SSH_TRANSPORT_ID)
         .map_or_else(|| "SFTP".to_string(), |s| s.target.display_label());
 
-    let footer_bar = div()
+    let mut footer_bar = div()
         .h(px(34.0))
         .w_full()
         .flex_shrink_0()
@@ -1630,100 +1672,105 @@ pub fn render_ssh_sidebar(
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .child(render_footer_text_action(
-                    "ssh-sidebar-open-sftp",
-                    IconName::FolderSync,
-                    view.msg(SshKey::SidebarQuickSftp),
-                    view.msg(SshKey::TooltipOpenSftp),
-                    ct,
-                    motion,
-                    move |window, cx| {
-                        sftp_footer_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::OpenSftpForSession {
-                                    session_id: active_ssh_id,
-                                    title: format!("SFTP · {active_ssh_label}"),
-                                },
-                            ),
+        .gap(px(4.0));
+
+    if peers.has_footer_peer_actions() {
+        let mut left_actions = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0));
+        if peers.show_sftp {
+            left_actions = left_actions.child(render_footer_text_action(
+                "ssh-sidebar-open-sftp",
+                IconName::FolderSync,
+                view.msg(SshKey::SidebarQuickSftp),
+                view.msg(SshKey::TooltipOpenSftp),
+                ct,
+                motion,
+                move |window, cx| {
+                    sftp_footer_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenSftpForSession {
+                                session_id: active_ssh_id,
+                                title: format!("SFTP · {active_ssh_label}"),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                },
+            ));
+        }
+        if peers.show_tunnels {
+            left_actions = left_actions.child(render_footer_text_action(
+                "ssh-sidebar-open-tunnels",
+                IconName::Route,
+                view.msg(SshKey::SidebarQuickTunnels),
+                view.msg(SshKey::TooltipOpenTunnels),
+                ct,
+                motion,
+                move |window, cx| {
+                    tunnels_footer_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenTunnelsView {
+                                session_id: active_ssh_id,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                },
+            ));
+        }
+        footer_bar = footer_bar.justify_between().child(left_actions);
+    } else {
+        footer_bar = footer_bar.justify_end();
+    }
+
+    let footer_bar = footer_bar.child(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                IconButton::new("ssh-sidebar-key-manager", IconName::Key, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(24.0)
+                    .icon_size(13.5)
+                    .tooltip(view.msg(SshKey::TooltipKeyManager))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        keymgr_footer_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenKeyManager),
                             window,
                             cx,
                         );
-                    },
-                ))
-                .child(render_footer_text_action(
-                    "ssh-sidebar-open-tunnels",
-                    IconName::Route,
-                    view.msg(SshKey::SidebarQuickTunnels),
-                    view.msg(SshKey::TooltipOpenTunnels),
-                    ct,
-                    motion,
-                    move |window, cx| {
-                        tunnels_footer_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::OpenTunnelsView {
-                                    session_id: active_ssh_id,
-                                },
-                            ),
+                    }),
+            )
+            .child(
+                IconButton::new("ssh-sidebar-import-hosts", IconName::FileInput, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(24.0)
+                    .icon_size(13.5)
+                    .tooltip(view.msg(SshKey::TooltipImportHosts))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        import_footer_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
                             window,
                             cx,
                         );
-                    },
-                )),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .child(
-                    IconButton::new("ssh-sidebar-key-manager", IconName::Key, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(24.0)
-                        .icon_size(13.5)
-                        .tooltip(view.msg(SshKey::TooltipKeyManager))
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            keymgr_footer_sink(
-                                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenKeyManager),
-                                window,
-                                cx,
-                            );
-                        }),
-                )
-                .child(
-                    IconButton::new("ssh-sidebar-import-hosts", IconName::FileInput, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(24.0)
-                        .icon_size(13.5)
-                        .tooltip(view.msg(SshKey::TooltipImportHosts))
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            import_footer_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::OpenHostImporter,
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                ),
-        );
+                    }),
+            ),
+    );
 
     let mut root = div()
         .id("pawsh-ssh-sidebar")
@@ -2097,66 +2144,73 @@ fn render_quick_connect_row(
         trailing = trailing.child(render_quiet_meta_label(badge.clone(), false, ct));
     }
 
-    let mut action_pill = div()
-        .px(px(2.0))
-        .py(px(1.5))
-        .rounded(px(ct.radius_sm))
-        .bg(ct.popover_bg)
-        .border_1()
-        .border_color(ct.border_overlay)
-        .shadow(ct.control_shadow())
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(2.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            IconButton::new(("conn-qc-split", key), IconName::SplitHorizontal, ct)
-                .variant(ButtonVariant::Ghost)
-                .box_size(21.0)
-                .icon_size(13.0)
-                .tooltip(view.msg(SshKey::TooltipConnectSplit))
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    cx.stop_propagation();
-                    split_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ConnectSessionTargetInSplit(split_target.clone()),
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
-        );
+    let peers = SidebarPeerVisibility::from_view(view);
+    let has_hover_actions = peers.show_split || meta.primary_create_command.is_some();
+    let actions = has_hover_actions.then(|| {
+        let mut action_pill = div()
+            .px(px(2.0))
+            .py(px(1.5))
+            .rounded(px(ct.radius_sm))
+            .bg(ct.popover_bg)
+            .border_1()
+            .border_color(ct.border_overlay)
+            .shadow(ct.control_shadow())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-    if let Some(ref manage_cmd) = meta.primary_create_command {
-        let manage_sink = Rc::clone(sink);
-        let cmd = manage_cmd.clone();
-        action_pill = action_pill.child(
-            IconButton::new(("conn-qc-manage", key), IconName::Edit, ct)
-                .variant(ButtonVariant::Ghost)
-                .box_size(21.0)
-                .icon_size(13.0)
-                .tooltip(view.msg(SshKey::TooltipManageConnections))
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    cx.stop_propagation();
-                    manage_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
-                }),
-        );
-    }
+        if peers.show_split {
+            action_pill = action_pill.child(
+                IconButton::new(("conn-qc-split", key), IconName::SplitHorizontal, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(21.0)
+                    .icon_size(13.0)
+                    .tooltip(view.msg(SshKey::TooltipConnectSplit))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        split_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SshUiMessage::ConnectSessionTargetInSplit(split_target.clone()),
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+            );
+        }
 
-    let actions = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right(px(6.0))
-        .flex()
-        .items_center()
-        .invisible()
-        .group_hover(grp.clone(), Styled::visible)
-        .child(action_pill);
+        if let Some(ref manage_cmd) = meta.primary_create_command {
+            let manage_sink = Rc::clone(sink);
+            let cmd = manage_cmd.clone();
+            action_pill = action_pill.child(
+                IconButton::new(("conn-qc-manage", key), IconName::Edit, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(21.0)
+                    .icon_size(13.0)
+                    .tooltip(view.msg(SshKey::TooltipManageConnections))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        manage_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+                    }),
+            );
+        }
+
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(6.0))
+            .flex()
+            .items_center()
+            .invisible()
+            .group_hover(grp.clone(), Styled::visible)
+            .child(action_pill)
+    });
 
     let mut row = ListRow::new(("conn-qc-row", key), entry.title.clone(), ct)
         .icon(icon)
@@ -2182,13 +2236,11 @@ fn render_quick_connect_row(
         row = row.trailing(trailing);
     }
 
-    div()
-        .group(grp)
-        .relative()
-        .mx(px(6.0))
-        .child(row)
-        .child(actions)
-        .into_any_element()
+    let mut wrapper = div().group(grp).relative().mx(px(6.0)).child(row);
+    if let Some(actions) = actions {
+        wrapper = wrapper.child(actions);
+    }
+    wrapper.into_any_element()
 }
 
 #[allow(
@@ -3171,6 +3223,7 @@ fn render_active_session_row(
     let mid_close_sink = Rc::clone(sink);
     let sftp_sink = Rc::clone(sink);
     let tunnels_sink = Rc::clone(sink);
+    let peers = SidebarPeerVisibility::from_view(view);
     let allow_close = is_multi_pane_child || !is_pinned;
 
     let mut action_pill = div()
@@ -3187,51 +3240,53 @@ fn render_active_session_row(
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-    if is_ssh {
-        action_pill = action_pill
-            .child(
-                IconButton::new(("ssh-sess-sftp", pane_key), IconName::FolderSync, ct)
-                    .variant(ButtonVariant::Ghost)
-                    .box_size(22.0)
-                    .icon_size(ICON_SM)
-                    .tooltip(view.msg(SshKey::TooltipOpenSftp))
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        cx.stop_propagation();
-                        sftp_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::OpenSftpForSession {
-                                    session_id: Some(session_id),
-                                    title: format!("SFTP · {session_title}"),
-                                },
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-            )
-            .child(
-                IconButton::new(("ssh-sess-tunnels", pane_key), IconName::Route, ct)
-                    .variant(ButtonVariant::Ghost)
-                    .box_size(22.0)
-                    .icon_size(ICON_SM)
-                    .tooltip(view.msg(SshKey::TooltipOpenTunnels))
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        cx.stop_propagation();
-                        tunnels_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::OpenTunnelsView {
-                                    session_id: Some(session_id),
-                                },
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-            );
+    if is_ssh && peers.show_sftp {
+        action_pill = action_pill.child(
+            IconButton::new(("ssh-sess-sftp", pane_key), IconName::FolderSync, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.msg(SshKey::TooltipOpenSftp))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    sftp_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenSftpForSession {
+                                session_id: Some(session_id),
+                                title: format!("SFTP · {session_title}"),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    if is_ssh && peers.show_tunnels {
+        action_pill = action_pill.child(
+            IconButton::new(("ssh-sess-tunnels", pane_key), IconName::Route, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(view.msg(SshKey::TooltipOpenTunnels))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    tunnels_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenTunnelsView {
+                                session_id: Some(session_id),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
     }
 
     if allow_close {
@@ -3250,7 +3305,7 @@ fn render_active_session_row(
         );
     }
 
-    let has_hover_actions = is_ssh || allow_close;
+    let has_hover_actions = peers.has_ssh_session_hover_actions(is_ssh, allow_close);
     let row_icon: IconSource = item.icon_path.clone().map_or_else(
         || transport_fallback_icon(&item.transport_id).into(),
         IconSource::new,
@@ -3669,8 +3724,9 @@ fn render_profile_row(
         );
     }
 
-    action_pill = action_pill
-        .child(
+    let peers = SidebarPeerVisibility::from_view(view);
+    if peers.show_split {
+        action_pill = action_pill.child(
             IconButton::new((split_ns, key), IconName::SplitHorizontal, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(21.0)
@@ -3688,26 +3744,28 @@ fn render_profile_row(
                         cx,
                     );
                 }),
-        )
-        .child(
-            IconButton::new((edit_ns, key), IconName::Edit, ct)
-                .variant(ButtonVariant::Ghost)
-                .box_size(21.0)
-                .icon_size(13.0)
-                .tooltip(edit_tip)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    cx.stop_propagation();
-                    edit_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::OpenEditHostModal(Arc::clone(&p_edit)),
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
         );
+    }
+
+    action_pill = action_pill.child(
+        IconButton::new((edit_ns, key), IconName::Edit, ct)
+            .variant(ButtonVariant::Ghost)
+            .box_size(21.0)
+            .icon_size(13.0)
+            .tooltip(edit_tip)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                cx.stop_propagation();
+                edit_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::OpenEditHostModal(Arc::clone(&p_edit)),
+                    ),
+                    window,
+                    cx,
+                );
+            }),
+    );
 
     if !is_imported || sync_enabled {
         let del_ns = if is_imported {
@@ -4174,5 +4232,107 @@ mod tests {
             format_sidebar_entry_subtitle(&mosh_custom).as_deref(),
             Some("ops@198.51.100.24 · UDP 60001:60010")
         );
+    }
+
+    #[test]
+    fn sidebar_peer_visibility_hides_disabled_sftp_tunnels_and_split_chrome() {
+        use pawsh_core::{I18nRegistry, Locale, PluginId, ThemeTone, WindowId};
+        use pawsh_plugin_api::{
+            CommandRegistry, PluginCapabilities, PluginCategory, PluginDescriptor, PluginManifest,
+            PluginState, ServiceRegistry,
+        };
+        use pawsh_ui::{ActiveSessionsDisplay, TerminalSettings};
+
+        let make_desc = |id: &'static str, state: PluginState| PluginDescriptor {
+            manifest: PluginManifest {
+                id: PluginId::from(id),
+                name: id,
+                version: "1.0.0",
+                description: id,
+                author: "test",
+                category: PluginCategory::Transport,
+                capabilities: PluginCapabilities::empty(),
+                optional_dependencies: &[],
+                enabled_by_default: true,
+            },
+            state,
+            enabled: state == PluginState::Active,
+            fault_reason: None,
+        };
+
+        let theme = ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let i18n = I18nRegistry::with_core_bundles(Locale::En).snapshot();
+        let term = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+
+        let eval = |descs: &[PluginDescriptor]| {
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term,
+                active_sessions_display: ActiveSessionsDisplay::default(),
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: gpui_kit::size(px(1024.0), px(720.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &commands,
+                quick_connect: &[],
+                plugin_descriptors: descs,
+                services: &services,
+            };
+            SidebarPeerVisibility::from_view(&view)
+        };
+
+        // Issue #7 exact scenario: SFTP enabled, SSH Tunnels disabled -> hide Tunnels, keep SFTP.
+        let issue7 = eval(&[
+            make_desc(PEER_SFTP_PLUGIN_ID, PluginState::Active),
+            make_desc(PEER_TUNNELS_PLUGIN_ID, PluginState::Inactive),
+            make_desc(PEER_SPLIT_PANES_PLUGIN_ID, PluginState::Active),
+        ]);
+        assert!(issue7.show_sftp);
+        assert!(!issue7.show_tunnels);
+        assert!(issue7.show_split);
+        assert!(issue7.has_footer_peer_actions());
+        assert!(issue7.has_ssh_session_hover_actions(true, false));
+
+        // Both SFTP and Tunnels disabled -> omit left footer peer group and empty pinned hover pill.
+        let both_off = eval(&[
+            make_desc(PEER_SFTP_PLUGIN_ID, PluginState::Inactive),
+            make_desc(PEER_TUNNELS_PLUGIN_ID, PluginState::Inactive),
+            make_desc(PEER_SPLIT_PANES_PLUGIN_ID, PluginState::Inactive),
+        ]);
+        assert!(!both_off.show_sftp);
+        assert!(!both_off.show_tunnels);
+        assert!(!both_off.show_split);
+        assert!(!both_off.has_footer_peer_actions());
+        assert!(!both_off.has_ssh_session_hover_actions(true, false));
+        assert!(both_off.has_ssh_session_hover_actions(true, true));
+
+        // Faulted peer plugin is treated as inactive (hidden).
+        let faulted = eval(&[
+            make_desc(PEER_SFTP_PLUGIN_ID, PluginState::Faulted),
+            make_desc(PEER_TUNNELS_PLUGIN_ID, PluginState::Active),
+        ]);
+        assert!(!faulted.show_sftp);
+        assert!(faulted.show_tunnels);
+        assert!(faulted.has_footer_peer_actions());
     }
 }

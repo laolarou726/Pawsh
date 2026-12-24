@@ -446,6 +446,7 @@ impl RenderOnce for NavGroupHeader {
         div()
             .w_full()
             .min_w(px(0.0))
+            .flex_shrink_0()
             .px(px(10.0))
             .pt(px(8.0))
             .pb(px(3.0))
@@ -638,6 +639,7 @@ impl RenderOnce for NavRailItem {
                             .relative()
                             .w_full()
                             .min_w(px(0.0))
+                            .flex_shrink_0()
                             .h(px(30.0))
                             .pl(px(11.0))
                             .pr(px(8.0))
@@ -737,7 +739,7 @@ impl RenderOnce for NavRailItem {
                         el
                     });
 
-                div().w_full().min_w(px(0.0)).child(nav_el)
+                div().w_full().min_w(px(0.0)).flex_shrink_0().child(nav_el)
             },
         )
         .channel(MotionChannel::Control)

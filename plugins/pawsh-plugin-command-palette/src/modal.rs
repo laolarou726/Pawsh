@@ -115,6 +115,7 @@ pub fn render_command_palette_modal_with_scroll(
     let query = query_state.text();
     let trimmed = query.trim();
     let has_providers = !view.quick_connect.is_empty();
+    let split_enabled = view.is_plugin_active("pawsh.split_panes");
     let snippet_provider = resolve_snippet_provider(view.services);
     let items = build_palette_items_with_snippets(
         trimmed,
@@ -264,6 +265,7 @@ pub fn render_command_palette_modal_with_scroll(
                 idx,
                 item,
                 idx == selected_idx,
+                split_enabled,
                 i18n,
                 theme,
                 policy,
@@ -287,7 +289,11 @@ pub fn render_command_palette_modal_with_scroll(
     }
 
     let footer_left = if has_providers {
-        view.msg(PaletteKey::FooterWithProviders)
+        if split_enabled {
+            view.msg(PaletteKey::FooterWithProviders)
+        } else {
+            view.msg(PaletteKey::FooterWithProvidersNoSplit)
+        }
     } else {
         view.msg(PaletteKey::FooterCommandsOnly)
     };
@@ -491,20 +497,32 @@ fn render_section_header(label: SharedString, is_first: bool, theme: &ResolvedTh
         .child(SectionHeader::new(label, &theme.components))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "palette item renderer threads index, item, selection/split flags, i18n, theme, policy, and sink"
+)]
 fn render_palette_item(
     idx: usize,
     item: &PaletteItem,
     is_selected: bool,
+    split_enabled: bool,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     match item {
-        PaletteItem::QuickConnect(entry) => {
-            render_quick_connect_row(idx, entry, is_selected, i18n, theme, policy, sink)
-                .into_any_element()
-        }
+        PaletteItem::QuickConnect(entry) => render_quick_connect_row(
+            idx,
+            entry,
+            is_selected,
+            split_enabled,
+            i18n,
+            theme,
+            policy,
+            sink,
+        )
+        .into_any_element(),
         PaletteItem::Snippet(snippet) => {
             render_snippet_row(idx, snippet, is_selected, i18n, theme, policy, sink)
                 .into_any_element()
@@ -513,7 +531,8 @@ fn render_palette_item(
             render_command_row(idx, spec, is_selected, i18n, theme, policy, sink).into_any_element()
         }
         PaletteItem::OpenLocalTab => {
-            render_local_tab_row(idx, is_selected, i18n, theme, policy, sink).into_any_element()
+            render_local_tab_row(idx, is_selected, split_enabled, i18n, theme, policy, sink)
+                .into_any_element()
         }
     }
 }
@@ -670,6 +689,7 @@ fn render_command_row(
 fn render_local_tab_row(
     idx: usize,
     is_selected: bool,
+    split_enabled: bool,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
@@ -678,15 +698,7 @@ fn render_local_tab_row(
     let open_sink = sink.clone();
     let split_sink = sink.clone();
 
-    let split_btn = render_split_action_button(idx, i18n, theme, policy, move |window, cx| {
-        split_sink(
-            HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ExecuteLocalTab { split: true }),
-            window,
-            cx,
-        );
-    });
-
-    let row = ListRow::new(
+    let mut row = ListRow::new(
         ("cp-item", idx),
         i18n.msg_shared(PaletteKey::LocalTabTitle),
         &theme.components,
@@ -694,7 +706,6 @@ fn render_local_tab_row(
     .icon(IconName::Terminal)
     .selected(is_selected)
     .compact(true)
-    .trailing(split_btn)
     .motion(policy)
     .on_click(move |window, cx| {
         open_sink(
@@ -704,13 +715,29 @@ fn render_local_tab_row(
         );
     });
 
+    if split_enabled {
+        let split_btn = render_split_action_button(idx, i18n, theme, policy, move |window, cx| {
+            split_sink(
+                HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ExecuteLocalTab { split: true }),
+                window,
+                cx,
+            );
+        });
+        row = row.trailing(split_btn);
+    }
+
     div().w_full().flex_shrink_0().px(px(8.0)).child(row)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "quick-connect row renderer threads index, entry, selection/split flags, i18n, theme, policy, and sink"
+)]
 fn render_quick_connect_row(
     idx: usize,
     entry: &QuickConnectEntry,
     is_selected: bool,
+    split_enabled: bool,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
@@ -729,52 +756,58 @@ fn render_quick_connect_row(
         IconSource::from(IconName::Server)
     };
 
-    let mut right = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .flex_shrink_0();
+    let has_trailing = entry.favorite || entry.badge.is_some() || split_enabled;
+    let trailing = has_trailing.then(|| {
+        let mut right = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0();
 
-    if entry.favorite {
-        right = right.child(Icon::new(IconName::Star, 12.0, theme.warning));
-    }
+        if entry.favorite {
+            right = right.child(Icon::new(IconName::Star, 12.0, theme.warning));
+        }
 
-    if let Some(badge) = &entry.badge {
-        right = right.child(
-            Badge::new(badge.clone(), &theme.components)
-                .tone(if entry.is_direct {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                })
-                .max_width(110.0)
-                .size(ControlSize::Xs),
-        );
-    }
-
-    right = right.child(render_split_action_button(
-        idx,
-        i18n,
-        theme,
-        policy,
-        move |window, cx| {
-            split_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    PaletteMsg::ExecuteSplit(split_target.clone()),
-                ),
-                window,
-                cx,
+        if let Some(badge) = &entry.badge {
+            right = right.child(
+                Badge::new(badge.clone(), &theme.components)
+                    .tone(if entry.is_direct {
+                        Tone::Accent
+                    } else {
+                        Tone::Neutral
+                    })
+                    .max_width(110.0)
+                    .size(ControlSize::Xs),
             );
-        },
-    ));
+        }
+
+        if split_enabled {
+            right = right.child(render_split_action_button(
+                idx,
+                i18n,
+                theme,
+                policy,
+                move |window, cx| {
+                    split_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            PaletteMsg::ExecuteSplit(split_target.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                },
+            ));
+        }
+
+        right
+    });
 
     let mut row = ListRow::new(("cp-item", idx), entry.title.clone(), &theme.components)
         .icon(icon_source)
         .selected(is_selected)
         .compact(true)
-        .trailing(right)
         .motion(policy)
         .on_click(move |window, cx| {
             open_sink(
@@ -786,6 +819,10 @@ fn render_quick_connect_row(
                 cx,
             );
         });
+
+    if let Some(right) = trailing {
+        row = row.trailing(right);
+    }
 
     if let Some(tag_color) = resolve_color_tag(entry.color_tag.as_deref(), theme) {
         row = row.status_color(tag_color);
@@ -847,7 +884,7 @@ mod tests {
         );
 
         assert_eq!(
-            render_local_tab_row(1, false, &i18n, &theme, policy, &sink)
+            render_local_tab_row(1, false, true, &i18n, &theme, policy, &sink)
                 .style()
                 .flex_shrink,
             Some(0.0)
@@ -866,7 +903,7 @@ mod tests {
             target: SessionTarget::local_default(),
         };
         assert_eq!(
-            render_quick_connect_row(2, &entry, false, &i18n, &theme, policy, &sink)
+            render_quick_connect_row(2, &entry, false, true, &i18n, &theme, policy, &sink)
                 .style()
                 .flex_shrink,
             Some(0.0)

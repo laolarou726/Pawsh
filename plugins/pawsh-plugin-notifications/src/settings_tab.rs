@@ -485,18 +485,20 @@ pub fn render_settings_tab(
             .motion(motion),
         );
 
-    let osc133_banner = Banner::new(
+    let mut osc133_banner = Banner::new(
         "notif-osc133-banner",
         view.msg(NotificationsKey::SettingsOsc133Hint),
         ct,
     )
     .tone(Tone::Accent)
     .icon(IconName::SquareTerminal)
-    .motion(motion)
-    .action(
-        view.msg(NotificationsKey::SettingsOpenCommandBlocks),
-        dispatch_msg(sink, NotificationsMessage::OpenCommandBlocksSettings),
-    );
+    .motion(motion);
+    if view.is_plugin_active("pawsh.command_blocks") {
+        osc133_banner = osc133_banner.action(
+            view.msg(NotificationsKey::SettingsOpenCommandBlocks),
+            dispatch_msg(sink, NotificationsMessage::OpenCommandBlocksSettings),
+        );
+    }
 
     let mut general_header =
         SectionHeader::new(view.msg(NotificationsKey::SettingsSectionGeneral), ct)

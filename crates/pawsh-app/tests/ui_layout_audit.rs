@@ -1377,4 +1377,169 @@ mod tests {
             }
         }
     }
+
+    #[gpui_kit::test]
+    fn preferences_nav_rail_items_never_shrink_duplicate_or_overlap(cx: &mut TestAppContext) {
+        use gpui_kit::{InteractiveElement, StatefulInteractiveElement};
+        use pawsh_app::core_settings::{classify_settings_tab_group, ordered_settings_tabs};
+        use pawsh_ui::components::{NavGroupHeader, NavRailItem};
+        use std::collections::HashSet;
+
+        struct NavRailAuditHarness {
+            labels: Vec<String>,
+            theme: Arc<ResolvedTheme>,
+            viewport_h: f32,
+            item_bounds: Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>,
+        }
+
+        impl Render for NavRailAuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                self.item_bounds.borrow_mut().clear();
+                let comp = &self.theme.components;
+                let motion = MotionPolicy::instant();
+                let mut scroll = div()
+                    .id("audit-settings-nav-scroll")
+                    .w(px(204.0))
+                    .h(px(self.viewport_h))
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .px(px(8.0))
+                    .pt(px(6.0))
+                    .pb(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0));
+
+                let mut section = div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(NavGroupHeader::new("Group", comp));
+
+                for (idx, label) in self.labels.iter().enumerate() {
+                    let bounds_slot = Rc::clone(&self.item_bounds);
+                    let label_for_cb = label.clone();
+                    let row = div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .relative()
+                        .child(
+                            NavRailItem::new(
+                                ("audit-nav-item", idx),
+                                label.clone(),
+                                idx == 0,
+                                comp,
+                            )
+                            .motion(motion),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_slot
+                                        .borrow_mut()
+                                        .push((label_for_cb.clone(), bounds));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        );
+                    section = section.child(row);
+                }
+                scroll = scroll.child(section);
+                div().w(px(220.0)).h(px(self.viewport_h)).child(scroll)
+            }
+        }
+
+        let cfg_dir = temp_config_dir("prefs-nav-rail");
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
+        let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+        let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+        {
+            let mut reg = ui_ext.borrow_mut();
+            for p in ui_plugins {
+                reg.register(p);
+            }
+        }
+
+        // Activate ALL compiled-in plugins in the same GPUI test window, verify zero duplicate
+        // tab slugs, and constrain the nav scroll viewport to 300px (< total height of 15+ 30px
+        // items) so items MUST overflow cleanly into scroll rather than shrinking or overlapping!
+        let item_bounds = Rc::new(RefCell::new(Vec::new()));
+        let expected_count = Rc::new(RefCell::new(0usize));
+        let nav_win = cx.open_window(size(px(240.0), px(300.0)), {
+            let ui_ext = Rc::clone(&ui_ext);
+            let item_bounds = Rc::clone(&item_bounds);
+            let expected_count = Rc::clone(&expected_count);
+            move |window, cx| {
+                let mut reg = ui_ext.borrow_mut();
+                for pid in &plugin_ids {
+                    let _ = reg.activate(pid, None, &cfg_dir, window, cx);
+                }
+                let tabs = ordered_settings_tabs(&reg);
+                let mut seen = HashSet::new();
+                for slug in &tabs {
+                    assert!(
+                        seen.insert((*slug).to_string()),
+                        "duplicate Preferences left-rail tab slug detected: {slug}"
+                    );
+                }
+                for ptab in reg.settings_tabs() {
+                    let _ = classify_settings_tab_group(ptab);
+                }
+                let labels: Vec<String> = tabs.into_iter().map(ToString::to_string).collect();
+                assert!(
+                    labels.len() >= 15,
+                    "expected at least 15 settings tabs when all plugins are active, got {}",
+                    labels.len()
+                );
+                *expected_count.borrow_mut() = labels.len();
+                NavRailAuditHarness {
+                    labels,
+                    theme: make_light_opaque_theme(),
+                    viewport_h: 300.0,
+                    item_bounds,
+                }
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(nav_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let measured = item_bounds.borrow().clone();
+        assert_eq!(measured.len(), *expected_count.borrow());
+        for (label, b) in &measured {
+            assert!(
+                f32::from(b.size.height) >= 29.5,
+                "Preferences nav item `{label}` shrank below 30px inside overflow_y_scroll: {:?}",
+                b.size
+            );
+        }
+        for pair in measured.windows(2) {
+            let (prev_label, prev_b) = &pair[0];
+            let (next_label, next_b) = &pair[1];
+            let prev_bottom = f32::from(prev_b.origin.y) + f32::from(prev_b.size.height);
+            let next_top = f32::from(next_b.origin.y);
+            assert!(
+                next_top >= prev_bottom - 0.5,
+                "Preferences nav items `{prev_label}` and `{next_label}` overlapped: prev_bottom={prev_bottom}, next_top={next_top}"
+            );
+        }
+        let first_top = f32::from(measured.first().unwrap().1.origin.y);
+        let last_bottom = {
+            let last = &measured.last().unwrap().1;
+            f32::from(last.origin.y) + f32::from(last.size.height)
+        };
+        assert!(
+            last_bottom - first_top > 300.0,
+            "expected nav list to overflow scroll viewport naturally without compressing items (span={})",
+            last_bottom - first_top
+        );
+    }
 }

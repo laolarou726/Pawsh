@@ -236,6 +236,31 @@ impl CommandPaletteUiPlugin {
         snippet_provider: Option<&dyn SnippetProvider>,
         i18n: Option<&I18nSnapshot>,
     ) -> Option<Vec<HostAction>> {
+        self.process_key_down_with_options(
+            keystroke,
+            active_overlay,
+            commands,
+            providers,
+            snippet_provider,
+            i18n,
+            true,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "palette keyboard processor threads keystroke, overlay, registries, snippets, i18n, and split capability"
+    )]
+    pub(crate) fn process_key_down_with_options(
+        &mut self,
+        keystroke: &Keystroke,
+        active_overlay: Option<&OverlayId>,
+        commands: &CommandRegistry,
+        providers: &[Arc<dyn QuickConnectProvider>],
+        snippet_provider: Option<&dyn SnippetProvider>,
+        i18n: Option<&I18nSnapshot>,
+        split_enabled: bool,
+    ) -> Option<Vec<HostAction>> {
         if !Self::overlay_matches(active_overlay) {
             return None;
         }
@@ -303,7 +328,7 @@ impl CommandPaletteUiPlugin {
         // Submit (`Enter` / `Shift+Enter`)
         if key == "enter" {
             if let Some(item) = items.get(self.selected).or_else(|| items.first()) {
-                let actions = Self::execute_item(item, mods.shift);
+                let actions = Self::execute_item(item, mods.shift && split_enabled);
                 self.reset_closed();
                 return Some(actions);
             }
@@ -709,13 +734,15 @@ impl UiPlugin for CommandPaletteUiPlugin {
         }
 
         let snippet_provider = resolve_snippet_provider(view.services);
-        self.process_key_down_with_snippets(
+        let split_enabled = view.is_plugin_active("pawsh.split_panes");
+        self.process_key_down_with_options(
             keystroke,
             view.active_overlay,
             view.commands,
             view.quick_connect,
             snippet_provider.as_deref(),
             Some(view.i18n.as_ref()),
+            split_enabled,
         )
     }
 
@@ -1177,5 +1204,32 @@ mod tests {
         assert_eq!(ui.query.copy_text(false).as_deref(), Some("hello pawsh"));
         assert!(ui.process_text_input("分屏", Some(&overlay)).is_some());
         assert_eq!(ui.query(), "分屏");
+    }
+
+    #[test]
+    fn shift_enter_falls_back_to_open_tab_when_split_panes_disabled() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let cmds = CommandRegistry::new();
+        let providers: Vec<Arc<dyn QuickConnectProvider>> = vec![Arc::new(DirectTestProvider)];
+        let active = OverlayId::new(OVERLAY_ID);
+
+        ui.dispatch_toggle(None);
+        ui.process_paste("admin@prod.internal", Some(&active));
+        let actions = ui
+            .process_key_down_with_options(
+                &ks_shift("enter"),
+                Some(&active),
+                &cmds,
+                &providers,
+                None,
+                None,
+                false,
+            )
+            .expect("shift+enter opens tab when split_panes disabled");
+        assert!(matches!(
+            actions.as_slice(),
+            [HostAction::CloseOverlay, HostAction::OpenTab(target)]
+                if target.transport_id == "ssh" && target.label == "admin@prod.internal"
+        ));
     }
 }

@@ -152,7 +152,7 @@ pub use pawsh_components::{
     hsla_relative_luminance, is_activation_key, is_escape_key, resolve_focus_ring_color,
     roving_direction_for_key, step_roving_index,
 };
-pub use pawsh_config::ActiveSessionsDisplay;
+pub use pawsh_config::{ActiveSessionsDisplay, TerminalSettings};
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, cached_system_accent, detect_system_accent,
     detect_system_accent_cached, parse_gnome_accent_name, parse_kde_globals_accent,

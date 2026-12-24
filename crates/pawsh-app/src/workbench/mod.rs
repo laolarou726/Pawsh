@@ -91,11 +91,11 @@ use pawsh_motion::{
 use pawsh_plugin_api::{
     AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, CommandId,
     CommandInterceptDecision, HookFlags, HostAction, HostEvent, KeybindingsSnapshotProvider,
-    NotificationUrgency, ObserverInterest, OverlayId, PluginHost, PluginState, SearchOverlayStore,
-    SessionCwdUpdate, SettingsSnapshotProvider, TabDragPayload, TabDragVisualMode,
-    TabDropIndicator, TabOrganizationProvider, TerminalBarDock, TerminalNotificationPayload,
-    TerminalNotificationSource, TerminalProgressState, TerminalProgressUpdate,
-    TerminalSessionInspector, WorkspaceHub,
+    NotificationUrgency, ObserverInterest, OverlayId, PluginDescriptor, PluginHost, PluginState,
+    SearchOverlayStore, SessionCwdUpdate, SettingsSnapshotProvider, TabDragPayload,
+    TabDragVisualMode, TabDropIndicator, TabOrganizationProvider, TerminalBarDock,
+    TerminalNotificationPayload, TerminalNotificationSource, TerminalProgressState,
+    TerminalProgressUpdate, TerminalSessionInspector, WorkspaceHub,
 };
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::a11y::{A11yBounds, A11yController, A11yNodeId};
@@ -849,6 +849,7 @@ pub struct PawshWorkbench {
     cached_all_sessions: Vec<ActiveSessionSummary>,
     cached_active_session_key: Option<u64>,
     cached_active_session: Option<SessionSummary>,
+    cached_plugin_descriptors: Vec<PluginDescriptor>,
     pub(super) last_seen_shared_rev: u64,
     pub(super) last_seen_locale_rev: u64,
     last_seen_appearance_rev: u64,
@@ -1980,6 +1981,7 @@ impl PawshWorkbench {
             cached_all_sessions: Vec::new(),
             cached_active_session_key: None,
             cached_active_session: None,
+            cached_plugin_descriptors: active_descriptors,
             last_seen_shared_rev: initial_shared_rev,
             last_seen_locale_rev: initial_locale_rev,
             last_seen_appearance_rev: initial_appearance_rev,
@@ -2896,7 +2898,7 @@ impl PawshWorkbench {
             reduce_motion: cx.reduce_motion(),
             commands: self.plugin_host.commands(),
             quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &[],
+            plugin_descriptors: &self.cached_plugin_descriptors,
             services: self.plugin_host.services(),
         };
 
@@ -2921,12 +2923,6 @@ impl PawshWorkbench {
         self.ensure_workspace_summaries_cached();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
-        let plugin_descriptors =
-            if self.state.settings_open || self.settings_motion.phase().is_mounted() {
-                self.plugin_host.descriptors(&self.state.config.plugins)
-            } else {
-                Vec::new()
-            };
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
@@ -2958,7 +2954,7 @@ impl PawshWorkbench {
             reduce_motion: cx.reduce_motion(),
             commands: self.plugin_host.commands(),
             quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &plugin_descriptors,
+            plugin_descriptors: &self.cached_plugin_descriptors,
             services: self.plugin_host.services(),
         };
 
@@ -3013,7 +3009,7 @@ impl PawshWorkbench {
             reduce_motion: cx.reduce_motion(),
             commands: self.plugin_host.commands(),
             quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &[],
+            plugin_descriptors: &self.cached_plugin_descriptors,
             services: self.plugin_host.services(),
         };
 
@@ -3403,6 +3399,93 @@ impl PawshWorkbench {
         );
     }
 
+    /// Refreshes the zero-allocation per-frame snapshot of registered plugin descriptors
+    /// whenever plugin activation/deactivation state changes.
+    pub(crate) fn refresh_plugin_descriptors_cache(&mut self) {
+        self.cached_plugin_descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+    }
+
+    /// Returns `true` when an overlay or popover ID belongs to `plugin_id` (exact match or
+    /// `<plugin_id>.*` namespace prefix).
+    #[inline]
+    pub(crate) fn overlay_belongs_to_plugin(overlay_id: &OverlayId, plugin_id: &PluginId) -> bool {
+        let ov = overlay_id.as_str();
+        let pid = plugin_id.as_str();
+        ov == pid
+            || ov
+                .strip_prefix(pid)
+                .is_some_and(|rest| rest.starts_with('.'))
+    }
+
+    /// Returns `true` when the `pawsh.search` plugin is currently active.
+    #[inline]
+    pub(super) fn is_search_plugin_active(&self) -> bool {
+        self.plugin_host
+            .commands()
+            .get(&CommandId::new("search.open"))
+            .is_some()
+    }
+
+    /// Closes every open plugin workspace tab owned by `plugin_id` (e.g. SSH Tunnels or SFTP)
+    /// when that plugin is disabled live, ensuring at least one local tab remains open.
+    pub(super) fn close_plugin_tabs_for(
+        &mut self,
+        plugin_id: &PluginId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plugin_tab_ids: Vec<TabId> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.plugin_view
+                    .as_ref()
+                    .is_some_and(|pv| pv.plugin_id == *plugin_id)
+            })
+            .map(|tab| tab.id)
+            .collect();
+        if plugin_tab_ids.is_empty() {
+            return;
+        }
+        if plugin_tab_ids.len() == self.state.tabs.len() {
+            let target = self.state.default_local_target();
+            self.open_new_tab(&target, window, cx);
+        }
+        self.close_tabs_batch(&plugin_tab_ids, window, cx);
+    }
+
+    /// Closes any standalone [`PluginWindowView`] windows owned by `plugin_id` when that plugin
+    /// is disabled live.
+    pub(super) fn close_plugin_windows_for(
+        plugin_id: &PluginId,
+        current_window: AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let matching: Vec<gpui_kit::WindowHandle<PluginWindowView>> = cx
+            .windows()
+            .into_iter()
+            .filter(|&handle| handle != current_window)
+            .filter_map(|handle| handle.downcast::<PluginWindowView>())
+            .filter(|pw_handle| {
+                pw_handle
+                    .read_with(cx, |pw, _| pw.plugin_id() == plugin_id)
+                    .unwrap_or(false)
+            })
+            .collect();
+        if matching.is_empty() {
+            return;
+        }
+        window.defer(cx, move |_window, cx| {
+            for handle in matching {
+                let _ = handle.update(cx, |_, win, _| {
+                    win.remove_window();
+                });
+            }
+        });
+    }
+
     /// Opens or focuses a plugin-contributed workspace tab (e.g. SSH Tunnels or SFTP).
     #[allow(
         clippy::too_many_arguments,
@@ -3418,6 +3501,14 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.ui_extensions.is_active(&plugin_id) {
+            tracing::debug!(
+                plugin = %plugin_id,
+                view_id = %view_id,
+                "ignoring OpenPluginTab for disabled plugin"
+            );
+            return;
+        }
         if let Some(existing) = self.state.tabs.iter().find(|t| {
             t.plugin_view.as_ref().is_some_and(|pv| {
                 pv.plugin_id == plugin_id
@@ -3467,6 +3558,14 @@ impl PawshWorkbench {
         height: f32,
         cx: &mut Context<Self>,
     ) {
+        if !self.ui_extensions.is_active(&plugin_id) {
+            tracing::debug!(
+                plugin = %plugin_id,
+                view_id = %view_id,
+                "ignoring OpenPluginWindow for disabled plugin"
+            );
+            return;
+        }
         let w = width.clamp(560.0, 1920.0);
         let h = height.clamp(420.0, 1400.0);
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
@@ -3913,6 +4012,7 @@ impl PawshWorkbench {
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
         let search_store = Arc::clone(&self.search_overlay_store);
+        let search_available = self.is_search_plugin_active();
         let custom_sb_active = self.ui_extensions.has_pane_scrollbar();
         let custom_sb_inset = self.ui_extensions.pane_scrollbar_inset_px();
         let has_pane_overlays = self.ui_extensions.has_pane_overlays();
@@ -3956,6 +4056,7 @@ impl PawshWorkbench {
             pane.set_on_overlay_sync(on_overlay_sync);
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
             pane.set_search_overlay_store(Some(search_store), cx);
+            pane.set_search_available(search_available, cx);
             if custom_sb_active || custom_sb_inset > 0.0 {
                 pane.set_custom_scrollbar(custom_sb_active, custom_sb_inset, cx);
             }
@@ -4213,6 +4314,7 @@ impl PawshWorkbench {
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
         let search_store = Arc::clone(&self.search_overlay_store);
+        let search_available = self.is_search_plugin_active();
         let custom_sb_active = self.ui_extensions.has_pane_scrollbar();
         let custom_sb_inset = self.ui_extensions.pane_scrollbar_inset_px();
         let has_pane_overlays = self.ui_extensions.has_pane_overlays();
@@ -4256,6 +4358,7 @@ impl PawshWorkbench {
             pane.set_on_overlay_sync(on_overlay_sync);
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
             pane.set_search_overlay_store(Some(search_store), cx);
+            pane.set_search_available(search_available, cx);
             if custom_sb_active || custom_sb_inset > 0.0 {
                 pane.set_custom_scrollbar(custom_sb_active, custom_sb_inset, cx);
             }
@@ -6842,15 +6945,18 @@ impl PawshWorkbench {
         }
     }
 
-    /// Synchronizes custom scrollbar / minimap state, overlay-sync gating, and right-edge column inset to every pane.
+    /// Synchronizes custom scrollbar / minimap state, overlay-sync gating, search context-menu
+    /// availability, and right-edge column inset to every pane.
     pub(super) fn sync_all_pane_scrollbars(&mut self, cx: &mut Context<Self>) {
         let active = self.ui_extensions.has_pane_scrollbar();
         let inset = self.ui_extensions.pane_scrollbar_inset_px();
         let has_overlays = self.ui_extensions.has_pane_overlays();
+        let search_available = self.is_search_plugin_active();
         for pane in self.pane_views.values() {
             pane.update(cx, |p, cx| {
                 p.set_custom_scrollbar(active, inset, cx);
                 p.set_command_blocks_overlay_active(has_overlays);
+                p.set_search_available(search_available, cx);
             });
         }
         cx.notify();
@@ -7849,11 +7955,6 @@ impl Render for PawshWorkbench {
         self.ensure_workspace_summaries_cached();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
-        let plugin_descriptors = if settings_phase.is_mounted() {
-            self.plugin_host.descriptors(&self.state.config.plugins)
-        } else {
-            Vec::new()
-        };
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
@@ -7895,7 +7996,7 @@ impl Render for PawshWorkbench {
             reduce_motion,
             commands: self.plugin_host.commands(),
             quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &plugin_descriptors,
+            plugin_descriptors: &self.cached_plugin_descriptors,
             services: self.plugin_host.services(),
         };
 
@@ -9728,6 +9829,7 @@ mod motion_policy_tests {
                 cached_all_sessions: Vec::new(),
                 cached_active_session_key: None,
                 cached_active_session: None,
+                cached_plugin_descriptors: Vec::new(),
                 last_seen_shared_rev: 0,
                 last_seen_locale_rev: 0,
                 last_seen_appearance_rev: 0,
@@ -10478,6 +10580,7 @@ mod motion_policy_tests {
                 cached_all_sessions: Vec::new(),
                 cached_active_session_key: None,
                 cached_active_session: None,
+                cached_plugin_descriptors: Vec::new(),
                 last_seen_shared_rev: 0,
                 last_seen_locale_rev: 0,
                 last_seen_appearance_rev: 0,
@@ -11356,6 +11459,271 @@ mod motion_policy_tests {
             wb.sessions.close_all();
         })
         .expect("close win2 sessions");
+        cx.run_until_parked();
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn overlay_belongs_to_plugin_matches_exact_and_dotted_namespaces_without_prefix_collisions() {
+        let ssh = PluginId::from("pawsh.ssh");
+        let tunnels = PluginId::from("pawsh.ssh_tunnels");
+        let palette = PluginId::from("pawsh.command_palette");
+
+        assert!(PawshWorkbench::overlay_belongs_to_plugin(
+            &OverlayId::new("pawsh.command_palette"),
+            &palette
+        ));
+        assert!(PawshWorkbench::overlay_belongs_to_plugin(
+            &OverlayId::new("pawsh.ssh.host_editor"),
+            &ssh
+        ));
+        assert!(PawshWorkbench::overlay_belongs_to_plugin(
+            &OverlayId::new("pawsh.ssh.new_connection_menu"),
+            &ssh
+        ));
+        assert!(
+            !PawshWorkbench::overlay_belongs_to_plugin(
+                &OverlayId::new("pawsh.ssh_tunnels.modal"),
+                &ssh
+            ),
+            "pawsh.ssh must not match pawsh.ssh_tunnels overlays"
+        );
+        assert!(PawshWorkbench::overlay_belongs_to_plugin(
+            &OverlayId::new("pawsh.ssh_tunnels.modal"),
+            &tunnels
+        ));
+        assert!(!PawshWorkbench::overlay_belongs_to_plugin(
+            &OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES),
+            &ssh
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn live_plugin_toggle_closes_plugin_tabs_clears_overlays_and_syncs_visibility(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use pawsh_plugin_api::{
+            CommandSpec, PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+            PluginManifest, PluginResult,
+        };
+        use pawsh_ui::UiPlugin;
+
+        struct StubDomainPlugin {
+            id: &'static str,
+            caps: PluginCapabilities,
+            command_id: Option<&'static str>,
+        }
+
+        impl PawshPlugin for StubDomainPlugin {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: PluginId::from(self.id),
+                    name: self.id,
+                    version: "1.0.0",
+                    description: self.id,
+                    author: "test",
+                    category: PluginCategory::Utility,
+                    capabilities: self.caps,
+                    enabled_by_default: true,
+                    optional_dependencies: &[],
+                }
+            }
+
+            fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+                if let Some(cmd) = self.command_id {
+                    ctx.register_command(CommandSpec::new(cmd, self.id, cmd))?;
+                }
+                Ok(())
+            }
+        }
+
+        struct StubUiPlugin {
+            id: &'static str,
+            caps: PluginCapabilities,
+        }
+
+        impl UiPlugin for StubUiPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from(self.id)
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                self.caps
+            }
+        }
+
+        let base_dir = std::env::temp_dir().join(format!(
+            "pawsh-plugin-visibility-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base_dir).expect("create temp cfg dir");
+
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("tokio runtime"),
+        );
+        let hub = Arc::new(WorkspaceHubState::new());
+        let win = cx.open_window(size(px(1000.0), px(700.0)), {
+            let cfg_dir = base_dir.clone();
+            let runtime = Arc::clone(&runtime);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+            }
+        });
+        cx.run_until_parked();
+
+        let tunnels_id = PluginId::from("pawsh.ssh_tunnels");
+        let sftp_id = PluginId::from("pawsh.sftp");
+        let search_id = PluginId::from("pawsh.search");
+
+        win.update(cx, |wb, window, cx| {
+            wb.plugin_host
+                .register(Box::new(StubDomainPlugin {
+                    id: "pawsh.ssh_tunnels",
+                    caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::COMMANDS,
+                    command_id: Some("ssh_tunnels.open"),
+                }))
+                .unwrap();
+            wb.ui_extensions.register(Box::new(StubUiPlugin {
+                id: "pawsh.ssh_tunnels",
+                caps: PluginCapabilities::WORKSPACE_VIEW,
+            }));
+
+            wb.plugin_host
+                .register(Box::new(StubDomainPlugin {
+                    id: "pawsh.sftp",
+                    caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::OVERLAY_UI,
+                    command_id: None,
+                }))
+                .unwrap();
+            wb.ui_extensions.register(Box::new(StubUiPlugin {
+                id: "pawsh.sftp",
+                caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::OVERLAY_UI,
+            }));
+
+            wb.plugin_host
+                .register(Box::new(StubDomainPlugin {
+                    id: "pawsh.search",
+                    caps: PluginCapabilities::PANE_OVERLAY_UI | PluginCapabilities::COMMANDS,
+                    command_id: Some("search.open"),
+                }))
+                .unwrap();
+            wb.ui_extensions.register(Box::new(StubUiPlugin {
+                id: "pawsh.search",
+                caps: PluginCapabilities::PANE_OVERLAY_UI,
+            }));
+
+            // 1. Enable all three plugins live without restart.
+            let mut q = VecDeque::new();
+            wb.set_plugin_enabled_live(tunnels_id.clone(), true, &mut q, window, cx);
+            wb.set_plugin_enabled_live(sftp_id.clone(), true, &mut q, window, cx);
+            wb.set_plugin_enabled_live(search_id.clone(), true, &mut q, window, cx);
+
+            let active_in_view = wb.with_render_view(window, cx, |_, view, _, _| {
+                (
+                    view.is_plugin_active("pawsh.ssh_tunnels"),
+                    view.is_plugin_active("pawsh.sftp"),
+                    view.is_plugin_active("pawsh.search"),
+                )
+            });
+            assert_eq!(active_in_view, (true, true, true));
+            for pane in wb.pane_views.values() {
+                assert!(pane.read(cx).is_search_available());
+            }
+
+            // 2. Open an SSH Tunnels workspace tab, then disable `pawsh.ssh_tunnels` live.
+            wb.open_plugin_tab(
+                tunnels_id.clone(),
+                "tunnels".to_string(),
+                "Tunnels".to_string(),
+                None,
+                None,
+                window,
+                cx,
+            );
+            assert!(wb.state.tabs.iter().any(|t| {
+                t.plugin_view
+                    .as_ref()
+                    .is_some_and(|pv| pv.plugin_id == tunnels_id)
+            }));
+
+            wb.set_plugin_enabled_live(tunnels_id.clone(), false, &mut q, window, cx);
+            assert!(
+                !wb.state.tabs.iter().any(|t| {
+                    t.plugin_view
+                        .as_ref()
+                        .is_some_and(|pv| pv.plugin_id == tunnels_id)
+                }),
+                "disabling pawsh.ssh_tunnels must immediately close any open Tunnels tab"
+            );
+            let after_disable = wb.with_render_view(window, cx, |_, view, _, _| {
+                (
+                    view.is_plugin_active("pawsh.ssh_tunnels"),
+                    view.is_plugin_active("pawsh.sftp"),
+                )
+            });
+            assert_eq!(after_disable, (false, true));
+
+            // 3. OpenPluginTab for a disabled plugin is ignored cleanly.
+            let tabs_before = wb.state.tabs.len();
+            wb.open_plugin_tab(
+                tunnels_id.clone(),
+                "tunnels".to_string(),
+                "Tunnels".to_string(),
+                None,
+                None,
+                window,
+                cx,
+            );
+            assert_eq!(wb.state.tabs.len(), tabs_before);
+
+            // 4. Disabling `pawsh.sftp` clears its active overlay/popover immediately.
+            wb.set_active_overlay(Some(OverlayId::new("pawsh.sftp.preview")), cx);
+            wb.set_active_popover(Some(OverlayId::new("pawsh.sftp.menu")), cx);
+            wb.set_plugin_enabled_live(sftp_id.clone(), false, &mut q, window, cx);
+            assert!(wb.state.active_overlay.is_none());
+            assert!(wb.state.active_popover.is_none());
+
+            // 5. Disabling `pawsh.search` immediately hides the Find action on all terminal panes,
+            //    and re-enabling restores it immediately without restart.
+            wb.set_plugin_enabled_live(search_id.clone(), false, &mut q, window, cx);
+            for pane in wb.pane_views.values() {
+                assert!(!pane.read(cx).is_search_available());
+            }
+            wb.set_plugin_enabled_live(search_id.clone(), true, &mut q, window, cx);
+            for pane in wb.pane_views.values() {
+                assert!(pane.read(cx).is_search_available());
+            }
+
+            // 6. Re-enabling `pawsh.ssh_tunnels` immediately restores visibility and tab opening.
+            wb.set_plugin_enabled_live(tunnels_id.clone(), true, &mut q, window, cx);
+            let after_reenable = wb.with_render_view(window, cx, |_, view, _, _| {
+                view.is_plugin_active("pawsh.ssh_tunnels")
+            });
+            assert!(after_reenable);
+            wb.open_plugin_tab(
+                tunnels_id.clone(),
+                "tunnels".to_string(),
+                "Tunnels".to_string(),
+                None,
+                None,
+                window,
+                cx,
+            );
+            assert!(wb.state.tabs.iter().any(|t| {
+                t.plugin_view
+                    .as_ref()
+                    .is_some_and(|pv| pv.plugin_id == tunnels_id)
+            }));
+
+            wb.sessions.close_all();
+        })
+        .expect("live plugin visibility lifecycle test");
         cx.run_until_parked();
 
         let _ = std::fs::remove_dir_all(&base_dir);

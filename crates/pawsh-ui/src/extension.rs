@@ -18,8 +18,8 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    PluginDescriptor, QuickConnectProvider, ServiceRegistry, SettingsTabDescriptor, StatusAlign,
-    TerminalBarDock, TitlebarSlot,
+    PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry, SettingsTabDescriptor,
+    StatusAlign, TerminalBarDock, TitlebarSlot,
 };
 use std::any::Any;
 use std::borrow::Cow;
@@ -263,6 +263,27 @@ impl WorkspaceRenderView<'_> {
         } else {
             *self.motion
         }
+    }
+
+    /// Returns `true` when `plugin_id` is currently active in the workspace.
+    ///
+    /// Uses `plugin_descriptors` as the authoritative source whenever populated (including for
+    /// plugins without commands). When `plugin_descriptors` is empty (e.g. lightweight unit tests
+    /// or pure Core mode with zero registered plugins), falls back to checking whether any active
+    /// command in `commands` is owned by `plugin_id`.
+    #[inline]
+    #[must_use]
+    pub fn is_plugin_active(&self, plugin_id: &str) -> bool {
+        if !self.plugin_descriptors.is_empty() {
+            return self
+                .plugin_descriptors
+                .iter()
+                .any(|d| d.manifest.id.as_str() == plugin_id && d.state == PluginState::Active);
+        }
+        self.commands
+            .all()
+            .iter()
+            .any(|cmd| cmd.owner.as_str() == plugin_id)
     }
 }
 
@@ -2691,5 +2712,90 @@ mod tests {
         wants.store(true, Ordering::Relaxed);
         assert!(reg.handle_paste("hello", &view).is_some());
         assert_eq!(paste_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn workspace_render_view_is_plugin_active_respects_descriptors_and_command_fallback() {
+        use pawsh_plugin_api::{CommandSpec, PluginCategory, PluginManifest};
+
+        let theme = ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = TerminalSettings::default();
+        let mut commands = CommandRegistry::new();
+        commands.register(CommandSpec::new(
+            "split.horizontal",
+            "pawsh.split_panes",
+            "Split Horizontal",
+        ));
+        let services = ServiceRegistry::new();
+        let motion = MotionPolicy::instant();
+
+        let make_desc = |id: &'static str, state: PluginState| PluginDescriptor {
+            manifest: PluginManifest {
+                id: PluginId::from(id),
+                name: id,
+                version: "1.0.0",
+                description: id,
+                author: "test",
+                category: PluginCategory::Utility,
+                capabilities: PluginCapabilities::empty(),
+                enabled_by_default: true,
+                optional_dependencies: &[],
+            },
+            state,
+            enabled: state == PluginState::Active,
+            fault_reason: None,
+        };
+
+        let descriptors = vec![
+            make_desc("pawsh.sftp", PluginState::Active),
+            make_desc("pawsh.ssh_tunnels", PluginState::Inactive),
+            make_desc("pawsh.broken", PluginState::Faulted),
+        ];
+
+        // 1. Authoritative descriptor mode: active -> true; inactive / faulted / unlisted -> false.
+        let view_with_descs = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(800.0), gpui_kit::px(600.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &descriptors,
+            services: &services,
+        };
+        assert!(view_with_descs.is_plugin_active("pawsh.sftp"));
+        assert!(!view_with_descs.is_plugin_active("pawsh.ssh_tunnels"));
+        assert!(!view_with_descs.is_plugin_active("pawsh.broken"));
+        assert!(!view_with_descs.is_plugin_active("pawsh.split_panes"));
+
+        // 2. Fallback mode when `plugin_descriptors` is empty: checks active command owners.
+        let view_fallback = WorkspaceRenderView {
+            plugin_descriptors: &[],
+            ..view_with_descs
+        };
+        assert!(view_fallback.is_plugin_active("pawsh.split_panes"));
+        assert!(!view_fallback.is_plugin_active("pawsh.ssh_tunnels"));
+        assert!(!view_fallback.is_plugin_active("pawsh.sftp"));
     }
 }

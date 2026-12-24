@@ -550,6 +550,7 @@ pub fn render_local_profiles_popover(
     let comp = &theme.components;
     let motion = *view.motion;
     let exiting = phase.is_exiting();
+    let split_enabled = view.is_plugin_active("pawsh.split_panes");
     let hover_bg = theme.control_hover_bg;
     let default_hover_bg = comp.accent_subtle_hover();
     let action_hover_bg = theme.control_active_bg;
@@ -728,48 +729,67 @@ pub fn render_local_profiles_popover(
                         });
                     }
 
-                    let split_btn = with_hover_motion(
-                        ("local-profile-split-hover", idx),
-                        !exiting,
-                        &motion,
-                        move |btn_hover_t| {
-                            let sbg =
-                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t);
-                            let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
-                            let mut btn = div()
-                                .id(("local-profile-split", idx))
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .rounded(px(4.0))
-                                .bg(sbg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(TooltipView::for_text(split_tip, &comp_copy, motion))
-                                .opacity(row_hover_t)
-                                .child(render_icon(IconName::SplitHorizontal, 12.0, sfg));
+                    let split_btn = split_enabled.then(|| {
+                        with_hover_motion(
+                            ("local-profile-split-hover", idx),
+                            !exiting,
+                            &motion,
+                            move |btn_hover_t| {
+                                let sbg = lerp_hsla(
+                                    rgba(0x00000000).into(),
+                                    action_hover_bg,
+                                    btn_hover_t,
+                                );
+                                let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
+                                let mut btn = div()
+                                    .id(("local-profile-split", idx))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded(px(4.0))
+                                    .bg(sbg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(TooltipView::for_text(split_tip, &comp_copy, motion))
+                                    .opacity(row_hover_t)
+                                    .child(render_icon(IconName::SplitHorizontal, 12.0, sfg));
 
-                            if !exiting {
-                                btn = btn
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        split_sink(
-                                            HostAction::SplitActive {
-                                                direction: SplitDirection::Horizontal,
-                                                target: Some(target_split.clone()),
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                            }
-                            btn
-                        },
-                    );
+                                if !exiting {
+                                    btn = btn
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            split_sink(
+                                                HostAction::SplitActive {
+                                                    direction: SplitDirection::Horizontal,
+                                                    target: Some(target_split.clone()),
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                }
+                                btn
+                            },
+                        )
+                    });
+
+                    let mut trailing = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+                    if let Some(hint) = shortcut_hint {
+                        trailing = trailing.child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_size(px(10.5))
+                                .text_color(text_muted)
+                                .child(hint),
+                        );
+                    }
+                    if let Some(split_el) = split_btn {
+                        trailing = trailing.child(split_el);
+                    }
 
                     item_el
                         .child(
@@ -801,24 +821,7 @@ pub fn render_local_profiles_popover(
                                         .child(profile_name),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .flex_shrink_0()
-                                .child(if let Some(hint) = shortcut_hint {
-                                    div()
-                                        .whitespace_nowrap()
-                                        .text_size(px(10.5))
-                                        .text_color(text_muted)
-                                        .child(hint)
-                                        .into_any_element()
-                                } else {
-                                    div().into_any_element()
-                                })
-                                .child(split_btn),
-                        )
+                        .child(trailing)
                 },
             );
 
@@ -992,46 +995,51 @@ pub fn render_local_profiles_popover(
                         });
                     }
 
-                    let split_btn = with_hover_motion(
-                        ("local-workspace-split-hover", idx),
-                        !exiting,
-                        &motion,
-                        move |btn_hover_t| {
-                            let sbg =
-                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t);
-                            let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
-                            let mut btn = div()
-                                .id(("local-workspace-split", idx))
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .flex_shrink_0()
-                                .rounded(px(4.0))
-                                .bg(sbg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(TooltipView::for_text(split_tip, &comp_copy, motion))
-                                .opacity(row_hover_t)
-                                .child(render_icon(IconName::SplitHorizontal, 12.0, sfg));
+                    let split_btn = split_enabled.then(|| {
+                        with_hover_motion(
+                            ("local-workspace-split-hover", idx),
+                            !exiting,
+                            &motion,
+                            move |btn_hover_t| {
+                                let sbg = lerp_hsla(
+                                    rgba(0x00000000).into(),
+                                    action_hover_bg,
+                                    btn_hover_t,
+                                );
+                                let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
+                                let mut btn = div()
+                                    .id(("local-workspace-split", idx))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.0))
+                                    .bg(sbg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(TooltipView::for_text(split_tip, &comp_copy, motion))
+                                    .opacity(row_hover_t)
+                                    .child(render_icon(IconName::SplitHorizontal, 12.0, sfg));
 
-                            if !exiting {
-                                btn = btn
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        split_sink(
-                                            HostAction::InvokeCommand(split_cmd.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                            }
-                            btn
-                        },
-                    );
+                                if !exiting {
+                                    btn = btn
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            split_sink(
+                                                HostAction::InvokeCommand(split_cmd.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                }
+                                btn
+                            },
+                        )
+                    });
 
                     let star_btn = with_hover_motion(
                         ("local-workspace-pin-hover", idx),
@@ -1116,6 +1124,13 @@ pub fn render_local_profiles_popover(
                         );
                     }
 
+                    let mut trailing_btns =
+                        div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+                    if let Some(split_el) = split_btn {
+                        trailing_btns = trailing_btns.child(split_el);
+                    }
+                    trailing_btns = trailing_btns.child(star_btn);
+
                     item_el
                         .child(
                             div()
@@ -1133,15 +1148,7 @@ pub fn render_local_profiles_popover(
                                 )
                                 .child(text_col),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.0))
-                                .flex_shrink_0()
-                                .child(split_btn)
-                                .child(star_btn),
-                        )
+                        .child(trailing_btns)
                 },
             );
 

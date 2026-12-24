@@ -45,6 +45,10 @@ pawsh_core::define_catalog! {
             en: "↑↓ Navigate   ↵ Open   ⇧↵ Split   Esc Close",
             zh_cn: "↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭",
         },
+        FooterWithProvidersNoSplit => "footer.with_providers_no_split" {
+            en: "↑↓ Navigate   ↵ Open   Esc Close",
+            zh_cn: "↑↓ 选择   ↵ 打开   Esc 关闭",
+        },
         FooterCommandsOnly => "footer.commands_only" {
             en: "↑↓ Navigate   ↵ Run   Esc Close",
             zh_cn: "↑↓ 选择   ↵ 执行   Esc 关闭",

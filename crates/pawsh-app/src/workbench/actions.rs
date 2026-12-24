@@ -1761,8 +1761,30 @@ impl PawshWorkbench {
             if let Err(err) = self.plugin_host.deactivate_plugin(&plugin_id) {
                 tracing::warn!(plugin = %plugin_id, %err, "failed to deactivate plugin cleanly");
             }
+            if self
+                .state
+                .active_overlay
+                .as_ref()
+                .is_some_and(|id| Self::overlay_belongs_to_plugin(id, &plugin_id))
+            {
+                self.set_active_overlay(None, cx);
+            }
+            if self
+                .state
+                .active_popover
+                .as_ref()
+                .is_some_and(|id| Self::overlay_belongs_to_plugin(id, &plugin_id))
+            {
+                self.set_active_popover(None, cx);
+            }
+            self.close_plugin_tabs_for(&plugin_id, window, cx);
+            Self::close_plugin_windows_for(&plugin_id, window.window_handle(), window, cx);
             self.broadcast_host_event(&HostEvent::PluginDisabled(plugin_id), queue, window, cx);
         }
+
+        // Refresh cached plugin descriptors so all cross-plugin UI chrome (`view.is_plugin_active`)
+        // updates immediately on the very next frame without per-frame allocations.
+        self.refresh_plugin_descriptors_cache();
 
         // Rebuild GPUI keybindings immediately so disabled plugins have zero active shortcuts.
         self.resync_keybindings(cx);
@@ -1779,6 +1801,7 @@ impl PawshWorkbench {
         self.sync_all_session_watermarks(cx);
         self.sync_all_pane_scrollbars(cx);
         self.schedule_debounced_save(cx);
+        self.bump_shared_ui_revision(cx);
         self.bump_shared_appearance_revision(cx);
         cx.notify();
     }
