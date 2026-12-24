@@ -2160,7 +2160,12 @@ max_fuel = 1000
             }
         });
 
-        let cli_opts = parse_cli_args(["--reuse-instance", "--cwd", "/srv/project"], &[]);
+        let expected_cwd = if cfg!(windows) {
+            r"C:\srv\project"
+        } else {
+            "/srv/project"
+        };
+        let cli_opts = parse_cli_args(["--reuse-instance", "--cwd", expected_cwd], &[]);
         assert!(cli_opts.should_try_single_instance_reuse(false));
         assert!(try_forward_single_instance_launch(&root, &cli_opts));
 
@@ -2169,7 +2174,7 @@ max_fuel = 1000
         assert_eq!(
             captured[0],
             IpcRequest::NewTab {
-                cwd: Some("/srv/project".to_string()),
+                cwd: Some(expected_cwd.to_string()),
                 profile: None,
                 command: None,
             }
