@@ -18,7 +18,8 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry, SettingsTabDescriptor,
+    PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry, SettingsSearchItem,
+    SettingsTabDescriptor,
     StatusAlign, TerminalBarDock, TitlebarSlot,
 };
 use std::any::Any;
@@ -676,6 +677,12 @@ pub trait UiPlugin: 'static {
         _sink: &HostActionSink,
     ) -> Option<AnyElement> {
         None
+    }
+
+    /// Structured searchable entries contributed by this plugin's settings tab(s) for the
+    /// Preferences global search bar. Must be pure read-only (no I/O, no lazy hydration).
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        Vec::new()
     }
 
     /// 9. Appearance, Surface & Motion providers (queried ONLY on change, never per cell/frame!).
@@ -1554,6 +1561,15 @@ impl UiExtensionRegistry {
             }
         }
         None
+    }
+
+    /// Collects structured searchable setting entries from all active settings plugins.
+    pub fn settings_search_items(&self, view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        let mut out = Vec::new();
+        for &idx in &self.active_settings {
+            out.extend(self.slots[idx].plugin.settings_search_items(view));
+        }
+        out
     }
 
     /// Renders top or bottom terminal accessory bars from active `TERMINAL_BAR_UI` plugins.

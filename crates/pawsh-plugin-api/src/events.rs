@@ -76,6 +76,84 @@ pub struct SettingsTabDescriptor {
     pub priority: i32,
 }
 
+/// Structured searchable setting descriptor contributed by a plugin (or Core) for the
+/// Preferences global search bar.
+///
+/// Text fields accept either qualified i18n translation keys (auto-resolved across all
+/// locales for bilingual search and displayed in the active locale) or literal text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsSearchItem {
+    pub tab_id: String,
+    pub anchor_id: Option<String>,
+    pub title: String,
+    pub section: Option<String>,
+    pub description: Option<String>,
+    pub keywords: Vec<String>,
+}
+
+impl SettingsSearchItem {
+    /// Creates a new searchable setting entry targeting `tab_id` with the given `title`
+    /// (i18n key or literal text).
+    #[must_use]
+    pub fn new(tab_id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            tab_id: tab_id.into(),
+            anchor_id: None,
+            title: title.into(),
+            section: None,
+            description: None,
+            keywords: Vec::new(),
+        }
+    }
+
+    /// Assigns an optional section/control anchor ID for jump-to-section highlighting and scrolling.
+    #[must_use]
+    pub fn with_anchor(mut self, anchor_id: impl Into<String>) -> Self {
+        self.anchor_id = Some(anchor_id.into());
+        self
+    }
+
+    /// Assigns an optional section heading (i18n key or literal text).
+    #[must_use]
+    pub fn with_section(mut self, section: impl Into<String>) -> Self {
+        self.section = Some(section.into());
+        self
+    }
+
+    /// Assigns an optional description/subtitle (i18n key or literal text).
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Appends a single searchable keyword, option label, or i18n key.
+    #[must_use]
+    pub fn with_keyword(mut self, keyword: impl Into<String>) -> Self {
+        let kw = keyword.into();
+        if !kw.is_empty() {
+            self.keywords.push(kw);
+        }
+        self
+    }
+
+    /// Appends multiple searchable keywords, option labels, or i18n keys.
+    #[must_use]
+    pub fn with_keywords<I, S>(mut self, keywords: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for kw in keywords {
+            let s = kw.into();
+            if !s.is_empty() {
+                self.keywords.push(s);
+            }
+        }
+        self
+    }
+}
+
 /// Startup CLI flag declared by a plugin during `init()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliFlagSpec {

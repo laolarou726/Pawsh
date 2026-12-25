@@ -17,7 +17,7 @@ use super::text::{FormatArg, FormattedMessage, LocalizedText, MessageKey, Transl
 use crate::id::PluginId;
 use arc_swap::ArcSwap;
 use parking_lot::{RwLock, RwLockWriteGuard};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -100,6 +100,7 @@ impl Borrow<str> for CatalogKey {
 struct CatalogTables {
     tables: [FxHashMap<CatalogKey, LocalizedText>; Locale::COUNT],
     overrides: [FxHashMap<CatalogKey, LocalizedText>; Locale::COUNT],
+    owner_keys: FxHashMap<PluginId, Arc<[CatalogKey]>>,
     has_overrides: bool,
 }
 
@@ -108,6 +109,7 @@ impl CatalogTables {
         Self {
             tables: std::array::from_fn(|_| FxHashMap::default()),
             overrides: std::array::from_fn(|_| FxHashMap::default()),
+            owner_keys: FxHashMap::default(),
             has_overrides: false,
         }
     }
@@ -156,6 +158,17 @@ impl I18nSnapshot {
     #[inline]
     pub fn has_overrides(&self) -> bool {
         self.tables.has_overrides
+    }
+
+    /// Iterates all unique qualified translation keys registered under `owner` in deterministic
+    /// registration order (across all locales, static and dynamic bundles).
+    pub fn keys_for_owner(&self, owner: &PluginId) -> impl Iterator<Item = &str> {
+        self.tables
+            .owner_keys
+            .get(owner)
+            .map_or(&[][..], Arc::as_ref)
+            .iter()
+            .map(CatalogKey::as_str)
     }
 
     /// Resolves a compile-time typed [`MessageKey`] with zero hashing and zero heap allocation
@@ -332,17 +345,25 @@ impl RegistryInner {
             std::array::from_fn(|_| FxHashMap::default());
         let mut overrides: [FxHashMap<CatalogKey, LocalizedText>; Locale::COUNT] =
             std::array::from_fn(|_| FxHashMap::default());
+        let mut owner_lists: FxHashMap<PluginId, Vec<CatalogKey>> = FxHashMap::default();
+        let mut owner_seen: FxHashMap<PluginId, FxHashSet<CatalogKey>> = FxHashMap::default();
         let mut has_overrides = false;
 
         for owner_key in &self.owner_order {
             let Some(record) = self.records.get(owner_key) else {
                 continue;
             };
+            let owner_id = &owner_key.1;
+            let list = owner_lists.entry(owner_id.clone()).or_default();
+            let seen = owner_seen.entry(owner_id.clone()).or_default();
             for bundle in &record.bundles {
                 let loc_idx = bundle.locale.index();
                 let target = &mut tables[loc_idx];
                 let ov_target = &mut overrides[loc_idx];
                 for (k, v) in &bundle.entries {
+                    if seen.insert(k.clone()) {
+                        list.push(k.clone());
+                    }
                     let prev = target.insert(k.clone(), v.clone());
                     if bundle.is_dynamic {
                         ov_target.insert(k.clone(), v.clone());
@@ -357,9 +378,15 @@ impl RegistryInner {
             }
         }
 
+        let owner_keys = owner_lists
+            .into_iter()
+            .map(|(owner, keys)| (owner, Arc::from(keys)))
+            .collect();
+
         self.current_tables = Arc::new(CatalogTables {
             tables,
             overrides,
+            owner_keys,
             has_overrides,
         });
     }
@@ -1144,5 +1171,53 @@ mod tests {
             "正在重连 (#4)…"
         );
         assert_eq!(snap.fmt(CoreKey::status_error("timeout")), "错误 · timeout");
+    }
+
+    #[test]
+    fn keys_for_owner_deduplicates_across_locales_and_respects_scoped_unregister() {
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        let owner = PluginId::new("pawsh.demo_keys");
+        let unknown = PluginId::new("pawsh.unknown");
+
+        assert!(reg.snapshot().keys_for_owner(&unknown).next().is_none());
+
+        let win1 = reg.alloc_scope();
+        let win2 = reg.alloc_scope();
+        reg.register_scoped_bundles(win1, &owner, &[DEMO_EN, DEMO_ZH]);
+        reg.register_scoped_bundles(win2, &owner, &[DEMO_EN, DEMO_ZH]);
+        reg.register_scoped_dynamic_bundle(
+            win1,
+            &owner,
+            Locale::En,
+            "demo",
+            vec![
+                ("title".to_string(), "Override Title".to_string()),
+                ("dynamic_only".to_string(), "Dynamic Value".to_string()),
+            ],
+        )
+        .unwrap();
+
+        let keys: Vec<String> = reg
+            .snapshot()
+            .keys_for_owner(&owner)
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["demo.title", "demo.only_en", "demo.greet", "demo.dynamic_only"]
+        );
+
+        // Unregistering win1 removes dynamic_only while keeping static keys alive for win2.
+        reg.unregister_scope(win1);
+        let remaining: Vec<String> = reg
+            .snapshot()
+            .keys_for_owner(&owner)
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(remaining, vec!["demo.title", "demo.only_en", "demo.greet"]);
+
+        // Unregistering win2 removes the owner cleanly.
+        reg.unregister_scope(win2);
+        assert!(reg.snapshot().keys_for_owner(&owner).next().is_none());
     }
 }

@@ -25,7 +25,8 @@ pub use commands::{
 pub use events::{
     CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, GuardSeverity, HostAction,
     HostEvent, MAX_TERMINAL_LINE_EVENT_BYTES, NotificationUrgency, OverlayId, SessionCwdUpdate,
-    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TerminalInputKind, TerminalLineEvent,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock, TerminalInputKind,
+    TerminalLineEvent,
     TerminalNotificationPayload, TerminalNotificationSource, TerminalProgressState,
     TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarSlot,
 };
