@@ -1,6 +1,6 @@
 use pawsh_core::{CursorBlinkStyle, CursorShape};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Cursor rendering style configured in [`TerminalSettings`].
 pub type CursorStyle = CursorShape;
@@ -212,6 +212,82 @@ impl ClickToMoveCursorMode {
     }
 }
 
+/// Strategy controlling the starting working folder when creating a new local terminal session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewSessionWorkingDirMode {
+    /// Use the selected terminal profile's starting directory or shell default (default).
+    #[default]
+    ProfileDefault,
+    /// Reuse the currently active local terminal tab's working directory when available,
+    /// falling back to the profile/shell default otherwise.
+    ReuseCurrent,
+    /// Always launch new local terminal sessions in [`TerminalSettings::default_working_dir`],
+    /// falling back to the profile/shell default if unset or missing.
+    Custom,
+    /// Prompt with the native OS folder picker before creating each new local terminal session.
+    AskEveryTime,
+}
+
+impl NewSessionWorkingDirMode {
+    pub const ALL: [Self; 4] = [
+        Self::ProfileDefault,
+        Self::ReuseCurrent,
+        Self::Custom,
+        Self::AskEveryTime,
+    ];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::ProfileDefault => 0,
+            Self::ReuseCurrent => 1,
+            Self::Custom => 2,
+            Self::AskEveryTime => 3,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::ReuseCurrent,
+            2 => Self::Custom,
+            3 => Self::AskEveryTime,
+            _ => Self::ProfileDefault,
+        }
+    }
+}
+
+fn normalize_working_dir_path(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    match path.to_str() {
+        Some(raw) => TerminalSettings::normalize_working_dir(raw),
+        None => Some(path.to_path_buf()),
+    }
+}
+
+fn expand_tilde_with_home(path: &Path, home_dir: Option<&Path>) -> PathBuf {
+    let Some(home) = home_dir else {
+        return path.to_path_buf();
+    };
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if raw == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        };
+    }
+    path.to_path_buf()
+}
+
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
 /// Always active in Core even when every plugin is disabled.
@@ -233,6 +309,12 @@ pub struct TerminalSettings {
     pub scrollback_lines: usize,
     pub default_shell: Option<String>,
     pub default_profile: Option<String>,
+    /// Strategy controlling the working folder when creating a new local terminal session.
+    pub new_session_working_dir_mode: NewSessionWorkingDirMode,
+    /// Optional custom starting working folder used when `new_session_working_dir_mode` is
+    /// [`NewSessionWorkingDirMode::Custom`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_working_dir: Option<PathBuf>,
     pub copy_on_select: bool,
     /// On Windows/Linux, `Ctrl+C` copies & clears selection when text is selected, and sends
     /// `SIGINT` (`0x03`) when no text is selected.
@@ -284,6 +366,8 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             scrollback_lines: usize,
             default_shell: Option<String>,
             default_profile: Option<String>,
+            new_session_working_dir_mode: NewSessionWorkingDirMode,
+            default_working_dir: Option<PathBuf>,
             copy_on_select: bool,
             smart_ctrl_c: bool,
             ctrl_v_paste: bool,
@@ -316,6 +400,8 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     scrollback_lines: d.scrollback_lines,
                     default_shell: d.default_shell,
                     default_profile: d.default_profile,
+                    new_session_working_dir_mode: d.new_session_working_dir_mode,
+                    default_working_dir: d.default_working_dir,
                     copy_on_select: d.copy_on_select,
                     smart_ctrl_c: d.smart_ctrl_c,
                     ctrl_v_paste: d.ctrl_v_paste,
@@ -357,6 +443,11 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             scrollback_lines: raw.scrollback_lines,
             default_shell: raw.default_shell,
             default_profile: raw.default_profile,
+            new_session_working_dir_mode: raw.new_session_working_dir_mode,
+            default_working_dir: raw
+                .default_working_dir
+                .as_deref()
+                .and_then(normalize_working_dir_path),
             copy_on_select: raw.copy_on_select,
             smart_ctrl_c: raw.smart_ctrl_c,
             ctrl_v_paste: raw.ctrl_v_paste,
@@ -390,6 +481,8 @@ impl Default for TerminalSettings {
             scrollback_lines: Self::DEFAULT_SCROLLBACK_LINES,
             default_shell: None,
             default_profile: None,
+            new_session_working_dir_mode: NewSessionWorkingDirMode::default(),
+            default_working_dir: None,
             copy_on_select: false,
             smart_ctrl_c: true,
             ctrl_v_paste: true,
@@ -579,6 +672,41 @@ impl TerminalSettings {
         self.cursor_blink = style.is_blinking();
     }
 
+    /// Normalizes a raw user-entered working folder string, trimming surrounding whitespace
+    /// and rejecting empty or control-character strings.
+    pub fn normalize_working_dir(raw: &str) -> Option<PathBuf> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return None;
+        }
+        Some(PathBuf::from(trimmed))
+    }
+
+    /// Returns the sanitized custom starting working folder override, if any.
+    pub fn normalized_default_working_dir(&self) -> Option<PathBuf> {
+        self.default_working_dir
+            .as_deref()
+            .and_then(normalize_working_dir_path)
+    }
+
+    /// Resolves a user-entered working folder path, expanding leading `~` against `home_dir`.
+    pub fn expand_working_dir_with_home(raw: &Path, home_dir: Option<&Path>) -> PathBuf {
+        expand_tilde_with_home(raw, home_dir)
+    }
+
+    /// Resolves [`Self::default_working_dir`] by expanding leading `~` against the user's home
+    /// directory.
+    pub fn resolve_custom_working_dir(&self) -> Option<PathBuf> {
+        let home = dirs::home_dir();
+        self.resolve_custom_working_dir_with_home(home.as_deref())
+    }
+
+    /// Resolves [`Self::default_working_dir`] using an explicit `home_dir` for `~` expansion.
+    pub fn resolve_custom_working_dir_with_home(&self, home_dir: Option<&Path>) -> Option<PathBuf> {
+        let custom = self.normalized_default_working_dir()?;
+        Some(expand_tilde_with_home(&custom, home_dir))
+    }
+
     pub fn clamped(&self) -> Self {
         let chain = self.font_chain();
         let mut chain_iter = chain.into_iter();
@@ -596,6 +724,7 @@ impl TerminalSettings {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let default_working_dir = self.normalized_default_working_dir();
 
         let (cursor_blink, cursor_blink_style) =
             if !self.cursor_blink || self.cursor_blink_style == CursorBlinkStyle::Solid {
@@ -631,6 +760,8 @@ impl TerminalSettings {
                 .clamp(Self::MIN_SCROLLBACK_LINES, Self::MAX_SCROLLBACK_LINES),
             default_shell,
             default_profile,
+            new_session_working_dir_mode: self.new_session_working_dir_mode,
+            default_working_dir,
             copy_on_select: self.copy_on_select,
             smart_ctrl_c: self.smart_ctrl_c,
             ctrl_v_paste: self.ctrl_v_paste,
@@ -967,6 +1098,73 @@ cursor_blink_rate_ms = 9999
             let encoded = toml::to_string_pretty(&cfg).unwrap();
             let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
             assert_eq!(decoded.terminal.click_to_move_cursor, mode);
+        }
+    }
+
+    #[test]
+    fn new_session_working_dir_settings_compat_expansion_and_toml_roundtrip() {
+        // Legacy config missing both fields defaults cleanly to ProfileDefault + None.
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert_eq!(
+            legacy.new_session_working_dir_mode,
+            NewSessionWorkingDirMode::ProfileDefault
+        );
+        assert_eq!(legacy.default_working_dir, None);
+
+        // Whitespace and control characters normalize to None.
+        assert_eq!(TerminalSettings::normalize_working_dir("   "), None);
+        assert_eq!(TerminalSettings::normalize_working_dir("bad\0dir"), None);
+        assert_eq!(
+            TerminalSettings::normalize_working_dir("  ~/projects  "),
+            Some(PathBuf::from("~/projects"))
+        );
+
+        // Tilde expansion resolves against explicit home directory cleanly.
+        let home = Path::new("/Users/alice");
+        let with_tilde = TerminalSettings {
+            new_session_working_dir_mode: NewSessionWorkingDirMode::Custom,
+            default_working_dir: Some(PathBuf::from("  ~/workspace/pawsh  ")),
+            ..TerminalSettings::default()
+        }
+        .clamped();
+        assert_eq!(
+            with_tilde.default_working_dir,
+            Some(PathBuf::from("~/workspace/pawsh"))
+        );
+        assert_eq!(
+            with_tilde.resolve_custom_working_dir_with_home(Some(home)),
+            Some(home.join("workspace/pawsh"))
+        );
+
+        let home_only = TerminalSettings {
+            default_working_dir: Some(PathBuf::from("~")),
+            ..TerminalSettings::default()
+        };
+        assert_eq!(
+            home_only.resolve_custom_working_dir_with_home(Some(home)),
+            Some(home.to_path_buf())
+        );
+
+        // All modes + default_working_dir roundtrip cleanly alongside AudioBellMode::Custom
+        // (verifying scalar fields stay placed before TOML table fields).
+        for mode in NewSessionWorkingDirMode::ALL {
+            assert_eq!(NewSessionWorkingDirMode::from_index(mode.to_index()), mode);
+            let cfg = crate::AppConfig {
+                terminal: TerminalSettings {
+                    new_session_working_dir_mode: mode,
+                    default_working_dir: Some(PathBuf::from("/workspace/projects")),
+                    audio_bell: AudioBellMode::Custom(PathBuf::from("/sounds/bell.wav")),
+                    ..TerminalSettings::default()
+                },
+                ..crate::AppConfig::default()
+            };
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.terminal.new_session_working_dir_mode, mode);
+            assert_eq!(
+                decoded.terminal.default_working_dir,
+                Some(PathBuf::from("/workspace/projects"))
+            );
         }
     }
 }

@@ -33,8 +33,9 @@ pub use store::{
     ConfigWatcherHandle, atomic_write, sha256_bytes,
 };
 pub use terminal::{
-    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle, PasteSafetySettings,
-    RightClickAction, TerminalSettings, default_font_fallbacks, default_font_family,
+    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle,
+    NewSessionWorkingDirMode, PasteSafetySettings, RightClickAction, TerminalSettings,
+    default_font_fallbacks, default_font_family,
 };
 pub use ui::{ActiveSessionsDisplay, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};
