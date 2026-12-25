@@ -664,21 +664,24 @@ fn parse_ssh_command(args: &[String]) -> Option<RemoteCommandContext> {
                             collect_jump_hosts(val, &mut secondary_candidates);
                         } else if ch == 'o' {
                             let val_trim = val.trim();
-                            if val_trim.len() > 10
-                                && val_trim[..10].eq_ignore_ascii_case("proxyjump=")
+                            if val_trim
+                                .get(..10)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("proxyjump="))
+                                && let Some(rest) = val_trim.get(10..)
+                                && !rest.is_empty()
                             {
-                                collect_jump_hosts(&val_trim[10..], &mut secondary_candidates);
-                            } else if val_trim.len() > 10
-                                && val_trim[..9].eq_ignore_ascii_case("proxyjump")
+                                collect_jump_hosts(rest, &mut secondary_candidates);
+                            } else if val_trim
+                                .get(..9)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("proxyjump"))
                                 && val_trim
                                     .as_bytes()
                                     .get(9)
                                     .is_some_and(u8::is_ascii_whitespace)
+                                && let Some(rest) = val_trim.get(10..)
+                                && !rest.trim().is_empty()
                             {
-                                collect_jump_hosts(
-                                    val_trim[10..].trim(),
-                                    &mut secondary_candidates,
-                                );
+                                collect_jump_hosts(rest.trim(), &mut secondary_candidates);
                             }
                         }
                         break;
@@ -1185,5 +1188,15 @@ mod tests {
         ));
         assert!(foreground_process_matches_remote_tool("oc", "kubectl"));
         assert!(!foreground_process_matches_remote_tool("pwsh.exe", "ssh"));
+    }
+
+    #[test]
+    fn parse_ssh_option_handles_multibyte_utf8_without_panicking() {
+        // Byte indices 9 and 10 land inside multi-byte UTF-8 characters.
+        let parsed =
+            parse_interactive_remote_command("ssh -o 测试选项名称=1 prod.example.com").unwrap();
+        assert_eq!(parsed.tool, "ssh");
+        assert_eq!(parsed.target_candidates, vec!["prod.example.com"]);
+        assert_eq!(parsed.secondary_candidates, Vec::<String>::new());
     }
 }

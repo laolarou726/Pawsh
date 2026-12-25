@@ -115,26 +115,18 @@ impl SshConfigDocument {
             "\n"
         };
         let trailing_newline = !contents.is_empty() && contents.ends_with('\n');
-        let lines = if contents.is_empty() {
+        let mut lines = if contents.is_empty() {
             Vec::new()
         } else {
             contents
                 .split('\n')
                 .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
                 .collect::<Vec<_>>()
-                .into_iter()
-                .enumerate()
-                .filter_map(|(idx, line)| {
-                    // Drop the final empty slice produced by a trailing `\n`.
-                    if trailing_newline && idx == contents.matches('\n').count() && line.is_empty()
-                    {
-                        None
-                    } else {
-                        Some(line)
-                    }
-                })
-                .collect()
         };
+        // Drop the final empty slice produced by a trailing `\n`.
+        if trailing_newline && lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
         Self {
             lines,
             line_ending,
@@ -275,6 +267,8 @@ impl SshConfigDocument {
                 let updated_header = format_host_header(&remaining_patterns, inline_comment);
                 self.lines[block.header_line] = updated_header;
 
+                let mut target_header_line = block.header_line;
+
                 // Ensure the new single-alias block doesn't collide with another existing alias.
                 if old_alias != alias
                     && let Some((dup_block, dup_pos)) = self.find_block_by_alias(alias)
@@ -285,14 +279,29 @@ impl SshConfigDocument {
                         let comment = extract_inline_comment(&self.lines[dup_block.header_line]);
                         self.lines[dup_block.header_line] = format_host_header(&pats, comment);
                     } else {
-                        self.remove_single_block(&dup_block);
+                        let (removed_start, removed_end) = self.remove_single_block(&dup_block);
+                        if removed_end <= target_header_line {
+                            target_header_line -= removed_end - removed_start;
+                        } else if removed_start < target_header_line {
+                            target_header_line = removed_start;
+                        }
                     }
                 }
 
                 // Re-resolve insertion position after potential dedup removal.
-                let insert_at = self
-                    .find_block_by_alias(&remaining_patterns[0])
-                    .map_or(block.header_line, |(b, _)| b.header_line);
+                // Prefer the exact tracked `target_header_line` (which remains valid even when all
+                // remaining patterns are wildcards/negations like `Host *` or `Host !excluded`),
+                // clamped strictly to `self.lines.len()`.
+                let insert_at = remaining_patterns
+                    .iter()
+                    .find_map(|pat| {
+                        is_concrete_host_alias(pat)
+                            .then(|| self.find_block_by_alias(pat))
+                            .flatten()
+                            .filter(|(b, _)| b.header_line == target_header_line)
+                    })
+                    .map_or(target_header_line, |(b, _)| b.header_line)
+                    .min(self.lines.len());
                 let mut new_block = Vec::with_capacity(1 + desired.len() + custom_lines.len() + 1);
                 new_block.push(format!("Host {alias}"));
                 for (key, val) in desired {
@@ -370,7 +379,7 @@ impl SshConfigDocument {
         true
     }
 
-    fn remove_single_block(&mut self, block: &DocBlock) {
+    fn remove_single_block(&mut self, block: &DocBlock) -> (usize, usize) {
         let start = block.header_line;
         let content_end = effective_content_end(&self.lines, start, block.raw_end);
         let mut remove_start = start;
@@ -384,6 +393,7 @@ impl SshConfigDocument {
         }
 
         self.lines.drain(remove_start..remove_end);
+        (remove_start, remove_end)
     }
 
     fn patch_single_block_directives(
@@ -848,13 +858,22 @@ fn format_ssh_path(path: &Path, home_dir: Option<&Path>) -> String {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    allow(
+        dead_code,
+        reason = "used on Windows and exercised by cross-platform tests"
+    )
+)]
+fn strip_prefix_ascii_case_insensitive<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = value.get(..prefix.len())?;
+    let tail = value.get(prefix.len()..)?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
 #[cfg(target_os = "windows")]
 fn strip_prefix_platform<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    if value.len() < prefix.len() {
-        return None;
-    }
-    let (head, tail) = value.split_at(prefix.len());
-    head.eq_ignore_ascii_case(prefix).then_some(tail)
+    strip_prefix_ascii_case_insensitive(value, prefix)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1184,5 +1203,87 @@ Host second
         assert!(fs::read_to_string(&main_cfg).unwrap().contains("Host home"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_ssh_path_handles_multibyte_utf8_paths_without_panicking() {
+        // On Windows, `home_dir` length (`C:\Users\Alice` = 14 bytes) lands inside the multi-byte
+        // UTF-8 character `'钥'` (bytes 13..16) of `D:\工作\密钥\id_ed25519`.
+        let home = Path::new(r"C:\Users\Alice");
+        let cjk_key = Path::new(r"D:\工作\密钥\id_ed25519");
+
+        // Exercise the case-insensitive prefix matcher directly across all platforms.
+        assert_eq!(
+            strip_prefix_ascii_case_insensitive("D:/工作/密钥/id_ed25519", "C:/Users/Alice"),
+            None
+        );
+        assert_eq!(
+            strip_prefix_ascii_case_insensitive("c:/users/张三/.ssh/id_ed25519", "C:/Users/张三"),
+            Some("/.ssh/id_ed25519")
+        );
+
+        let formatted = format_ssh_path(cjk_key, Some(home));
+        assert_eq!(formatted, r"D:\工作\密钥\id_ed25519");
+
+        // Multi-byte home directory + multi-byte key path with spaces on another drive.
+        let cjk_home = Path::new(r"C:\Users\张三");
+        let cjk_spaced = Path::new(r"E:\服务器 密钥\生产环境_ed25519");
+        assert_eq!(
+            format_ssh_path(cjk_spaced, Some(cjk_home)),
+            "\"E:\\服务器 密钥\\生产环境_ed25519\""
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            format_ssh_path(Path::new(r"c:\users\张三\.ssh\id_ed25519"), Some(cjk_home)),
+            "~/.ssh/id_ed25519"
+        );
+
+        // End-to-end upsert with PrivateKey + CustomPath agent containing non-ASCII paths.
+        let mut doc = SshConfigDocument::parse("");
+        let mut profile = SshProfile::new("生产服务器", "10.0.1.10", "deploy");
+        profile.auth = SshAuthMethod::PrivateKey {
+            path: cjk_key.to_path_buf(),
+            passphrase_protected: false,
+        };
+        profile.identity_file = Some(cjk_key.to_path_buf());
+        profile.agent = SshAgentPreference::CustomPath {
+            path: PathBuf::from(r"D:\工具\代理\ssh-agent.sock"),
+        };
+        doc.upsert_host("生产服务器", None, &profile, Some(home))
+            .unwrap();
+        let out = doc.to_string_lossless();
+        assert!(out.contains("Host 生产服务器"));
+        assert!(out.contains(r"IdentityFile D:\工作\密钥\id_ed25519"));
+        assert!(out.contains(r"IdentityAgent D:\工具\代理\ssh-agent.sock"));
+    }
+
+    #[test]
+    fn multi_alias_split_with_wildcard_remaining_and_earlier_dup_does_not_panic() {
+        // Earlier duplicate `Host new-prod` is longer than the remaining `Host *` block, so stale
+        // `block.header_line` (5) would exceed `self.lines.len()` (3) after draining `0..5`.
+        let input = "\
+Host new-prod
+    HostName 10.0.0.1
+    User old
+    Port 2200
+
+Host * old-prod
+    User deploy
+    ControlMaster auto
+";
+        let mut doc = SshConfigDocument::parse(input);
+        let profile = SshProfile::new("new-prod", "10.0.0.99", "deploy");
+        doc.upsert_host("new-prod", Some("old-prod"), &profile, None)
+            .unwrap();
+        let out = doc.to_string_lossless();
+        let new_pos = out.find("Host new-prod\n").expect("Host new-prod written");
+        let star_pos = out.find("Host *\n").expect("Host * preserved");
+        assert!(
+            new_pos < star_pos,
+            "split host block must be inserted before remaining Host * block:\n{out}"
+        );
+        assert!(out.contains("    HostName 10.0.0.99\n"));
+        assert!(out.contains("    ControlMaster auto\n"));
+        assert!(!out.contains("old-prod"));
     }
 }

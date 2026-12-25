@@ -68,6 +68,11 @@ impl RgbColor {
     pub fn from_hex(s: &str) -> Result<Self, ColorParseError> {
         let trimmed = s.trim();
         let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        if !hex.is_ascii() {
+            return Err(ColorParseError {
+                input: s.to_string(),
+            });
+        }
         match hex.len() {
             6 => {
                 let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| ColorParseError {
@@ -416,6 +421,17 @@ mod tests {
             RgbColor::new(0x00, 0xFF, 0x88)
         );
         RgbColor::from_hex("#12345").unwrap_err();
+    }
+
+    #[test]
+    fn hex_rejects_multibyte_utf8_with_3_or_6_byte_lengths_without_panicking() {
+        // 3-byte and 6-byte UTF-8 inputs previously panicked slicing `&hex[0..1]` / `&hex[0..2]`.
+        for invalid in ["红", "#红", "红色", "#红色", "äöü", "#äöü", "🔥a"] {
+            assert!(
+                RgbColor::from_hex(invalid).is_err(),
+                "expected error for non-ASCII color input {invalid:?}"
+            );
+        }
     }
 
     #[test]

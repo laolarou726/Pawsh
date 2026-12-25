@@ -342,115 +342,120 @@ impl<E: IntoElement + 'static> Element for MotionValueElement<E> {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let global_id = global_id.expect("MotionValueElement always has an ElementId");
-        window.with_element_state(global_id, |state: Option<MotionValueState>, window| {
-            let now = cx.background_executor().now();
-            let initial = self.initial.unwrap_or(self.target);
-            let mut state = state.unwrap_or_else(|| MotionValueState {
-                current: initial,
-                velocity: 0.0,
-                target: self.target,
-                tween_start: initial,
-                tween_started_at: now,
-                updated_at: now,
-                wake: None,
+        // Exit `with_element_state` before invoking `render_fn` and laying out the rendered child
+        // so nested `MotionValueElement`s can never collide on element-state borrows.
+        let current =
+            window.with_element_state(global_id, |state: Option<MotionValueState>, window| {
+                let now = cx.background_executor().now();
+                let initial = self.initial.unwrap_or(self.target);
+                let mut state = state.unwrap_or_else(|| MotionValueState {
+                    current: initial,
+                    velocity: 0.0,
+                    target: self.target,
+                    tween_start: initial,
+                    tween_started_at: now,
+                    updated_at: now,
+                    wake: None,
+                });
+
+                let target_changed = (state.target - self.target).abs() > f32::EPSILON;
+                let scaled_duration = self.policy.scale_duration(self.duration);
+                let channel_active = self.channel.is_enabled(&self.policy);
+                let use_springs = channel_active && self.policy.allows_springs();
+                let instant = !channel_active
+                    || cx.reduce_motion()
+                    || (!use_springs && scaled_duration.is_zero());
+
+                let done = if instant {
+                    state.current = self.target;
+                    state.velocity = 0.0;
+                    state.target = self.target;
+                    state.tween_start = self.target;
+                    state.tween_started_at = now;
+                    state.updated_at = now;
+                    state.wake = None;
+                    true
+                } else if use_springs {
+                    let dt = now
+                        .saturating_duration_since(state.updated_at)
+                        .as_secs_f32();
+                    let spec = self.spring.spec();
+                    let stepped = spec.step(
+                        SpringState {
+                            position: state.current,
+                            velocity: state.velocity,
+                        },
+                        state.target,
+                        dt,
+                    );
+                    state.current = stepped.position;
+                    state.velocity = stepped.velocity;
+                    if target_changed {
+                        state.target = self.target;
+                    }
+                    state.updated_at = now;
+
+                    let settled = spec.is_settled(
+                        SpringState {
+                            position: state.current,
+                            velocity: state.velocity,
+                        },
+                        state.target,
+                        self.epsilon,
+                    );
+                    if settled {
+                        state.current = state.target;
+                        state.velocity = 0.0;
+                        state.wake = None;
+                    }
+                    settled
+                } else {
+                    // Lightweight eased duration fallback (e.g. Low-End / Minimal preset).
+                    if target_changed {
+                        state.tween_start = state.current;
+                        state.tween_started_at = now;
+                        state.target = self.target;
+                        state.velocity = 0.0;
+                    }
+                    let elapsed = now.saturating_duration_since(state.tween_started_at);
+                    let total = scaled_duration.as_secs_f32().max(1e-4);
+                    let raw_t = (elapsed.as_secs_f32() / total).clamp(0.0, 1.0);
+                    let eased = self.easing.evaluate(raw_t);
+                    state.current = lerp_f32(state.tween_start, state.target, eased);
+                    state.updated_at = now;
+
+                    let settled =
+                        raw_t >= 1.0 || (state.current - state.target).abs() <= self.epsilon * 0.25;
+                    if settled {
+                        state.current = state.target;
+                        state.tween_start = state.target;
+                        state.wake = None;
+                    }
+                    settled
+                };
+
+                if !done {
+                    if let Some(interval) = self.policy.frame_interval() {
+                        schedule_wake_at(&mut state.wake, now + interval, window, cx);
+                    } else {
+                        window.request_animation_frame();
+                    }
+                }
+
+                (state.current, state)
             });
 
-            let target_changed = (state.target - self.target).abs() > f32::EPSILON;
-            let scaled_duration = self.policy.scale_duration(self.duration);
-            let channel_active = self.channel.is_enabled(&self.policy);
-            let use_springs = channel_active && self.policy.allows_springs();
-            let instant = !channel_active
-                || cx.reduce_motion()
-                || (!use_springs && scaled_duration.is_zero());
-
-            let done = if instant {
-                state.current = self.target;
-                state.velocity = 0.0;
-                state.target = self.target;
-                state.tween_start = self.target;
-                state.tween_started_at = now;
-                state.updated_at = now;
-                state.wake = None;
-                true
-            } else if use_springs {
-                let dt = now
-                    .saturating_duration_since(state.updated_at)
-                    .as_secs_f32();
-                let spec = self.spring.spec();
-                let stepped = spec.step(
-                    SpringState {
-                        position: state.current,
-                        velocity: state.velocity,
-                    },
-                    state.target,
-                    dt,
-                );
-                state.current = stepped.position;
-                state.velocity = stepped.velocity;
-                if target_changed {
-                    state.target = self.target;
-                }
-                state.updated_at = now;
-
-                let settled = spec.is_settled(
-                    SpringState {
-                        position: state.current,
-                        velocity: state.velocity,
-                    },
-                    state.target,
-                    self.epsilon,
-                );
-                if settled {
-                    state.current = state.target;
-                    state.velocity = 0.0;
-                    state.wake = None;
-                }
-                settled
-            } else {
-                // Lightweight eased duration fallback (e.g. Low-End / Minimal preset).
-                if target_changed {
-                    state.tween_start = state.current;
-                    state.tween_started_at = now;
-                    state.target = self.target;
-                    state.velocity = 0.0;
-                }
-                let elapsed = now.saturating_duration_since(state.tween_started_at);
-                let total = scaled_duration.as_secs_f32().max(1e-4);
-                let raw_t = (elapsed.as_secs_f32() / total).clamp(0.0, 1.0);
-                let eased = self.easing.evaluate(raw_t);
-                state.current = lerp_f32(state.tween_start, state.target, eased);
-                state.updated_at = now;
-
-                let settled =
-                    raw_t >= 1.0 || (state.current - state.target).abs() <= self.epsilon * 0.25;
-                if settled {
-                    state.current = state.target;
-                    state.tween_start = state.target;
-                    state.wake = None;
-                }
-                settled
-            };
-
-            let element = self
-                .element
-                .take()
-                .expect("MotionValueElement::request_layout called once");
-            let render_fn = self
-                .render_fn
-                .take()
-                .expect("MotionValueElement::request_layout called once");
-            let mut rendered = render_fn(element, state.current).into_any_element();
-
-            if !done {
-                if let Some(interval) = self.policy.frame_interval() {
-                    schedule_wake_at(&mut state.wake, now + interval, window, cx);
-                } else {
-                    window.request_animation_frame();
-                }
-            }
-
-            ((rendered.request_layout(window, cx), rendered), state)
-        })
+        let element = self
+            .element
+            .take()
+            .expect("MotionValueElement::request_layout called once");
+        let render_fn = self
+            .render_fn
+            .take()
+            .expect("MotionValueElement::request_layout called once");
+        let mut rendered = render_fn(element, current).into_any_element();
+        let layout_id = rendered.request_layout(window, cx);
+        (layout_id, rendered)
     }
 
     fn prepaint(
