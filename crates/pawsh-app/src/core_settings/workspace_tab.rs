@@ -7,7 +7,7 @@
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div, px};
 use pawsh_components::{
     Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
     SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput, ToggleRow,
@@ -22,6 +22,7 @@ use pawsh_motion::MotionPolicy;
 use pawsh_ui::icons::IconName;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{I18nUiExt, ResolvedTheme};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// Canonical slug for Core's built-in `Workspace & Window` preferences tab.
@@ -206,7 +207,59 @@ pub fn render_workspace_tab(
     motion: &MotionPolicy,
     on_action: &CoreWorkspaceCallback,
 ) -> AnyElement {
+    render_workspace_tab_with_highlight(
+        workspace_ui,
+        workspace,
+        window_cfg,
+        current_window_size,
+        active_sessions_display,
+        ui_scale,
+        audio_bell,
+        i18n,
+        theme,
+        motion,
+        on_action,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Variant of [`render_workspace_tab`] supporting search-result section highlight & prepaint scroll.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI workspace settings tab threads independent config slices, UI state, theme, callback, and search highlight state"
+)]
+pub(crate) fn render_workspace_tab_with_highlight(
+    workspace_ui: &CoreWorkspaceUiState,
+    workspace: &WorkspaceSettings,
+    window_cfg: &WindowSettings,
+    current_window_size: (u16, u16),
+    active_sessions_display: ActiveSessionsDisplay,
+    ui_scale: f32,
+    audio_bell: &AudioBellMode,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreWorkspaceCallback,
+    highlight_anchor: Option<&str>,
+    content_scroll: Option<&ScrollHandle>,
+    viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pending_anchor_scroll: Option<&Rc<Cell<bool>>>,
+) -> AnyElement {
     let ct = &theme.components;
+    let wrap = |anchor: &'static str, el: AnyElement| {
+        crate::core_settings::search::wrap_highlighted_section(
+            anchor,
+            highlight_anchor,
+            content_scroll,
+            viewport_bounds,
+            pending_anchor_scroll,
+            theme,
+            el,
+        )
+    };
 
     // 0. Overall UI Scaling section
     let resolved_ui_scale = UiSettings::clamp_ui_scale(ui_scale);
@@ -1231,7 +1284,8 @@ pub fn render_workspace_tab(
         .flex()
         .flex_col()
         .gap(ui_rem(14.0))
-        .child(
+        .child(wrap(
+            "ui_scale",
             div()
                 .w_full()
                 .flex()
@@ -1244,9 +1298,11 @@ pub fn render_workspace_tab(
                     )
                     .icon(IconName::ZoomIn),
                 )
-                .child(ui_scale_group),
-        )
-        .child(
+                .child(ui_scale_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "workspace_restore",
             div()
                 .w_full()
                 .flex()
@@ -1259,9 +1315,11 @@ pub fn render_workspace_tab(
                     )
                     .icon(IconName::PanelTop),
                 )
-                .child(session_group),
-        )
-        .child(
+                .child(session_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "startup_size",
             div()
                 .w_full()
                 .flex()
@@ -1274,9 +1332,11 @@ pub fn render_workspace_tab(
                     )
                     .icon(IconName::Maximize),
                 )
-                .child(startup_size_group),
-        )
-        .child(
+                .child(startup_size_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "window_modes",
             div()
                 .w_full()
                 .flex()
@@ -1286,9 +1346,11 @@ pub fn render_workspace_tab(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
                         .icon(IconName::AppWindow),
                 )
-                .child(window_group),
-        )
-        .child(
+                .child(window_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "quake_visor",
             div()
                 .w_full()
                 .flex()
@@ -1298,9 +1360,11 @@ pub fn render_workspace_tab(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
                         .icon(IconName::PanelTopOpen),
                 )
-                .child(quake_group),
-        )
-        .child(
+                .child(quake_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "quake_layout",
             div()
                 .w_full()
                 .flex()
@@ -1313,7 +1377,8 @@ pub fn render_workspace_tab(
                     )
                     .icon(IconName::LayoutGrid),
                 )
-                .child(quake_layout_group),
-        )
+                .child(quake_layout_group)
+                .into_any_element(),
+        ))
         .into_any_element()
 }

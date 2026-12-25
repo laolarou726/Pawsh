@@ -9,6 +9,7 @@ use pawsh_ui::ui_rem;
 pub mod about_tab;
 pub mod keybindings_tab;
 pub mod plugins_tab;
+pub mod search;
 pub mod terminal_tab;
 pub mod workspace_tab;
 
@@ -17,13 +18,16 @@ use crate::updater::{UpdateSnapshot, UpdateStatus};
 pub use about_tab::{CoreUpdateAction, CoreUpdateCallback};
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, canvas, div, point, px,
 };
 pub use keybindings_tab::{
     CoreKeybindingsAction, CoreKeybindingsCallback, CoreKeybindingsUiState, KeybindingsFilterMode,
     TAB_KEYBINDINGS,
 };
-use pawsh_components::{ButtonVariant, Icon, IconButton, IconSource, NavGroupHeader, NavRailItem};
+use pawsh_components::{
+    ButtonVariant, ControlSize, Icon, IconButton, IconSource, NavGroupHeader, NavRailItem,
+    SearchInput,
+};
 use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
     WorkspaceSettings,
@@ -41,8 +45,13 @@ use pawsh_ui::{
 };
 pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
 use rustc_hash::FxHasher;
+pub use search::{
+    CoreSettingsSearchAction, CoreSettingsSearchCallback, CoreSettingsSearchUiState,
+    SettingsHighlightTarget, SettingsSearchJumpTarget, SettingsSearchKind, SettingsSearchScope,
+};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::rc::Rc;
 pub use terminal_tab::{
     CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState, TerminalAdvancedAction,
     TerminalAdvancedActionHandler, apply_terminal_advanced_action,
@@ -241,6 +250,7 @@ pub fn resolve_active_settings_tab<'a>(
 pub fn render_core_settings_modal(
     active_tab: &str,
     modal_motion: &SettingsModalMotion<'_>,
+    settings_search_ui: &CoreSettingsSearchUiState,
     terminal_ui: &CoreTerminalUiState,
     keybindings_ui: &CoreKeybindingsUiState,
     plugins_ui: &CorePluginsUiState,
@@ -259,6 +269,7 @@ pub fn render_core_settings_modal(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &UiExtensionRegistry,
     sink: &HostActionSink,
+    on_search_action: &CoreSettingsSearchCallback,
     on_terminal_action: &CoreTerminalCallback,
     on_keybindings_action: &CoreKeybindingsCallback,
     on_plugins_action: &CorePluginsCallback,
@@ -277,18 +288,84 @@ pub fn render_core_settings_modal(
     let exiting = modal_motion.presence_phase.is_exiting();
     let presence_p = modal_motion.presence_progress.clamp(0.0, 1.0);
 
+    let has_search_query = settings_search_ui.has_active_query();
+    let search_results = has_search_query.then(|| {
+        let search_ctx = search::make_search_context(
+            view,
+            ui_extensions,
+            keybindings_cfg,
+            keybinding_conflicts,
+            workspace_settings,
+            window_settings,
+            ui_settings,
+            log_config,
+            log_dir,
+            local_profiles,
+            update_snapshot,
+            update_settings,
+        );
+        settings_search_ui.evaluate(&search_ctx)
+    });
+    let showing_search_results = has_search_query && settings_search_ui.showing_results;
+
     let (modal_w, modal_h, nav_w) = compute_settings_modal_geometry_scaled(
         f32::from(view.viewport_size.width),
         f32::from(view.viewport_size.height),
         view.ui_scale(),
     );
 
+    let search_hint = search_results.as_ref().map_or_else(
+        || {
+            if cfg!(target_os = "macos") {
+                "⌘F".to_string()
+            } else {
+                "Ctrl+F".to_string()
+            }
+        },
+        |r| r.total_all.to_string(),
+    );
+    let focus_search_cb = Rc::clone(on_search_action);
+    let sel_search_cb = Rc::clone(on_search_action);
+    let clear_search_cb = Rc::clone(on_search_action);
+    let header_search = SearchInput::new(
+        "settings-global-search",
+        settings_search_ui.search_input.text().to_string(),
+        IconName::Search,
+        comp,
+    )
+    .state(&settings_search_ui.search_input)
+    .placeholder(i18n.msg_shared(AppSettingsKey::SettingsSearchPlaceholder))
+    .focused(settings_search_ui.search_focused)
+    .disabled(exiting)
+    .size(ControlSize::Sm)
+    .clear_icon(IconName::Close)
+    .clear_tooltip(i18n.msg_shared(AppSettingsKey::SettingsSearchClear))
+    .result_count(search_hint)
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        focus_search_cb(
+            CoreSettingsSearchAction::FocusSearch { select_all: false },
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_search_cb(
+            CoreSettingsSearchAction::SetSearchSelection { anchor, cursor },
+            window,
+            cx,
+        );
+    })
+    .on_clear(move |window, cx| {
+        clear_search_cb(CoreSettingsSearchAction::ClearSearch, window, cx);
+    });
+
     let close_sink = sink.clone();
     let header = div()
         .w_full()
         .flex_shrink_0()
         .px(px(18.0))
-        .py(px(11.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(theme.divider_hairline)
         .flex()
@@ -297,14 +374,19 @@ pub fn render_core_settings_modal(
         .gap(px(12.0))
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.0))
+                .flex_shrink_0()
                 .text_size(ui_rem(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .whitespace_nowrap()
-                .truncate()
                 .child(i18n.msg_shared(CoreKey::Preferences)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(140.0))
+                .max_w(ui_rem(340.0))
+                .child(header_search),
         )
         .child(
             IconButton::new("settings-panel-close", IconName::Close, comp)
@@ -346,56 +428,100 @@ pub fn render_core_settings_modal(
         .gap(px(6.0));
 
     // General group (Core built-in Terminal, Keybindings, Workspace & Window tabs)
+    let tab_badge_override = |tab_id: &str, default_badge: Option<String>| -> Option<String> {
+        if let Some(ref res) = search_results {
+            let cnt = res.tab_match_count(tab_id);
+            (cnt > 0).then(|| cnt.to_string())
+        } else {
+            default_badge
+        }
+    };
+    let tab_visible = |tab_id: &str| -> bool {
+        search_results
+            .as_ref()
+            .is_none_or(|res| res.tab_match_count(tab_id) > 0)
+    };
+
+    if let Some(ref res) = search_results {
+        let show_results_cb = Rc::clone(on_search_action);
+        let results_badge = res.total_all.to_string();
+        nav_scroll = nav_scroll.child(
+            NavRailItem::new(
+                "settings-nav-search-results",
+                i18n.msg_shared(AppSettingsKey::SettingsSearchResultsTab),
+                showing_search_results,
+                comp,
+            )
+            .icon(IconSource::from(IconName::Search))
+            .badge(results_badge)
+            .disabled(exiting)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                show_results_cb(CoreSettingsSearchAction::ShowResults, window, cx);
+            }),
+        );
+    }
+
     let term_label = i18n.msg_shared(CoreKey::TabTerminal);
     let keybindings_label = i18n.msg_shared(AppSettingsKey::TabKeybindings);
     let workspace_label = i18n.msg_shared(AppSettingsKey::TabWorkspace);
     let kb_conflict_badge =
         (!keybinding_conflicts.is_empty()).then(|| keybinding_conflicts.len().to_string());
-    nav_scroll = nav_scroll.child(
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(NavGroupHeader::new(
-                i18n.msg_shared(AppSettingsKey::PrefsGroupGeneral),
-                comp,
-            ))
-            .child(render_nav_item(
-                TAB_TERMINAL,
-                term_label,
-                Some(IconSource::from(IconName::Terminal)),
-                None,
-                effective_tab == TAB_TERMINAL,
-                exiting,
-                comp,
-                motion,
-                sink,
-            ))
-            .child(render_nav_item(
-                TAB_KEYBINDINGS,
-                keybindings_label,
-                Some(IconSource::from(IconName::Command)),
-                kb_conflict_badge.as_deref(),
-                effective_tab == TAB_KEYBINDINGS,
-                exiting,
-                comp,
-                motion,
-                sink,
-            ))
-            .child(render_nav_item(
-                TAB_WORKSPACE,
-                workspace_label,
-                Some(IconSource::from(IconName::AppWindow)),
-                None,
-                effective_tab == TAB_WORKSPACE,
-                exiting,
-                comp,
-                motion,
-                sink,
-            )),
-    );
+    let mut general_items = Vec::new();
+    if tab_visible(TAB_TERMINAL) {
+        general_items.push(render_nav_item(
+            TAB_TERMINAL,
+            term_label,
+            Some(IconSource::from(IconName::Terminal)),
+            tab_badge_override(TAB_TERMINAL, None).as_deref(),
+            !showing_search_results && effective_tab == TAB_TERMINAL,
+            exiting,
+            comp,
+            motion,
+            sink,
+        ));
+    }
+    if tab_visible(TAB_KEYBINDINGS) {
+        general_items.push(render_nav_item(
+            TAB_KEYBINDINGS,
+            keybindings_label,
+            Some(IconSource::from(IconName::Command)),
+            tab_badge_override(TAB_KEYBINDINGS, kb_conflict_badge).as_deref(),
+            !showing_search_results && effective_tab == TAB_KEYBINDINGS,
+            exiting,
+            comp,
+            motion,
+            sink,
+        ));
+    }
+    if tab_visible(TAB_WORKSPACE) {
+        general_items.push(render_nav_item(
+            TAB_WORKSPACE,
+            workspace_label,
+            Some(IconSource::from(IconName::AppWindow)),
+            tab_badge_override(TAB_WORKSPACE, None).as_deref(),
+            !showing_search_results && effective_tab == TAB_WORKSPACE,
+            exiting,
+            comp,
+            motion,
+            sink,
+        ));
+    }
+    if !general_items.is_empty() {
+        nav_scroll = nav_scroll.child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(NavGroupHeader::new(
+                    i18n.msg_shared(AppSettingsKey::PrefsGroupGeneral),
+                    comp,
+                ))
+                .children(general_items),
+        );
+    }
 
     for (group, items) in [
         (SettingsNavGroup::Appearance, appearance_tabs),
@@ -403,7 +529,11 @@ pub fn render_core_settings_modal(
         (SettingsNavGroup::Remote, remote_tabs),
         (SettingsNavGroup::Extensions, extension_tabs),
     ] {
-        if items.is_empty() {
+        let visible_items: Vec<_> = items
+            .into_iter()
+            .filter(|ptab| tab_visible(&ptab.id))
+            .collect();
+        if visible_items.is_empty() {
             continue;
         }
         let mut section = div()
@@ -413,15 +543,15 @@ pub fn render_core_settings_modal(
             .flex_col()
             .gap(px(2.0))
             .child(NavGroupHeader::new(i18n.msg_shared(group.i18n_key()), comp));
-        for ptab in items {
+        for ptab in visible_items {
             let icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
             let label = i18n.resolve_settings_tab_label(ptab);
             section = section.child(render_nav_item(
                 &ptab.id,
                 label,
                 icon,
-                None,
-                effective_tab == ptab.id,
+                tab_badge_override(&ptab.id, None).as_deref(),
+                !showing_search_results && effective_tab == ptab.id,
                 exiting,
                 comp,
                 motion,
@@ -439,8 +569,16 @@ pub fn render_core_settings_modal(
         .iter()
         .filter(|p| p.state == PluginState::Active)
         .count();
-    let plugin_badge = (!view.plugin_descriptors.is_empty()).then(|| active_plugins.to_string());
-    let about_badge = resolve_about_nav_badge(update_snapshot, update_settings);
+    let plugin_badge = tab_badge_override(
+        TAB_PLUGINS,
+        (!view.plugin_descriptors.is_empty()).then(|| active_plugins.to_string()),
+    );
+    let about_badge = tab_badge_override(
+        TAB_ABOUT,
+        resolve_about_nav_badge(update_snapshot, update_settings),
+    );
+    let plugins_dim = search_results.is_some() && !tab_visible(TAB_PLUGINS);
+    let about_dim = search_results.is_some() && !tab_visible(TAB_ABOUT);
     let nav_footer = div()
         .w_full()
         .flex_shrink_0()
@@ -450,28 +588,38 @@ pub fn render_core_settings_modal(
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .child(render_nav_item(
-            TAB_PLUGINS,
-            plugins_label,
-            Some(IconSource::from(IconName::Puzzle)),
-            plugin_badge.as_deref(),
-            effective_tab == TAB_PLUGINS,
-            exiting,
-            comp,
-            motion,
-            sink,
-        ))
-        .child(render_nav_item(
-            TAB_ABOUT,
-            about_label,
-            Some(IconSource::from(IconName::Pawsh)),
-            about_badge.as_deref(),
-            effective_tab == TAB_ABOUT,
-            exiting,
-            comp,
-            motion,
-            sink,
-        ));
+        .child(
+            div()
+                .w_full()
+                .when(plugins_dim, |d| d.opacity(0.48))
+                .child(render_nav_item(
+                    TAB_PLUGINS,
+                    plugins_label,
+                    Some(IconSource::from(IconName::Puzzle)),
+                    plugin_badge.as_deref(),
+                    !showing_search_results && effective_tab == TAB_PLUGINS,
+                    exiting,
+                    comp,
+                    motion,
+                    sink,
+                )),
+        )
+        .child(
+            div()
+                .w_full()
+                .when(about_dim, |d| d.opacity(0.48))
+                .child(render_nav_item(
+                    TAB_ABOUT,
+                    about_label,
+                    Some(IconSource::from(IconName::Pawsh)),
+                    about_badge.as_deref(),
+                    !showing_search_results && effective_tab == TAB_ABOUT,
+                    exiting,
+                    comp,
+                    motion,
+                    sink,
+                )),
+        );
 
     let left_rail = div()
         .w(px(nav_w))
@@ -486,9 +634,22 @@ pub fn render_core_settings_modal(
         .child(nav_scroll.smooth_scroll())
         .child(nav_footer);
 
-    let render_tab_body = |slug: &str| -> AnyElement {
+    let active_highlight_anchor = settings_search_ui
+        .highlighted_target
+        .as_ref()
+        .filter(|h| h.tab_id == effective_tab)
+        .map(|h| h.anchor_id.as_str());
+    let render_tab_body = |slug: &str, with_highlight: bool| -> AnyElement {
+        let anchor = if with_highlight {
+            active_highlight_anchor
+        } else {
+            None
+        };
+        let scroll_opt = with_highlight.then_some(&settings_search_ui.content_scroll);
+        let vp_opt = with_highlight.then_some(&settings_search_ui.content_viewport_bounds);
+        let pending_opt = with_highlight.then_some(&settings_search_ui.pending_anchor_scroll);
         match slug {
-            TAB_TERMINAL => terminal_tab::render_terminal_tab(
+            TAB_TERMINAL => terminal_tab::render_terminal_tab_with_highlight(
                 terminal_ui,
                 local_profiles,
                 view.terminal_settings,
@@ -499,6 +660,10 @@ pub fn render_core_settings_modal(
                 theme,
                 &motion,
                 on_terminal_action,
+                anchor,
+                scroll_opt,
+                vp_opt,
+                pending_opt,
             ),
             TAB_KEYBINDINGS => keybindings_tab::render_keybindings_tab(
                 keybindings_ui,
@@ -510,7 +675,7 @@ pub fn render_core_settings_modal(
                 &motion,
                 on_keybindings_action,
             ),
-            TAB_WORKSPACE => workspace_tab::render_workspace_tab(
+            TAB_WORKSPACE => workspace_tab::render_workspace_tab_with_highlight(
                 workspace_ui,
                 workspace_settings,
                 window_settings,
@@ -522,8 +687,12 @@ pub fn render_core_settings_modal(
                 theme,
                 &motion,
                 on_workspace_action,
+                anchor,
+                scroll_opt,
+                vp_opt,
+                pending_opt,
             ),
-            TAB_ABOUT | TAB_UPDATES => about_tab::render_about_tab(
+            TAB_ABOUT | TAB_UPDATES => about_tab::render_about_tab_with_highlight(
                 update_snapshot,
                 update_settings,
                 active_plugins,
@@ -532,6 +701,10 @@ pub fn render_core_settings_modal(
                 theme,
                 &motion,
                 on_update_action,
+                anchor,
+                scroll_opt,
+                vp_opt,
+                pending_opt,
             ),
             TAB_PLUGINS => plugins_tab::render_plugins_tab(
                 plugins_ui,
@@ -562,7 +735,7 @@ pub fn render_core_settings_modal(
     };
 
     let content_px = if modal_w < 640.0 { 16.0 } else { 22.0 };
-    let build_scroll_pane = |scroll_id: ElementId, slug: &str| {
+    let build_scroll_pane = |scroll_id: ElementId, slug: &str, primary: bool| {
         let (page_icon, page_title) = resolve_settings_page_header(slug, ui_extensions, i18n);
         let mut page_header = div()
             .w_full()
@@ -589,14 +762,43 @@ pub fn render_core_settings_modal(
                 .child(page_title),
         );
 
-        div()
+        let context_banner = primary
+            .then_some(search_results.as_ref())
+            .flatten()
+            .map(|res| {
+                search::render_search_context_banner(
+                    slug,
+                    res,
+                    settings_search_ui.highlighted_target.as_ref(),
+                    i18n,
+                    theme,
+                    &motion,
+                    on_search_action,
+                )
+            });
+
+        let vp_probe = primary.then(|| {
+            let vp_cell = Rc::clone(&settings_search_ui.content_viewport_bounds);
+            canvas(
+                move |bounds, _, _| {
+                    vp_cell.set(Some(bounds));
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        });
+
+        let scroll_div = div()
             .id(scroll_id)
+            .relative()
             .size_full()
             .min_h(px(0.0))
             .min_w(px(0.0))
             .overflow_y_scroll()
             .px(px(content_px))
             .py(px(18.0))
+            .children(vp_probe)
             .child(
                 div()
                     .w_full()
@@ -604,18 +806,36 @@ pub fn render_core_settings_modal(
                     .max_w(ui_rem(SETTINGS_CONTENT_MAX_WIDTH))
                     .mx_auto()
                     .child(page_header)
-                    .child(render_tab_body(slug)),
-            )
-            .smooth_scroll()
+                    .children(context_banner)
+                    .child(render_tab_body(slug, primary)),
+            );
+
+        if primary {
+            scroll_div.smooth_scroll_with(&settings_search_ui.content_scroll)
+        } else {
+            scroll_div.smooth_scroll()
+        }
     };
 
-    let incoming_scroll = build_scroll_pane(
-        ElementId::from(("settings-panel-scroll", settings_tab_id_hash(effective_tab))),
-        effective_tab,
-    );
-
     let page_transition = modal_motion.page_transition;
-    let content_pane =
+    let content_pane = if showing_search_results && let Some(ref res) = search_results {
+        search::render_settings_search_pane(
+            settings_search_ui,
+            res,
+            content_px,
+            SETTINGS_CONTENT_MAX_WIDTH,
+            i18n,
+            theme,
+            &motion,
+            on_search_action,
+        )
+    } else {
+        let incoming_scroll = build_scroll_pane(
+            ElementId::from(("settings-panel-scroll", settings_tab_id_hash(effective_tab))),
+            effective_tab,
+            true,
+        );
+
         if let Some(outgoing_slug) = page_transition.outgoing()
             && outgoing_slug.as_str() != effective_tab
         {
@@ -625,6 +845,7 @@ pub fn render_core_settings_modal(
                     settings_tab_id_hash(outgoing_slug),
                 )),
                 outgoing_slug,
+                false,
             );
             let out_y = page_transition.outgoing_offset(SETTINGS_TAB_SLIDE_Y, &motion);
             let out_alpha = page_transition.outgoing_opacity();
@@ -654,6 +875,7 @@ pub fn render_core_settings_modal(
                             true,
                         )),
                 )
+                .into_any_element()
         } else {
             div()
                 .relative()
@@ -664,7 +886,9 @@ pub fn render_core_settings_modal(
                 .flex_col()
                 .overflow_hidden()
                 .child(incoming_scroll)
-        };
+                .into_any_element()
+        }
+    };
 
     let mut modal_card = div()
         .id("pawsh-settings-panel")
@@ -710,11 +934,14 @@ pub fn render_core_settings_modal(
         );
 
     if !exiting {
+        let blur_global_search = settings_search_ui.search_focused;
         let blur_font_input = terminal_ui.font_input_focused;
         let blur_font_features = terminal_ui.font_features_focused;
         let blur_bell_path = terminal_ui.audio_bell_path_focused;
         let blur_log_dir = terminal_ui.log_dir_focused;
+        let blur_working_dir = terminal_ui.working_dir_focused;
         let blur_plugins_search = plugins_ui.search_focused;
+        let cb_search_blur = on_search_action.clone();
         let cb_blur = on_terminal_action.clone();
         let cb_plugins_blur = on_plugins_action.clone();
         modal_card = modal_card
@@ -722,11 +949,21 @@ pub fn render_core_settings_modal(
             .cursor_default()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
+                if blur_global_search {
+                    cb_search_blur(CoreSettingsSearchAction::BlurSearch, window, cx);
+                }
                 if blur_font_input {
                     cb_blur(CoreTerminalAction::SetFontInputFocus(false), window, cx);
                 }
                 if blur_log_dir {
                     cb_blur(CoreTerminalAction::SetLogDirInputFocus(false), window, cx);
+                }
+                if blur_working_dir {
+                    cb_blur(
+                        CoreTerminalAction::SetWorkingDirInputFocus(false),
+                        window,
+                        cx,
+                    );
                 }
                 if blur_plugins_search {
                     cb_plugins_blur(CorePluginsAction::BlurSearch, window, cx);
@@ -803,6 +1040,7 @@ pub fn render_core_settings_modal(
 pub fn render_core_settings_drawer(
     active_tab: &str,
     modal_motion: &SettingsModalMotion<'_>,
+    settings_search_ui: &CoreSettingsSearchUiState,
     terminal_ui: &CoreTerminalUiState,
     keybindings_ui: &CoreKeybindingsUiState,
     plugins_ui: &CorePluginsUiState,
@@ -821,6 +1059,7 @@ pub fn render_core_settings_drawer(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &UiExtensionRegistry,
     sink: &HostActionSink,
+    on_search_action: &CoreSettingsSearchCallback,
     on_terminal_action: &CoreTerminalCallback,
     on_keybindings_action: &CoreKeybindingsCallback,
     on_plugins_action: &CorePluginsCallback,
@@ -830,6 +1069,7 @@ pub fn render_core_settings_drawer(
     render_core_settings_modal(
         active_tab,
         modal_motion,
+        settings_search_ui,
         terminal_ui,
         keybindings_ui,
         plugins_ui,
@@ -848,6 +1088,7 @@ pub fn render_core_settings_drawer(
         view,
         ui_extensions,
         sink,
+        on_search_action,
         on_terminal_action,
         on_keybindings_action,
         on_plugins_action,

@@ -682,9 +682,9 @@ fn render_plugin_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::init_app_i18n;
+    use crate::i18n::test_snapshot_for_locale;
     use gpui_kit::{AppContext as _, Context, Render, TestAppContext, Window, size};
-    use pawsh_core::{PluginId, SurfaceStyle, ThemePalette, global_i18n};
+    use pawsh_core::{PluginId, SurfaceStyle, ThemePalette};
     use pawsh_plugin_api::{PluginCapabilities, PluginCategory, PluginManifest};
     use pawsh_ui::host_action_sink;
 
@@ -755,10 +755,8 @@ mod tests {
 
     #[test]
     fn plugin_matches_query_supports_multi_token_id_bilingual_and_category_search() {
-        init_app_i18n(Some(Locale::ZhCn));
-        let zh = global_i18n().snapshot();
-        init_app_i18n(Some(Locale::En));
-        let en = global_i18n().snapshot();
+        let zh = test_snapshot_for_locale(Locale::ZhCn);
+        let en = test_snapshot_for_locale(Locale::En);
 
         let catalog = sample_catalog();
         let themes = &catalog[0];
@@ -833,8 +831,7 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
-                init_app_i18n(Some(self.locale));
-                let i18n = global_i18n().snapshot();
+                let i18n = test_snapshot_for_locale(self.locale);
                 let motion = MotionPolicy::instant();
                 let sink = host_action_sink(|_, _, _| {});
                 let on_action: CorePluginsCallback = Rc::new(|_, _, _| {});

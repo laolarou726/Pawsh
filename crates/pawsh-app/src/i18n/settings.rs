@@ -110,6 +110,80 @@ pawsh_core::define_catalog! {
             zh_cn: "未检测到本地配置文件",
         },
 
+        // New local session starting working folder
+        WorkingDirSection => "working_dir.section" {
+            en: "NEW SESSION WORKING FOLDER",
+            zh_cn: "新建会话工作目录",
+        },
+        WorkingDirModeLabel => "working_dir.mode.label" {
+            en: "Starting Folder",
+            zh_cn: "起始工作目录",
+        },
+        WorkingDirModeProfileDefault => "working_dir.mode.profile_default" {
+            en: "Default",
+            zh_cn: "默认",
+        },
+        WorkingDirModeReuseCurrent => "working_dir.mode.reuse_current" {
+            en: "Current",
+            zh_cn: "当前目录",
+        },
+        WorkingDirModeCustom => "working_dir.mode.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        WorkingDirModeAskEveryTime => "working_dir.mode.ask" {
+            en: "Ask",
+            zh_cn: "每次询问",
+        },
+        WorkingDirModeDescProfileDefault => "working_dir.mode.desc.profile_default" {
+            en: "Use the selected profile or shell default directory",
+            zh_cn: "使用所选配置文件或系统 Shell 的默认目录",
+        },
+        WorkingDirModeDescReuseCurrent => "working_dir.mode.desc.reuse_current" {
+            en: "Reuse the active local terminal tab's current working folder",
+            zh_cn: "沿用当前活动本地终端标签页所在的工作目录",
+        },
+        WorkingDirModeDescCustom => "working_dir.mode.desc.custom" {
+            en: "Start new local terminal sessions in the custom folder below",
+            zh_cn: "新建本地终端会话时在下方指定的自定义目录中打开",
+        },
+        WorkingDirModeDescAskEveryTime => "working_dir.mode.desc.ask" {
+            en: "Prompt with the folder picker whenever creating a new local session",
+            zh_cn: "每次新建本地终端会话时弹出文件夹选择器",
+        },
+        WorkingDirCustomLabel => "working_dir.custom.label" {
+            en: "Custom Working Folder",
+            zh_cn: "自定义工作目录",
+        },
+        WorkingDirCustomPlaceholder => "working_dir.custom.placeholder" {
+            en: "Path to starting folder…",
+            zh_cn: "输入起始工作目录路径…",
+        },
+        WorkingDirBrowse => "working_dir.browse" {
+            en: "Browse…",
+            zh_cn: "浏览…",
+        },
+        WorkingDirReset => "working_dir.reset" {
+            en: "Clear",
+            zh_cn: "清除",
+        },
+        WorkingDirPickerPrompt => "working_dir.picker_prompt" {
+            en: "Choose Default Working Folder",
+            zh_cn: "选择默认工作目录",
+        },
+        WorkingDirSaved => "working_dir.saved" {
+            en: "Saved custom working folder",
+            zh_cn: "已保存自定义工作目录",
+        },
+        WorkingDirCleared => "working_dir.cleared" {
+            en: "Cleared custom working folder",
+            zh_cn: "已清除自定义工作目录",
+        },
+        WorkingDirInvalid => "working_dir.invalid" (fn working_dir_invalid(path)) {
+            en: "Folder does not exist: {path}",
+            zh_cn: "文件夹不存在：{path}",
+        },
+
         // Font fallback chain, typography & OpenType ligatures/features
         FontSection => "font.section" {
             en: "FONTS",
@@ -1287,6 +1361,76 @@ pawsh_core::define_catalog! {
         WorkspaceQuakeHideAccessoryBarsTitle => "workspace.quake.hide_accessory_bars.title" {
             en: "Hide Accessory Bars",
             zh_cn: "隐藏附加信息栏",
+        },
+
+        // Global Preferences search
+        SettingsSearchPlaceholder => "prefs.search.placeholder" {
+            en: "Search settings…",
+            zh_cn: "搜索任意设置…",
+        },
+        SettingsSearchClear => "prefs.search.clear" {
+            en: "Clear search",
+            zh_cn: "清除搜索",
+        },
+        SettingsSearchResultsTab => "prefs.search.results_tab" {
+            en: "Search Results",
+            zh_cn: "搜索结果",
+        },
+        SettingsSearchResultsHeading => "prefs.search.results_heading" (fn settings_search_results_heading(count, query)) {
+            en: "{count, plural, one {# result} other {# results}} for \"{query}\"",
+            zh_cn: "找到 {count} 项关于“{query}”的设置",
+        },
+        SettingsSearchTruncatedHint => "prefs.search.truncated_hint" (fn settings_search_truncated_hint(shown, total)) {
+            en: "Showing top {shown} of {total} matches — type more to narrow down",
+            zh_cn: "已显示前 {shown} / {total} 项匹配，继续输入可精确筛选",
+        },
+        SettingsSearchEmptyTitle => "prefs.search.empty.title" {
+            en: "No matching settings",
+            zh_cn: "未找到匹配的设置",
+        },
+        SettingsSearchEmptyDesc => "prefs.search.empty.desc" {
+            en: "Try different keywords, a tab name, an option label, or a shortcut.",
+            zh_cn: "可尝试其他关键词、标签页名称、选项文本或快捷键。",
+        },
+        SettingsSearchResetBtn => "prefs.search.reset_btn" {
+            en: "Clear Search",
+            zh_cn: "清除搜索",
+        },
+        SettingsSearchScopeAll => "prefs.search.scope.all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        SettingsSearchScopeSettings => "prefs.search.scope.settings" {
+            en: "Settings",
+            zh_cn: "设置项",
+        },
+        SettingsSearchScopeKeybindings => "prefs.search.scope.keybindings" {
+            en: "Keybindings",
+            zh_cn: "快捷键",
+        },
+        SettingsSearchScopePlugins => "prefs.search.scope.plugins" {
+            en: "Plugins",
+            zh_cn: "插件",
+        },
+        SettingsSearchBackToResults => "prefs.search.back_to_results" {
+            en: "Back to results",
+            zh_cn: "返回结果",
+        },
+        SettingsSearchMatchedPrefix => "prefs.search.matched_prefix" {
+            en: "Matched:",
+            zh_cn: "匹配：",
+        },
+        SettingsSearchPluginActive => "prefs.search.plugin_active" {
+            en: "Active",
+            zh_cn: "已启用",
+        },
+        SettingsSearchPluginInactive => "prefs.search.plugin_inactive" {
+            en: "Inactive",
+            zh_cn: "未启用",
+        },
+        SettingsSearchOpenHint => "prefs.search.open_hint" {
+            en: "Open",
+            zh_cn: "前往",
         },
     }
 }

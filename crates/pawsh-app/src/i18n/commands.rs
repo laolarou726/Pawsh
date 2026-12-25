@@ -50,6 +50,22 @@ pawsh_core::define_catalog! {
             en: "Choose a local workspace folder to open in a new terminal tab",
             zh_cn: "选择一个本地工作区文件夹并在新终端标签页中打开",
         },
+        CoreOpenFolderSplitTitle => "core.open_folder_split.title" {
+            en: "Open Folder in Split Pane…",
+            zh_cn: "在分屏中打开文件夹…",
+        },
+        CoreOpenFolderSplitDesc => "core.open_folder_split.desc" {
+            en: "Choose a local workspace folder to open in a split terminal pane",
+            zh_cn: "选择一个本地工作区文件夹并在分屏终端中打开",
+        },
+        CoreNewTabInCurrentFolderTitle => "core.new_tab_in_current_folder.title" {
+            en: "New Local Tab in Current Folder",
+            zh_cn: "在当前目录新建本地标签页",
+        },
+        CoreNewTabInCurrentFolderDesc => "core.new_tab_in_current_folder.desc" {
+            en: "Open a new local terminal tab in the active tab's working folder",
+            zh_cn: "在当前活动标签页所在目录打开新的本地终端标签页",
+        },
         CoreNewWindowTitle => "core.new_window.title" {
             en: "New Window",
             zh_cn: "新建窗口",

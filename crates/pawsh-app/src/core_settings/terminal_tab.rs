@@ -8,8 +8,9 @@ use crate::terminal_pane::font_plan::{
     parse_font_features_list,
 };
 use gpui_kit::{
-    AnyElement, App, BorrowAppContext, Font, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, BorrowAppContext, Bounds, Font, FontWeight, Global, InteractiveElement,
+    IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, NumericStepper, SectionHeader,
@@ -17,8 +18,8 @@ use pawsh_components::{
     ToggleRow, Tone,
 };
 use pawsh_config::{
-    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, LogConfig, PasteSafetySettings,
-    RightClickAction, TerminalSettings, UiSettings, WindowCloseBehavior,
+    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, LogConfig, NewSessionWorkingDirMode,
+    PasteSafetySettings, RightClickAction, TerminalSettings, UiSettings, WindowCloseBehavior,
 };
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
@@ -27,6 +28,7 @@ use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use pawsh_ui::ui_rem;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -36,6 +38,16 @@ pub enum CoreTerminalAction {
     SetLocale(Option<Locale>),
     SetDefaultProfile(Option<String>),
     RefreshLocalProfiles,
+    SetNewSessionWorkingDirMode(NewSessionWorkingDirMode),
+    SetDefaultWorkingDir(Option<PathBuf>),
+    BrowseDefaultWorkingDir,
+    ClearDefaultWorkingDir,
+    SetWorkingDirInputFocus(bool),
+    SetWorkingDirInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearWorkingDirInput,
     AddFontFallback(String),
     RemoveFontAt(usize),
     MoveFont {
@@ -255,6 +267,11 @@ pub struct CoreTerminalUiState {
     pub log_dir_error: Option<String>,
     pub log_dir_status: Option<String>,
     pub default_log_dir: Option<PathBuf>,
+    pub working_dir_input: TextEditState,
+    pub working_dir_focused: bool,
+    pub working_dir_dirty: bool,
+    pub working_dir_error: Option<String>,
+    pub working_dir_status: Option<String>,
 }
 
 impl Default for CoreTerminalUiState {
@@ -273,6 +290,11 @@ impl Default for CoreTerminalUiState {
             log_dir_error: None,
             log_dir_status: None,
             default_log_dir: None,
+            working_dir_input: TextEditState::default(),
+            working_dir_focused: false,
+            working_dir_dirty: false,
+            working_dir_error: None,
+            working_dir_status: None,
         }
     }
 }
@@ -303,6 +325,11 @@ impl CoreTerminalUiState {
             self.log_dir_input.collapse_selection();
             changed = true;
         }
+        if self.working_dir_focused {
+            self.working_dir_focused = false;
+            self.working_dir_input.collapse_selection();
+            changed = true;
+        }
         changed
     }
 
@@ -321,6 +348,18 @@ impl CoreTerminalUiState {
                     self.audio_bell_path_input.clear();
                 }
             }
+        }
+        if !self.working_dir_focused {
+            match terminal.normalized_default_working_dir() {
+                Some(path) => {
+                    self.working_dir_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                None => {
+                    self.working_dir_input.clear();
+                }
+            }
+            self.working_dir_dirty = false;
         }
     }
 
@@ -357,8 +396,58 @@ pub fn render_terminal_tab(
     motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    render_terminal_tab_with_highlight(
+        ui,
+        local_profiles,
+        terminal,
+        ui_settings,
+        log_config,
+        log_dir,
+        i18n,
+        theme,
+        motion,
+        on_action,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Variant of [`render_terminal_tab`] supporting search-result section highlight & prepaint scroll.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI terminal settings tab threads independent config slices, theme, callback, and search highlight state"
+)]
+pub(crate) fn render_terminal_tab_with_highlight(
+    ui: &CoreTerminalUiState,
+    local_profiles: &LocalProfileCatalog,
+    terminal: &TerminalSettings,
+    ui_settings: &UiSettings,
+    log_config: &LogConfig,
+    log_dir: &Path,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreTerminalCallback,
+    highlight_anchor: Option<&str>,
+    content_scroll: Option<&ScrollHandle>,
+    viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pending_anchor_scroll: Option<&Rc<Cell<bool>>>,
+) -> AnyElement {
     let comp = &theme.components;
     let font_chain = terminal.font_chain();
+    let wrap = |anchor: &'static str, el: AnyElement| {
+        crate::core_settings::search::wrap_highlighted_section(
+            anchor,
+            highlight_anchor,
+            content_scroll,
+            viewport_bounds,
+            pending_anchor_scroll,
+            theme,
+            el,
+        )
+    };
 
     let cb_bright = on_action.clone();
     let next_bright = !ui.bold_as_bright;
@@ -400,32 +489,32 @@ pub fn render_terminal_tab(
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(render_language_section(
-            ui_settings,
-            i18n,
-            theme,
-            motion,
-            on_action,
+        .child(wrap(
+            "language",
+            render_language_section(ui_settings, i18n, theme, motion, on_action),
         ))
-        .child(render_default_profile_section(
-            terminal,
-            local_profiles,
-            i18n,
-            theme,
-            motion,
-            on_action,
+        .child(wrap(
+            "profiles",
+            render_default_profile_section(
+                terminal,
+                local_profiles,
+                i18n,
+                theme,
+                motion,
+                on_action,
+            ),
         ))
-        .child(render_font_fallback_section(
-            ui,
-            &font_chain,
-            terminal,
-            i18n,
-            theme,
-            motion,
-            on_action,
+        .child(wrap(
+            "working_dir",
+            render_working_dir_section(ui, terminal, i18n, theme, motion, on_action),
         ))
-        .child(typography_group)
-        .child(
+        .child(wrap(
+            "fonts",
+            render_font_fallback_section(ui, &font_chain, terminal, i18n, theme, motion, on_action),
+        ))
+        .child(wrap("typography", typography_group.into_any_element()))
+        .child(wrap(
+            "cursor",
             div()
                 .w_full()
                 .flex()
@@ -435,28 +524,37 @@ pub fn render_terminal_tab(
                     i18n.msg_shared(AppSettingsKey::CursorSection),
                     comp,
                 ))
-                .child(cursor_group),
-        )
-        .child(render_clipboard_section(
-            terminal, i18n, theme, motion, on_action,
+                .child(cursor_group)
+                .into_any_element(),
         ))
-        .child(render_paste_safety_section(terminal, i18n, theme, motion))
-        .child(render_audio_bell_section(ui, terminal, i18n, theme, motion))
-        .child(render_window_and_title_section(
-            terminal,
-            ui_settings,
-            i18n,
-            theme,
-            motion,
-            on_action,
+        .child(wrap(
+            "clipboard",
+            render_clipboard_section(terminal, i18n, theme, motion, on_action),
         ))
-        .child(render_scrollback_section(
-            terminal, i18n, theme, motion, on_action,
+        .child(wrap(
+            "paste_safety",
+            render_paste_safety_section(terminal, i18n, theme, motion),
         ))
-        .child(render_logging_section(
-            ui, log_config, log_dir, i18n, theme, motion, on_action,
+        .child(wrap(
+            "audio_bell",
+            render_audio_bell_section(ui, terminal, i18n, theme, motion),
         ))
-        .child(render_setup_wizard_section(i18n, theme, motion, on_action))
+        .child(wrap(
+            "window_title",
+            render_window_and_title_section(terminal, ui_settings, i18n, theme, motion, on_action),
+        ))
+        .child(wrap(
+            "scrollback",
+            render_scrollback_section(terminal, i18n, theme, motion, on_action),
+        ))
+        .child(wrap(
+            "logging",
+            render_logging_section(ui, log_config, log_dir, i18n, theme, motion, on_action),
+        ))
+        .child(wrap(
+            "oobe",
+            render_setup_wizard_section(i18n, theme, motion, on_action),
+        ))
         .into_any_element()
 }
 
@@ -1574,6 +1672,268 @@ fn render_default_profile_section(
         .gap(px(6.0))
         .child(header)
         .child(list.smooth_scroll())
+        .into_any_element()
+}
+
+fn render_working_dir_section(
+    ui: &CoreTerminalUiState,
+    terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let comp = &theme.components;
+    let mode = terminal.new_session_working_dir_mode;
+
+    let mode_items = vec![
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkingDirModeProfileDefault)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkingDirModeReuseCurrent)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkingDirModeCustom)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkingDirModeAskEveryTime)),
+    ];
+    let cb_mode = on_action.clone();
+    let mode_segmented = SegmentedControl::new(
+        "term-working-dir-mode-segmented",
+        mode_items,
+        mode.to_index(),
+        comp,
+    )
+    .size(ControlSize::Sm)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        cb_mode(
+            CoreTerminalAction::SetNewSessionWorkingDirMode(NewSessionWorkingDirMode::from_index(
+                idx,
+            )),
+            window,
+            cx,
+        );
+    });
+
+    let mode_desc_key = match mode {
+        NewSessionWorkingDirMode::ProfileDefault => {
+            AppSettingsKey::WorkingDirModeDescProfileDefault
+        }
+        NewSessionWorkingDirMode::ReuseCurrent => AppSettingsKey::WorkingDirModeDescReuseCurrent,
+        NewSessionWorkingDirMode::Custom => AppSettingsKey::WorkingDirModeDescCustom,
+        NewSessionWorkingDirMode::AskEveryTime => AppSettingsKey::WorkingDirModeDescAskEveryTime,
+    };
+
+    let mut group = SettingsGroup::new(comp).motion(*motion).child(
+        SettingRow::new(
+            "term-working-dir-mode-row",
+            i18n.msg_shared(AppSettingsKey::WorkingDirModeLabel),
+            comp,
+        )
+        .subtitle(i18n.msg_shared(mode_desc_key))
+        .stacked(true)
+        .control(mode_segmented)
+        .motion(*motion),
+    );
+
+    if mode == NewSessionWorkingDirMode::Custom {
+        let saved_str = terminal
+            .normalized_default_working_dir()
+            .map_or_default(|p| p.to_string_lossy().into_owned());
+        let has_saved = !saved_str.is_empty();
+        let display_state =
+            if ui.working_dir_focused || ui.working_dir_dirty || ui.working_dir_error.is_some() {
+                ui.working_dir_input.clone()
+            } else if has_saved {
+                TextEditState::new(saved_str.clone())
+            } else {
+                TextEditState::default()
+            };
+
+        let pending_raw = display_state.text().to_string();
+        let pending_trimmed = pending_raw.trim().to_string();
+        let can_apply = pending_trimmed != saved_str || ui.working_dir_error.is_some();
+
+        let cb_focus = on_action.clone();
+        let cb_select = on_action.clone();
+        let cb_clear = on_action.clone();
+        let dir_input = TextInput::from_state("term-working-dir-input", &display_state, comp)
+            .placeholder(i18n.msg_shared(AppSettingsKey::WorkingDirCustomPlaceholder))
+            .focused(ui.working_dir_focused)
+            .invalid(ui.working_dir_error.is_some())
+            .monospace(true)
+            .size(ControlSize::Sm)
+            .clear_icon(IconName::Close)
+            .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
+            .motion(*motion)
+            .on_focus(move |window, cx| {
+                cb_focus(
+                    CoreTerminalAction::SetWorkingDirInputFocus(true),
+                    window,
+                    cx,
+                );
+            })
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                cb_select(
+                    CoreTerminalAction::SetWorkingDirInputSelection { anchor, cursor },
+                    window,
+                    cx,
+                );
+            })
+            .on_clear(move |window, cx| {
+                cb_clear(CoreTerminalAction::ClearWorkingDirInput, window, cx);
+            });
+
+        let cb_apply = on_action.clone();
+        let apply_btn = Button::new(
+            "apply-working-dir-btn",
+            i18n.msg_shared(AppSettingsKey::ActionApply),
+            comp,
+        )
+        .variant(ButtonVariant::Subtle)
+        .size(ControlSize::Sm)
+        .disabled(!can_apply)
+        .motion(*motion)
+        .on_click(move |window, cx| {
+            let normalized = TerminalSettings::normalize_working_dir(&pending_raw);
+            cb_apply(
+                CoreTerminalAction::SetDefaultWorkingDir(normalized),
+                window,
+                cx,
+            );
+        });
+
+        let cb_browse = on_action.clone();
+        let browse_btn = Button::new(
+            "browse-working-dir-btn",
+            i18n.msg_shared(AppSettingsKey::WorkingDirBrowse),
+            comp,
+        )
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Sm)
+        .icon(IconName::FolderOpen)
+        .motion(*motion)
+        .on_click(move |window, cx| {
+            cb_browse(CoreTerminalAction::BrowseDefaultWorkingDir, window, cx);
+        });
+
+        let mut action_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(browse_btn);
+
+        if has_saved {
+            let cb_reset = on_action.clone();
+            action_row = action_row.child(
+                Button::new(
+                    "clear-working-dir-btn",
+                    i18n.msg_shared(AppSettingsKey::WorkingDirReset),
+                    comp,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .icon(IconName::RotateCcw)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb_reset(CoreTerminalAction::ClearDefaultWorkingDir, window, cx);
+                }),
+            );
+        }
+
+        let mut custom_control = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(6.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(dir_input))
+                    .child(div().flex_shrink_0().child(apply_btn)),
+            )
+            .child(action_row);
+
+        if let Some(ref err_msg) = ui.working_dir_error {
+            let (bg, fg, border) = comp.tone_colors(Tone::Danger);
+            custom_control = custom_control.child(
+                div()
+                    .id("working-dir-error-hint")
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(comp.radius_sm))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(div().flex_shrink_0().pt(px(1.0)).child(render_icon(
+                        IconName::AlertCircle,
+                        ICON_SM,
+                        fg,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(ui_rem(11.0))
+                            .text_color(fg)
+                            .child(err_msg.clone()),
+                    ),
+            );
+        } else if let Some(ref status_msg) = ui.working_dir_status {
+            let (_, fg, _) = comp.tone_colors(Tone::Success);
+            custom_control = custom_control.child(
+                div()
+                    .id("working-dir-status-hint")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(render_icon(IconName::Check, 12.0, fg)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(ui_rem(11.0))
+                            .text_color(fg)
+                            .child(status_msg.clone()),
+                    ),
+            );
+        }
+
+        let mut custom_row = SettingRow::new(
+            "term-working-dir-custom-row",
+            i18n.msg_shared(AppSettingsKey::WorkingDirCustomLabel),
+            comp,
+        )
+        .indent(true)
+        .stacked(true)
+        .control(custom_control)
+        .motion(*motion);
+        if has_saved {
+            custom_row = custom_row.badge(i18n.msg_shared(CoreKey::CommonCustom));
+        }
+        group = group.child(custom_row);
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(SectionHeader::new(
+            i18n.msg_shared(AppSettingsKey::WorkingDirSection),
+            comp,
+        ))
+        .child(group)
         .into_any_element()
 }
 

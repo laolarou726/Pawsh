@@ -192,17 +192,17 @@ pub fn format_chord_display(chord: &str, is_macos: bool) -> String {
 
 /// View row describing one editable command/action in Preferences -> Keybindings.
 #[derive(Clone, Debug)]
-struct EditableKeybindingRow {
-    action_id: String,
-    title: SharedString,
-    category: String,
-    effective_chords: Vec<String>,
-    is_customized: bool,
-    is_unbound: bool,
-    has_conflict: bool,
+pub(crate) struct EditableKeybindingRow {
+    pub(crate) action_id: String,
+    pub(crate) title: SharedString,
+    pub(crate) category: String,
+    pub(crate) effective_chords: Vec<String>,
+    pub(crate) is_customized: bool,
+    pub(crate) is_unbound: bool,
+    pub(crate) has_conflict: bool,
 }
 
-fn build_editable_rows(
+pub(crate) fn build_editable_rows(
     commands: &CommandRegistry,
     overrides: &KeybindingsConfig,
     conflicts: &[KeybindingConflict],

@@ -109,6 +109,20 @@ pub fn init_app_i18n(configured: Option<Locale>) -> Locale {
     resolved
 }
 
+/// Atomically sets the global locale and returns an immutable [`pawsh_core::I18nSnapshot`]
+/// serialized across parallel unit tests so concurrent tests cannot clobber each other's locale.
+#[cfg(test)]
+pub(crate) fn test_snapshot_for_locale(
+    locale: Locale,
+) -> std::sync::Arc<pawsh_core::I18nSnapshot> {
+    static TEST_LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TEST_LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    init_app_i18n(Some(locale));
+    global_i18n().snapshot()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

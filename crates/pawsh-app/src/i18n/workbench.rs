@@ -181,6 +181,54 @@ pawsh_core::define_catalog! {
             en: "Folder not found: {path}",
             zh_cn: "找不到文件夹：{path}",
         },
+        WorkingFolderLabel => "working_folder.label" {
+            en: "WORKING FOLDER",
+            zh_cn: "工作目录",
+        },
+        WorkingFolderDefault => "working_folder.default" {
+            en: "Default",
+            zh_cn: "默认",
+        },
+        WorkingFolderCurrent => "working_folder.current" {
+            en: "Current",
+            zh_cn: "当前目录",
+        },
+        WorkingFolderBrowse => "working_folder.browse" {
+            en: "Browse…",
+            zh_cn: "浏览…",
+        },
+        WorkingFolderClear => "working_folder.clear" {
+            en: "Reset to Default Folder",
+            zh_cn: "恢复默认目录",
+        },
+        WorkingFolderCurrentTooltip => "working_folder.current_tooltip" (fn working_folder_current_tooltip(path)) {
+            en: "Use active tab folder: {path}",
+            zh_cn: "使用当前标签页目录：{path}",
+        },
+        WorkingFolderCurrentUnavailable => "working_folder.current_unavailable" {
+            en: "Active tab has no local working folder",
+            zh_cn: "当前标签页没有本地工作目录",
+        },
+        TooltipChooseWorkingFolder => "working_folder.choose_for_profile" {
+            en: "Choose Working Folder…",
+            zh_cn: "选择工作目录并打开…",
+        },
+        WorkingFolderPickerForProfile => "working_folder.picker_for_profile" (fn working_folder_picker_for_profile(profile)) {
+            en: "Choose Working Folder — {profile}",
+            zh_cn: "选择工作目录 — {profile}",
+        },
+        WorkingFolderOpenSplitPicker => "working_folder.open_split_picker" {
+            en: "Open Folder in Split Pane…",
+            zh_cn: "在分屏中打开文件夹…",
+        },
+        WorkingFolderUseForProfiles => "working_folder.use_for_profiles" {
+            en: "Use as Working Folder",
+            zh_cn: "设为目标工作目录",
+        },
+        WorkingFolderCustomMissing => "working_folder.custom_missing" (fn working_folder_custom_missing(path)) {
+            en: "Configured working folder not found ({path}); opened default directory",
+            zh_cn: "未找到配置的默认工作目录（{path}），已使用默认目录打开",
+        },
         DragBadgeNewWindow => "drag.badge_new_window" {
             en: "↗ New Window",
             zh_cn: "↗ 新窗口",

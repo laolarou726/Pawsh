@@ -10,8 +10,9 @@ use crate::updater::{
     UpdateSnapshot, UpdateStatus, format_bytes, format_epoch_utc, select_best_asset,
 };
 use gpui_kit::{
-    AnyElement, App, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    AnyElement, App, Bounds, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, ProgressBar, SectionHeader,
@@ -24,6 +25,7 @@ use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_EMPTY, ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use pawsh_ui::ui_rem;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -91,27 +93,74 @@ pub fn render_about_tab(
     motion: &MotionPolicy,
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
+    render_about_tab_with_highlight(
+        snapshot,
+        settings,
+        active_plugins,
+        total_plugins,
+        i18n,
+        theme,
+        motion,
+        on_action,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Variant of [`render_about_tab`] supporting search-result section highlight & prepaint scroll.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI about tab threads update snapshot, settings, plugin counts, theme, callback, and search highlight state"
+)]
+pub(crate) fn render_about_tab_with_highlight(
+    snapshot: &UpdateSnapshot,
+    settings: &UpdateSettings,
+    active_plugins: usize,
+    total_plugins: usize,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreUpdateCallback,
+    highlight_anchor: Option<&str>,
+    content_scroll: Option<&ScrollHandle>,
+    viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pending_anchor_scroll: Option<&Rc<Cell<bool>>>,
+) -> AnyElement {
     let comp = &theme.components;
     let updater_enabled = snapshot.is_auto_updater_enabled();
+    let wrap = |anchor: &'static str, el: AnyElement| {
+        crate::core_settings::search::wrap_highlighted_section(
+            anchor,
+            highlight_anchor,
+            content_scroll,
+            viewport_bounds,
+            pending_anchor_scroll,
+            theme,
+            el,
+        )
+    };
     let mut col = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(render_hero_card(
-            snapshot, settings, i18n, theme, motion, on_action,
+        .child(wrap(
+            "hero",
+            render_hero_card(snapshot, settings, i18n, theme, motion, on_action),
         ))
         .child(Divider::horizontal(comp))
-        .child(render_current_release_notes_section(
-            snapshot, i18n, theme, motion, on_action,
+        .child(wrap(
+            "release_notes",
+            render_current_release_notes_section(snapshot, i18n, theme, motion, on_action),
         ));
 
     if updater_enabled {
-        col = col
-            .child(Divider::horizontal(comp))
-            .child(render_preferences_section(
-                settings, i18n, theme, motion, on_action,
-            ));
+        col = col.child(Divider::horizontal(comp)).child(wrap(
+            "update_prefs",
+            render_preferences_section(settings, i18n, theme, motion, on_action),
+        ));
 
         if let Some(skipped) = &settings.skipped_version {
             col = col.child(render_skipped_version_banner(
@@ -121,17 +170,23 @@ pub fn render_about_tab(
     }
 
     col.child(Divider::horizontal(comp))
-        .child(render_build_info_section(
-            snapshot,
-            active_plugins,
-            total_plugins,
-            i18n,
-            theme,
-            motion,
-            on_action,
+        .child(wrap(
+            "build_info",
+            render_build_info_section(
+                snapshot,
+                active_plugins,
+                total_plugins,
+                i18n,
+                theme,
+                motion,
+                on_action,
+            ),
         ))
         .child(Divider::horizontal(comp))
-        .child(render_links_row(snapshot, i18n, theme, motion, on_action))
+        .child(wrap(
+            "links",
+            render_links_row(snapshot, i18n, theme, motion, on_action),
+        ))
         .into_any_element()
 }
 
