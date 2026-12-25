@@ -26,7 +26,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -525,6 +525,60 @@ impl UiPlugin for MotionUiPlugin {
             icon_path: Some(IconName::Spline.asset_path().to_string()),
             priority: 35,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::MotionKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_MOTION, K::SectionPresets.key()).with_keywords([
+                K::PresetUltraName.key(),
+                K::PresetUltraDesc.key(),
+                K::PresetBalancedName.key(),
+                K::PresetBalancedDesc.key(),
+                K::PresetLowEndName.key(),
+                K::PresetLowEndDesc.key(),
+                K::PresetMinimalName.key(),
+                K::PresetMinimalDesc.key(),
+                K::PresetOffName.key(),
+                K::PresetOffDesc.key(),
+                "animation",
+                "performance",
+            ]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionSystem.key()).with_keywords([
+                K::BadgeOsReduced.key(),
+                K::BadgeNativeHz.key(),
+                K::ActionIgnoreOs.key(),
+                "fps",
+                "reduced motion",
+                "frame rate",
+                "60",
+                "120",
+            ]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionEffectsCore.key())
+                .with_section(K::SectionEffects.key())
+                .with_keywords([
+                    K::ToggleSpringsTitle.key(),
+                    K::ToggleSmoothScrollTitle.key(),
+                    K::ToggleControlsTitle.key(),
+                    "spring",
+                    "smooth scroll",
+                ]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionEffectsTransitions.key())
+                .with_section(K::SectionEffects.key())
+                .with_keywords([
+                    K::TogglePagesTitle.key(),
+                    K::ToggleSlidesTitle.key(),
+                    K::ToggleStaggerTitle.key(),
+                    K::TogglePanelsTitle.key(),
+                    K::ToggleOverlaysTitle.key(),
+                    K::ToggleOobeTitle.key(),
+                ]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionEffectsRendering.key())
+                .with_section(K::SectionEffects.key())
+                .with_keywords([K::ToggleShadowsTitle.key(), K::ToggleCursorTitle.key()]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionSandbox.key())
+                .with_keyword(K::ActionReplay.key()),
+        ]
     }
 
     fn render_settings_tab(

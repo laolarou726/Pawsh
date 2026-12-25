@@ -23,7 +23,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
+    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{
     HostActionSink, IconName, PaneOverlayContext, TextEditOutcome, UiPlugin, WorkspaceRenderView,
@@ -582,6 +582,33 @@ impl UiPlugin for SearchUiPlugin {
             icon_path: Some(IconName::Search.asset_path().to_string()),
             priority: 64,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::SearchKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_SEARCH, K::SettingsDefaultsSection.key()).with_keywords([
+                K::SettingsCaseDefault.key(),
+                K::SettingsWordDefault.key(),
+                K::SettingsRegexDefault.key(),
+                "find",
+                "regex",
+                "case sensitive",
+                "whole word",
+            ]),
+            SettingsSearchItem::new(TAB_SEARCH, K::SettingsBehaviorSection.key()).with_keywords([
+                K::SettingsWrapAround.key(),
+                K::SettingsAutoJump.key(),
+            ]),
+            SettingsSearchItem::new(TAB_SEARCH, K::SettingsShortcutsSection.key()).with_keywords(
+                [
+                    K::SettingsShortcutOpen.key(),
+                    K::SettingsShortcutNext.key(),
+                    K::SettingsShortcutPrev.key(),
+                    K::SettingsShortcutClose.key(),
+                ],
+            ),
+        ]
     }
 
     fn render_settings_tab(

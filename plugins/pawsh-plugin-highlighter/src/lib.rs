@@ -26,7 +26,7 @@ use pawsh_core::{PluginId, RgbColor, RowHighlighter, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -653,6 +653,40 @@ impl UiPlugin for HighlighterUiPlugin {
             icon_path: Some(IconName::Highlighter.asset_path().to_string()),
             priority: 45,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_HIGHLIGHTER, HighlighterKey::SectionPresets.key())
+                .with_keywords([
+                    HighlighterKey::PresetLogLevels.key(),
+                    HighlighterKey::PresetHttpStatus.key(),
+                    HighlighterKey::PresetNetworkIds.key(),
+                    HighlighterKey::PresetGitDiff.key(),
+                    "regex",
+                    "highlight",
+                    "log",
+                    "error",
+                ]),
+            SettingsSearchItem::new(TAB_HIGHLIGHTER, HighlighterKey::SectionRules.key())
+                .with_keywords([
+                    HighlighterKey::ActionAddRule.key(),
+                    HighlighterKey::FieldPattern.key(),
+                    HighlighterKey::FieldFg.key(),
+                    HighlighterKey::FieldBg.key(),
+                    HighlighterKey::FieldPriority.key(),
+                ]),
+        ];
+        if let Some(st) = self.shared.try_read() {
+            for rule in &st.config.rules {
+                items.push(
+                    SettingsSearchItem::new(TAB_HIGHLIGHTER, rule.name.clone())
+                        .with_section(HighlighterKey::SectionRules.key())
+                        .with_keyword(rule.pattern.clone()),
+                );
+            }
+        }
+        items
     }
 
     fn render_settings_tab(

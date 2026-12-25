@@ -32,7 +32,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor, WorkspaceHub,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, WorkspaceHub,
 };
 use pawsh_ui::IconName;
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
@@ -815,6 +815,43 @@ impl UiPlugin for NotificationsUiPlugin {
             icon_path: Some(IconName::Bell.asset_path().to_string()),
             priority: 68,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::NotificationsKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsEnabledTitle.key())
+                .with_section(K::SettingsSectionGeneral.key())
+                .with_keywords([
+                    K::SettingsFocusScopeTitle.key(),
+                    K::SettingsFocusScopeUnfocusedOrTab.key(),
+                    K::SettingsFocusScopeUnfocusedWindow.key(),
+                    K::SettingsFocusScopeAlways.key(),
+                    K::SettingsStatusFilterTitle.key(),
+                    K::SettingsMinDurationTitle.key(),
+                    "toast",
+                    "desktop notification",
+                ]),
+            SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsOscEnabledTitle.key())
+                .with_section(K::SettingsSectionOsc.key())
+                .with_keywords([
+                    K::SettingsOscMinUrgencyTitle.key(),
+                    K::SettingsOscUrgencyLow.key(),
+                    K::SettingsOscUrgencyNormal.key(),
+                    K::SettingsOscUrgencyCritical.key(),
+                    K::SettingsOscCriticalAlwaysTitle.key(),
+                    K::SettingsOscCooldownTitle.key(),
+                    "osc 9",
+                    "osc 99",
+                    "osc 777",
+                ]),
+            SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsBellTitle.key())
+                .with_section(K::SettingsSectionContent.key())
+                .with_description(K::SettingsBellSubtitle.key())
+                .with_keywords([K::SettingsIncludeCmdTitle.key(), K::SettingsIncludeExitTitle.key()]),
+            SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionFilters.key())
+                .with_keywords([K::SettingsIgnoredPlaceholder.key(), K::SettingsSectionHistory.key()]),
+        ]
     }
 
     fn render_settings_tab(

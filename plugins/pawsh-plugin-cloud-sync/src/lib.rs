@@ -64,7 +64,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
+    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, TextEditOutcome, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -1089,6 +1089,57 @@ impl UiPlugin for CloudSyncUiPlugin {
             icon_path: Some(IconName::CloudSync.asset_path().to_string()),
             priority: 68,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::CloudSyncKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionProvider.key()).with_keywords([
+                K::ProviderGithubGist.key(),
+                K::ProviderWebDav.key(),
+                K::ProviderS3.key(),
+                K::ProviderFolder.key(),
+                K::FieldGithubPat.key(),
+                K::FieldGistId.key(),
+                K::FieldWebDavUrl.key(),
+                K::FieldS3Endpoint.key(),
+                K::FieldS3Bucket.key(),
+                K::FieldS3Region.key(),
+                K::ToggleS3PathStyle.key(),
+                K::ToggleAllowHttp.key(),
+                K::FieldFolderPath.key(),
+                "gist",
+                "webdav",
+                "s3",
+                "backup",
+            ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionEncryption.key()).with_keywords([
+                K::FieldPassphrase.key(),
+                K::FieldCipher.key(),
+                K::FieldKdfProfile.key(),
+                K::ToggleRememberCreds.key(),
+                "argon2",
+                "aes",
+                "e2ee",
+                "encrypt",
+            ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionScopes.key()).with_keywords([
+                K::ScopeCore.key(),
+                K::ScopeAppearance.key(),
+                K::ScopePlugins.key(),
+                K::ToggleAutoSync.key(),
+            ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionVault.key()).with_keywords([
+                K::ScopeEncryptedVault.key(),
+                K::ScopeVaultSshCreds.key(),
+                K::ScopeVaultSshKeys.key(),
+                K::ScopeVaultPluginScopes.key(),
+            ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionHistory.key())
+                .with_keywords([K::ActionOpenHistory.key(), K::ActionCreateCheckpoint.key()]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionTeamVaults.key())
+                .with_keywords(["team", "shared vault"]),
+        ]
     }
 
     fn render_settings_tab(

@@ -53,7 +53,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{StatusDot, TooltipView};
 use pawsh_ui::{
@@ -572,6 +572,105 @@ impl UiPlugin for ThemesUiPlugin {
             }
             _ => None,
         }
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::FollowSystemTitle.key())
+                .with_section(ThemesKey::FollowSystemSection.key())
+                .with_keywords([
+                    ThemesKey::FollowSystemLightTheme.key(),
+                    ThemesKey::FollowSystemDarkTheme.key(),
+                    ThemesKey::ToneLight.key(),
+                    ThemesKey::ToneDark.key(),
+                    ThemesKey::FilterDark.key(),
+                    ThemesKey::FilterLight.key(),
+                    ThemesKey::FilterCustom.key(),
+                    "dark mode",
+                    "light mode",
+                    "auto theme",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::SystemAccentTitle.key())
+                .with_section(ThemesKey::FollowSystemSection.key())
+                .with_keywords([
+                    ThemesKey::SystemAccentDetected.key(),
+                    ThemesKey::SystemAccentEditingHint.key(),
+                    "accent color",
+                    "os accent",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionCommunityImport.key())
+                .with_keywords([
+                    ThemesKey::ImportFormatLabel.key(),
+                    ThemesKey::ImportFormatIterm2.key(),
+                    ThemesKey::ImportFormatAlacritty.key(),
+                    ThemesKey::ImportFormatKitty.key(),
+                    ThemesKey::ImportFormatBase16.key(),
+                    ThemesKey::ImportFormatWindowsTerminal.key(),
+                    ThemesKey::ImportFormatPawshToml.key(),
+                    ThemesKey::ImportFormatPawshJson.key(),
+                    ThemesKey::ImportBtnFile.key(),
+                    ThemesKey::ImportBtnClipboard.key(),
+                    ".itermcolors",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionActiveTheme.key()).with_keywords(
+                [
+                    ThemesKey::BtnDuplicate.key(),
+                    ThemesKey::BtnDelete.key(),
+                    ThemesKey::BtnReset.key(),
+                    ThemesKey::BtnCopyToml.key(),
+                    ThemesKey::BtnCopyJson.key(),
+                ],
+            ),
+            SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionTerminalCore.key())
+                .with_keywords([
+                    ThemesKey::SlotTermBg.key(),
+                    ThemesKey::SlotTermFg.key(),
+                    ThemesKey::SlotCursor.key(),
+                    ThemesKey::SlotCursorText.key(),
+                    ThemesKey::SlotSelectionBg.key(),
+                    ThemesKey::SlotSelectionFg.key(),
+                    "hex",
+                    "rgb",
+                ]),
+            SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionUiChrome.key())
+                .with_keywords([
+                    ThemesKey::SlotBg.key(),
+                    ThemesKey::SlotSurface.key(),
+                    ThemesKey::SlotElevated.key(),
+                    ThemesKey::SlotBorder.key(),
+                    ThemesKey::SlotText.key(),
+                    ThemesKey::SlotTextMuted.key(),
+                    ThemesKey::SlotAccent.key(),
+                    ThemesKey::SlotSuccess.key(),
+                    ThemesKey::SlotWarning.key(),
+                    ThemesKey::SlotDanger.key(),
+                ]),
+            SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionAnsi.key()).with_keywords([
+                ThemesKey::SlotAnsi0.key(),
+                ThemesKey::SlotAnsi1.key(),
+                ThemesKey::SlotAnsi2.key(),
+                ThemesKey::SlotAnsi3.key(),
+                ThemesKey::SlotAnsi4.key(),
+                ThemesKey::SlotAnsi5.key(),
+                ThemesKey::SlotAnsi6.key(),
+                ThemesKey::SlotAnsi7.key(),
+                ThemesKey::ColorsSectionAnsiHint.key(),
+                "ansi",
+                "16 colors",
+                "palette",
+            ]),
+        ];
+
+        if let Ok(guard) = self.shared.read() {
+            for palette in guard.registry.list() {
+                items.push(
+                    SettingsSearchItem::new(TAB_THEMES, palette.name.clone())
+                        .with_section(ThemesKey::TabThemes.key())
+                        .with_keyword(palette.id.clone()),
+                );
+            }
+        }
+        items
     }
 
     fn render_status_segments(

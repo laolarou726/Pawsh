@@ -38,7 +38,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor,
+    SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, ModifierCancelReason, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -711,6 +711,30 @@ impl UiPlugin for ShortcutsHudUiPlugin {
             icon_path: Some(IconName::Keyboard.asset_path().to_string()),
             priority: 46,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::ShortcutsHudKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_SHORTCUTS_HUD, K::SettingsEnabledTitle.key())
+                .with_section(K::SettingsSectionHold.key())
+                .with_keywords([
+                    K::SettingsTriggerTitle.key(),
+                    K::SettingsDelayTitle.key(),
+                    K::TriggerCtrl.key(),
+                    K::TriggerAlt.key(),
+                    K::TriggerCmd.key(),
+                    K::TriggerWin.key(),
+                    K::TriggerSuper.key(),
+                    K::TriggerCtrlShift.key(),
+                    "cheatsheet",
+                    "overlay",
+                    "hud",
+                ]),
+            SettingsSearchItem::new(TAB_SHORTCUTS_HUD, K::SettingsShowUnboundTitle.key())
+                .with_section(K::SettingsSectionDisplay.key())
+                .with_keyword(K::SettingsPreviewBtn.key()),
+        ]
     }
 
     fn render_settings_tab(

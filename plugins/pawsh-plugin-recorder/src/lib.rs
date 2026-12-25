@@ -61,7 +61,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{StatusDot, Tone};
@@ -1102,6 +1102,44 @@ impl UiPlugin for RecorderUiPlugin {
             icon_path: Some(IconName::CircleDot.asset_path().to_string()),
             priority: 64,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionRecording.key())
+                .with_keywords([
+                    RecorderKey::FieldIdleLimit.key(),
+                    RecorderKey::ToggleRecordInput.key(),
+                    RecorderKey::FieldCastTemplate.key(),
+                    "asciinema",
+                    ".cast",
+                    "session record",
+                ]),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionExport.key()).with_keywords([
+                RecorderKey::FieldExportDir.key(),
+                RecorderKey::FieldExportTemplate.key(),
+                RecorderKey::ActionExportText.key(),
+                RecorderKey::ActionExportAnsi.key(),
+                RecorderKey::ActionExportHtml.key(),
+            ]),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionAutolog.key()).with_keywords([
+                RecorderKey::ToggleAutoLogAll.key(),
+                RecorderKey::ToggleTimestamps.key(),
+                RecorderKey::FieldLogFormat.key(),
+                RecorderKey::FieldLogTemplate.key(),
+            ]),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionRedaction.key())
+                .with_keywords([
+                    RecorderKey::ToggleRedactSecrets.key(),
+                    RecorderKey::ToggleRedactSecretsDesc.key(),
+                    RecorderKey::ActionAddPattern.key(),
+                    "redact",
+                    "secret",
+                    "mask",
+                ]),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionHostPolicies.key())
+                .with_keyword(RecorderKey::ActionAddPolicy.key()),
+        ]
     }
 
     fn render_settings_tab(

@@ -39,7 +39,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState, TooltipView};
 use pawsh_ui::{
@@ -414,6 +414,78 @@ impl UiPlugin for WindowEffectsUiPlugin {
         Some(acrylic_tab::render_acrylic_tab_with_inputs(
             &config, &inputs, view, sink,
         ))
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::WindowEffectsKey as K;
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionBackdrop.key()).with_keywords([
+                K::ModeAcrylic.key(),
+                K::ModeTransparent.key(),
+                K::ModeGlass.key(),
+                K::ModeOpaque.key(),
+                "vibrancy",
+                "mica",
+                "blur",
+            ]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionWindowOpacity.key())
+                .with_keywords([K::HintLowLegibility.key(), "transparency", "alpha"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionChromeOpacity.key())
+                .with_keywords(["titlebar", "opacity"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionBlurRadius.key())
+                .with_keywords(["blur", "gaussian", "backdrop"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionTerminalPadding.key())
+                .with_keywords(["padding", "margin"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::ToggleFocusGlowTitle.key())
+                .with_section(K::SectionPaneEffects.key()),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::ToggleDimUnfocusedTitle.key())
+                .with_section(K::SectionPaneEffects.key()),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionWallpaper.key()).with_keywords([
+                K::WallpaperPathTitle.key(),
+                K::WallpaperPathPlaceholder.key(),
+                K::WallpaperFitTitle.key(),
+                K::WallpaperFitCover.key(),
+                K::WallpaperFitContain.key(),
+                K::WallpaperFitFill.key(),
+                K::WallpaperFitTile.key(),
+                K::WallpaperFitCenter.key(),
+                K::WallpaperOpacityTitle.key(),
+                K::WallpaperBlurTitle.key(),
+                K::WallpaperTintTitle.key(),
+                K::WallpaperTintOpacityTitle.key(),
+                "background image",
+                "png",
+                "jpg",
+                "webp",
+            ]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionShaders.key()).with_keywords([
+                K::ShaderPresetNone.key(),
+                K::ShaderPresetSubtleCrt.key(),
+                K::ShaderPresetSoftBloom.key(),
+                K::ShaderPresetCursorTrail.key(),
+                K::ShaderDescSubtleCrt.key(),
+                K::ShaderDescSoftBloom.key(),
+                K::ShaderDescCursorTrail.key(),
+                K::ShaderIntensityTitle.key(),
+                K::ShaderPreviewScanlines.key(),
+                K::ShaderPreviewBloom.key(),
+                K::ShaderPreviewTrail.key(),
+                "crt",
+                "scanline",
+                "bloom",
+                "shader",
+            ]),
+        ];
+        if let Ok(guard) = self.shared.read()
+            && let Some(ref path) = guard.config.background_image_path
+        {
+            items.push(
+                SettingsSearchItem::new(TAB_ACRYLIC, K::WallpaperPathTitle.key())
+                    .with_section(K::SectionWallpaper.key())
+                    .with_keyword(path.display().to_string()),
+            );
+        }
+        items
     }
 
     fn render_status_segments(

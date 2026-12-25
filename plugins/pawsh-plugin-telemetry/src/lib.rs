@@ -38,7 +38,7 @@ use pawsh_core::{ConnectionState, Locale, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -484,6 +484,42 @@ impl UiPlugin for TelemetryUiPlugin {
             icon_path: Some(IconName::Activity.asset_path().to_string()),
             priority: 45,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_TELEMETRY, TelemetryKey::ToggleEnabledTitle.key())
+                .with_section(TelemetryKey::SectionDisplay.key())
+                .with_keywords([
+                    TelemetryKey::FieldPosition.key(),
+                    TelemetryKey::FieldStyle.key(),
+                    TelemetryKey::StyleCompact.key(),
+                    TelemetryKey::StyleBars.key(),
+                    TelemetryKey::StyleDetailed.key(),
+                    TelemetryKey::StyleMinimal.key(),
+                    "telemetry",
+                    "status monitor",
+                ]),
+            SettingsSearchItem::new(TAB_TELEMETRY, TelemetryKey::SectionMetrics.key())
+                .with_keywords([
+                    TelemetryKey::ToggleCpuTitle.key(),
+                    TelemetryKey::ToggleMemTitle.key(),
+                    TelemetryKey::ToggleNetTitle.key(),
+                    TelemetryKey::ToggleCpuModelTitle.key(),
+                    TelemetryKey::ToggleLoadUptimeTitle.key(),
+                    "cpu",
+                    "memory",
+                    "ram",
+                    "network",
+                    "uptime",
+                ]),
+            SettingsSearchItem::new(TAB_TELEMETRY, TelemetryKey::FieldInterval.key())
+                .with_section(TelemetryKey::SectionSampling.key())
+                .with_keywords([
+                    TelemetryKey::ToggleRemoteTitle.key(),
+                    TelemetryKey::ToggleRemoteDesc.key(),
+                ]),
+        ]
     }
 
     fn render_settings_tab(

@@ -35,7 +35,8 @@ use pawsh_core::{ConnectionState, Osc133Marker, PaneId, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsTabDescriptor,
+    PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsSearchItem,
+    SettingsTabDescriptor,
     TerminalInputKind,
 };
 use pawsh_ui::{
@@ -1761,6 +1762,46 @@ impl UiPlugin for IntelliSenseUiPlugin {
             icon_path: Some(IconName::Lightbulb.asset_path().to_string()),
             priority: 45,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::IntellisenseKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsEnabledLabel.key())
+                .with_section(K::SettingsSectionGeneral.key())
+                .with_keywords([
+                    K::SettingsTriggerModeLabel.key(),
+                    K::SettingsTriggerModeAuto.key(),
+                    K::SettingsTriggerModeManual.key(),
+                    K::SettingsMinPrefixLabel.key(),
+                    K::SettingsMaxItemsLabel.key(),
+                    K::SettingsShowDescriptionsLabel.key(),
+                    K::SettingsShowParamHintsLabel.key(),
+                    "autocomplete",
+                    "suggestions",
+                    "intellisense",
+                ]),
+            SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionSources.key())
+                .with_keywords([
+                    K::SettingsSpecsLabel.key(),
+                    K::SettingsFilterByEnvLabel.key(),
+                    K::SettingsLiveContextLabel.key(),
+                    K::SettingsHistoryLabel.key(),
+                    K::SettingsPathsLabel.key(),
+                ]),
+            SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionRemote.key())
+                .with_keywords([
+                    K::SettingsRemotePathsLabel.key(),
+                    K::SettingsRemotePathTtlLabel.key(),
+                    K::SettingsRemoteHistoryLabel.key(),
+                    "ttl",
+                ]),
+            SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionMaintenance.key())
+                .with_keywords([
+                    K::SettingsActionReloadHistory.key(),
+                    K::SettingsActionClearHistory.key(),
+                ]),
+        ]
     }
 
     fn render_settings_tab(

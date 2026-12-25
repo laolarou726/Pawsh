@@ -55,7 +55,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::credentials::CredentialStore;
 use pawsh_ui::components::Tone;
@@ -1079,6 +1079,61 @@ impl UiPlugin for AiUiPlugin {
         let cfg = self.coordinator.config.read().clone();
         let snap = settings_tab::AiSettingsSnapshot::capture(&cfg, &self.coordinator.ui.read());
         Some(settings_tab::render_settings_tab(&snap, view, sink))
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::AiKey as K;
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_AI, K::SectionProvider.key()).with_keywords([
+                K::ProviderOpenAi.key(),
+                K::ProviderAnthropic.key(),
+                K::ProviderGemini.key(),
+                K::ProviderOpenAiCompatible.key(),
+                K::ProviderOllama.key(),
+                "deepseek",
+                "openrouter",
+                "claude",
+                "gpt",
+                "llm",
+            ]),
+            SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
+                .with_section(K::SectionProvider.key())
+                .with_keyword(K::PlaceholderModel.key()),
+            SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
+                .with_section(K::SectionProvider.key())
+                .with_keyword(K::HintOpenAiCompatUrl.key()),
+            SettingsSearchItem::new(TAB_AI, K::FieldApiKey.key())
+                .with_section(K::SectionCredentials.key())
+                .with_keywords([K::ActionSetKey.key(), K::ActionTestKey.key(), "token"]),
+            SettingsSearchItem::new(TAB_AI, K::ToggleAllowHttp.key())
+                .with_section(K::SectionContext.key())
+                .with_description(K::ToggleAllowHttpDesc.key()),
+            SettingsSearchItem::new(TAB_AI, K::ToggleOsVerify.key())
+                .with_section(K::SectionContext.key())
+                .with_description(K::ToggleOsVerifyDesc.key()),
+            SettingsSearchItem::new(TAB_AI, K::ToggleIncludeCwd.key())
+                .with_section(K::SectionContext.key()),
+            SettingsSearchItem::new(TAB_AI, K::ToggleFailedBadge.key())
+                .with_section(K::SectionContext.key()),
+        ];
+        if let Some(cfg) = self.coordinator.config.try_read() {
+            let prof = cfg.active_profile();
+            if !prof.model.trim().is_empty() {
+                items.push(
+                    SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
+                        .with_section(K::SectionProvider.key())
+                        .with_keyword(prof.model.clone()),
+                );
+            }
+            if !prof.base_url.trim().is_empty() {
+                items.push(
+                    SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
+                        .with_section(K::SectionProvider.key())
+                        .with_keyword(prof.base_url),
+                );
+            }
+        }
+        items
     }
 }
 

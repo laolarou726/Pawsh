@@ -25,7 +25,8 @@ use pawsh_core::{PluginId, ScrollbarMode};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SearchOverlayStore, SettingsTabDescriptor, TerminalSessionInspector,
+    PluginResult, SearchOverlayStore, SettingsSearchItem, SettingsTabDescriptor,
+    TerminalSessionInspector,
 };
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -371,6 +372,29 @@ impl UiPlugin for MinimapUiPlugin {
         }
         let cfg = self.shared.read().config;
         Some(settings::render_settings_tab(cfg, view, sink))
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::MinimapKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_MINIMAP, K::SettingsModeSection.key())
+                .with_section(K::SettingsTitle.key())
+                .with_keywords([
+                    K::SettingsModeStandard.key(),
+                    K::SettingsModeMinimap.key(),
+                    "scrollbar",
+                    "minimap",
+                ]),
+            SettingsSearchItem::new(TAB_MINIMAP, K::SettingsWidth.key())
+                .with_section(K::SettingsTitle.key()),
+            SettingsSearchItem::new(TAB_MINIMAP, K::SettingsOpacity.key())
+                .with_section(K::SettingsTitle.key()),
+            SettingsSearchItem::new(TAB_MINIMAP, K::SettingsReserveSpace.key())
+                .with_section(K::SettingsTitle.key())
+                .with_description(K::SettingsReserveSpaceDesc.key()),
+            SettingsSearchItem::new(TAB_MINIMAP, K::SettingsSearchMarkers.key())
+                .with_section(K::SettingsTitle.key()),
+        ]
     }
 }
 

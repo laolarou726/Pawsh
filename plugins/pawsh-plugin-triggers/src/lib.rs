@@ -55,7 +55,8 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, EnvironmentStylePolicy, HookFlags, HostAction, HostEvent,
     KeybindingSpec, NotificationUrgency, PawshPlugin, PluginActivateContext, PluginCapabilities,
     PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, SyncContributor, TerminalOutputObserver, TerminalOutputObserverRegistry,
+    SettingsSearchItem, SettingsTabDescriptor, SyncContributor, TerminalOutputObserver,
+    TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::{TextEditOutcome, Toast, Tone};
 use pawsh_ui::{
@@ -785,6 +786,37 @@ impl UiPlugin for TriggersUiPlugin {
             icon_path: Some(IconName::Zap.asset_path().to_string()),
             priority: 48,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionRules.key()).with_keywords([
+                TriggersKey::ActionAddRule.key(),
+                TriggersKey::FieldPattern.key(),
+                TriggersKey::FieldActionType.key(),
+                TriggersKey::FieldSendText.key(),
+                TriggersKey::FieldNotifyTitle.key(),
+                TriggersKey::FieldBadgeText.key(),
+                TriggersKey::FieldEnvPreset.key(),
+                TriggersKey::FieldGuardrails.key(),
+                TriggersKey::FieldCooldownMs.key(),
+                "trigger",
+                "automation",
+                "regex",
+            ]),
+            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionTester.key()),
+            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionAudit.key()),
+        ];
+        if let Some(rt) = self.shared.try_read() {
+            for rule in &rt.config.rules {
+                items.push(
+                    SettingsSearchItem::new(TAB_TRIGGERS, rule.name.clone())
+                        .with_section(TriggersKey::SectionRules.key())
+                        .with_keyword(rule.pattern.clone()),
+                );
+            }
+        }
+        items
     }
 
     fn render_settings_tab(

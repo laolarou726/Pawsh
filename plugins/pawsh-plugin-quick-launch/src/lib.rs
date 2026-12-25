@@ -52,7 +52,7 @@ use pawsh_core::{PluginId, SessionTarget, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -767,6 +767,32 @@ impl UiPlugin for QuickLaunchUiPlugin {
             icon_path: Some(IconName::History.asset_path().to_string()),
             priority: 72,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::QuickLaunchKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsEnabledTitle.key())
+                .with_section(K::SettingsSectionGeneral.key())
+                .with_description(K::SettingsEnabledSubtitle.key())
+                .with_keywords(["jump list", "dock", "tray", "recent"]),
+            SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsOpenBehaviorTitle.key())
+                .with_section(K::SettingsSectionBehavior.key())
+                .with_keywords([
+                    K::SettingsOpenBehaviorReuse.key(),
+                    K::SettingsOpenBehaviorNewWindow.key(),
+                    K::SettingsMaxItemsTitle.key(),
+                    K::SettingsQuickTasksTitle.key(),
+                ]),
+            SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsSectionSources.key())
+                .with_keywords([
+                    K::SettingsTrackLocalTitle.key(),
+                    K::SettingsTrackSshTitle.key(),
+                    K::SettingsTrackOtherTitle.key(),
+                ]),
+            SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsSectionHistory.key())
+                .with_keywords([K::SettingsHistoryClear.key(), K::SettingsSyncNow.key()]),
+        ]
     }
 
     fn render_settings_tab(

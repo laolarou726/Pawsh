@@ -37,7 +37,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
+    SettingsSearchItem, SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
@@ -1480,6 +1480,48 @@ impl UiPlugin for TabsUiPlugin {
         }
         let st = self.shared.read();
         Some(settings::render_settings_tab(&st, view, sink))
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::TabsKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsHintsTitle.key())
+                .with_section(K::SettingsSectionHints.key())
+                .with_keywords([
+                    K::SettingsHintsOff.key(),
+                    K::SettingsHintsDot.key(),
+                    K::SettingsHintsRing.key(),
+                    K::SettingsHintsBadge.key(),
+                    "activity",
+                    "badge",
+                ]),
+            SettingsSearchItem::new(
+                TAB_SETTINGS_SLUG,
+                K::SettingsActiveSessionsDisplayTitle.key(),
+            )
+            .with_section(K::SettingsSectionBehavior.key())
+            .with_keywords([
+                K::SettingsActiveSessionsTopTab.key(),
+                K::SettingsActiveSessionsLeftList.key(),
+                K::SettingsActiveSessionsBoth.key(),
+            ]),
+            SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsAnimateTabsTitle.key())
+                .with_section(K::SettingsSectionBehavior.key()),
+            SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsCompactPinnedTitle.key())
+                .with_section(K::SettingsSectionBehavior.key()),
+            SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsShowSidebarBtnTitle.key())
+                .with_section(K::SettingsSectionBehavior.key()),
+            SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsSidebarDefaultTitle.key())
+                .with_section(K::SettingsSectionBehavior.key()),
+            SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsSectionWatermark.key())
+                .with_keywords([
+                    K::SettingsWatermarkOpacity.key(),
+                    K::SettingsWatermarkScale.key(),
+                    K::SettingsWatermarkColor.key(),
+                    K::SettingsWatermarkColorTheme.key(),
+                    "watermark",
+                ]),
+        ]
     }
 
     fn resolve_session_watermark(

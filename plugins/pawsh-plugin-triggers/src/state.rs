@@ -569,6 +569,10 @@ impl TriggersSharedState {
         self.inner.read()
     }
 
+    pub fn try_read(&self) -> Option<parking_lot::RwLockReadGuard<'_, TriggersRuntime>> {
+        self.inner.try_read()
+    }
+
     pub fn write(&self) -> parking_lot::RwLockWriteGuard<'_, TriggersRuntime> {
         self.inner.write()
     }

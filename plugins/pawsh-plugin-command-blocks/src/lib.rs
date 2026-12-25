@@ -26,7 +26,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -392,6 +392,39 @@ impl UiPlugin for CommandBlocksUiPlugin {
             icon_path: Some(IconName::SquareTerminal.asset_path().to_string()),
             priority: 65,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::CommandBlocksKey as K;
+        vec![
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsEnabledTitle.key())
+                .with_section(K::SettingsSectionGeneral.key())
+                .with_keywords(["osc 133", "command blocks", "shell integration"]),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsGutterTitle.key())
+                .with_section(K::SettingsSectionGeneral.key()),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsExitCodeTitle.key())
+                .with_section(K::SettingsSectionGeneral.key()),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsDurationTitle.key())
+                .with_section(K::SettingsSectionGeneral.key()),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsTimestampTitle.key())
+                .with_section(K::SettingsSectionGeneral.key()),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsCopyActionsTitle.key())
+                .with_section(K::SettingsSectionGeneral.key()),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsRunningTitle.key())
+                .with_section(K::SettingsSectionGeneral.key()),
+            SettingsSearchItem::new(TAB_COMMAND_BLOCKS, K::SettingsSectionShell.key())
+                .with_keywords([
+                    K::SettingsShellAutoCardTitle.key(),
+                    K::SettingsShellAutoAll.key(),
+                    K::SettingsShellAutoConfigure.key(),
+                    "bash",
+                    "zsh",
+                    "fish",
+                    "powershell",
+                    "pwsh",
+                    "osc133",
+                ]),
+        ]
     }
 
     fn render_settings_tab(

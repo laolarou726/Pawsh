@@ -26,7 +26,7 @@ use pawsh_plugin_api::{
     CommandExecutionContext, CommandId, CommandInterceptDecision, CommandSpec,
     EnvironmentStylePolicy, GuardSeverity, HookFlags, HostAction, HostEvent, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
+    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
@@ -888,6 +888,59 @@ impl UiPlugin for EnvIsolationUiPlugin {
             icon_path: Some(IconName::ShieldAlert.asset_path().to_string()),
             priority: 45,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use i18n::EnvIsolationKey as K;
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsEnabledTitle.key())
+                .with_section(K::SettingsSectionVisuals.key())
+                .with_keywords([
+                    K::SettingsTitlebarTintTitle.key(),
+                    K::SettingsBorderTitle.key(),
+                    K::SettingsWatermarkTitle.key(),
+                    K::SettingsWatermarkOpacity.key(),
+                    K::SettingsTabAccentTitle.key(),
+                    K::SettingsPaneBadgeTitle.key(),
+                    "prod",
+                    "staging",
+                    "dev",
+                    "environment",
+                ]),
+            SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsDetectNestedRemoteTitle.key())
+                .with_section(K::SettingsSectionVisuals.key()),
+            SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsSectionRules.key())
+                .with_keywords([K::SettingsAddRule.key(), K::SettingsResetPresets.key()]),
+            SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsGuardEnabledTitle.key())
+                .with_section(K::SettingsSectionGuard.key())
+                .with_keywords([
+                    K::SettingsGuardEnvsLabel.key(),
+                    K::SettingsGuardAddPlaceholder.key(),
+                    K::SettingsGuardSeverityWarning.key(),
+                    K::SettingsGuardSeverityHigh.key(),
+                    K::SettingsGuardSeverityCritical.key(),
+                    "dangerous command",
+                    "command guard",
+                    "rm -rf",
+                ]),
+        ];
+        if let Some(st) = self.shared.try_read() {
+            for rule in &st.config.rules {
+                items.push(
+                    SettingsSearchItem::new(TAB_ENV_ISOLATION, rule.name.clone())
+                        .with_section(K::SettingsSectionRules.key())
+                        .with_keywords(rule.tag_aliases.iter().cloned())
+                        .with_keywords(rule.host_patterns.iter().cloned()),
+                );
+            }
+            for guard in &st.config.command_guard.rules {
+                items.push(
+                    SettingsSearchItem::new(TAB_ENV_ISOLATION, guard.pattern.clone())
+                        .with_section(K::SettingsSectionGuard.key()),
+                );
+            }
+        }
+        items
     }
 
     fn render_settings_tab(
