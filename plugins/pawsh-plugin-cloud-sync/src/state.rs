@@ -842,12 +842,28 @@ impl CloudSyncSharedState {
     }
 
     pub fn set_error_notice(&mut self, notice: SyncNotice, fallback: impl Into<String>) {
-        self.status = SyncStatus::Error(fallback.into());
+        let msg = fallback.into();
+        if matches!(
+            notice,
+            SyncNotice::WrongPassphrase
+                | SyncNotice::WeakPassphrase
+                | SyncNotice::VaultLockedForSync
+                | SyncNotice::VaultLockedForTest
+                | SyncNotice::VaultLockedForSave
+                | SyncNotice::VaultLockedForAction
+        ) {
+            tracing::warn!(provider = ?self.config.provider, ?notice, error = %msg, "cloud sync notice");
+        } else {
+            tracing::error!(provider = ?self.config.provider, ?notice, error = %msg, "cloud sync error");
+        }
+        self.status = SyncStatus::Error(msg);
         self.status_notice = Some(notice);
     }
 
     pub fn set_ready_notice(&mut self, notice: SyncNotice, fallback: impl Into<String>) {
-        self.status = SyncStatus::Ready(fallback.into());
+        let msg = fallback.into();
+        tracing::info!(provider = ?self.config.provider, ?notice, "cloud sync ready");
+        self.status = SyncStatus::Ready(msg);
         self.status_notice = Some(notice);
     }
 
@@ -858,21 +874,27 @@ impl CloudSyncSharedState {
         notice: SyncNotice,
         fallback: impl Into<String>,
     ) {
+        let msg = fallback.into();
+        tracing::info!(provider = ?self.config.provider, revision, ?notice, "cloud sync completed");
         self.status = SyncStatus::Synced {
             at,
             revision,
-            message: fallback.into(),
+            message: msg,
         };
         self.status_notice = Some(notice);
     }
 
     pub fn set_raw_error(&mut self, err: impl Into<String>) {
-        self.status = SyncStatus::Error(err.into());
+        let msg = err.into();
+        tracing::error!(provider = ?self.config.provider, error = %msg, "cloud sync error");
+        self.status = SyncStatus::Error(msg);
         self.status_notice = None;
     }
 
     pub fn set_sync_error(&mut self, err: &SyncError) {
-        self.status = SyncStatus::Error(err.to_string());
+        let msg = err.to_string();
+        tracing::error!(provider = ?self.config.provider, error = %msg, "cloud sync operation failed");
+        self.status = SyncStatus::Error(msg);
         self.status_notice = SyncNotice::from_sync_error(err);
     }
 

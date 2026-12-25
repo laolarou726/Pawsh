@@ -393,6 +393,7 @@ impl DesktopSession for RdpSession {
                 }
                 Err(err) => {
                     let msg = format!("failed to initialize RDP session reactor: {err}");
+                    tracing::error!(session_id = %worker_ctx.session_id, error = %msg, "RDP session reactor init failed");
                     let _ = worker_ctx
                         .control_tx
                         .send(SessionControlEvent::Error(msg.clone()));
@@ -493,6 +494,12 @@ enum SessionLoopOutcome {
 
 async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
     let endpoint = ctx.profile.endpoint_string();
+    tracing::info!(
+        session_id = %ctx.session_id,
+        %endpoint,
+        security = ?ctx.profile.security_protocol,
+        "starting RDP session"
+    );
     let mut live =
         RdpLiveRuntimeSettings::from_live_settings(&ctx.profile.to_live_settings(), &ctx.profile);
     let mut current_viewport = ctx.initial_viewport;
@@ -573,12 +580,14 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
 
         match outcome {
             SessionLoopOutcome::ClosedByUser => {
+                tracing::info!(session_id = %ctx.session_id, %endpoint, "RDP session closed by user");
                 let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                     ConnectionState::Disconnected { reason: None },
                 ));
                 break;
             }
             SessionLoopOutcome::GracefulDisconnect(reason) => {
+                tracing::info!(session_id = %ctx.session_id, %endpoint, %reason, "RDP session disconnected gracefully");
                 let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                     ConnectionState::Disconnected {
                         reason: Some(reason),
@@ -587,6 +596,7 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
                 break;
             }
             SessionLoopOutcome::Fatal(err) => {
+                tracing::error!(session_id = %ctx.session_id, %endpoint, error = %err, "RDP session fatal error");
                 let _ = ctx.control_tx.send(SessionControlEvent::Error(err.clone()));
                 let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                     ConnectionState::Failed { error: err },
@@ -598,6 +608,7 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
                     || live.reconnect_policy != RdpReconnectPolicy::Auto
                     || attempt >= MAX_AUTO_RECONNECT_ATTEMPTS
                 {
+                    tracing::error!(session_id = %ctx.session_id, %endpoint, attempt, error = %err, "RDP transport lost; stopping reconnect");
                     let _ = ctx.control_tx.send(SessionControlEvent::Error(err.clone()));
                     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                         ConnectionState::Disconnected { reason: Some(err) },
@@ -607,6 +618,7 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
 
                 attempt = attempt.saturating_add(1);
                 let backoff_secs = (1u64 << attempt.min(5)).min(30);
+                tracing::warn!(session_id = %ctx.session_id, %endpoint, attempt, backoff_secs, error = %err, "RDP transport lost; scheduling reconnect");
                 let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                     ConnectionState::Reconnecting { attempt },
                 ));
@@ -894,6 +906,20 @@ async fn run_single_rdp_connection(
         active_stage.set_drawing_orders(Some(DrawingOrdersConfig { color_depth: depth }));
     }
 
+    let disp_ready = active_stage.display_control_ready().unwrap_or(false);
+    let cliprdr_ready = clip_shared.is_ready();
+    let egfx_active = egfx_telemetry.is_active();
+    tracing::info!(
+        session_id = %ctx.session_id,
+        %endpoint,
+        security = %security_label,
+        width = init_w,
+        height = init_h,
+        disp_ready,
+        cliprdr_ready,
+        egfx_active,
+        "RDP session connected"
+    );
     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
         ConnectionState::Connected,
     ));
@@ -908,9 +934,9 @@ async fn run_single_rdp_connection(
         &security_label,
         tls_cipher.as_deref(),
         &telemetry,
-        active_stage.display_control_ready().unwrap_or(false),
-        clip_shared.is_ready(),
-        egfx_telemetry.is_active(),
+        disp_ready,
+        cliprdr_ready,
+        egfx_active,
     );
 
     // Split framed stream for clean read/write concurrency inside select!.

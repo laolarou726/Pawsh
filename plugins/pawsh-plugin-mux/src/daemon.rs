@@ -779,7 +779,10 @@ impl MuxServer {
                 if path.exists() {
                     let _ = std::fs::remove_file(&path);
                 }
-                let listener = tokio::net::UnixListener::bind(&path)?;
+                let listener = tokio::net::UnixListener::bind(&path).inspect_err(|err| {
+                    tracing::error!(socket = %path.display(), %err, "failed to bind mux unix listener");
+                })?;
+                tracing::info!(socket = %path.display(), "mux daemon unix listener started");
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -808,7 +811,7 @@ impl MuxServer {
                                         tokio::spawn(handle_client_connection(r, w, st));
                                     }
                                     Err(err) => {
-                                        tracing::debug!(?err, "mux unix listener accept error");
+                                        tracing::error!(?err, "mux unix listener accept error; stopping listener");
                                         break;
                                     }
                                 }
@@ -824,8 +827,11 @@ impl MuxServer {
                 })
             }
             MuxEndpoint::Loopback { addr, token } => {
-                let listener = TcpListener::bind(addr).await?;
+                let listener = TcpListener::bind(addr).await.inspect_err(|err| {
+                    tracing::error!(%addr, %err, "failed to bind mux loopback listener");
+                })?;
                 let bound_addr = listener.local_addr()?;
+                tracing::info!(addr = %bound_addr, "mux daemon loopback listener started");
                 let state = Arc::new(ServerState {
                     config,
                     auth_token: (!token.is_empty()).then(|| token.clone()),
@@ -850,7 +856,7 @@ impl MuxServer {
                                         tokio::spawn(handle_client_connection(r, w, st));
                                     }
                                     Err(err) => {
-                                        tracing::debug!(?err, "mux loopback listener accept error");
+                                        tracing::error!(?err, "mux loopback listener accept error; stopping listener");
                                         break;
                                     }
                                 }

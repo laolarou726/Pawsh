@@ -346,6 +346,12 @@ impl SecurityPrompter for SessionPrompter {
 async fn run_session_supervisor(mut ctx: WorkerLaunch) {
     let mut live = VncLiveConfig::from_profile(&ctx.profile);
     let mut attempt: u32 = 0;
+    tracing::info!(
+        session_id = %ctx.session_id,
+        endpoint = %ctx.profile.endpoint_string(),
+        security_mode = ?ctx.profile.security_mode,
+        "starting VNC session"
+    );
 
     loop {
         if ctx.closed.load(Ordering::Acquire) {
@@ -362,6 +368,7 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
 
         match run_single_connection(&mut ctx, &mut live).await {
             Ok(()) => {
+                tracing::info!(session_id = %ctx.session_id, "VNC session disconnected cleanly");
                 let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                     ConnectionState::Disconnected { reason: None },
                 ));
@@ -369,6 +376,7 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
             }
             Err(err) => {
                 if ctx.closed.load(Ordering::Acquire) {
+                    tracing::info!(session_id = %ctx.session_id, "VNC session closed by user");
                     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                         ConnectionState::Disconnected { reason: None },
                     ));
@@ -386,6 +394,7 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
                 let can_retry = ctx.profile.auto_reconnect && !fatal_no_retry && attempt < 8;
                 if !can_retry {
                     let msg = err.to_string();
+                    tracing::error!(session_id = %ctx.session_id, fatal = fatal_no_retry, attempt, error = %msg, "VNC session failed");
                     let _ = ctx.control_tx.send(SessionControlEvent::Error(msg.clone()));
                     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
                         ConnectionState::Failed { error: msg },
@@ -395,6 +404,7 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
 
                 attempt = attempt.saturating_add(1);
                 let backoff_secs = (1u64 << attempt.min(5)).min(30);
+                tracing::warn!(session_id = %ctx.session_id, attempt, backoff_secs, error = %err, "VNC disconnected; scheduling reconnect");
                 let _ = ctx.control_tx.send(SessionControlEvent::Notice(
                     SessionNotice::warning(
                         format!(
@@ -542,6 +552,14 @@ async fn run_single_connection(
     encode_fbu_request(&mut tx_buf, false, 0, 0, fb_width, fb_height);
     flush_tx(&mut writer, &mut tx_buf).await?;
 
+    tracing::info!(
+        session_id = %ctx.session_id,
+        %endpoint,
+        ?version,
+        fb_width,
+        fb_height,
+        "VNC RFB session connected"
+    );
     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
         ConnectionState::Connected,
     ));

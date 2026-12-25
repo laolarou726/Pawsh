@@ -288,11 +288,26 @@ impl SessionTransport for LocalPtyTransport {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(to_pty_size(initial_size))
-            .map_err(|err| TransportError::Other(format!("failed to open PTY: {err}")))?;
+            .map_err(|err| {
+                tracing::error!(
+                    session_id = %self.session_id,
+                    cols = initial_size.cols,
+                    rows = initial_size.rows,
+                    %err,
+                    "failed to open local PTY"
+                );
+                TransportError::Other(format!("failed to open PTY: {err}"))
+            })?;
 
         let (program, cmd) = self.build_command();
         let child = pair.slave.spawn_command(cmd).map_err(|err| {
             self.started.store(false, Ordering::Release);
+            tracing::error!(
+                session_id = %self.session_id,
+                program = %program,
+                %err,
+                "failed to spawn local shell"
+            );
             TransportError::Other(format!("failed to spawn local shell '{program}': {err}"))
         })?;
 
@@ -304,6 +319,12 @@ impl SessionTransport for LocalPtyTransport {
             Err(err) => {
                 terminate_and_reap(Some(child));
                 self.started.store(false, Ordering::Release);
+                tracing::error!(
+                    session_id = %self.session_id,
+                    program = %program,
+                    %err,
+                    "failed to clone PTY reader"
+                );
                 return Err(TransportError::Other(format!(
                     "failed to clone PTY reader: {err}"
                 )));
@@ -314,6 +335,12 @@ impl SessionTransport for LocalPtyTransport {
             Err(err) => {
                 terminate_and_reap(Some(child));
                 self.started.store(false, Ordering::Release);
+                tracing::error!(
+                    session_id = %self.session_id,
+                    program = %program,
+                    %err,
+                    "failed to acquire PTY writer"
+                );
                 return Err(TransportError::Other(format!(
                     "failed to acquire PTY writer: {err}"
                 )));
@@ -333,6 +360,12 @@ impl SessionTransport for LocalPtyTransport {
         {
             terminate_and_reap(Some(child));
             self.started.store(false, Ordering::Release);
+            tracing::error!(
+                session_id = %self.session_id,
+                program = %program,
+                %err,
+                "failed to spawn PTY writer thread"
+            );
             return Err(TransportError::Other(format!(
                 "failed to spawn PTY writer thread: {err}"
             )));
@@ -378,10 +411,25 @@ impl SessionTransport for LocalPtyTransport {
             terminate_and_reap(child);
             drop(master);
             self.started.store(false, Ordering::Release);
+            tracing::error!(
+                session_id = %self.session_id,
+                program = %program,
+                %err,
+                "failed to spawn PTY reader thread"
+            );
             return Err(TransportError::Other(format!(
                 "failed to spawn PTY reader thread: {err}"
             )));
         }
+
+        tracing::info!(
+            session_id = %self.session_id,
+            program = %program,
+            pid = ?child_pid,
+            cols = initial_size.cols,
+            rows = initial_size.rows,
+            "local PTY shell started"
+        );
 
         Ok(TransportStreams {
             output_rx,
@@ -425,9 +473,16 @@ impl SessionTransport for LocalPtyTransport {
         let Some(master) = guard.as_ref() else {
             return Err(TransportError::Closed);
         };
-        master
-            .resize(to_pty_size(size))
-            .map_err(|err| TransportError::Other(format!("PTY resize failed: {err}")))
+        master.resize(to_pty_size(size)).map_err(|err| {
+            tracing::warn!(
+                session_id = %self.session_id,
+                cols = size.cols,
+                rows = size.rows,
+                %err,
+                "PTY resize failed"
+            );
+            TransportError::Other(format!("PTY resize failed: {err}"))
+        })
     }
 
     async fn close(&self) -> Result<(), TransportError> {
@@ -571,7 +626,7 @@ fn run_pty_writer_loop(
 
         if let Err(err) = writer.write_all(payload).and_then(|()| writer.flush()) {
             if !closed_flag.load(Ordering::Acquire) {
-                tracing::debug!(%session_id, error = %err, "PTY writer loop exited on I/O error");
+                tracing::warn!(%session_id, error = %err, "PTY writer loop exited on I/O error");
             }
             break;
         }
@@ -613,7 +668,7 @@ fn run_pty_reader_loop(
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => {
                 if !closed_flag.load(Ordering::Acquire) {
-                    tracing::debug!(%session_id, error = %err, "PTY reader loop exited on I/O error");
+                    tracing::warn!(%session_id, error = %err, "PTY reader loop exited on I/O error");
                 }
                 break;
             }
@@ -649,6 +704,15 @@ fn run_pty_reader_loop(
     };
 
     closed_flag.store(true, Ordering::Release);
+    if exit_code.is_some_and(|c| c != 0)
+        || reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("child wait failed:"))
+    {
+        tracing::warn!(%session_id, exit_code = ?exit_code, reason = ?reason, "local PTY process exited abnormally");
+    } else {
+        tracing::info!(%session_id, exit_code = ?exit_code, reason = ?reason, "local PTY process exited");
+    }
     let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
     let _ = control_tx.send(SessionControlEvent::StateChanged(
         ConnectionState::Disconnected { reason },

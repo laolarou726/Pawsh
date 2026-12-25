@@ -400,7 +400,10 @@ pub(crate) async fn authenticate_handle(
 
             // 1. Try all discovered SSH Agents (System / 1Password / Pageant / IdentityAgent).
             match try_agents_auth(handle, session_id, profile, &mut rsa_cache, control_tx).await {
-                Ok(AuthAttemptOutcome::Authenticated) => return Ok(()),
+                Ok(AuthAttemptOutcome::Authenticated) => {
+                    tracing::info!(%session_id, host = %profile.host, method = "agent", "SSH authentication succeeded");
+                    return Ok(());
+                }
                 Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
                     return complete_partial_auth(
                         handle,
@@ -470,7 +473,10 @@ pub(crate) async fn authenticate_handle(
                     )
                     .await
                     {
-                        Ok(AuthAttemptOutcome::Authenticated) => return Ok(()),
+                        Ok(AuthAttemptOutcome::Authenticated) => {
+                            tracing::info!(%session_id, host = %profile.host, method = "publickey", "SSH authentication succeeded");
+                            return Ok(());
+                        }
                         Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
                             return complete_partial_auth(
                                 handle,
@@ -506,6 +512,12 @@ pub(crate) async fn authenticate_handle(
             let allow_password = method_allowed(remaining.as_ref(), MethodKind::Password);
             let allow_kbi = method_allowed(remaining.as_ref(), MethodKind::KeyboardInteractive);
             if !allow_password && !allow_kbi {
+                tracing::warn!(
+                    %session_id,
+                    host = %profile.host,
+                    user = %profile.username,
+                    "SSH authentication failed: no supported authentication methods remaining"
+                );
                 return Err(TransportError::AuthFailed(format!(
                     "no supported authentication methods remaining for {}@{}",
                     profile.username, profile.host

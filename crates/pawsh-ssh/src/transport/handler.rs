@@ -144,10 +144,18 @@ impl Handler for PawshClientHandler {
                         }
                         Ok(true)
                     }
-                    HostKeyDecision::Reject => Err(SshHandlerError::HostKeyRejected(format!(
-                        "{}:{} (rejected by user)",
-                        self.host, self.port
-                    ))),
+                    HostKeyDecision::Reject => {
+                        tracing::warn!(
+                            session_id = %self.session_id,
+                            host = %self.host,
+                            port = self.port,
+                            "SSH unknown host key rejected by user"
+                        );
+                        Err(SshHandlerError::HostKeyRejected(format!(
+                            "{}:{} (rejected by user)",
+                            self.host, self.port
+                        )))
+                    }
                 }
             }
             HostKeyVerification::Mismatch {
@@ -156,6 +164,14 @@ impl Handler for PawshClientHandler {
                 key_type,
             } => {
                 // Always surface the MITM mismatch alert to the UI (safe default: Reject).
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    host = %self.host,
+                    port = self.port,
+                    expected = %expected_fingerprint,
+                    actual = %actual_fingerprint,
+                    "SSH host key mismatch detected"
+                );
                 let decision = self
                     .prompts
                     .request_host_key(

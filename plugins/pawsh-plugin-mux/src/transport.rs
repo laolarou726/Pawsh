@@ -560,6 +560,11 @@ impl SessionTransport for TmuxCcTransport {
         let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
         let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
         *self.control_tx.lock() = Some(control_tx.clone());
+        tracing::info!(
+            session_id = %self.session_id,
+            tmux_session = %self.spec.session_name,
+            "tmux mux session connected"
+        );
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));
@@ -883,6 +888,7 @@ impl SessionTransport for PawshMuxTransport {
         let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
         let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
         *self.control_tx.lock() = Some(control_tx.clone());
+        tracing::info!(session_id = %self.session_id, "mux daemon session connected");
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));

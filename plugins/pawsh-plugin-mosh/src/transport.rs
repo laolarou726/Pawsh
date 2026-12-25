@@ -202,6 +202,7 @@ impl SessionTransport for MoshTransport {
         let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
         let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
         *self.control_tx.lock() = Some(control_tx.clone());
+        tracing::info!(session_id = %self.session_id, "mosh session started");
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));

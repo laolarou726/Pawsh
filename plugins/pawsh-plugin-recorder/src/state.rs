@@ -302,18 +302,24 @@ impl RecorderState {
         );
 
         match StreamingDiskLogger::start(
-            path,
+            path.clone(),
             self.config.auto_log_format,
             self.config.auto_log_timestamps,
             redactor,
         ) {
             Ok(logger) => {
+                tracing::info!(
+                    %session_id,
+                    path = %path.display(),
+                    format = ?self.config.auto_log_format,
+                    "started session auto-logger"
+                );
                 self.disk_loggers.insert(session_id, logger);
                 self.sync_observer_interest();
                 true
             }
             Err(err) => {
-                tracing::warn!(%err, "failed to start real-time auto-logger for session");
+                tracing::error!(%session_id, path = %path.display(), %err, "failed to start real-time auto-logger for session");
                 false
             }
         }

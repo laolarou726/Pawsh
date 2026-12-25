@@ -363,6 +363,12 @@ impl SessionWorkerHandle {
                     Ok(s) => s,
                     Err(err) => {
                         let msg = err.to_string();
+                        tracing::error!(
+                            %session_id,
+                            transport = %active_transport.target().transport_id,
+                            error = %msg,
+                            "session transport failed to start"
+                        );
                         let _ =
                             control_tx.send((session_id, SessionControlEvent::Error(msg.clone())));
                         let _ = control_tx.send((
@@ -387,6 +393,11 @@ impl SessionWorkerHandle {
                     }
                 };
 
+                tracing::info!(
+                    %session_id,
+                    transport = %active_transport.target().transport_id,
+                    "session transport started"
+                );
                 let transport_arc: Arc<dyn SessionTransport> = Arc::from(active_transport);
                 let next_shell = transport_arc.resolved_shell_program().map(Arc::<str>::from);
                 worker_shared
@@ -422,9 +433,18 @@ impl SessionWorkerHandle {
                 match outcome {
                     WorkerLoopOutcome::Closed => break 'lifecycle,
                     WorkerLoopOutcome::Replace(next) => {
+                        tracing::info!(
+                            %session_id,
+                            next_transport = %next.target().transport_id,
+                            "hot-swapping session transport"
+                        );
                         active_transport = next;
                     }
                     WorkerLoopOutcome::StreamsEnded => {
+                        tracing::info!(
+                            %session_id,
+                            "session transport streams ended; parking worker for reconnect"
+                        );
                         // Keep the engine + scrollback alive for seamless reconnect (`replace_transport`)
                         // until either a replacement arrives, `close()` is called, or all handles drop.
                         tokio::select! {
@@ -441,6 +461,7 @@ impl SessionWorkerHandle {
                 }
             }
 
+            tracing::debug!(%session_id, "session worker stopped");
             worker_shared.closed.store(true, Ordering::Release);
             let _ = worker_shared.close_tx.send(true);
             *worker_shared.transport.write() = None;
@@ -1216,7 +1237,15 @@ async fn run_transport_io_pump(
                     biased;
                     _ = close_rx.changed() => *close_rx.borrow(),
                     _ = transport_rx.changed() => false,
-                    _ = transport.write(payload) => false,
+                    res = transport.write(payload) => {
+                        if let Err(err) = res
+                            && !matches!(err, TransportError::Closed)
+                            && !shared.closed.load(Ordering::Acquire)
+                        {
+                            tracing::warn!(session_id = %shared.session_id, %err, "transport write failed");
+                        }
+                        false
+                    }
                 };
                 if aborted {
                     break;
@@ -1226,7 +1255,15 @@ async fn run_transport_io_pump(
                         biased;
                         _ = close_rx.changed() => *close_rx.borrow(),
                         _ = transport_rx.changed() => false,
-                        _ = transport.resize(sz) => false,
+                        res = transport.resize(sz) => {
+                            if let Err(err) = res
+                                && !matches!(err, TransportError::Closed)
+                                && !shared.closed.load(Ordering::Acquire)
+                            {
+                                tracing::warn!(session_id = %shared.session_id, cols = sz.cols, rows = sz.rows, %err, "transport resize failed");
+                            }
+                            false
+                        }
                     };
                     if aborted {
                         break;
@@ -1249,7 +1286,15 @@ async fn run_transport_io_pump(
                     biased;
                     _ = close_rx.changed() => *close_rx.borrow(),
                     _ = transport_rx.changed() => false,
-                    _ = transport.resize(latest) => false,
+                    res = transport.resize(latest) => {
+                        if let Err(err) = res
+                            && !matches!(err, TransportError::Closed)
+                            && !shared.closed.load(Ordering::Acquire)
+                        {
+                            tracing::warn!(session_id = %shared.session_id, cols = latest.cols, rows = latest.rows, %err, "transport resize failed");
+                        }
+                        false
+                    }
                 };
                 if aborted {
                     break;
@@ -1259,7 +1304,15 @@ async fn run_transport_io_pump(
                         biased;
                         _ = close_rx.changed() => *close_rx.borrow(),
                         _ = transport_rx.changed() => false,
-                        _ = transport.write(&bytes) => false,
+                        res = transport.write(&bytes) => {
+                            if let Err(err) = res
+                                && !matches!(err, TransportError::Closed)
+                                && !shared.closed.load(Ordering::Acquire)
+                            {
+                                tracing::warn!(session_id = %shared.session_id, %err, "transport write failed");
+                            }
+                            false
+                        }
                     };
                     if aborted {
                         break;

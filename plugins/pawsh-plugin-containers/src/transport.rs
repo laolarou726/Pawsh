@@ -226,6 +226,7 @@ impl SessionTransport for ContainerPtyTransport {
 
         let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
         let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
+        tracing::info!(session_id = %self.session_id, "container session started");
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));

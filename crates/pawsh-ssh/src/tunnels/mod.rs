@@ -302,6 +302,7 @@ impl TunnelManager {
                 let listener = match TcpListener::bind(&addr).await {
                     Ok(l) => l,
                     Err(io_err) => {
+                        tracing::error!(tunnel_id = %cfg.id, bind_addr = %addr, error = %io_err, "failed to bind local SSH tunnel");
                         let hint = PortConflictHint {
                             bind_addr: addr.clone(),
                             port: *local_port,
@@ -318,6 +319,15 @@ impl TunnelManager {
                     }
                 };
                 let bound_port = listener.local_addr().map_or(*local_port, |a| a.port());
+                tracing::info!(
+                    tunnel_id = %cfg.id,
+                    kind = "local",
+                    bind_host = %host,
+                    bound_port,
+                    remote_host = %remote_host,
+                    remote_port,
+                    "SSH local tunnel started"
+                );
                 *state.write() = TunnelState::Active { bound_port };
 
                 let task = tokio::spawn(run_local_forward(
@@ -366,6 +376,7 @@ impl TunnelManager {
                 let listener = match TcpListener::bind(&addr).await {
                     Ok(l) => l,
                     Err(io_err) => {
+                        tracing::error!(tunnel_id = %cfg.id, bind_addr = %addr, error = %io_err, "failed to bind SOCKS5 SSH tunnel");
                         let hint = PortConflictHint {
                             bind_addr: addr.clone(),
                             port: *local_port,
@@ -382,6 +393,13 @@ impl TunnelManager {
                     }
                 };
                 let bound_port = listener.local_addr().map_or(*local_port, |a| a.port());
+                tracing::info!(
+                    tunnel_id = %cfg.id,
+                    kind = "dynamic_socks5",
+                    bind_host = %host,
+                    bound_port,
+                    "SSH SOCKS5 tunnel started"
+                );
                 *state.write() = TunnelState::Active { bound_port };
 
                 let task = tokio::spawn(run_dynamic_socks5_forward(
@@ -426,6 +444,13 @@ impl TunnelManager {
                 {
                     Ok(p) => p,
                     Err(err) => {
+                        tracing::error!(
+                            tunnel_id = %cfg.id,
+                            remote_bind_host = %remote_bind_host,
+                            remote_port,
+                            %err,
+                            "failed to start SSH remote tunnel"
+                        );
                         let err_state = TunnelState::Error {
                             message: err.to_string(),
                             conflict: None,
@@ -434,6 +459,16 @@ impl TunnelManager {
                         return Err(TunnelError::Transport(err));
                     }
                 };
+
+                tracing::info!(
+                    tunnel_id = %cfg.id,
+                    kind = "remote",
+                    remote_bind_host = %remote_bind_host,
+                    bound_port,
+                    local_host = %target.local_host,
+                    local_port = target.local_port,
+                    "SSH remote tunnel started"
+                );
 
                 *bound_remote_port.write() = Some((remote_bind_host.clone(), bound_port));
                 *state.write() = TunnelState::Active { bound_port };
@@ -493,6 +528,7 @@ impl TunnelManager {
         if entry.owns_standalone_session {
             entry.session.disconnect().await;
         }
+        tracing::info!(tunnel_id = %id, "SSH tunnel stopped");
         true
     }
 

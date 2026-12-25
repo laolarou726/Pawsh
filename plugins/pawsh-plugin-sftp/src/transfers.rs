@@ -299,6 +299,12 @@ impl TransferQueue {
             item.items_completed = item.items_total.max(1);
             item.speed_bytes_per_sec = 0;
             item.status = TransferStatus::Completed;
+            tracing::info!(
+                transfer_id = id.0,
+                direction = ?item.direction,
+                bytes = final_bytes,
+                "SFTP transfer completed"
+            );
         }
     }
 
@@ -318,9 +324,16 @@ impl TransferQueue {
     }
 
     pub fn mark_failed(&self, id: TransferId, err: impl Into<String>) {
+        let err_msg = err.into();
         if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
+            tracing::error!(
+                transfer_id = id.0,
+                direction = ?item.direction,
+                error = %err_msg,
+                "SFTP transfer failed"
+            );
             item.speed_bytes_per_sec = 0;
-            item.status = TransferStatus::Failed(err.into());
+            item.status = TransferStatus::Failed(err_msg);
         }
     }
 

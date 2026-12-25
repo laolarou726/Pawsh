@@ -151,8 +151,22 @@ impl AiAssistantService {
             prompt_trimmed
         );
 
+        let provider = cfg.provider.slug();
+        let model = cfg.active_profile().model;
+        let started = std::time::Instant::now();
+        tracing::info!(operation = "synthesize_command", provider, model = %model, "AI request started");
         let reply =
-            execute_chat_request(&cfg, api_key.as_ref(), &system_prompt, &user_prompt).await?;
+            execute_chat_request(&cfg, api_key.as_ref(), &system_prompt, &user_prompt)
+                .await
+                .inspect_err(|err| {
+                    tracing::error!(operation = "synthesize_command", provider, %err, "AI request failed");
+                })?;
+        tracing::info!(
+            operation = "synthesize_command",
+            provider,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "AI request completed"
+        );
         parse_command_synthesis_reply(&reply, req.env_tier)
     }
 
@@ -208,8 +222,22 @@ impl AiAssistantService {
             clipped_tail
         );
 
+        let provider = cfg.provider.slug();
+        let model = cfg.active_profile().model;
+        let started = std::time::Instant::now();
+        tracing::info!(operation = "explain_failed_command", provider, model = %model, exit_code = req.exit_code, "AI request started");
         let reply =
-            execute_chat_request(&cfg, api_key.as_ref(), &system_prompt, &user_prompt).await?;
+            execute_chat_request(&cfg, api_key.as_ref(), &system_prompt, &user_prompt)
+                .await
+                .inspect_err(|err| {
+                    tracing::error!(operation = "explain_failed_command", provider, %err, "AI request failed");
+                })?;
+        tracing::info!(
+            operation = "explain_failed_command",
+            provider,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "AI request completed"
+        );
         parse_explain_fix_reply(&req.command, req.exit_code, &reply, req.env_tier)
     }
 
@@ -238,8 +266,22 @@ Respond ONLY with valid JSON matching: {\"summary\": string, \"root_causes\": [s
             None => format!("Terminal Output:\n{clipped}"),
         };
 
+        let provider = cfg.provider.slug();
+        let model = cfg.active_profile().model;
+        let started = std::time::Instant::now();
+        tracing::info!(operation = "summarize_output", provider, model = %model, input_chars = clipped.len(), "AI request started");
         let reply =
-            execute_chat_request(&cfg, api_key.as_ref(), system_prompt, &user_prompt).await?;
+            execute_chat_request(&cfg, api_key.as_ref(), system_prompt, &user_prompt)
+                .await
+                .inspect_err(|err| {
+                    tracing::error!(operation = "summarize_output", provider, %err, "AI request failed");
+                })?;
+        tracing::info!(
+            operation = "summarize_output",
+            provider,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "AI request completed"
+        );
         parse_output_summary_reply(&reply)
     }
 
@@ -248,13 +290,24 @@ Respond ONLY with valid JSON matching: {\"summary\": string, \"root_causes\": [s
         self.ensure_active()?;
         let cfg = self.config_snapshot();
         let api_key = self.load_active_key(&cfg).await?;
+        let provider = cfg.provider.slug();
+        let model = cfg.active_profile().model;
+        tracing::info!(operation = "test_connection", provider, model = %model, "AI connectivity test started");
         let reply = execute_chat_request(
             &cfg,
             api_key.as_ref(),
             "Respond with OK only.",
             "Reply with OK.",
         )
-        .await?;
+        .await
+        .inspect_err(|err| {
+            tracing::error!(operation = "test_connection", provider, %err, "AI connectivity test failed");
+        })?;
+        tracing::info!(
+            operation = "test_connection",
+            provider,
+            "AI connectivity test succeeded"
+        );
         let preview: String = reply.chars().take(40).collect();
         Ok(format!(
             "Connected to {} ({}): {}",

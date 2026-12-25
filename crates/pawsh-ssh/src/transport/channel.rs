@@ -182,6 +182,15 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
     let mut auth_cache = SessionAuthCache::default();
     let mut current_size = initial_size;
     let mut epoch: u64 = 1;
+    tracing::info!(
+        %session_id,
+        host = %profile.host,
+        port = profile.port,
+        user = %profile.username,
+        has_proxy = profile.proxy.is_some(),
+        has_jump_host = profile.jump_host.is_some(),
+        "SSH session connecting"
+    );
 
     let initial_gen = match establish_authenticated_generation(
         EstablishParams {
@@ -206,8 +215,18 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
     )
     .await
     {
-        Ok(generation) => Arc::new(generation),
+        Ok(generation) => {
+            tracing::info!(
+                %session_id,
+                host = %profile.host,
+                port = profile.port,
+                epoch,
+                "SSH session connected and authenticated"
+            );
+            Arc::new(generation)
+        }
         Err(TransportError::Closed) => {
+            tracing::info!(%session_id, host = %profile.host, port = profile.port, "SSH connection cancelled");
             auth_cache.clear();
             let _ = control_tx.send(SessionControlEvent::StateChanged(
                 ConnectionState::Disconnected {
@@ -219,6 +238,13 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         Err(err) => {
             auth_cache.clear();
             let msg = err.to_string();
+            tracing::error!(
+                %session_id,
+                host = %profile.host,
+                port = profile.port,
+                error = %msg,
+                "SSH connection failed"
+            );
             *last_error.lock() = Some(msg.clone());
             let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
             let _ = control_tx.send(SessionControlEvent::StateChanged(ConnectionState::Failed {
@@ -394,10 +420,12 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
 
         match outcome {
             PtyLoopOutcome::UserClosed => {
+                tracing::info!(%session_id, host = %profile.host, "SSH session closed by user");
                 active_gen.disconnect_lifo("closed by user").await;
                 break Some("closed by user".to_string());
             }
             PtyLoopOutcome::CleanExit(code) => {
+                tracing::info!(%session_id, host = %profile.host, exit_code = ?code, "SSH session exited");
                 active_gen.disconnect_lifo("session closed").await;
                 let reason = disconnect_reason
                     .lock()
@@ -406,10 +434,12 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                 break reason;
             }
             PtyLoopOutcome::ExitedBySignal(reason) => {
+                tracing::info!(%session_id, host = %profile.host, %reason, "SSH session exited by signal");
                 active_gen.disconnect_lifo("session closed").await;
                 break Some(reason);
             }
             PtyLoopOutcome::Dropped { reason } => {
+                tracing::warn!(%session_id, host = %profile.host, reason = ?reason, "SSH connection dropped");
                 let _ = tokio::time::timeout(
                     Duration::from_millis(500),
                     active_gen.disconnect_lifo("connection lost"),
@@ -451,6 +481,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                         downtime_ms,
                         attempts,
                     } => {
+                        tracing::info!(%session_id, host = %profile.host, downtime_ms, attempts, epoch, "SSH session reconnected");
                         active_gen = Arc::new(generation);
                         live.set_generation(Arc::clone(&active_gen));
                         session_registry.notify_reconnected(session_id, epoch);
@@ -463,10 +494,14 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                         );
                     }
                     ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
-                    ReconnectOutcome::Failed(err_msg) => break Some(err_msg),
+                    ReconnectOutcome::Failed(err_msg) => {
+                        tracing::error!(%session_id, host = %profile.host, error = %err_msg, "SSH reconnect failed");
+                        break Some(err_msg);
+                    }
                 }
             }
             PtyLoopOutcome::ManualReconnect => {
+                tracing::info!(%session_id, host = %profile.host, "SSH manual reconnect requested");
                 let _ = tokio::time::timeout(
                     Duration::from_millis(500),
                     active_gen.disconnect_lifo("manual reconnect"),
@@ -504,6 +539,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                         downtime_ms,
                         attempts,
                     } => {
+                        tracing::info!(%session_id, host = %profile.host, downtime_ms, attempts, epoch, "SSH manual reconnect succeeded");
                         active_gen = Arc::new(generation);
                         live.set_generation(Arc::clone(&active_gen));
                         session_registry.notify_reconnected(session_id, epoch);
@@ -516,7 +552,10 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                         );
                     }
                     ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
-                    ReconnectOutcome::Failed(err_msg) => break Some(err_msg),
+                    ReconnectOutcome::Failed(err_msg) => {
+                        tracing::error!(%session_id, host = %profile.host, error = %err_msg, "SSH manual reconnect failed");
+                        break Some(err_msg);
+                    }
                 }
             }
         }
@@ -990,7 +1029,7 @@ async fn run_reconnect_loop(
                 return ReconnectOutcome::Failed(reason);
             }
             Err(err) => {
-                tracing::debug!(%session_id, attempt, %err, "SSH reconnect attempt failed");
+                tracing::warn!(%session_id, attempt, %err, "SSH reconnect attempt failed");
                 last_detail = Some(err.to_string());
             }
         }

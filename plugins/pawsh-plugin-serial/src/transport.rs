@@ -467,7 +467,7 @@ fn run_serial_writer_loop(
         }
         if let Err(err) = port.write_all(&payload) {
             if !closed.load(Ordering::Acquire) {
-                tracing::debug!(%session_id, error = %err, "serial writer exited on error");
+                tracing::error!(%session_id, error = %err, "serial writer exited on error");
                 let _ = control_tx.send(SessionControlEvent::Error(format!(
                     "serial write error: {err}"
                 )));
@@ -512,7 +512,7 @@ fn run_serial_reader_loop(
             }
             Err(err) => {
                 if !closed.load(Ordering::Acquire) {
-                    tracing::debug!(%session_id, error = %err, "serial reader exited on error");
+                    tracing::error!(%session_id, error = %err, "serial reader exited on error");
                     disconnect_reason = Some(err.to_string());
                     let _ = control_tx.send(SessionControlEvent::Error(err.to_string()));
                 }
@@ -521,6 +521,7 @@ fn run_serial_reader_loop(
         }
     }
 
+    tracing::info!(%session_id, reason = ?disconnect_reason, "serial session disconnected");
     closed.store(true, Ordering::Release);
     let _ = control_tx.send(SessionControlEvent::Exited { code: Some(0) });
     let _ = control_tx.send(SessionControlEvent::StateChanged(

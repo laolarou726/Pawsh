@@ -548,14 +548,23 @@ impl ScpSharedState {
                             files_transferred: summary.files_transferred,
                             directories_created: summary.directories_created,
                         };
+                        tracing::info!(
+                            transfer_id = id.0,
+                            files = summary.files_transferred,
+                            dirs = summary.directories_created,
+                            "SCP transfer completed"
+                        );
                         schedule_expiry = !rec.toast_dismissed;
                     }
                     Err(SftpError::Cancelled) => {
+                        tracing::info!(transfer_id = id.0, "SCP transfer cancelled");
                         rec.status = ScpTransferStatus::Cancelled;
                         schedule_expiry = !rec.toast_dismissed;
                     }
                     Err(err) => {
-                        rec.status = ScpTransferStatus::Failed(err.to_string());
+                        let msg = err.to_string();
+                        tracing::error!(transfer_id = id.0, error = %msg, "SCP transfer failed");
+                        rec.status = ScpTransferStatus::Failed(msg);
                     }
                 }
             }

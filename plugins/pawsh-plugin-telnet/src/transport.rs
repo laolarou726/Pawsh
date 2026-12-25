@@ -382,6 +382,7 @@ impl SessionTransport for TelnetTcpTransport {
                     }
                     Err(err) => {
                         if !closed_rd.load(Ordering::Acquire) {
+                            tracing::error!(session_id = %session_id, error = %err, "telnet reader error");
                             disconnect_reason = Some(err.to_string());
                             let _ = ctrl_rd.send(SessionControlEvent::Error(err.to_string()));
                         }
@@ -390,6 +391,7 @@ impl SessionTransport for TelnetTcpTransport {
                 }
             }
 
+            tracing::info!(session_id = %session_id, reason = ?disconnect_reason, "telnet session disconnected");
             closed_rd.store(true, Ordering::Release);
             let _ = ctrl_rd.send(SessionControlEvent::Exited { code: Some(0) });
             let _ = ctrl_rd.send(SessionControlEvent::StateChanged(
@@ -407,6 +409,12 @@ impl SessionTransport for TelnetTcpTransport {
         });
         self.closed.store(false, Ordering::Release);
 
+        tracing::info!(
+            session_id = %self.session_id,
+            host = %self.profile.host,
+            port = self.profile.port,
+            "telnet session connected"
+        );
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));
