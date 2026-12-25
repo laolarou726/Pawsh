@@ -230,6 +230,14 @@ impl UpdateManager {
 
     /// Starts stale-artifact cleanup and the low-power background update check scheduler.
     pub fn start_background_scheduler(self: &Arc<Self>) {
+        tracing::info!(
+            enabled = self.is_enabled(),
+            auto_check = !self.no_auto_check,
+            version = %self.current_version,
+            platform = ?self.platform,
+            install_kind = ?self.install_kind,
+            "updater initialized"
+        );
         if !self.is_enabled() {
             return;
         }
@@ -358,6 +366,12 @@ impl UpdateManager {
         };
 
         let mgr = Arc::clone(self);
+        tracing::info!(
+            manual,
+            ?channel,
+            current = %self.current_version,
+            "checking for Pawsh updates"
+        );
         self.runtime.spawn(async move {
             let client = match build_http_client(20, mgr.endpoint.allowed_custom_host.clone()) {
                 Ok(c) => c,
@@ -373,6 +387,12 @@ impl UpdateManager {
                     let checked_at = now_epoch_secs();
                     let newer =
                         is_newer_version(&mgr.current_version, &release.version).unwrap_or(false);
+                    tracing::info!(
+                        latest = %release.version,
+                        current = %mgr.current_version,
+                        newer,
+                        "update check completed"
+                    );
                     let mut inner = mgr.inner.write();
                     inner.in_flight_check = false;
                     inner.settings.last_checked_epoch_secs = Some(checked_at);
@@ -396,6 +416,7 @@ impl UpdateManager {
                     mgr.bump_revision_locked(&mut inner);
                 }
                 Ok(None) => {
+                    tracing::info!(current = %mgr.current_version, "update check completed: no newer release found");
                     let checked_at = now_epoch_secs();
                     let mut inner = mgr.inner.write();
                     inner.in_flight_check = false;
@@ -415,6 +436,11 @@ impl UpdateManager {
     }
 
     fn finish_check_error(&self, manual: bool, message: String) {
+        if manual {
+            tracing::error!(error = %message, "manual update check failed");
+        } else {
+            tracing::warn!(error = %message, "background update check failed");
+        }
         let mut inner = self.inner.write();
         inner.in_flight_check = false;
         if manual {
@@ -455,6 +481,12 @@ impl UpdateManager {
         let Some(asset) =
             select_best_asset(&release.assets, self.platform, self.install_kind).cloned()
         else {
+            tracing::error!(
+                version = %release.version,
+                platform = ?self.platform,
+                install_kind = ?self.install_kind,
+                "no compatible update asset found for platform"
+            );
             let mut inner = self.inner.write();
             inner.in_flight_download = false;
             inner.status = UpdateStatus::Error {
@@ -465,6 +497,12 @@ impl UpdateManager {
             return;
         };
 
+        tracing::info!(
+            version = %release.version,
+            filename = %asset.filename,
+            expected_bytes = asset.size,
+            "starting update package download"
+        );
         self.cancel_download.store(false, Ordering::Relaxed);
         let mgr = Arc::clone(self);
         let staging_dir = self.updates_dir.join("staging").join(&release.version);
@@ -511,6 +549,12 @@ impl UpdateManager {
             inner.in_flight_download = false;
             match dl_res {
                 Ok(downloaded_path) => {
+                    tracing::info!(
+                        version = %release.version,
+                        filename = %asset.filename,
+                        path = %downloaded_path.display(),
+                        "update package downloaded and SHA-256 verified"
+                    );
                     inner.status = UpdateStatus::ReadyToInstall(Box::new(PreparedUpdate {
                         release,
                         asset,
@@ -521,9 +565,11 @@ impl UpdateManager {
                     }));
                 }
                 Err(UpdateError::Cancelled) => {
+                    tracing::info!(version = %release.version, "update download cancelled by user");
                     inner.status = UpdateStatus::Available(Box::new(release));
                 }
                 Err(err) => {
+                    tracing::error!(version = %release.version, %err, "update download or verification failed");
                     inner.status = UpdateStatus::Error {
                         message: err.to_string(),
                         release_url: release.release_url,
@@ -536,6 +582,7 @@ impl UpdateManager {
 
     /// Requests cancellation of any in-flight update download.
     pub fn cancel_download(&self) {
+        tracing::info!("requesting update download cancellation");
         self.cancel_download.store(true, Ordering::Relaxed);
     }
 
@@ -568,12 +615,22 @@ impl UpdateManager {
         };
 
         let mgr = Arc::clone(self);
+        tracing::info!(
+            version = %prepared.release.version,
+            install_kind = ?prepared.install_kind,
+            path = %prepared.downloaded_path.display(),
+            "installing verified Pawsh update"
+        );
         self.runtime.spawn_blocking(move || {
             let outcome = apply_prepared_update(&prepared);
             let mut inner = mgr.inner.write();
             inner.in_flight_install = false;
             match outcome {
                 Ok(ApplyOutcome::RestartRequired) => {
+                    tracing::info!(
+                        version = %prepared.release.version,
+                        "update staged; restart required"
+                    );
                     mgr.bump_revision_locked(&mut inner);
                     let _ = tx.send(Ok(ApplyOutcome::RestartRequired));
                 }
@@ -582,6 +639,11 @@ impl UpdateManager {
                     file_path,
                     install_command,
                 }) => {
+                    tracing::info!(
+                        version = %prepared.release.version,
+                        file = %file_path.display(),
+                        "update requires manual installation step"
+                    );
                     let mut updated = prepared;
                     updated.manual_notice = Some(ManualInstallNotice {
                         message: message.clone(),
@@ -598,6 +660,11 @@ impl UpdateManager {
                 }
                 Err(err) => {
                     let msg = err.to_string();
+                    tracing::error!(
+                        version = %prepared.release.version,
+                        error = %msg,
+                        "update installation failed"
+                    );
                     inner.status = UpdateStatus::Error {
                         message: msg.clone(),
                         release_url: prepared.release.release_url,

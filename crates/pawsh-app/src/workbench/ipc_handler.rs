@@ -316,6 +316,33 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
         });
     }
 
+    let request_kind = match &request {
+        IpcRequest::Ping => "ping",
+        IpcRequest::ListSessions => "list_sessions",
+        IpcRequest::NewWindow { .. } => "new_window",
+        IpcRequest::NewTab { .. } => "new_tab",
+        IpcRequest::SplitPane { .. } => "split_pane",
+        IpcRequest::SendText { .. } => "send_text",
+        IpcRequest::GetText { .. } => "get_text",
+        IpcRequest::FocusSession { .. } => "focus_session",
+        IpcRequest::SetTheme { .. } => "set_theme",
+        IpcRequest::ToggleQuake => "toggle_quake",
+        IpcRequest::WakeHiddenQuake => "wake_hidden_quake",
+        IpcRequest::DispatchCliFlags { .. } => "dispatch_cli_flags",
+    };
+
+    let response = handle_ipc_request_inner(request, cx);
+    if let IpcResponse::Err { ref error } = response {
+        tracing::warn!(request = request_kind, code = ?error.code, error = %error.message, "IPC request failed");
+    } else if request_kind != "list_sessions" && request_kind != "get_text" {
+        tracing::info!(request = request_kind, "IPC request completed");
+    } else {
+        tracing::debug!(request = request_kind, "IPC query completed");
+    }
+    response
+}
+
+fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
     let windows: Vec<(AnyWindowHandle, Entity<PawshWorkbench>)> = all_workbench_windows(cx);
     let active_window: Option<(AnyWindowHandle, Entity<PawshWorkbench>)> = cx
         .active_window()
@@ -545,10 +572,17 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
                 });
             });
             match update_res {
-                Ok(()) => IpcResponse::ok(IpcResponseData::TextSent {
-                    session_id: located.session_id.to_string(),
-                    bytes_written,
-                }),
+                Ok(()) => {
+                    tracing::debug!(
+                        session_id = %located.session_id,
+                        bytes_written,
+                        "IPC send-text dispatched"
+                    );
+                    IpcResponse::ok(IpcResponseData::TextSent {
+                        session_id: located.session_id.to_string(),
+                        bytes_written,
+                    })
+                }
                 Err(err) => IpcResponse::err(IpcError::internal(format!(
                     "failed to send text to session: {err}"
                 ))),

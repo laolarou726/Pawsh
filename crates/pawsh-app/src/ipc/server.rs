@@ -91,6 +91,7 @@ impl IpcServerHandle {
 
     /// Signals the background listener loop to stop and removes owned discovery/token/socket files.
     pub fn shutdown(&self) {
+        tracing::info!(instance_id = %self.instance_id, "local IPC server shutting down");
         let _ = self.shutdown_tx.send(true);
         self.cleanup_files();
     }
@@ -176,6 +177,12 @@ impl IpcServer {
         };
         let record_bytes = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
         write_private_file(&discovery_path, &record_bytes)?;
+        tracing::info!(
+            instance_id = %instance_id,
+            transport = ?transport,
+            pid = std::process::id(),
+            "local IPC server started"
+        );
 
         Ok(IpcServerHandle {
             instance_id,
@@ -219,6 +226,12 @@ impl IpcServer {
         };
         let record_bytes = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
         write_private_file(&discovery_path, &record_bytes)?;
+        tracing::info!(
+            instance_id = %instance_id,
+            transport = ?transport,
+            pid = std::process::id(),
+            "local loopback IPC server started"
+        );
 
         Ok(IpcServerHandle {
             instance_id,
@@ -418,12 +431,18 @@ async fn handle_client_stream<S>(
     let response = match env_res {
         Ok(Ok(envelope)) => {
             if envelope.version != IPC_PROTOCOL_VERSION {
+                tracing::warn!(
+                    client_version = envelope.version,
+                    expected = IPC_PROTOCOL_VERSION,
+                    "rejected IPC client with unsupported protocol version"
+                );
                 IpcResponse::err(IpcError::invalid_request(format!(
                     "unsupported IPC protocol version {} (expected {IPC_PROTOCOL_VERSION})",
                     envelope.version
                 )))
             } else if !constant_time_token_eq(envelope.token.as_bytes(), expected_token.as_bytes())
             {
+                tracing::warn!("rejected IPC client with invalid authentication token");
                 IpcResponse::err(IpcError::unauthorized("invalid IPC authentication token"))
             } else if matches!(envelope.request, IpcRequest::Ping) {
                 IpcResponse::ok(IpcResponseData::Pong {
@@ -435,8 +454,14 @@ async fn handle_client_stream<S>(
             }
         }
         Ok(Err(IpcFrameError::Closed)) => return,
-        Ok(Err(err)) => IpcResponse::err(IpcError::invalid_request(err.to_string())),
-        Err(_) => IpcResponse::err(IpcError::invalid_request("timed out reading IPC request")),
+        Ok(Err(err)) => {
+            tracing::warn!(%err, "rejected malformed IPC frame");
+            IpcResponse::err(IpcError::invalid_request(err.to_string()))
+        }
+        Err(_) => {
+            tracing::warn!("timed out reading IPC client request");
+            IpcResponse::err(IpcError::invalid_request("timed out reading IPC request"))
+        }
     };
 
     let _ = tokio::time::timeout(CLIENT_IO_TIMEOUT, write_json_frame(&mut stream, &response)).await;

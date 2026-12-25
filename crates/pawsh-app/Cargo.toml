@@ -162,6 +162,9 @@ pawsh-plugin-vnc = { workspace = true, optional = true }
 pawsh-plugin-rdp = { workspace = true, optional = true }
 pawsh-plugin-runtime = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 criterion.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }

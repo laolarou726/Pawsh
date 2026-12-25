@@ -7,6 +7,7 @@
 pub mod bootstrap;
 pub mod cli;
 pub mod core_settings;
+pub mod crash_handler;
 pub mod desktop_pane;
 pub mod i18n;
 pub mod ipc;

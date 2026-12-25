@@ -148,17 +148,33 @@ impl SessionManager {
         plugin_host: &PluginHost,
         frame_notify: Arc<Notify>,
     ) -> Result<(Arc<dyn DesktopSession>, Arc<DesktopFramebuffer>), TransportError> {
+        tracing::info!(
+            %session_id,
+            transport = %target.transport_id,
+            label = %target.label,
+            width = initial_viewport.width,
+            height = initial_viewport.height,
+            "spawning desktop session"
+        );
         let provider = plugin_host
             .desktop_provider(&target.transport_id)
             .ok_or_else(|| {
-                TransportError::Other(format!(
+                let err = TransportError::Other(format!(
                     "desktop transport '{}' is not available (enable its plugin in Preferences -> Plugins)",
                     target.transport_id
-                ))
+                ));
+                tracing::error!(%session_id, transport = %target.transport_id, %err, "desktop transport provider unavailable");
+                err
             })?;
 
-        let mut boxed_session = provider.create_desktop_session(session_id, target)?;
-        let streams = boxed_session.start(self.runtime.handle(), initial_viewport)?;
+        let mut boxed_session = provider.create_desktop_session(session_id, target).map_err(|err| {
+            tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to create desktop session");
+            err
+        })?;
+        let streams = boxed_session.start(self.runtime.handle(), initial_viewport).map_err(|err| {
+            tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to start desktop session");
+            err
+        })?;
         streams.framebuffer.swap_notifier(frame_notify);
 
         let worker_control_tx = if let Some(ref hub) = self.hub {
@@ -244,7 +260,18 @@ impl SessionManager {
         plugin_host: &PluginHost,
         dirty_notify: Arc<Notify>,
     ) -> Result<SessionWorkerHandle, TransportError> {
-        let transport = Self::build_transport(session_id, target, plugin_host)?;
+        tracing::info!(
+            %session_id,
+            transport = %target.transport_id,
+            label = %target.label,
+            cols = initial_size.cols,
+            rows = initial_size.rows,
+            "spawning terminal session"
+        );
+        let transport = Self::build_transport(session_id, target, plugin_host).map_err(|err| {
+            tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to build session transport");
+            err
+        })?;
 
         let config = WorkerConfig {
             scrollback_lines,
@@ -293,9 +320,14 @@ impl SessionManager {
         &mut self,
         session_id: SessionId,
     ) -> Option<(SessionWorkerHandle, Arc<RwLock<Arc<Notify>>>)> {
-        self.sessions
+        let detached = self
+            .sessions
             .remove(&session_id)
-            .map(|entry| (entry.worker, entry.dirty_slot))
+            .map(|entry| (entry.worker, entry.dirty_slot));
+        if detached.is_some() {
+            tracing::info!(%session_id, "detached session for cross-window transfer");
+        }
+        detached
     }
 
     /// Adopts a live detached session into this window, swapping its dirty notifier to
@@ -314,6 +346,7 @@ impl SessionManager {
         }
         self.sessions
             .insert(session_id, SessionEntry { worker, dirty_slot });
+        tracing::info!(%session_id, "adopted detached session into window");
     }
 
     /// Hot-swaps the underlying [`SessionTransport`] for an existing live or parked worker
@@ -328,12 +361,19 @@ impl SessionManager {
         target: &SessionTarget,
         plugin_host: &PluginHost,
     ) -> Result<(), TransportError> {
+        tracing::info!(%session_id, transport = %target.transport_id, "replacing session transport");
         let entry = self
             .sessions
             .get(&session_id)
             .ok_or(TransportError::Closed)?;
-        let transport = Self::build_transport(session_id, target, plugin_host)?;
-        entry.worker.replace_transport(transport)
+        let transport = Self::build_transport(session_id, target, plugin_host).map_err(|err| {
+            tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to build replacement transport");
+            err
+        })?;
+        entry.worker.replace_transport(transport).map_err(|err| {
+            tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to send replacement transport");
+            err
+        })
     }
 
     /// Broadcasts a [`TransportControl`] signal (e.g. `CONTROL_SYSTEM_WAKE` or
@@ -387,17 +427,35 @@ impl SessionManager {
         if let Some(ref hub) = self.hub {
             hub.remove_session_control_route(session_id);
         }
-        if let Some(entry) = self.sessions.remove(&session_id) {
+        let had_terminal = if let Some(entry) = self.sessions.remove(&session_id) {
             entry.worker.close();
-        }
-        if let Some(entry) = self.desktop_sessions.remove(&session_id) {
+            true
+        } else {
+            false
+        };
+        let had_desktop = if let Some(entry) = self.desktop_sessions.remove(&session_id) {
             entry.session.close();
             entry.control_pump.abort();
+            true
+        } else {
+            false
+        };
+        if had_terminal || had_desktop {
+            tracing::info!(%session_id, desktop = had_desktop, "closed session");
         }
     }
 
     /// Gracefully closes all active sessions (invoked on application exit or drop).
     pub fn close_all(&mut self) {
+        let terminal_sessions = self.sessions.len();
+        let desktop_sessions = self.desktop_sessions.len();
+        if terminal_sessions > 0 || desktop_sessions > 0 {
+            tracing::info!(
+                terminal_sessions,
+                desktop_sessions,
+                "closing all window sessions"
+            );
+        }
         let drained: Vec<(SessionId, SessionEntry)> = self.sessions.drain().collect();
         for (sid, entry) in drained {
             if let Some(ref hub) = self.hub {

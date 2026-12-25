@@ -6493,6 +6493,7 @@ dependencies = [
  "gpui-kit",
  "hex",
  "image",
+ "libc",
  "lru",
  "parking_lot 0.13.0",
  "pawsh-components",

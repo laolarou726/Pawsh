@@ -100,8 +100,10 @@ fn parse_notification_target(tag: &str) -> Option<NotificationFocusTarget> {
 
 fn handle_system_notification_response(tag: &str, cx: &mut App) {
     let Some(target) = parse_notification_target(tag) else {
+        tracing::debug!(tag, "ignoring unrecognized system notification tag");
         return;
     };
+    tracing::info!(tag, ?target, "system notification activated");
     cx.activate(true);
 
     let windows: Vec<(AnyWindowHandle, Entity<PawshWorkbench>)> = all_workbench_windows(cx);
@@ -197,6 +199,7 @@ fn handle_global_plugin_command(action: &DispatchPluginCommand, cx: &mut App) {
 
 fn handle_global_quake_hotkey(cx: &mut App) {
     let Some((handle, wb_entity)) = select_quake_target_window(cx) else {
+        tracing::debug!("global Quake hotkey fired with no target window");
         return;
     };
     let visible = handle
@@ -206,6 +209,7 @@ fn handle_global_quake_hotkey(cx: &mut App) {
             })
         })
         .unwrap_or(false);
+    tracing::info!(visible, "global Quake hotkey toggled visor");
     if visible {
         cx.activate(true);
     }
@@ -215,6 +219,7 @@ fn handle_app_reopen(cx: &mut App) {
     let Some((handle, wb_entity)) = select_quake_target_window(cx) else {
         return;
     };
+    tracing::info!("application reopen event received");
     cx.activate(true);
     let _ = handle.update(cx, |_, window, cx| {
         wb_entity.update(cx, |wb, cx| {
@@ -276,8 +281,16 @@ fn handle_platform_open_urls(urls: &[String], cx: &mut App) {
         .filter_map(|u| parse_file_url_directory(u))
         .collect();
     if dirs.is_empty() {
+        tracing::debug!(
+            url_count = urls.len(),
+            "ignoring platform open URLs with no local directories"
+        );
         return;
     }
+    tracing::info!(
+        dir_count = dirs.len(),
+        "handling platform open URL directories"
+    );
     if dispatch_platform_open_dirs(&dirs, cx) {
         return;
     }
@@ -417,6 +430,7 @@ fn spawn_main_workbench_window(
             gpui_window_bounds_from_persisted,
         );
     let options = pawsh_window_options_with_bounds(primary_window_bounds, None, window_background);
+    let has_primary_restore = primary_restored.is_some();
     let primary_mode = primary_restored.map_or(
         WorkbenchStartupMode::Default,
         WorkbenchStartupMode::RestoreWindow,
@@ -425,6 +439,14 @@ fn spawn_main_workbench_window(
     let config_store_extra = config_store.clone();
     let config_extra = config.clone();
     let cli_extra = cli_opts.clone();
+    let restored_count = restored_windows.len();
+    tracing::info!(
+        has_primary_restore,
+        secondary_restored = restored_count,
+        restore_workspace = config.workspace.restore_workspace,
+        background = ?window_background,
+        "opening Pawsh main workbench window"
+    );
 
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
@@ -443,6 +465,7 @@ fn spawn_main_workbench_window(
 
     cx.spawn(async move |cx| match opening.await {
         Ok((main_handle, _)) => {
+            tracing::info!("Pawsh main workbench window opened");
             let _ = main_handle.update(cx, |_, main_window, _| {
                 main_window.activate_window();
             });
@@ -502,10 +525,9 @@ fn spawn_main_workbench_window(
                 )
             })
         });
-        cx.spawn(async move |_cx| {
-            if let Err(err) = extra_opening.await {
-                tracing::warn!(?err, "failed to open restored secondary Pawsh window");
-            }
+        cx.spawn(async move |_cx| match extra_opening.await {
+            Ok(_) => tracing::info!("opened restored secondary Pawsh window"),
+            Err(err) => tracing::warn!(?err, "failed to open restored secondary Pawsh window"),
         })
         .detach();
     }
@@ -617,14 +639,32 @@ fn main() {
         std::process::exit(0);
     }
 
-    let config = config_store.load_config_or_default();
+    let (config, config_load_err) = match config_store.load_config() {
+        Ok(cfg) => (cfg, None),
+        Err(err) => (AppConfig::default(), Some(err)),
+    };
 
     // 1. Initialize unified Core + plugin i18n registry (`en` & `zh-CN`) before plugin init.
     init_app_i18n(config.ui.locale);
 
-    // 2. Initialize non-blocking rotating file logging runtime (kept alive until exit).
+    // 2. Initialize non-blocking rotating file logging runtime, panic hook, and native OS crash handler.
     let log_runtime = LogRuntime::init(&config.logging, config_store.root_dir());
     LogRuntime::install_panic_hook(&log_runtime);
+    pawsh_app::crash_handler::install_native_crash_handler(&log_runtime.log_dir(), "pawsh");
+
+    if let Some(err) = config_load_err {
+        tracing::error!(
+            path = %config_store.config_path().display(),
+            %err,
+            "failed to load config.toml on startup; using default configuration"
+        );
+    } else {
+        tracing::info!(
+            path = %config_store.config_path().display(),
+            locale = ?config.ui.locale,
+            "loaded Pawsh configuration"
+        );
+    }
 
     // 3. Build shared multi-window I/O runtime & cross-window WorkspaceHub service.
     let shared_runtime =
@@ -643,6 +683,8 @@ fn main() {
     let mut ui_extensions = UiExtensionRegistry::new();
 
     let (domain_plugins, ui_plugins) = create_builtin_plugins(config_store.root_dir());
+    let domain_count = domain_plugins.len();
+    let ui_count = ui_plugins.len();
     for res in plugin_host.register_batch(domain_plugins) {
         if let Err(err) = res {
             tracing::warn!(%err, "failed to register built-in domain plugin");
@@ -651,6 +693,16 @@ fn main() {
     ui_extensions.register_batch(ui_plugins);
 
     let cli_opts = parse_cli_args(&raw_args, plugin_host.cli_flags());
+    tracing::info!(
+        domain_plugins = domain_count,
+        ui_plugins = ui_count,
+        no_plugins = cli_opts.no_plugins,
+        open_settings = cli_opts.open_settings,
+        has_cwd = cli_opts.initial_cwd.is_some(),
+        has_exec = cli_opts.exec_command.is_some(),
+        plugin_flag_count = cli_opts.plugin_flags.len(),
+        "registered built-in plugins and parsed CLI arguments"
+    );
     if cli_opts.show_help {
         use std::io::Write as _;
 
@@ -698,7 +750,10 @@ fn main() {
         }
         let (watcher_handle, watch_rx) =
             match pawsh_app::bootstrap::start_external_plugin_watcher(&ext_host) {
-                Ok((h, rx)) => (Some(Arc::new(h)), Some(rx)),
+                Ok((h, rx)) => {
+                    tracing::info!("external plugin runtime and hot-reload watcher initialized");
+                    (Some(Arc::new(h)), Some(rx))
+                }
                 Err(err) => {
                     tracing::warn!(%err, "failed to start external plugins hot-reload watcher");
                     (None, None)
@@ -710,7 +765,14 @@ fn main() {
     // 3c. Start authenticated local IPC server (`P2.2`) so `pawsh cli` & single-instance reuse work.
     let (ipc_server_handle, ipc_cmd_rx) =
         match start_app_ipc_server(shared_runtime.handle(), config_store.root_dir()) {
-            Ok((handle, rx)) => (Some(Arc::new(handle)), Some(rx)),
+            Ok((handle, rx)) => {
+                tracing::info!(
+                    ipc_dir = %handle.ipc_dir().display(),
+                    transport = ?handle.transport(),
+                    "Pawsh local IPC server ready"
+                );
+                (Some(Arc::new(handle)), Some(rx))
+            }
             Err(err) => {
                 tracing::warn!(%err, "failed to start Pawsh local IPC server");
                 (None, None)
@@ -743,7 +805,13 @@ fn main() {
             ConfigWatchOptions::default(),
             move |ev| tokio_tx.send(ev).is_ok(),
         ) {
-            Ok(handle) => (Some(Arc::new(handle)), Some(tokio_rx)),
+            Ok(handle) => {
+                tracing::info!(
+                    config_dir = %config_store.root_dir().display(),
+                    "external config.toml hot-reload watcher started"
+                );
+                (Some(Arc::new(handle)), Some(tokio_rx))
+            }
             Err(err) => {
                 tracing::warn!(%err, "failed to start external config.toml hot-reload watcher");
                 (None, None)
@@ -782,6 +850,13 @@ fn main() {
         cx.on_system_notification_response(|response, cx| {
             handle_system_notification_response(&response.tag, cx);
         });
+
+        let log_runtime_for_quit = Arc::clone(&log_runtime);
+        cx.on_app_quit(move |_cx| {
+            log_runtime_for_quit.log_shutdown_summary();
+            async {}
+        })
+        .detach();
 
         // Handle OS file/folder open URLs (e.g. macOS Dock Recent Documents or folder drag).
         cx.spawn(async move |cx| {
@@ -916,6 +991,7 @@ fn main() {
         }
 
         if cli_opts.should_show_oobe(config.is_first_run()) {
+            tracing::info!("launching first-run OOBE setup wizard");
             let launch = OobeLaunchConfig::from_app_config(&config, ThemeTone::Dark);
             let available_themes = launch.themes.clone();
             let mut pending = Some((config_store, config, plugin_host, ui_extensions, cli_opts));
@@ -929,6 +1005,11 @@ fn main() {
 
                 result.persist_color_overrides(config_store.root_dir(), &available_themes);
                 result.apply_to_app_config(&mut config);
+                tracing::info!(
+                    locale = ?config.ui.locale,
+                    theme = %result.active_theme_id,
+                    "OOBE setup wizard completed"
+                );
                 init_app_i18n(config.ui.locale);
                 if let Err(err) = config_store.save_config(&config) {
                     tracing::warn!(?err, "failed to save OOBE configuration");
@@ -977,8 +1058,8 @@ fn main() {
         ipc.shutdown();
     }
 
-    // Ensure any remaining buffered log records flush cleanly on process exit.
-    log_runtime_for_exit.flush();
+    // Emit shutdown summary (idempotent) and flush any remaining buffered log records.
+    log_runtime_for_exit.log_shutdown_summary();
 }
 
 #[cfg(test)]

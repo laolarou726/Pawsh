@@ -10,12 +10,15 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_config::LogConfig;
 use pawsh_core::{
     LogGuard, LogLevel, LogRotationConfig, LogStatsSnapshot, NonBlockingLogSink,
-    NonBlockingLogWriter, validate_writable_log_dir,
+    NonBlockingLogWriter, active_log_file_path, extract_panic_payload, is_in_isolated_panic_scope,
+    list_crash_files, validate_writable_log_dir,
 };
+use std::backtrace::Backtrace;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -175,6 +178,8 @@ pub struct LogRuntime {
     reload_handle: Option<reload::Handle<EnvFilter, Registry>>,
     sink_slot: Arc<ArcSwapOption<NonBlockingLogSink>>,
     guard: Mutex<Option<LogGuard>>,
+    started_at: Instant,
+    shutdown_logged: AtomicBool,
     is_noop: bool,
 }
 
@@ -201,6 +206,8 @@ impl LogRuntime {
             reload_handle: None,
             sink_slot: Arc::new(ArcSwapOption::empty()),
             guard: Mutex::new(None),
+            started_at: Instant::now(),
+            shutdown_logged: AtomicBool::new(false),
             is_noop: true,
         })
     }
@@ -217,12 +224,16 @@ impl LogRuntime {
         let rot_cfg = clamped.to_rotation_config(config_root);
         let enabled = Arc::new(AtomicBool::new(clamped.enabled));
 
-        let env_filter = EnvFilter::try_from_default_env()
+        let env_filter = EnvFilter::try_from_env("PAWSH_LOG")
+            .or_else(|_| EnvFilter::try_from_default_env())
             .unwrap_or_else(|_| build_filter_for_level(clamped.level));
         let (filter_layer, reload_handle) = reload::Layer::new(env_filter);
 
         let env_stderr = std::env::var("PAWSH_LOG_STDERR").ok();
-        let stderr_enabled = resolve_stderr_enabled(env_stderr.as_deref(), cfg!(debug_assertions));
+        let stderr_enabled = resolve_stderr_enabled(
+            env_stderr.as_deref(),
+            cfg!(debug_assertions) || clamped.stderr_enabled,
+        );
         let env_format = std::env::var("PAWSH_LOG_FORMAT").ok();
         let log_format = resolve_log_format(env_format.as_deref());
 
@@ -238,6 +249,9 @@ impl LogRuntime {
                 .with_ansi(false)
                 .with_target(true)
                 .with_thread_names(true)
+                .with_thread_ids(true)
+                .with_file(true)
+                .with_line_number(true)
                 .with_writer(toggleable)
                 .boxed(),
             LogFormat::Json => fmt::layer()
@@ -246,6 +260,9 @@ impl LogRuntime {
                 .with_span_list(true)
                 .with_target(true)
                 .with_thread_names(true)
+                .with_thread_ids(true)
+                .with_file(true)
+                .with_line_number(true)
                 .with_writer(toggleable)
                 .boxed(),
         };
@@ -272,14 +289,35 @@ impl LogRuntime {
             .is_ok();
 
         if installed {
+            let log_file = active_log_file_path(&outcome.active_dir, "pawsh");
             tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                profile = if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                },
+                os = std::env::consts::OS,
+                arch = std::env::consts::ARCH,
+                pid = std::process::id(),
                 log_dir = %outcome.active_dir.display(),
+                log_file = %log_file.display(),
                 level = %clamped.level,
                 format = log_format.as_str(),
+                max_file_size_mb = clamped.max_file_size_mb,
+                max_rotated_files = clamped.max_rotated_files,
                 file_logging = clamped.enabled,
                 stderr_logging = stderr_enabled,
                 "Pawsh logging initialized"
             );
+            let prior_crashes = list_crash_files(&outcome.active_dir);
+            if let Some(latest) = prior_crashes.first() {
+                tracing::warn!(
+                    count = prior_crashes.len(),
+                    latest = %latest.display(),
+                    "previous crash report(s) detected in logs directory"
+                );
+            }
             if let Some((ref failed_dir, ref err_msg)) = outcome.fallback_warning {
                 tracing::warn!(
                     requested_dir = %failed_dir.display(),
@@ -298,6 +336,8 @@ impl LogRuntime {
             reload_handle: installed.then_some(reload_handle),
             sink_slot,
             guard: Mutex::new(outcome.guard),
+            started_at: Instant::now(),
+            shutdown_logged: AtomicBool::new(false),
             is_noop: false,
         })
     }
@@ -325,8 +365,32 @@ impl LogRuntime {
 
     /// Enables or disables rotating file writes live with zero restart.
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Relaxed);
-        tracing::info!(file_logging = enabled, "Pawsh file logging toggled");
+        if enabled {
+            self.enabled.store(true, Ordering::Relaxed);
+            tracing::info!(file_logging = true, "Pawsh file logging enabled");
+        } else {
+            let was_enabled = self.enabled.load(Ordering::Relaxed);
+            if was_enabled {
+                tracing::info!(file_logging = false, "Pawsh file logging disabled");
+                self.flush();
+            }
+            self.enabled.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Updates rotation size and retention limits live on the background writer thread.
+    pub fn update_rotation(&self, cfg: &LogConfig) {
+        let clamped = cfg.clamped();
+        let max_file_bytes = u64::from(clamped.max_file_size_mb) * 1024 * 1024;
+        let max_files = clamped.max_rotated_files as usize;
+        if let Some(guard) = self.guard.lock().as_ref() {
+            guard.update_rotation(max_file_bytes, max_files);
+        }
+        tracing::info!(
+            max_file_size_mb = clamped.max_file_size_mb,
+            max_rotated_files = clamped.max_rotated_files,
+            "Pawsh log rotation settings updated live"
+        );
     }
 
     /// Updates the live `tracing` [`EnvFilter`] level dynamically without restarting.
@@ -365,6 +429,7 @@ impl LogRuntime {
 
         self.log_dir.write().clone_from(&target_dir);
         *self.fallback_warning.lock() = None;
+        crate::crash_handler::update_native_crash_paths(&target_dir, "pawsh");
         tracing::info!(
             log_dir = %target_dir.display(),
             "Pawsh log directory updated live"
@@ -379,37 +444,120 @@ impl LogRuntime {
         }
     }
 
-    /// Installs a panic hook that records panics into the rotating log file and flushes
-    /// buffered records before chaining to the previous hook.
+    /// Logs a single structured shutdown summary with uptime and writer telemetry, then flushes.
+    pub fn log_shutdown_summary(&self) {
+        if !self.shutdown_logged.swap(true, Ordering::AcqRel) {
+            let uptime_secs = self.started_at.elapsed().as_secs();
+            let stats = self.stats().unwrap_or_default();
+            tracing::info!(
+                uptime_secs,
+                records_written = stats.records_written,
+                bytes_written = stats.bytes_written,
+                records_dropped = stats.records_dropped,
+                write_errors = stats.write_errors,
+                rotations = stats.rotations,
+                "Pawsh shutting down"
+            );
+        }
+        self.flush();
+    }
+
+    /// Installs a panic hook that captures a backtrace, logs isolated and fatal panics into the
+    /// rotating log file, writes a standalone crash report for fatal panics (and falls back to
+    /// an emergency synchronous write when the background sink is unavailable/disabled), and
+    /// flushes buffered records before chaining to the previous hook.
     pub fn install_panic_hook(runtime: &Arc<Self>) {
         let weak = Arc::downgrade(runtime);
         let prev_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let current = std::thread::current();
             let thread_name = current.name().unwrap_or("<unnamed>");
+            let thread_id = format!("{:?}", current.id());
             let location = info
                 .location()
                 .map_or_else(|| "<unknown>".to_string(), ToString::to_string);
-            let payload = if let Some(msg) = info.payload().downcast_ref::<&str>() {
-                *msg
-            } else if let Some(msg) = info.payload().downcast_ref::<String>() {
-                msg.as_str()
+            let payload = extract_panic_payload(info.payload());
+            let isolated = is_in_isolated_panic_scope();
+            let backtrace = Backtrace::force_capture().to_string();
+            let profile = if cfg!(debug_assertions) {
+                "debug"
             } else {
-                "<non-string panic payload>"
+                "release"
             };
+            let pid = std::process::id();
 
             if thread_name != "pawsh-log" {
                 tracing::error!(
+                    fatal = !isolated,
+                    version = env!("CARGO_PKG_VERSION"),
+                    profile,
+                    os = std::env::consts::OS,
+                    arch = std::env::consts::ARCH,
+                    pid,
                     thread = %thread_name,
+                    thread_id = %thread_id,
                     location = %location,
                     payload = %payload,
+                    backtrace = %backtrace,
                     "Pawsh panic"
                 );
-                if let Some(rt) = weak.upgrade()
-                    && let Some(guard_slot) = rt.guard.try_lock()
-                    && let Some(guard) = guard_slot.as_ref()
-                {
-                    guard.flush();
+
+                let mut flushed_via_guard = false;
+                if let Some(rt) = weak.upgrade() {
+                    let log_dir = rt.log_dir.try_read().map(|g| g.clone());
+                    let file_enabled = rt.is_enabled();
+                    let stats = rt.stats();
+                    let uptime_secs = rt.started_at.elapsed().as_secs();
+
+                    if file_enabled
+                        && let Some(guard_slot) = rt.guard.try_lock()
+                        && let Some(guard) = guard_slot.as_ref()
+                    {
+                        guard.flush();
+                        flushed_via_guard = true;
+                    }
+
+                    if !isolated && let Some(dir) = log_dir {
+                        let active_log = active_log_file_path(&dir, "pawsh");
+                        let report = crate::crash_handler::PanicCrashReport {
+                            version: env!("CARGO_PKG_VERSION"),
+                            profile,
+                            os: std::env::consts::OS,
+                            arch: std::env::consts::ARCH,
+                            pid,
+                            uptime_secs,
+                            thread_name,
+                            thread_id: &thread_id,
+                            location: &location,
+                            payload: &payload,
+                            backtrace: &backtrace,
+                            active_log_file: &active_log,
+                            stats,
+                        };
+                        let report_text = crate::crash_handler::format_panic_crash_report(&report);
+                        if let Ok(crash_path) =
+                            crate::crash_handler::write_panic_crash_report(&dir, &report)
+                        {
+                            tracing::error!(
+                                crash_file = %crash_path.display(),
+                                "wrote panic crash report"
+                            );
+                            if flushed_via_guard
+                                && let Some(guard_slot) = rt.guard.try_lock()
+                                && let Some(guard) = guard_slot.as_ref()
+                            {
+                                guard.flush();
+                            }
+                        }
+
+                        if !flushed_via_guard {
+                            let _ = NonBlockingLogSink::write_emergency_sync(
+                                &dir,
+                                "pawsh",
+                                report_text.as_bytes(),
+                            );
+                        }
+                    }
                 }
             }
 
@@ -460,6 +608,8 @@ impl LogRuntime {
             reload_handle: None,
             sink_slot: Arc::new(ArcSwapOption::new(outcome.sink.map(Arc::new))),
             guard: Mutex::new(outcome.guard),
+            started_at: Instant::now(),
+            shutdown_logged: AtomicBool::new(false),
             is_noop: false,
         })
     }
@@ -495,12 +645,20 @@ pub fn resolve_log_format(env_override: Option<&str>) -> LogFormat {
 }
 
 /// Builds a quiet-by-default [`EnvFilter`] applying `level` to Pawsh crates while keeping
-/// noisy GPU/font dependencies at `warn` unless `Trace` is explicitly requested.
+/// noisy GPU/font/network dependencies restrained according to `level`.
 pub fn build_filter_for_level(level: LogLevel) -> EnvFilter {
-    let lvl = level.as_filter_str();
     let spec = match level {
+        LogLevel::Error => "error".to_string(),
+        LogLevel::Warn => "warn".to_string(),
+        LogLevel::Info => {
+            "info,gpui=warn,wgpu=warn,naga=warn,cosmic_text=warn,russh=warn,hyper=warn,hyper_util=warn,h2=warn,reqwest=warn,rustls=warn,ironrdp=warn"
+                .to_string()
+        }
+        LogLevel::Debug => {
+            "debug,gpui=warn,wgpu=warn,naga=warn,cosmic_text=warn,russh=info,hyper=warn,hyper_util=warn,h2=warn,reqwest=info,rustls=warn,ironrdp=info"
+                .to_string()
+        }
         LogLevel::Trace => "trace".to_string(),
-        _ => format!("{lvl},gpui=warn,wgpu=warn,naga=warn,cosmic_text=warn,russh=warn"),
     };
     EnvFilter::new(spec)
 }
@@ -513,7 +671,15 @@ mod tests {
     #[test]
     fn build_filter_for_all_log_levels_succeeds() {
         for lvl in LogLevel::ALL {
-            let _ = build_filter_for_level(lvl);
+            let filter = build_filter_for_level(lvl);
+            let rendered = filter.to_string();
+            if lvl == LogLevel::Error {
+                assert_eq!(rendered, "error");
+                assert!(!rendered.contains("=warn"));
+            }
+            if lvl == LogLevel::Warn {
+                assert_eq!(rendered, "warn");
+            }
         }
     }
 

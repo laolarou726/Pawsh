@@ -1771,6 +1771,7 @@ impl PawshWorkbench {
     ) {
         self.state.config.ui.locale = configured;
         let resolved = self.state.config.ui.resolved_locale();
+        tracing::info!(locale = ?resolved, "application locale updated");
         self.sync_active_locale(resolved, true, queue, window, cx);
         self.schedule_debounced_save(cx);
         if cx.has_global::<AppSharedContext>() {
@@ -1828,6 +1829,7 @@ impl PawshWorkbench {
             .config
             .plugins
             .set_enabled(plugin_id.as_str(), enabled);
+        tracing::info!(plugin = %plugin_id, enabled, "plugin toggled live");
         let root_dir = self.state.config_store.root_dir().to_path_buf();
 
         if enabled {
@@ -1866,7 +1868,7 @@ impl PawshWorkbench {
                     );
                 }
                 Err(err) => {
-                    tracing::warn!(plugin = %plugin_id, %err, "failed to activate plugin");
+                    tracing::error!(plugin = %plugin_id, %err, "failed to activate plugin");
                 }
             }
         } else {
@@ -1928,6 +1930,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        tracing::debug!(command = %cmd_id, "invoking command");
         // Core built-in commands
         match cmd_id.as_str() {
             "core.new_tab" => {
@@ -3907,15 +3910,19 @@ impl PawshWorkbench {
         let mut persist = false;
         match action {
             CoreUpdateAction::CheckNow => {
+                tracing::info!("user triggered manual update check");
                 self.updater.check_now(true);
             }
             CoreUpdateAction::DownloadUpdate => {
+                tracing::info!("user triggered update download");
                 self.updater.start_download();
             }
             CoreUpdateAction::CancelDownload => {
+                tracing::info!("user cancelled update download");
                 self.updater.cancel_download();
             }
             CoreUpdateAction::InstallAndRestart => {
+                tracing::info!("user triggered update install and restart");
                 let rx = self.updater.install_ready_update();
                 cx.spawn(async move |this, cx| {
                     if let Ok(outcome) = rx.await {
@@ -3951,6 +3958,7 @@ impl PawshWorkbench {
                 persist = true;
             }
             CoreUpdateAction::SetChannel(channel) => {
+                tracing::info!(?channel, "update channel changed");
                 self.state.config.update.channel = channel;
                 self.updater.update_settings(&self.state.config.update);
                 persist = true;
