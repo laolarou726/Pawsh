@@ -2,17 +2,23 @@
 //! registration, and the unified deferred [`HostAction`] / [`CoreTerminalAction`] dispatcher.
 
 use crate::core_settings::{
-    CoreKeybindingsAction, CorePluginsAction, CoreTerminalAction, CoreUpdateAction,
-    CoreWorkspaceAction, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
-    TerminalAdvancedAction, apply_terminal_advanced_action,
+    CoreKeybindingsAction, CorePluginsAction, CoreSettingsSearchAction, CoreTerminalAction,
+    CoreUpdateAction, CoreWorkspaceAction, KeybindingsFilterMode, SettingsHighlightTarget,
+    TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TerminalAdvancedAction,
+    apply_terminal_advanced_action,
 };
 #[cfg(feature = "plugin-recorder")]
 use crate::i18n::WorkbenchKey;
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::close_confirm::CloseConfirmIntent;
+use crate::workbench::state::PopoverWorkingDirSelection;
 use crate::workbench::titlebar::{
-    CORE_CMD_OPEN_FOLDER, CORE_CMD_WORKSPACE_OPEN_PREFIX, CORE_CMD_WORKSPACE_SPLIT_PREFIX,
+    CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER, CORE_CMD_OPEN_FOLDER, CORE_CMD_OPEN_FOLDER_SPLIT,
+    CORE_CMD_POPOVER_CWD_BROWSE, CORE_CMD_POPOVER_CWD_CURRENT, CORE_CMD_POPOVER_CWD_DEFAULT,
+    CORE_CMD_POPOVER_CWD_SET_PREFIX, CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX,
+    CORE_CMD_POPOVER_PICK_FOLDER_PROFILE_PREFIX, CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX,
+    CORE_CMD_WORKSPACE_OPEN_PREFIX, CORE_CMD_WORKSPACE_SPLIT_PREFIX,
     CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX, CORE_POPOVER_LOCAL_PROFILES,
 };
 use crate::workbench::workspace_persistence::unix_epoch_ms;
@@ -23,7 +29,7 @@ use gpui_kit::{
 use pawsh_components::TextEditState;
 use pawsh_config::{
     AudioBellMode, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
-    TerminalSettings,
+    NewSessionWorkingDirMode, TerminalSettings, normalize_workspace_folder_path,
 };
 use pawsh_core::{
     CommandBlockId, KeyCode, Locale, Modifiers, PluginId, SessionId, SpatialDirection,
@@ -53,6 +59,7 @@ mod gpui_actions {
         [
             Quit,
             NewLocalTab,
+            OpenFolderTab,
             ToggleLocalProfiles,
             OpenProfile1,
             OpenProfile2,
@@ -128,7 +135,24 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         )
         .with_description("Choose a local workspace folder to open in a new terminal tab")
         .with_category("Terminal")
-        .with_icon(IconName::FolderOpen.asset_path()),
+        .with_icon(IconName::FolderOpen.asset_path())
+        .with_shortcut_hints("⌘⇧O", "Ctrl+Shift+O"),
+        CommandSpec::new(
+            CORE_CMD_OPEN_FOLDER_SPLIT,
+            owner.clone(),
+            "Open Folder in Split Pane…",
+        )
+        .with_description("Choose a local workspace folder to open in a split terminal pane")
+        .with_category("Terminal")
+        .with_icon(IconName::SplitHorizontal.asset_path()),
+        CommandSpec::new(
+            CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER,
+            owner.clone(),
+            "New Local Tab in Current Folder",
+        )
+        .with_description("Open a new local terminal tab in the active tab's working folder")
+        .with_category("Terminal")
+        .with_icon(IconName::Folder.asset_path()),
         CommandSpec::new("core.new_window", owner.clone(), "New Window")
             .with_description("Open a new terminal window")
             .with_category("Window")
@@ -433,6 +457,13 @@ pub fn core_default_keybindings(split_close_active: bool) -> Vec<CoreActionDefau
             category: "Terminal",
             macos: &["cmd-t"],
             other: &["ctrl-shift-t"],
+        },
+        CoreActionDefault {
+            action_id: CORE_CMD_OPEN_FOLDER,
+            fallback_title: "Open Folder in New Tab…",
+            category: "Terminal",
+            macos: &["cmd-shift-o"],
+            other: &["ctrl-shift-o"],
         },
         CoreActionDefault {
             action_id: "core.reopen_closed_tab",
@@ -859,6 +890,14 @@ pub fn sync_keybindings(
                 &NewLocalTab,
                 cx,
             ),
+            CORE_CMD_OPEN_FOLDER => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenFolderTab,
+                cx,
+            ),
             "core.reopen_closed_tab" => push_core_action_bindings(
                 &mut bindings,
                 def.action_id,
@@ -1257,8 +1296,7 @@ impl PawshWorkbench {
                 self.open_new_tab(&target, window, cx);
             }
             HostAction::OpenLocalTab => {
-                let target = self.state.default_local_target();
-                self.open_new_tab(&target, window, cx);
+                self.open_local_session_with_policy(None, None, window, cx);
             }
             HostAction::CloseTab(tab_id) | HostAction::ClosePluginTab { tab_id } => {
                 self.close_tab_by_id(tab_id, window, cx);
@@ -1342,9 +1380,12 @@ impl PawshWorkbench {
                 {
                     self.set_active_popover(None, cx);
                 }
-                if let Some((pane_id, _)) = self.state.active_pane_and_session() {
-                    let chosen = target.unwrap_or_else(|| self.state.default_local_target());
-                    self.split_pane_with_target(pane_id, direction, &chosen, window, cx);
+                if let Some(chosen) = target {
+                    if let Some((pane_id, _)) = self.state.active_pane_and_session() {
+                        self.split_pane_with_target(pane_id, direction, &chosen, window, cx);
+                    }
+                } else {
+                    self.open_local_session_with_policy(None, Some(direction), window, cx);
                 }
             }
             HostAction::ClosePane(pane_id) => {
@@ -1386,6 +1427,7 @@ impl PawshWorkbench {
             HostAction::OpenOverlay(id) => {
                 self.set_active_popover(None, cx);
                 self.set_active_overlay(Some(id), cx);
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.terminal_ui.clear_input_focus();
                 self.state.plugins_ui.clear_input_focus();
                 self.ensure_workbench_focus(window, cx);
@@ -1404,6 +1446,7 @@ impl PawshWorkbench {
                     self.set_active_overlay(None, cx);
                 } else {
                     self.set_active_overlay(Some(id), cx);
+                    self.state.settings_search_ui.clear_input_focus();
                     self.state.terminal_ui.clear_input_focus();
                     self.state.plugins_ui.clear_input_focus();
                 }
@@ -1484,6 +1527,7 @@ impl PawshWorkbench {
                         shared.publish_plugin_config(&pid, cfg_clone);
                     });
                 }
+                self.state.settings_search_ui.bump_plugin_config_revision();
                 self.schedule_debounced_save(cx);
             }
             HostAction::ApplySyncedConfig {
@@ -1491,6 +1535,7 @@ impl PawshWorkbench {
                 reload_custom_themes,
             } => {
                 self.apply_synced_config(config, reload_custom_themes, window, cx);
+                self.state.settings_search_ui.bump_plugin_config_revision();
             }
             HostAction::SetLocale(locale) => {
                 self.apply_locale_setting(Some(locale), queue, window, cx);
@@ -1900,7 +1945,76 @@ impl PawshWorkbench {
                 return;
             }
             CORE_CMD_OPEN_FOLDER => {
-                self.open_workspace_folder_picker(window, cx);
+                self.open_workspace_folder_picker_for_target(None, None, window, cx);
+                return;
+            }
+            CORE_CMD_OPEN_FOLDER_SPLIT => {
+                self.open_workspace_folder_picker_for_target(
+                    None,
+                    Some(SplitDirection::Horizontal),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER => {
+                self.open_local_tab_in_current_folder(window, cx);
+                return;
+            }
+            CORE_CMD_POPOVER_CWD_DEFAULT => {
+                self.state.popover_working_dir = PopoverWorkingDirSelection::Default;
+                cx.notify();
+                return;
+            }
+            CORE_CMD_POPOVER_CWD_CURRENT => {
+                if self.active_local_working_dir(cx).is_some() {
+                    self.state.popover_working_dir = PopoverWorkingDirSelection::CurrentTab;
+                    cx.notify();
+                }
+                return;
+            }
+            CORE_CMD_POPOVER_CWD_BROWSE => {
+                self.open_popover_working_dir_picker(window, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_POPOVER_CWD_SET_PREFIX) => {
+                let raw_path = &other[CORE_CMD_POPOVER_CWD_SET_PREFIX.len()..];
+                if let Some(norm) = normalize_workspace_folder_path(raw_path) {
+                    self.state.popover_working_dir =
+                        PopoverWorkingDirSelection::Custom(std::path::PathBuf::from(norm));
+                    cx.notify();
+                }
+                return;
+            }
+            other if other.starts_with(CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX) => {
+                if let Ok(idx) =
+                    other[CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX.len()..].parse::<usize>()
+                {
+                    self.launch_local_profile_from_popover(idx, None, window, cx);
+                }
+                return;
+            }
+            other if other.starts_with(CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX) => {
+                if let Ok(idx) =
+                    other[CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX.len()..].parse::<usize>()
+                {
+                    self.launch_local_profile_from_popover(
+                        idx,
+                        Some(SplitDirection::Horizontal),
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+            other if other.starts_with(CORE_CMD_POPOVER_PICK_FOLDER_PROFILE_PREFIX) => {
+                if let Ok(idx) =
+                    other[CORE_CMD_POPOVER_PICK_FOLDER_PROFILE_PREFIX.len()..].parse::<usize>()
+                    && let Some(profile) = self.state.local_profiles.profiles.get(idx)
+                {
+                    let target = profile.to_session_target();
+                    self.open_workspace_folder_picker_for_target(Some(target), None, window, cx);
+                }
                 return;
             }
             other if other.starts_with(CORE_CMD_WORKSPACE_OPEN_PREFIX) => {
@@ -1922,7 +2036,8 @@ impl PawshWorkbench {
                 if let Ok(idx) = other["core.profile.".len()..].parse::<usize>()
                     && let Some(profile) = self.state.local_profiles.profiles.get(idx)
                 {
-                    queue.push_back(HostAction::OpenTab(profile.to_session_target()));
+                    let target = profile.to_session_target();
+                    self.open_local_session_with_policy(Some(target), None, window, cx);
                 }
                 return;
             }
@@ -2387,6 +2502,117 @@ impl PawshWorkbench {
                 self.refresh_local_profiles_async(cx);
                 return;
             }
+            CoreTerminalAction::SetNewSessionWorkingDirMode(mode) => {
+                if self.state.config.terminal.new_session_working_dir_mode != mode {
+                    self.state.config.terminal.new_session_working_dir_mode = mode;
+                    if mode != NewSessionWorkingDirMode::Custom {
+                        self.state.terminal_ui.working_dir_focused = false;
+                        self.state
+                            .terminal_ui
+                            .working_dir_input
+                            .collapse_selection();
+                        self.state.terminal_ui.working_dir_error = None;
+                        self.state.terminal_ui.working_dir_status = None;
+                    }
+                    persist = true;
+                }
+            }
+            CoreTerminalAction::SetDefaultWorkingDir(next_dir) => {
+                self.apply_default_working_dir_setting(next_dir, cx);
+                return;
+            }
+            CoreTerminalAction::BrowseDefaultWorkingDir => {
+                self.open_default_working_dir_picker(window, cx);
+                return;
+            }
+            CoreTerminalAction::ClearDefaultWorkingDir => {
+                self.apply_default_working_dir_setting(None, cx);
+                return;
+            }
+            CoreTerminalAction::SetWorkingDirInputFocus(focused) => {
+                self.state.terminal_ui.working_dir_focused = focused;
+                if focused {
+                    self.state.settings_search_ui.clear_input_focus();
+                    if !self.state.terminal_ui.working_dir_dirty
+                        && self.state.terminal_ui.working_dir_input.is_empty()
+                        && let Some(path) =
+                            self.state.config.terminal.normalized_default_working_dir()
+                    {
+                        self.state.terminal_ui.working_dir_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                    self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_input.collapse_selection();
+                    self.state.terminal_ui.font_features_focused = false;
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                    self.state.terminal_ui.log_dir_focused = false;
+                    self.state.terminal_ui.log_dir_input.collapse_selection();
+                } else {
+                    self.state
+                        .terminal_ui
+                        .working_dir_input
+                        .collapse_selection();
+                }
+            }
+            CoreTerminalAction::SetWorkingDirInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
+                if !self.state.terminal_ui.working_dir_dirty
+                    && self.state.terminal_ui.working_dir_input.is_empty()
+                    && let Some(path) = self.state.config.terminal.normalized_default_working_dir()
+                {
+                    self.state.terminal_ui.working_dir_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                self.state.terminal_ui.working_dir_focused = true;
+                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_input.collapse_selection();
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreTerminalAction::ClearWorkingDirInput => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.terminal_ui.working_dir_input.clear();
+                self.state.terminal_ui.working_dir_dirty = true;
+                self.state.terminal_ui.working_dir_focused = true;
+                self.state.terminal_ui.working_dir_error = None;
+                self.state.terminal_ui.working_dir_status = None;
+                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
+                self.state.terminal_ui.log_dir_focused = false;
+                self.state.terminal_ui.log_dir_input.collapse_selection();
+            }
             CoreTerminalAction::AddFontFallback(family) => {
                 if self.state.config.terminal.add_font_fallback(&family) {
                     self.state.terminal_ui.font_input.clear();
@@ -2532,6 +2758,7 @@ impl PawshWorkbench {
             CoreTerminalAction::SetLogDirInputFocus(focused) => {
                 self.state.terminal_ui.log_dir_focused = focused;
                 if focused {
+                    self.state.settings_search_ui.clear_input_focus();
                     if !self.state.terminal_ui.log_dir_dirty
                         && self.state.terminal_ui.log_dir_input.is_empty()
                         && let Some(path) = self.state.config.logging.normalized_log_dir()
@@ -2551,11 +2778,17 @@ impl PawshWorkbench {
                         .terminal_ui
                         .audio_bell_path_input
                         .collapse_selection();
+                    self.state.terminal_ui.working_dir_focused = false;
+                    self.state
+                        .terminal_ui
+                        .working_dir_input
+                        .collapse_selection();
                 } else {
                     self.state.terminal_ui.log_dir_input.collapse_selection();
                 }
             }
             CoreTerminalAction::SetLogDirInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
                 if !self.state.terminal_ui.log_dir_dirty
                     && self.state.terminal_ui.log_dir_input.is_empty()
                     && let Some(path) = self.state.config.logging.normalized_log_dir()
@@ -2576,12 +2809,18 @@ impl PawshWorkbench {
                     .terminal_ui
                     .audio_bell_path_input
                     .collapse_selection();
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .collapse_selection();
                 self.state
                     .terminal_ui
                     .log_dir_input
                     .set_selection(anchor, cursor);
             }
             CoreTerminalAction::ClearLogDirInput => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.terminal_ui.log_dir_input.clear();
                 self.state.terminal_ui.log_dir_dirty = true;
                 self.state.terminal_ui.log_dir_focused = true;
@@ -2599,6 +2838,11 @@ impl PawshWorkbench {
                     .terminal_ui
                     .audio_bell_path_input
                     .collapse_selection();
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .collapse_selection();
             }
             CoreTerminalAction::OpenSetupWizard => {
                 self.open_oobe_setup_window(window, cx);
@@ -2607,6 +2851,7 @@ impl PawshWorkbench {
             CoreTerminalAction::SetFontInputFocus(focused) => {
                 self.state.terminal_ui.font_input_focused = focused;
                 if focused {
+                    self.state.settings_search_ui.clear_input_focus();
                     self.state.terminal_ui.font_features_focused = false;
                     self.state
                         .terminal_ui
@@ -2619,17 +2864,24 @@ impl PawshWorkbench {
                         .collapse_selection();
                     self.state.terminal_ui.log_dir_focused = false;
                     self.state.terminal_ui.log_dir_input.collapse_selection();
+                    self.state.terminal_ui.working_dir_focused = false;
+                    self.state
+                        .terminal_ui
+                        .working_dir_input
+                        .collapse_selection();
                 } else {
                     self.state.terminal_ui.font_input.collapse_selection();
                 }
             }
             CoreTerminalAction::SetFontInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state
                     .terminal_ui
                     .font_input
                     .set_selection(anchor, cursor);
             }
             CoreTerminalAction::ClearFontInput => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.terminal_ui.font_input.clear();
             }
         }
@@ -2659,6 +2911,7 @@ impl PawshWorkbench {
             TerminalAdvancedAction::SetFontFeaturesInputFocus(focused) => {
                 self.state.terminal_ui.font_features_focused = *focused;
                 if *focused {
+                    self.state.settings_search_ui.clear_input_focus();
                     if self.state.terminal_ui.font_features_input.is_empty()
                         && !self.state.config.terminal.font_features.is_empty()
                     {
@@ -2674,6 +2927,11 @@ impl PawshWorkbench {
                         .collapse_selection();
                     self.state.terminal_ui.log_dir_focused = false;
                     self.state.terminal_ui.log_dir_input.collapse_selection();
+                    self.state.terminal_ui.working_dir_focused = false;
+                    self.state
+                        .terminal_ui
+                        .working_dir_input
+                        .collapse_selection();
                 } else {
                     self.state
                         .terminal_ui
@@ -2682,6 +2940,7 @@ impl PawshWorkbench {
                 }
             }
             TerminalAdvancedAction::SetFontFeaturesInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
                 if self.state.terminal_ui.font_features_input.is_empty()
                     && !self.state.config.terminal.font_features.is_empty()
                 {
@@ -2698,6 +2957,11 @@ impl PawshWorkbench {
                     .collapse_selection();
                 self.state.terminal_ui.log_dir_focused = false;
                 self.state.terminal_ui.log_dir_input.collapse_selection();
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .collapse_selection();
                 self.state
                     .terminal_ui
                     .font_features_input
@@ -2716,6 +2980,7 @@ impl PawshWorkbench {
             TerminalAdvancedAction::SetAudioBellPathInputFocus(focused) => {
                 self.state.terminal_ui.audio_bell_path_focused = *focused;
                 if *focused {
+                    self.state.settings_search_ui.clear_input_focus();
                     if self.state.terminal_ui.audio_bell_path_input.is_empty()
                         && let AudioBellMode::Custom(ref path) =
                             self.state.config.terminal.audio_bell
@@ -2732,6 +2997,11 @@ impl PawshWorkbench {
                         .collapse_selection();
                     self.state.terminal_ui.log_dir_focused = false;
                     self.state.terminal_ui.log_dir_input.collapse_selection();
+                    self.state.terminal_ui.working_dir_focused = false;
+                    self.state
+                        .terminal_ui
+                        .working_dir_input
+                        .collapse_selection();
                 } else {
                     self.state
                         .terminal_ui
@@ -2740,6 +3010,7 @@ impl PawshWorkbench {
                 }
             }
             TerminalAdvancedAction::SetAudioBellPathInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
                 if self.state.terminal_ui.audio_bell_path_input.is_empty()
                     && let AudioBellMode::Custom(ref path) = self.state.config.terminal.audio_bell
                 {
@@ -2756,6 +3027,11 @@ impl PawshWorkbench {
                     .collapse_selection();
                 self.state.terminal_ui.log_dir_focused = false;
                 self.state.terminal_ui.log_dir_input.collapse_selection();
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .collapse_selection();
                 self.state
                     .terminal_ui
                     .audio_bell_path_input
@@ -3025,6 +3301,113 @@ impl PawshWorkbench {
         cx.notify();
     }
 
+    /// Handles actions emitted by the Preferences modal global search bar, results pane,
+    /// and jump-to-section context banner.
+    pub fn handle_core_settings_search_action(
+        &mut self,
+        action: CoreSettingsSearchAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CoreSettingsSearchAction::FocusSearch { select_all } => {
+                self.state.settings_search_ui.search_focused = true;
+                if select_all {
+                    self.state.settings_search_ui.search_input.select_all();
+                }
+                self.state.terminal_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = false;
+                self.state
+                    .keybindings_ui
+                    .search_input
+                    .collapse_selection();
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state.plugins_ui.clear_input_focus();
+                self.state.workspace_ui.clear_input_focus();
+            }
+            CoreSettingsSearchAction::BlurSearch => {
+                self.state.settings_search_ui.clear_input_focus();
+            }
+            CoreSettingsSearchAction::SetSearchSelection { anchor, cursor } => {
+                self.state.settings_search_ui.search_focused = true;
+                self.state
+                    .settings_search_ui
+                    .search_input
+                    .set_selection(anchor, cursor);
+                self.state.terminal_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = false;
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state.plugins_ui.clear_input_focus();
+                self.state.workspace_ui.clear_input_focus();
+            }
+            CoreSettingsSearchAction::ClearSearch => {
+                self.state.settings_search_ui.search_input.clear();
+                self.state.settings_search_ui.mark_query_changed();
+            }
+            CoreSettingsSearchAction::ShowResults => {
+                if self.state.settings_search_ui.has_active_query() {
+                    self.state.settings_search_ui.showing_results = true;
+                    self.state.settings_search_ui.results_scroll_dirty.set(true);
+                }
+            }
+            CoreSettingsSearchAction::SetScope(scope) => {
+                self.state.settings_search_ui.scope = scope;
+                self.state.settings_search_ui.selected_index = 0;
+                self.state.settings_search_ui.results_scroll_dirty.set(true);
+            }
+            CoreSettingsSearchAction::SelectIndex(idx) => {
+                self.state.settings_search_ui.selected_index = idx;
+                self.state.settings_search_ui.results_scroll_dirty.set(true);
+            }
+            CoreSettingsSearchAction::ActivateResult(target) => {
+                self.open_settings_tab_preserving_search(target.tab_id.clone(), cx);
+                if let Some(anchor_id) = target.anchor_id {
+                    self.state.settings_search_ui.highlighted_target =
+                        Some(SettingsHighlightTarget {
+                            tab_id: target.tab_id.clone(),
+                            anchor_id,
+                            title: target.title,
+                        });
+                    self.state
+                        .settings_search_ui
+                        .pending_anchor_scroll
+                        .set(true);
+                } else {
+                    self.state.settings_search_ui.highlighted_target = None;
+                    self.state
+                        .settings_search_ui
+                        .pending_anchor_scroll
+                        .set(false);
+                    self.state
+                        .settings_search_ui
+                        .content_scroll
+                        .set_offset(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                }
+                if target.tab_id == TAB_KEYBINDINGS
+                    && let Some(ref q) = target.prefill_sub_query
+                {
+                    self.state.keybindings_ui.search_input.set_text(q.clone());
+                    self.state.keybindings_ui.filter_mode = KeybindingsFilterMode::All;
+                }
+                if target.tab_id == TAB_PLUGINS
+                    && let Some(ref q) = target.prefill_sub_query
+                {
+                    self.state.plugins_ui.search_input.set_text(q.clone());
+                    self.state.plugins_ui.selected_category = None;
+                }
+                self.ensure_workbench_focus(window, cx);
+            }
+            CoreSettingsSearchAction::ClearHighlight => {
+                self.state.settings_search_ui.highlighted_target = None;
+                self.state
+                    .settings_search_ui
+                    .pending_anchor_scroll
+                    .set(false);
+            }
+        }
+        cx.notify();
+    }
+
     /// Handles actions emitted by Core's built-in `Keybindings` preferences tab (`P0.2`).
     pub fn handle_core_keybindings_action(
         &mut self,
@@ -3036,6 +3419,7 @@ impl PawshWorkbench {
 
         match action {
             CoreKeybindingsAction::FocusSearch => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.keybindings_ui.search_focused = true;
                 self.state.keybindings_ui.recording_action_id = None;
                 self.state.terminal_ui.clear_input_focus();
@@ -3116,6 +3500,7 @@ impl PawshWorkbench {
     ) {
         match action {
             CorePluginsAction::FocusSearch => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.plugins_ui.search_focused = true;
                 self.state.terminal_ui.clear_input_focus();
                 self.state.keybindings_ui.search_focused = false;
@@ -3278,6 +3663,7 @@ impl PawshWorkbench {
             CoreWorkspaceAction::SetStartupWidthInputFocus(focused) => {
                 self.state.workspace_ui.width_focused = focused;
                 if focused {
+                    self.state.settings_search_ui.clear_input_focus();
                     self.state.workspace_ui.height_focused = false;
                     self.state.workspace_ui.height_input.collapse_selection();
                 } else {
@@ -3287,6 +3673,7 @@ impl PawshWorkbench {
                 return;
             }
             CoreWorkspaceAction::SetStartupWidthInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.workspace_ui.width_focused = true;
                 self.state.workspace_ui.height_focused = false;
                 self.state.workspace_ui.height_input.collapse_selection();
@@ -3298,6 +3685,7 @@ impl PawshWorkbench {
                 return;
             }
             CoreWorkspaceAction::ClearStartupWidthInput => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.workspace_ui.width_input.clear();
                 self.state.workspace_ui.width_focused = true;
                 self.state.workspace_ui.height_focused = false;
@@ -3308,6 +3696,7 @@ impl PawshWorkbench {
             CoreWorkspaceAction::SetStartupHeightInputFocus(focused) => {
                 self.state.workspace_ui.height_focused = focused;
                 if focused {
+                    self.state.settings_search_ui.clear_input_focus();
                     self.state.workspace_ui.width_focused = false;
                     self.state.workspace_ui.width_input.collapse_selection();
                 } else {
@@ -3317,6 +3706,7 @@ impl PawshWorkbench {
                 return;
             }
             CoreWorkspaceAction::SetStartupHeightInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.workspace_ui.height_focused = true;
                 self.state.workspace_ui.width_focused = false;
                 self.state.workspace_ui.width_input.collapse_selection();
@@ -3328,6 +3718,7 @@ impl PawshWorkbench {
                 return;
             }
             CoreWorkspaceAction::ClearStartupHeightInput => {
+                self.state.settings_search_ui.clear_input_focus();
                 self.state.workspace_ui.height_input.clear();
                 self.state.workspace_ui.height_focused = true;
                 self.state.workspace_ui.width_focused = false;
@@ -3612,6 +4003,18 @@ impl PawshWorkbench {
         self.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
     }
 
+    pub fn act_open_folder_tab(
+        &mut self,
+        _: &OpenFolderTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_confirm_open {
+            return;
+        }
+        self.open_workspace_folder_picker_for_target(None, None, window, cx);
+    }
+
     pub fn act_toggle_local_profiles(
         &mut self,
         _: &ToggleLocalProfiles,
@@ -3639,7 +4042,7 @@ impl PawshWorkbench {
         }
         if let Some(profile) = self.state.local_profiles.profiles.get(index) {
             let target = profile.to_session_target();
-            self.dispatch_host_action(HostAction::OpenTab(target), window, cx);
+            self.open_local_session_with_policy(Some(target), None, window, cx);
         }
     }
 
@@ -3775,6 +4178,15 @@ impl PawshWorkbench {
         if self.close_confirm_open {
             return;
         }
+        // 0. Core Preferences global search bar
+        if self.state.settings_open && self.state.settings_search_ui.search_focused {
+            if let Some(selected) = self.state.settings_search_ui.search_input.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
         // 1. Core Settings terminal inputs & Keybindings search input
         if self.state.settings_open && self.state.active_settings_tab == TAB_TERMINAL {
             let copied = if self.state.terminal_ui.font_input_focused {
@@ -3790,6 +4202,8 @@ impl PawshWorkbench {
                 )
             } else if self.state.terminal_ui.log_dir_focused {
                 Some(self.state.terminal_ui.log_dir_input.copy_text(false))
+            } else if self.state.terminal_ui.working_dir_focused {
+                Some(self.state.terminal_ui.working_dir_input.copy_text(false))
             } else {
                 None
             };
@@ -3871,6 +4285,20 @@ impl PawshWorkbench {
             return;
         }
 
+        // 0. Core Preferences global search bar
+        if self.state.settings_open && self.state.settings_search_ui.search_focused {
+            if self
+                .state
+                .settings_search_ui
+                .search_input
+                .insert_single_line(&text)
+            {
+                self.state.settings_search_ui.mark_query_changed();
+                cx.notify();
+            }
+            return;
+        }
+
         // 1. Core Settings terminal inputs & Keybindings search input
         if self.state.settings_open && self.state.active_settings_tab == TAB_TERMINAL {
             let pasted = if self.state.terminal_ui.font_input_focused {
@@ -3899,6 +4327,18 @@ impl PawshWorkbench {
                     self.state.terminal_ui.log_dir_dirty = true;
                     self.state.terminal_ui.log_dir_error = None;
                     self.state.terminal_ui.log_dir_status = None;
+                }
+                Some(changed)
+            } else if self.state.terminal_ui.working_dir_focused {
+                let changed = self
+                    .state
+                    .terminal_ui
+                    .working_dir_input
+                    .insert_single_line(&text);
+                if changed {
+                    self.state.terminal_ui.working_dir_dirty = true;
+                    self.state.terminal_ui.working_dir_error = None;
+                    self.state.terminal_ui.working_dir_status = None;
                 }
                 Some(changed)
             } else {
@@ -4077,6 +4517,18 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if self.close_confirm_open || self.command_guard_pending.is_some() {
+            return;
+        }
+        if action.command_id == "search.open"
+            && self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.keybindings_ui.recording_action_id.is_none()
+        {
+            self.handle_core_settings_search_action(
+                CoreSettingsSearchAction::FocusSearch { select_all: true },
+                window,
+                cx,
+            );
             return;
         }
         if action.command_id == "intellisense.trigger" {

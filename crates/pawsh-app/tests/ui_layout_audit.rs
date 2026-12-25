@@ -445,6 +445,8 @@ mod tests {
                 let i18n = make_i18n(self.locale);
                 let motion = MotionPolicy::instant();
                 let sink = host_action_sink(|_, _, _| {});
+                let on_search: pawsh_app::core_settings::CoreSettingsSearchCallback =
+                    Rc::new(|_, _, _| {});
                 let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
                 let on_kb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
                 let on_plugins: CorePluginsCallback = Rc::new(|_, _, _| {});
@@ -493,9 +495,11 @@ mod tests {
                 let ui_ext = self.ui_ext.borrow();
                 let ws_ui =
                     pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&self.win_cfg);
+                let search_ui = pawsh_app::core_settings::CoreSettingsSearchUiState::default();
                 let el = render_core_settings_modal(
                     &self.active_tab,
                     &modal_motion,
+                    &search_ui,
                     &self.terminal_ui,
                     &self.kb_ui,
                     &self.plugins_ui,
@@ -514,6 +518,7 @@ mod tests {
                     &view,
                     &ui_ext,
                     &sink,
+                    &on_search,
                     &on_term,
                     &on_kb,
                     &on_plugins,
@@ -1286,10 +1291,12 @@ mod tests {
     fn local_profiles_popover_with_workspace_folders_fits_viewport_across_locales_and_themes(
         cx: &mut TestAppContext,
     ) {
+        use pawsh_app::workbench::state::PopoverWorkingDirSelection;
         use pawsh_app::workbench::titlebar::render_local_profiles_popover;
         use pawsh_config::RecentWorkspacesState;
         use pawsh_core::LocalShellConfig;
         use pawsh_term::{LocalProfileKind, LocalProfileSource, LocalTerminalProfile};
+        use std::path::PathBuf;
 
         struct PopoverAuditHarness {
             locale: Locale,
@@ -1298,6 +1305,8 @@ mod tests {
             vp_h: f32,
             catalog: LocalProfileCatalog,
             recent_workspaces: RecentWorkspacesState,
+            popover_working_dir: PopoverWorkingDirSelection,
+            active_local_cwd: Option<PathBuf>,
             commands: CommandRegistry,
             services: ServiceRegistry,
             bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
@@ -1354,6 +1363,8 @@ mod tests {
                     &self.catalog,
                     Some("pwsh-7"),
                     &self.recent_workspaces,
+                    &self.popover_working_dir,
+                    self.active_local_cwd.as_deref(),
                     (PresencePhase::Entered, 1.0),
                     &view,
                     &sink,
@@ -1428,9 +1439,27 @@ mod tests {
             9_000,
         );
 
-        for (state_name, recent_ws) in [
-            ("empty", RecentWorkspacesState::default()),
-            ("populated", populated_ws),
+        for (state_name, recent_ws, cwd_sel, active_cwd) in [
+            (
+                "empty",
+                RecentWorkspacesState::default(),
+                PopoverWorkingDirSelection::Default,
+                None,
+            ),
+            (
+                "populated-default",
+                populated_ws.clone(),
+                PopoverWorkingDirSelection::Default,
+                Some(PathBuf::from(r"E:\GitHub\Pawsh")),
+            ),
+            (
+                "populated-custom-cwd",
+                populated_ws,
+                PopoverWorkingDirSelection::Custom(PathBuf::from(
+                    r"E:\GitHub\Organization\Very-Long-Workspace-Folder-Name-3\subproject",
+                )),
+                Some(PathBuf::from(r"E:\GitHub\Pawsh")),
+            ),
         ] {
             for (theme_name, theme) in make_all_themes() {
                 for locale in [Locale::En, Locale::ZhCn] {
@@ -1440,6 +1469,8 @@ mod tests {
                             let theme = Arc::clone(&theme);
                             let catalog = catalog.clone();
                             let recent_workspaces = recent_ws.clone();
+                            let popover_working_dir = cwd_sel.clone();
+                            let active_local_cwd = active_cwd.clone();
                             let b = Rc::clone(&bounds);
                             move |_, _| PopoverAuditHarness {
                                 locale,
@@ -1448,6 +1479,8 @@ mod tests {
                                 vp_h,
                                 catalog,
                                 recent_workspaces,
+                                popover_working_dir,
+                                active_local_cwd,
                                 commands: CommandRegistry::new(),
                                 services: ServiceRegistry::new(),
                                 bounds: b,
@@ -1724,5 +1757,219 @@ mod tests {
             heights[1] > heights[0] + 4.0 && heights[2] > heights[1] + 4.0,
             "expected scaled status bar height to grow monotonically: {heights:?}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn preferences_global_search_renders_cleanly_across_viewports_locales_and_themes(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::core_settings::{
+            CoreSettingsSearchCallback, CoreSettingsSearchUiState, SettingsHighlightTarget,
+        };
+
+        struct SearchAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            active_tab: String,
+            search_ui: CoreSettingsSearchUiState,
+            ui_ext: Rc<RefCell<UiExtensionRegistry>>,
+            plugin_descriptors: Vec<PluginDescriptor>,
+            kb_cfg: KeybindingsConfig,
+            ws_cfg: WorkspaceSettings,
+            win_cfg: WindowSettings,
+            ui_cfg: UiSettings,
+            term_cfg: TerminalSettings,
+            log_cfg: LogConfig,
+            profiles: LocalProfileCatalog,
+            update_snap: UpdateSnapshot,
+            update_cfg: UpdateSettings,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            pages: PageTransitionController<String>,
+        }
+
+        impl Render for SearchAuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let on_search: CoreSettingsSearchCallback = Rc::new(|_, _, _| {});
+                let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
+                let on_kb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+                let on_plugins: CorePluginsCallback = Rc::new(|_, _, _| {});
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+                let on_upd: CoreUpdateCallback = Rc::new(|_, _, _| {});
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &self.term_cfg,
+                    active_sessions_display: self.ui_cfg.active_sessions_display,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(self.active_tab.as_str()),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &self.plugin_descriptors,
+                    services: &self.services,
+                };
+                let modal_motion = SettingsModalMotion {
+                    presence_phase: PresencePhase::Entered,
+                    presence_progress: 1.0,
+                    page_transition: &self.pages,
+                };
+                let ui_ext = self.ui_ext.borrow();
+                let term_ui = CoreTerminalUiState::default();
+                let kb_ui = CoreKeybindingsUiState::default();
+                let plugins_ui = CorePluginsUiState::default();
+                let ws_ui =
+                    pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&self.win_cfg);
+                render_core_settings_modal(
+                    &self.active_tab,
+                    &modal_motion,
+                    &self.search_ui,
+                    &term_ui,
+                    &kb_ui,
+                    &plugins_ui,
+                    &ws_ui,
+                    (1240, 780),
+                    &self.kb_cfg,
+                    &[],
+                    &self.ws_cfg,
+                    &self.win_cfg,
+                    &self.ui_cfg,
+                    &self.log_cfg,
+                    PathBuf::from(".").as_path(),
+                    &self.profiles,
+                    &self.update_snap,
+                    &self.update_cfg,
+                    &view,
+                    &ui_ext,
+                    &sink,
+                    &on_search,
+                    &on_term,
+                    &on_kb,
+                    &on_plugins,
+                    &on_ws,
+                    &on_upd,
+                )
+            }
+        }
+
+        let cfg_dir = temp_config_dir("search-audit");
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
+        let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+        let plugin_descriptors: Vec<PluginDescriptor> = domain_plugins
+            .iter()
+            .map(|p| PluginDescriptor {
+                manifest: p.manifest(),
+                state: PluginState::Active,
+                enabled: true,
+                fault_reason: None,
+            })
+            .collect();
+        let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+        for p in ui_plugins {
+            ui_ext.borrow_mut().register(p);
+        }
+
+        let win = cx.open_window(size(px(1100.0), px(760.0)), {
+            let ui_ext = Rc::clone(&ui_ext);
+            move |window, cx| {
+                let mut reg = ui_ext.borrow_mut();
+                for pid in &plugin_ids {
+                    let _ = reg.activate(pid, None, &cfg_dir, window, cx);
+                }
+                drop(reg);
+                SearchAuditHarness {
+                    locale: Locale::En,
+                    theme: make_dark_acrylic_theme(),
+                    vp_w: 1100.0,
+                    vp_h: 760.0,
+                    active_tab: TAB_TERMINAL.to_string(),
+                    search_ui: CoreSettingsSearchUiState::default(),
+                    ui_ext,
+                    plugin_descriptors,
+                    kb_cfg: KeybindingsConfig::default(),
+                    ws_cfg: WorkspaceSettings::default(),
+                    win_cfg: WindowSettings::default(),
+                    ui_cfg: UiSettings::default(),
+                    term_cfg: TerminalSettings::default(),
+                    log_cfg: LogConfig::default(),
+                    profiles: LocalProfileCatalog::default(),
+                    update_snap: make_update_snapshot(),
+                    update_cfg: UpdateSettings::default(),
+                    commands: CommandRegistry::new(),
+                    services: ServiceRegistry::new(),
+                    pages: PageTransitionController::new(TAB_TERMINAL.to_string()),
+                }
+            }
+        });
+
+        let modes = [
+            ("results", "opacity", true, None),
+            ("empty", "zzznonexistent", true, None),
+            (
+                "banner",
+                "scrollback",
+                false,
+                Some(SettingsHighlightTarget {
+                    tab_id: TAB_TERMINAL.to_string(),
+                    anchor_id: "scrollback".to_string(),
+                    title: "Scrollback".to_string(),
+                }),
+            ),
+        ];
+
+        for (vp_w, vp_h) in [(640.0, 480.0), (1100.0, 760.0)] {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for (_, theme) in make_all_themes() {
+                    for (_, query, showing_results, highlight) in &modes {
+                        win.update(cx, |h, _, _| {
+                            h.vp_w = vp_w;
+                            h.vp_h = vp_h;
+                            h.locale = locale;
+                            h.theme = Arc::clone(&theme);
+                            h.search_ui.search_input.set_text(*query);
+                            h.search_ui.showing_results = *showing_results;
+                            h.search_ui.highlighted_target = highlight.clone();
+                            h.search_ui
+                                .pending_anchor_scroll
+                                .set(highlight.is_some());
+                        })
+                        .unwrap();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+                    }
+                }
+            }
+        }
     }
 }

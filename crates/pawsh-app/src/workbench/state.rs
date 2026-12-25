@@ -2,12 +2,14 @@
 //! or plugin-private UI fields.
 
 use crate::core_settings::{
-    CoreKeybindingsUiState, CorePluginsUiState, CoreTerminalUiState, CoreWorkspaceUiState,
-    TAB_TERMINAL,
+    CoreKeybindingsUiState, CorePluginsUiState, CoreSettingsSearchUiState, CoreTerminalUiState,
+    CoreWorkspaceUiState, TAB_TERMINAL,
 };
 use crate::workbench::close_confirm::CloseConfirmSessionItem;
 use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
-use pawsh_config::{AppConfig, ClosedTabEntry, ConfigStore, RecentWorkspacesState};
+use pawsh_config::{
+    AppConfig, ClosedTabEntry, ConfigStore, NewSessionWorkingDirMode, RecentWorkspacesState,
+};
 use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, PluginId, SessionId, SessionNotice,
     SessionTarget, TabId, TerminalSize, WindowId,
@@ -16,8 +18,20 @@ use pawsh_plugin_api::{OverlayId, TerminalProgressUpdate};
 use pawsh_term::{LocalProfileCatalog, cached_local_profiles, discover_local_profiles_fast};
 use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// Transient working-folder override active inside the `+ ▾` New Local Session popover.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PopoverWorkingDirSelection {
+    /// Use the Preferences working-folder policy (or profile default).
+    #[default]
+    Default,
+    /// Launch the selected profile in the active local tab's current working directory.
+    CurrentTab,
+    /// Launch the selected profile in a user-chosen local folder path.
+    Custom(PathBuf),
+}
 
 /// Maximum visible character length of a running command snippet composed into tab/window titles.
 pub const MAX_TITLE_COMMAND_CHARS: usize = 36;
@@ -325,10 +339,13 @@ pub struct CoreState {
     pub keybindings_ui: CoreKeybindingsUiState,
     pub plugins_ui: CorePluginsUiState,
     pub workspace_ui: CoreWorkspaceUiState,
+    pub settings_search_ui: CoreSettingsSearchUiState,
     pub active_notice: Option<ActiveSessionNotice>,
     pub local_profiles: LocalProfileCatalog,
     /// Persisted recent & pinned local workspace folders shown in the New Local Session dropdown.
     pub recent_workspaces: RecentWorkspacesState,
+    /// Transient working-folder override selected inside the `+ ▾` New Local Session popover.
+    pub popover_working_dir: PopoverWorkingDirSelection,
     /// LIFO stack of recently closed tabs for `Reopen Closed Tab` (`P0.6`).
     pub closed_tabs: Vec<ClosedTabEntry>,
     /// Per-window Always on Top state (`P2.6`).
@@ -361,7 +378,12 @@ impl CoreState {
             config.terminal.default_profile.as_deref(),
             config.terminal.default_shell.as_deref(),
         );
-        if let Some(dir) = initial_cwd {
+        let effective_cwd = initial_cwd.map(Path::to_path_buf).or_else(|| {
+            (config.terminal.new_session_working_dir_mode == NewSessionWorkingDirMode::Custom)
+                .then(|| config.terminal.resolve_custom_working_dir())
+                .flatten()
+        });
+        if let Some(ref dir) = effective_cwd {
             target = apply_cwd_to_local_target(&target, dir, true);
         }
         Self::new_with_target_and_profiles(
@@ -412,6 +434,11 @@ impl CoreState {
         let always_on_top = config.window.always_on_top;
         let workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
         let recent_workspaces = config_store.load_recent_workspaces_or_default();
+        let mut terminal_ui = CoreTerminalUiState {
+            bold_as_bright,
+            ..CoreTerminalUiState::default()
+        };
+        terminal_ui.sync_inputs_from_terminal(&config.terminal);
 
         let mut sessions = HashMap::new();
         sessions.insert(session_id, meta);
@@ -429,16 +456,15 @@ impl CoreState {
             settings_open: open_settings,
             active_settings_tab: settings_tab.unwrap_or_else(|| TAB_TERMINAL.to_string()),
             base_font_size,
-            terminal_ui: CoreTerminalUiState {
-                bold_as_bright,
-                ..CoreTerminalUiState::default()
-            },
+            terminal_ui,
             keybindings_ui: CoreKeybindingsUiState::default(),
             plugins_ui: CorePluginsUiState::default(),
             workspace_ui,
+            settings_search_ui: CoreSettingsSearchUiState::default(),
             active_notice: None,
             local_profiles,
             recent_workspaces,
+            popover_working_dir: PopoverWorkingDirSelection::Default,
             closed_tabs: Vec::new(),
             always_on_top,
             tab_progress: HashMap::new(),
@@ -469,6 +495,11 @@ impl CoreState {
         let always_on_top = config.window.always_on_top;
         let workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
         let recent_workspaces = config_store.load_recent_workspaces_or_default();
+        let mut terminal_ui = CoreTerminalUiState {
+            bold_as_bright,
+            ..CoreTerminalUiState::default()
+        };
+        terminal_ui.sync_inputs_from_terminal(&config.terminal);
         Self {
             window_id: WindowId::new(),
             config_store,
@@ -482,16 +513,15 @@ impl CoreState {
             settings_open: open_settings,
             active_settings_tab: settings_tab.unwrap_or_else(|| TAB_TERMINAL.to_string()),
             base_font_size,
-            terminal_ui: CoreTerminalUiState {
-                bold_as_bright,
-                ..CoreTerminalUiState::default()
-            },
+            terminal_ui,
             keybindings_ui: CoreKeybindingsUiState::default(),
             plugins_ui: CorePluginsUiState::default(),
             workspace_ui,
+            settings_search_ui: CoreSettingsSearchUiState::default(),
             active_notice: None,
             local_profiles,
             recent_workspaces,
+            popover_working_dir: PopoverWorkingDirSelection::Default,
             closed_tabs,
             always_on_top,
             tab_progress: HashMap::new(),

@@ -25,9 +25,10 @@ pub mod workspace_persistence;
 use crate::bootstrap::create_builtin_plugins;
 use crate::cli::CliLaunchOptions;
 use crate::core_settings::{
-    CoreKeybindingsCallback, CorePluginsCallback, CoreTerminalCallback, CoreUpdateCallback,
-    CoreWorkspaceCallback, SettingsModalMotion, TAB_ABOUT, TerminalAdvancedActionHandler,
-    ordered_settings_tabs, render_core_settings_modal, resolve_active_settings_tab,
+    CoreKeybindingsCallback, CorePluginsCallback, CoreSettingsSearchCallback, CoreTerminalCallback,
+    CoreUpdateCallback, CoreWorkspaceCallback, SettingsModalMotion, TAB_ABOUT,
+    TerminalAdvancedActionHandler, ordered_settings_tabs, render_core_settings_modal,
+    resolve_active_settings_tab,
 };
 use crate::desktop_pane::toolbar::{DesktopToolbarProps, render_live_settings_drawer};
 use crate::desktop_pane::{DesktopOverlaySyncCallback, DesktopPaneView};
@@ -72,7 +73,8 @@ use parking_lot::RwLock;
 use pawsh_components::{Card, EmptyState, TextEditState, Toast, Tone};
 use pawsh_config::{
     AppConfig, ConfigStore, KeybindingConflict, KeybindingPlatform, KeybindingsConfig,
-    PersistedWindowState, WindowCloseBehavior, normalize_workspace_folder_path,
+    NewSessionWorkingDirMode, PersistedWindowState, TerminalSettings, WindowCloseBehavior,
+    normalize_workspace_folder_path,
 };
 use pawsh_core::{
     BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState, DesktopSize,
@@ -2427,6 +2429,18 @@ impl PawshWorkbench {
         })
     }
 
+    fn make_settings_search_callback(cx: &Context<Self>) -> CoreSettingsSearchCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.handle_core_settings_search_action(action, window, cx);
+                });
+            });
+        })
+    }
+
     fn make_plugins_settings_callback(cx: &Context<Self>) -> CorePluginsCallback {
         let weak = cx.weak_entity();
         Rc::new(move |action, window, cx| {
@@ -3303,6 +3317,12 @@ impl PawshWorkbench {
 
     /// Updates the active Z4 popover and drives its [`PresenceSlot`] enter/exit animation.
     pub(crate) fn set_active_popover(&mut self, next: Option<OverlayId>, cx: &mut Context<Self>) {
+        if next
+            .as_ref()
+            .is_none_or(|id| id.as_str() != titlebar::CORE_POPOVER_LOCAL_PROFILES)
+        {
+            self.state.popover_working_dir = state::PopoverWorkingDirSelection::Default;
+        }
         self.state.active_popover.clone_from(&next);
         let now = cx.background_executor().now();
         self.popover_slot.set_target(next, now, &self.motion);
@@ -3357,6 +3377,7 @@ impl PawshWorkbench {
                     .to_string();
             self.settings_page_transition.snap_to(effective);
         } else {
+            self.state.settings_search_ui.reset_on_close();
             self.state.terminal_ui.clear_input_focus();
             self.state.plugins_ui.clear_input_focus();
             self.state.workspace_ui.clear_input_focus();
@@ -3374,6 +3395,33 @@ impl PawshWorkbench {
     /// Navigates Preferences to `slug`, opening the modal if closed or playing a directional
     /// vertical [`PageTransitionController`] transition when already open.
     pub(crate) fn open_settings_tab(&mut self, slug: String, cx: &mut Context<Self>) {
+        if self.state.settings_open {
+            self.state.settings_search_ui.clear_input_focus();
+            self.state.settings_search_ui.showing_results = false;
+            self.state.settings_search_ui.highlighted_target = None;
+            self.state
+                .settings_search_ui
+                .pending_anchor_scroll
+                .set(false);
+        } else {
+            self.state.settings_search_ui.reset_on_close();
+        }
+        self.open_settings_tab_inner(slug, cx);
+    }
+
+    /// Navigates Preferences to `slug` while keeping the active global search query intact
+    /// so users can jump back to search results or inspect other matches on the target tab.
+    pub(crate) fn open_settings_tab_preserving_search(
+        &mut self,
+        slug: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.settings_search_ui.clear_input_focus();
+        self.state.settings_search_ui.showing_results = false;
+        self.open_settings_tab_inner(slug, cx);
+    }
+
+    fn open_settings_tab_inner(&mut self, slug: String, cx: &mut Context<Self>) {
         let was_open = self.state.settings_open;
         let resolved_next = resolve_active_settings_tab(&slug, &self.ui_extensions).to_string();
         self.state.active_settings_tab = slug;
@@ -3660,6 +3708,7 @@ impl PawshWorkbench {
         self.state.tabs.push(tab);
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
+        self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
         self.sync_all_pane_focus_and_visibility(cx);
@@ -3834,7 +3883,11 @@ impl PawshWorkbench {
         source_window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
-        self.open_new_workbench_window_with_cwd(None, source_window, cx);
+        let inherited_cwd = (self.state.config.terminal.new_session_working_dir_mode
+            == NewSessionWorkingDirMode::ReuseCurrent)
+            .then(|| self.active_local_working_dir(cx))
+            .flatten();
+        self.open_new_workbench_window_with_cwd(inherited_cwd, source_window, cx);
     }
 
     /// Restores the window if it is currently minimized to the OS system tray.
@@ -4621,6 +4674,7 @@ impl PawshWorkbench {
         self.state.tabs.push(tab);
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
+        self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
 
@@ -4900,6 +4954,7 @@ impl PawshWorkbench {
         }
         self.state.active_tab = tab_id;
         self.state.zoomed_pane = None;
+        self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
         self.sync_all_pane_focus_and_visibility(cx);
@@ -4950,6 +5005,9 @@ impl PawshWorkbench {
         self.focus_handle.focus(window, cx);
 
         let mut changed = false;
+        if self.state.settings_search_ui.clear_input_focus() {
+            changed = true;
+        }
         if self.state.terminal_ui.clear_input_focus() {
             changed = true;
         }
@@ -6275,12 +6333,66 @@ impl PawshWorkbench {
         }
     }
 
-    /// Opens a saved or picked local workspace folder in a new tab (or horizontal split pane),
-    /// refreshing its recency timestamp and showing a warning toast if the folder no longer exists.
-    pub fn open_workspace_folder(
+    /// Resolves the active local terminal pane's current working directory if it exists on disk.
+    pub fn active_local_working_dir(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        let (pane_id, session_id) = self.state.active_pane_and_session()?;
+        let meta = self.state.sessions.get(&session_id)?;
+        if !meta.target.is_local() {
+            return None;
+        }
+
+        if let Some(pane) = self.pane_views.get(&pane_id) {
+            let pane_ref = pane.read(cx);
+            if let Some(osc_cwd) = pane_ref.snapshot().cwd.as_deref()
+                && let Some(clean) =
+                    workspace_persistence::resolve_existing_cwd_dir(Path::new(osc_cwd))
+            {
+                return Some(clean);
+            }
+            if let Some(os_cwd) = pane_ref.cached_working_directory()
+                && let Some(clean) =
+                    workspace_persistence::resolve_existing_cwd_dir(Path::new(os_cwd.as_ref()))
+            {
+                return Some(clean);
+            }
+        }
+
+        if let Some(meta_cwd) = meta.cwd.as_deref()
+            && let Some(clean) =
+                workspace_persistence::resolve_existing_cwd_dir(Path::new(meta_cwd))
+        {
+            return Some(clean);
+        }
+
+        meta.target
+            .as_local_config()
+            .and_then(|cfg| cfg.working_dir)
+            .and_then(|dir| workspace_persistence::resolve_existing_cwd_dir(&dir))
+    }
+
+    fn launch_local_target(
         &mut self,
+        target: &SessionTarget,
+        split: Option<SplitDirection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(direction) = split
+            && let Some((pane_id, _)) = self.state.active_pane_and_session()
+        {
+            self.split_pane_with_target(pane_id, direction, target, window, cx);
+        } else {
+            self.open_new_tab(target, window, cx);
+        }
+    }
+
+    /// Opens a local terminal target (default profile when `base_target` is `None`) rooted at
+    /// `path` in a new tab or split pane, recording the folder in Recent Workspaces.
+    pub fn open_local_target_in_folder(
+        &mut self,
+        base_target: Option<SessionTarget>,
         path: &Path,
-        split: bool,
+        split: Option<SplitDirection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6293,7 +6405,7 @@ impl PawshWorkbench {
             self.set_active_popover(None, cx);
         }
 
-        if !path.is_dir() {
+        let Some(clean_dir) = workspace_persistence::resolve_existing_cwd_dir(path) else {
             let i18n = self.i18n_snapshot();
             let display = path.to_string_lossy();
             let msg = i18n.fmt(WorkbenchKey::workspace_folders_missing(display.as_ref()));
@@ -6303,24 +6415,43 @@ impl PawshWorkbench {
                 .map_or_else(SessionId::new, |(_, sid)| sid);
             self.show_session_notice(notice_sid, SessionNotice::warning(msg, 5000), cx);
             return;
-        }
+        };
 
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let clean_dir = normalize_workspace_folder_path(&canonical.to_string_lossy())
-            .map_or(canonical, PathBuf::from);
         self.record_recent_workspace_folder(&clean_dir, cx);
 
-        let base = self.state.default_local_target();
+        let base = base_target.unwrap_or_else(|| self.state.default_local_target());
         let target = workspace_persistence::apply_cwd_to_local_target(&base, &clean_dir, true);
-        if split && let Some((pane_id, _)) = self.state.active_pane_and_session() {
-            self.split_pane_with_target(pane_id, SplitDirection::Horizontal, &target, window, cx);
-        } else {
-            self.open_new_tab(&target, window, cx);
-        }
+        self.launch_local_target(&target, split, window, cx);
     }
 
-    /// Launches the native OS directory picker so users can open any local folder directly in Pawsh.
-    pub fn open_workspace_folder_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a saved or picked local workspace folder in a new tab (or horizontal split pane),
+    /// refreshing its recency timestamp and showing a warning toast if the folder no longer exists.
+    pub fn open_workspace_folder(
+        &mut self,
+        path: &Path,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_local_target_in_folder(
+            None,
+            path,
+            split.then_some(SplitDirection::Horizontal),
+            window,
+            cx,
+        );
+    }
+
+    /// Creates a new local terminal tab or split pane honoring Preferences'
+    /// [`NewSessionWorkingDirMode`] policy (`ProfileDefault`, `ReuseCurrent`, `Custom`, or
+    /// `AskEveryTime`).
+    pub fn open_local_session_with_policy(
+        &mut self,
+        base_target: Option<SessionTarget>,
+        split: Option<SplitDirection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .state
             .active_popover
@@ -6329,9 +6460,139 @@ impl PawshWorkbench {
         {
             self.set_active_popover(None, cx);
         }
-        let prompt = self
-            .i18n_snapshot()
-            .msg_shared(WorkbenchKey::WorkspaceFoldersOpenPicker);
+
+        let base = base_target.unwrap_or_else(|| self.state.default_local_target());
+        match self.state.config.terminal.new_session_working_dir_mode {
+            NewSessionWorkingDirMode::ProfileDefault => {
+                self.launch_local_target(&base, split, window, cx);
+            }
+            NewSessionWorkingDirMode::ReuseCurrent => {
+                let target = if let Some(cwd) = self.active_local_working_dir(cx) {
+                    workspace_persistence::apply_cwd_to_local_target(&base, &cwd, true)
+                } else {
+                    base
+                };
+                self.launch_local_target(&target, split, window, cx);
+            }
+            NewSessionWorkingDirMode::Custom => {
+                let target = if let Some(custom_dir) =
+                    self.state.config.terminal.resolve_custom_working_dir()
+                {
+                    if let Some(clean_dir) =
+                        workspace_persistence::resolve_existing_cwd_dir(&custom_dir)
+                    {
+                        workspace_persistence::apply_cwd_to_local_target(&base, &clean_dir, true)
+                    } else {
+                        let i18n = self.i18n_snapshot();
+                        let display = custom_dir.to_string_lossy();
+                        let msg = i18n.fmt(WorkbenchKey::working_folder_custom_missing(
+                            display.as_ref(),
+                        ));
+                        let notice_sid = self
+                            .state
+                            .active_pane_and_session()
+                            .map_or_else(SessionId::new, |(_, sid)| sid);
+                        self.show_session_notice(notice_sid, SessionNotice::warning(msg, 5000), cx);
+                        base
+                    }
+                } else {
+                    base
+                };
+                self.launch_local_target(&target, split, window, cx);
+            }
+            NewSessionWorkingDirMode::AskEveryTime => {
+                self.open_workspace_folder_picker_for_target(Some(base), split, window, cx);
+            }
+        }
+    }
+
+    /// Launches a local profile selected inside the `+ ▾` popover while applying the popover's
+    /// active [`state::PopoverWorkingDirSelection`] override (`Default`, `CurrentTab`, or `Custom`).
+    pub fn launch_local_profile_from_popover(
+        &mut self,
+        profile_index: usize,
+        split: Option<SplitDirection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.state.local_profiles.profiles.get(profile_index) else {
+            return;
+        };
+        let target = profile.to_session_target();
+        let selection = std::mem::take(&mut self.state.popover_working_dir);
+        if self
+            .state
+            .active_popover
+            .as_ref()
+            .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES)
+        {
+            self.set_active_popover(None, cx);
+        }
+
+        match selection {
+            state::PopoverWorkingDirSelection::Default => {
+                self.open_local_session_with_policy(Some(target), split, window, cx);
+            }
+            state::PopoverWorkingDirSelection::CurrentTab => {
+                let effective = if let Some(cwd) = self.active_local_working_dir(cx) {
+                    workspace_persistence::apply_cwd_to_local_target(&target, &cwd, true)
+                } else {
+                    target
+                };
+                self.launch_local_target(&effective, split, window, cx);
+            }
+            state::PopoverWorkingDirSelection::Custom(dir) => {
+                self.open_local_target_in_folder(Some(target), &dir, split, window, cx);
+            }
+        }
+    }
+
+    /// Opens a new local terminal tab in the active local tab's current working folder (falling
+    /// back to the default profile directory when the active session has no local CWD).
+    pub fn open_local_tab_in_current_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let base = self.state.default_local_target();
+        let target = if let Some(cwd) = self.active_local_working_dir(cx) {
+            workspace_persistence::apply_cwd_to_local_target(&base, &cwd, true)
+        } else {
+            base
+        };
+        self.open_new_tab(&target, window, cx);
+    }
+
+    /// Launches the native OS directory picker so users can open any local folder directly in Pawsh.
+    pub fn open_workspace_folder_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workspace_folder_picker_for_target(None, None, window, cx);
+    }
+
+    /// Launches the native OS directory picker for an optional specific local `base_target` and
+    /// tab/split destination.
+    pub fn open_workspace_folder_picker_for_target(
+        &mut self,
+        base_target: Option<SessionTarget>,
+        split: Option<SplitDirection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .state
+            .active_popover
+            .as_ref()
+            .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES)
+        {
+            self.set_active_popover(None, cx);
+        }
+        let i18n = self.i18n_snapshot();
+        let prompt = match base_target.as_ref() {
+            Some(target) if !target.label.trim().is_empty() => i18n.fmt_shared(
+                WorkbenchKey::working_folder_picker_for_profile(target.label.trim()),
+            ),
+            _ if split.is_some() => i18n.msg_shared(WorkbenchKey::WorkingFolderOpenSplitPicker),
+            _ => i18n.msg_shared(WorkbenchKey::WorkspaceFoldersOpenPicker),
+        };
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -6345,13 +6606,138 @@ impl PawshWorkbench {
             {
                 let _ = win_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |wb, cx| {
-                        wb.open_workspace_folder(&dir, false, window, cx);
+                        wb.open_local_target_in_folder(base_target, &dir, split, window, cx);
                         window.activate_window();
                     });
                 });
             }
         })
         .detach();
+    }
+
+    /// Launches the native OS folder picker to populate the `+ ▾` popover's target working folder,
+    /// keeping the popover open so the user can launch any listed profile in that folder.
+    pub fn open_popover_working_dir_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self
+            .i18n_snapshot()
+            .msg_shared(WorkbenchKey::TooltipChooseWorkingFolder);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().find(|p| p.is_dir())
+            {
+                let clean = workspace_persistence::resolve_existing_cwd_dir(&dir).unwrap_or(dir);
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |wb, cx| {
+                        wb.set_active_popover(
+                            Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                            cx,
+                        );
+                        wb.state.popover_working_dir =
+                            state::PopoverWorkingDirSelection::Custom(clean);
+                        window.activate_window();
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Launches the native OS folder picker for Preferences -> Terminal custom working folder.
+    pub fn open_default_working_dir_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self
+            .i18n_snapshot()
+            .msg_shared(AppSettingsKey::WorkingDirPickerPrompt);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |wb, cx| {
+                        wb.apply_default_working_dir_setting(Some(dir), cx);
+                        window.activate_window();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Validates and persists the Preferences -> Terminal custom default working folder.
+    pub fn apply_default_working_dir_setting(
+        &mut self,
+        next_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let i18n = self.i18n_snapshot();
+        match next_dir.and_then(|p| TerminalSettings::normalize_working_dir(&p.to_string_lossy())) {
+            None => {
+                let changed = self.state.config.terminal.default_working_dir.is_some();
+                self.state.config.terminal.default_working_dir = None;
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state.terminal_ui.working_dir_dirty = false;
+                self.state.terminal_ui.working_dir_error = None;
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_terminal(&self.state.config.terminal);
+                self.state.terminal_ui.working_dir_status =
+                    Some(i18n.msg(AppSettingsKey::WorkingDirCleared).into_owned());
+                if changed {
+                    self.schedule_debounced_save(cx);
+                }
+            }
+            Some(raw_path) => {
+                let expanded = TerminalSettings::expand_working_dir_with_home(
+                    &raw_path,
+                    dirs::home_dir().as_deref(),
+                );
+                if workspace_persistence::resolve_existing_cwd_dir(&expanded).is_some() {
+                    // Preserve `~` shorthand when entered manually; otherwise normalize separators / verbatim prefixes.
+                    let stored = if raw_path.to_string_lossy().starts_with('~') {
+                        raw_path
+                    } else {
+                        normalize_workspace_folder_path(&raw_path.to_string_lossy())
+                            .map_or(raw_path, PathBuf::from)
+                    };
+                    let changed =
+                        self.state.config.terminal.default_working_dir.as_ref() != Some(&stored);
+                    self.state.config.terminal.default_working_dir = Some(stored);
+                    self.state.terminal_ui.working_dir_focused = false;
+                    self.state.terminal_ui.working_dir_dirty = false;
+                    self.state.terminal_ui.working_dir_error = None;
+                    self.state
+                        .terminal_ui
+                        .sync_inputs_from_terminal(&self.state.config.terminal);
+                    self.state.terminal_ui.working_dir_status =
+                        Some(i18n.msg(AppSettingsKey::WorkingDirSaved).into_owned());
+                    if changed {
+                        self.schedule_debounced_save(cx);
+                    }
+                } else {
+                    let display = raw_path.to_string_lossy().into_owned();
+                    self.state.terminal_ui.working_dir_input = TextEditState::new(display.clone());
+                    self.state.terminal_ui.working_dir_dirty = true;
+                    self.state.terminal_ui.working_dir_status = None;
+                    self.state.terminal_ui.working_dir_error =
+                        Some(i18n.fmt(AppSettingsKey::working_dir_invalid(display.as_str())));
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn format_log_dir_fallback_warning(&mut self) -> Option<String> {
@@ -8265,6 +8651,7 @@ impl Render for PawshWorkbench {
             self.sync_active_terminal_a11y(cx);
         }
         let sink = Self::make_action_sink(cx);
+        let search_cb = Self::make_settings_search_callback(cx);
         let term_cb = Self::make_terminal_settings_callback(cx);
         let kb_cb = Self::make_keybindings_settings_callback(cx);
         let plugins_cb = Self::make_plugins_settings_callback(cx);
@@ -8709,6 +9096,7 @@ impl Render for PawshWorkbench {
             render_core_settings_modal(
                 &active_settings_tab,
                 &modal_motion,
+                &self.state.settings_search_ui,
                 &self.state.terminal_ui,
                 &self.state.keybindings_ui,
                 &self.state.plugins_ui,
@@ -8727,6 +9115,7 @@ impl Render for PawshWorkbench {
                 &view,
                 &self.ui_extensions,
                 &sink,
+                &search_cb,
                 &term_cb,
                 &kb_cb,
                 &plugins_cb,
@@ -8792,10 +9181,13 @@ impl Render for PawshWorkbench {
         let popover_exiting = self.popover_slot.is_exiting();
         let popover_el = self.popover_slot.rendered().and_then(|rendered_id| {
             if rendered_id.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES {
+                let active_local_cwd = self.active_local_working_dir(cx);
                 Some(titlebar::render_local_profiles_popover(
                     &self.state.local_profiles,
                     self.state.effective_default_profile_id(),
                     &self.state.recent_workspaces,
+                    &self.state.popover_working_dir,
+                    active_local_cwd.as_deref(),
                     (popover_phase, popover_progress),
                     &view,
                     &sink,
@@ -9142,6 +9534,7 @@ impl Render for PawshWorkbench {
             .on_key_up(cx.listener(Self::on_key_up))
             .on_action(cx.listener(Self::act_quit))
             .on_action(cx.listener(Self::act_new_local_tab))
+            .on_action(cx.listener(Self::act_open_folder_tab))
             .on_action(cx.listener(Self::act_toggle_local_profiles))
             .on_action(
                 cx.listener(|this, _: &OpenProfile1, w, cx| this.act_open_profile_index(0, w, cx)),
@@ -9777,7 +10170,7 @@ mod motion_policy_tests {
             let notice_progress = self.notice_slot.tick_with_cx(window, cx, &self.policy);
 
             let i18n = global_i18n().snapshot();
-            let term_settings = pawsh_config::TerminalSettings::default();
+            let term_settings = TerminalSettings::default();
             let ui_settings = pawsh_config::UiSettings::default();
             let log_config = pawsh_config::LogConfig::default();
             let update_settings = pawsh_config::UpdateSettings::default();
@@ -9841,11 +10234,13 @@ mod motion_policy_tests {
                 services: &services,
             };
             let sink = host_action_sink(|_, _, _| {});
+            let search_cb: CoreSettingsSearchCallback = Rc::new(|_, _, _| {});
             let term_cb: CoreTerminalCallback = Rc::new(|_, _, _| {});
             let kb_cb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
             let plugins_cb: CorePluginsCallback = Rc::new(|_, _, _| {});
             let ws_cb: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
             let upd_cb: CoreUpdateCallback = Rc::new(|_, _, _| {});
+            let search_ui = crate::core_settings::CoreSettingsSearchUiState::default();
             let kb_ui = crate::core_settings::CoreKeybindingsUiState::default();
             let plugins_ui = crate::core_settings::CorePluginsUiState::default();
             let ws_ui = crate::core_settings::CoreWorkspaceUiState::default();
@@ -9878,6 +10273,7 @@ mod motion_policy_tests {
                 root = root.child(render_core_settings_modal(
                     &self.active_tab,
                     &modal_motion,
+                    &search_ui,
                     &term_ui,
                     &kb_ui,
                     &plugins_ui,
@@ -9896,6 +10292,7 @@ mod motion_policy_tests {
                     &view,
                     &self.ui_ext,
                     &sink,
+                    &search_cb,
                     &term_cb,
                     &kb_cb,
                     &plugins_cb,
@@ -9906,10 +10303,13 @@ mod motion_policy_tests {
 
             if self.popover_slot.rendered().is_some() {
                 let recent_ws = pawsh_config::RecentWorkspacesState::default();
+                let popover_cwd = state::PopoverWorkingDirSelection::Default;
                 root = root.child(titlebar::render_local_profiles_popover(
                     &catalog,
                     None,
                     &recent_ws,
+                    &popover_cwd,
+                    None,
                     (self.popover_slot.phase(), popover_progress),
                     &view,
                     &sink,
@@ -12633,6 +13033,299 @@ mod motion_policy_tests {
             wb.sessions.close_all();
         })
         .expect("startup window size and click-cursor workbench test");
+        cx.run_until_parked();
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[gpui_kit::test]
+    fn new_local_session_working_folder_policies_popover_and_settings_work_end_to_end(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::core_settings::CoreTerminalAction;
+        use pawsh_core::LocalShellConfig;
+        use pawsh_term::{
+            LocalProfileCatalog, LocalProfileKind, LocalProfileSource, LocalTerminalProfile,
+        };
+
+        let base_dir = std::env::temp_dir().join(format!(
+            "pawsh-working-folder-test-{}-{}",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let cfg_dir = base_dir.join("config");
+        let custom_dir = base_dir.join("custom-workspace");
+        let active_dir = base_dir.join("active-workspace");
+        let picked_dir = base_dir.join("picked-workspace");
+        let missing_dir = base_dir.join("does-not-exist");
+        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+        std::fs::create_dir_all(&custom_dir).expect("create custom dir");
+        std::fs::create_dir_all(&active_dir).expect("create active dir");
+        std::fs::create_dir_all(&picked_dir).expect("create picked dir");
+
+        let expected_custom = workspace_persistence::resolve_existing_cwd_dir(&custom_dir)
+            .expect("resolve custom dir");
+        let expected_active = workspace_persistence::resolve_existing_cwd_dir(&active_dir)
+            .expect("resolve active dir");
+        let expected_picked = workspace_persistence::resolve_existing_cwd_dir(&picked_dir)
+            .expect("resolve picked dir");
+
+        let (rt, hub, _) = test_runtime_and_hub();
+        let win = cx.open_window(size(px(1100.0), px(720.0)), {
+            let rt = Arc::clone(&rt);
+            let hub = Arc::clone(&hub);
+            move |window, cx| {
+                let (mut wb, _, _) =
+                    PawshWorkbench::new_multiwindow_for_test(&hub, &rt, cfg_dir, 1, window, cx);
+                wb.state.local_profiles = LocalProfileCatalog {
+                    profiles: vec![
+                        LocalTerminalProfile {
+                            id: "profile-default".to_string(),
+                            name: "Primary Shell".to_string(),
+                            tab_title: Some("Primary Shell".to_string()),
+                            shell: LocalShellConfig::default(),
+                            icon_hint: None,
+                            kind: LocalProfileKind::PowerShell,
+                            source: LocalProfileSource::SystemDetected,
+                            wt_source: None,
+                            is_default: true,
+                        },
+                        LocalTerminalProfile {
+                            id: "profile-secondary".to_string(),
+                            name: "Secondary Shell".to_string(),
+                            tab_title: Some("Secondary Shell".to_string()),
+                            shell: LocalShellConfig::default(),
+                            icon_hint: None,
+                            kind: LocalProfileKind::GitBash,
+                            source: LocalProfileSource::SystemDetected,
+                            wt_source: None,
+                            is_default: false,
+                        },
+                    ],
+                    settings_path: None,
+                };
+                wb
+            }
+        });
+        cx.run_until_parked();
+
+        win.update(cx, |wb, window, cx| {
+            // 1. Preferences -> Terminal custom working folder validation & focus isolation.
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetNewSessionWorkingDirMode(NewSessionWorkingDirMode::Custom),
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.config.terminal.new_session_working_dir_mode,
+                NewSessionWorkingDirMode::Custom
+            );
+
+            // Missing directory produces inline error and does NOT overwrite saved config.
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetDefaultWorkingDir(Some(missing_dir.clone())),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.working_dir_error.is_some());
+            assert_eq!(wb.state.config.terminal.default_working_dir, None);
+
+            // Valid directory persists and clears error with status confirmation.
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetDefaultWorkingDir(Some(custom_dir.clone())),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.working_dir_error.is_none());
+            assert!(wb.state.terminal_ui.working_dir_status.is_some());
+            assert!(wb.state.config.terminal.default_working_dir.is_some());
+
+            // Focus isolation: focusing working_dir blurs font_input, and leaving Custom blurs working_dir.
+            wb.handle_core_terminal_action(CoreTerminalAction::SetFontInputFocus(true), window, cx);
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetWorkingDirInputFocus(true),
+                window,
+                cx,
+            );
+            assert!(wb.state.terminal_ui.working_dir_focused);
+            assert!(!wb.state.terminal_ui.font_input_focused);
+
+            // 2. Custom mode: OpenLocalTab and SplitActive (target: None) both start in custom_dir.
+            wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+            let tab_cwd = wb
+                .state
+                .active_session_meta()
+                .and_then(|m| m.target.as_local_config())
+                .and_then(|c| c.working_dir)
+                .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+            assert_eq!(tab_cwd.as_ref(), Some(&expected_custom));
+
+            wb.dispatch_host_action(
+                HostAction::SplitActive {
+                    direction: SplitDirection::Horizontal,
+                    target: None,
+                },
+                window,
+                cx,
+            );
+            let split_cwd = wb
+                .state
+                .active_session_meta()
+                .and_then(|m| m.target.as_local_config())
+                .and_then(|c| c.working_dir)
+                .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+            assert_eq!(split_cwd.as_ref(), Some(&expected_custom));
+
+            // 3. ReuseCurrent mode: blurs working_dir input and reuses the active tab's CWD.
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetNewSessionWorkingDirMode(
+                    NewSessionWorkingDirMode::ReuseCurrent,
+                ),
+                window,
+                cx,
+            );
+            assert!(!wb.state.terminal_ui.working_dir_focused);
+
+            wb.open_workspace_folder(&active_dir, false, window, cx);
+            assert_eq!(
+                wb.active_local_working_dir(cx).as_ref(),
+                Some(&expected_active)
+            );
+            wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+            let reused_cwd = wb
+                .state
+                .active_session_meta()
+                .and_then(|m| m.target.as_local_config())
+                .and_then(|c| c.working_dir)
+                .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+            assert_eq!(reused_cwd.as_ref(), Some(&expected_active));
+
+            // 4. ProfileDefault mode + one-shot `core.new_tab_in_current_folder` command.
+            wb.handle_core_terminal_action(
+                CoreTerminalAction::SetNewSessionWorkingDirMode(
+                    NewSessionWorkingDirMode::ProfileDefault,
+                ),
+                window,
+                cx,
+            );
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(
+                    titlebar::CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER,
+                )),
+                window,
+                cx,
+            );
+            let current_cmd_cwd = wb
+                .state
+                .active_session_meta()
+                .and_then(|m| m.target.as_local_config())
+                .and_then(|c| c.working_dir)
+                .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+            assert_eq!(current_cmd_cwd.as_ref(), Some(&expected_active));
+
+            // 5. Popover Working Folder selector + launching a specific profile in that folder.
+            wb.set_active_popover(
+                Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                cx,
+            );
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}{}",
+                    titlebar::CORE_CMD_POPOVER_CWD_SET_PREFIX,
+                    picked_dir.display()
+                ))),
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.active_popover.as_ref().map(OverlayId::as_str),
+                Some(titlebar::CORE_POPOVER_LOCAL_PROFILES),
+                "selecting a popover working folder must keep the popover open"
+            );
+            assert!(matches!(
+                wb.state.popover_working_dir,
+                state::PopoverWorkingDirSelection::Custom(_)
+            ));
+
+            // Launch Secondary Shell (index 1) -> opens in picked_dir, closes popover, resets selection.
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}1",
+                    titlebar::CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX
+                ))),
+                window,
+                cx,
+            );
+            assert!(wb.state.active_popover.is_none());
+            assert_eq!(
+                wb.state.popover_working_dir,
+                state::PopoverWorkingDirSelection::Default
+            );
+            let launched_meta = wb.state.active_session_meta().expect("launched profile");
+            assert_eq!(launched_meta.target.label, "Secondary Shell");
+            let launched_cwd = launched_meta
+                .target
+                .as_local_config()
+                .and_then(|c| c.working_dir)
+                .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+            assert_eq!(launched_cwd.as_ref(), Some(&expected_picked));
+
+            // 6. Popover `Current` mode + splitting with Secondary Shell (index 1).
+            wb.set_active_popover(
+                Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                cx,
+            );
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(titlebar::CORE_CMD_POPOVER_CWD_CURRENT)),
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.popover_working_dir,
+                state::PopoverWorkingDirSelection::CurrentTab
+            );
+            let panes_before = wb
+                .state
+                .active_tab_ref()
+                .map_or(0, |t| t.layout.pane_count());
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}1",
+                    titlebar::CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX
+                ))),
+                window,
+                cx,
+            );
+            let panes_after = wb
+                .state
+                .active_tab_ref()
+                .map_or(0, |t| t.layout.pane_count());
+            assert_eq!(panes_after, panes_before + 1);
+            let split_profile_cwd = wb
+                .state
+                .active_session_meta()
+                .and_then(|m| m.target.as_local_config())
+                .and_then(|c| c.working_dir)
+                .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+            assert_eq!(split_profile_cwd.as_ref(), Some(&expected_picked));
+
+            // 7. Missing custom folder in Custom mode falls back cleanly with a warning notice.
+            wb.state.config.terminal.new_session_working_dir_mode =
+                NewSessionWorkingDirMode::Custom;
+            wb.state.config.terminal.default_working_dir = Some(missing_dir.clone());
+            wb.state.active_notice = None;
+            let tabs_before = wb.state.tabs.len();
+            wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+            assert_eq!(wb.state.tabs.len(), tabs_before + 1);
+            assert!(
+                wb.state.active_notice.is_some(),
+                "missing custom working folder should show a warning notice"
+            );
+
+            wb.sessions.close_all();
+        })
+        .expect("working folder policies, popover, and settings test");
         cx.run_until_parked();
 
         let _ = std::fs::remove_dir_all(&base_dir);

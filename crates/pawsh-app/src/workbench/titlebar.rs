@@ -3,16 +3,21 @@
 //! cross-platform window controls and brand emblem (`IconName::Pawsh`).
 
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
+use crate::workbench::state::PopoverWorkingDirSelection;
 use gpui_kit::{
     AnyElement, AppContext, Context, DragMoveEvent, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas, div, px, rgba,
 };
 use pawsh_components::{
-    ButtonVariant, Divider, Icon, IconButton, IconSource, Popover, TabPill, Tone, TooltipView,
+    ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource, Popover, TabPill,
+    Tone, TooltipView,
 };
-use pawsh_config::RecentWorkspacesState;
-use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, PluginId, SplitDirection, TabId};
+use pawsh_config::{
+    RecentWorkspacesState, WorkspaceFolderEntry, normalize_workspace_folder_path,
+    workspace_folder_comparison_key,
+};
+use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, PluginId, TabId};
 use pawsh_motion::{
     MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SmoothScrollExt, SpringPreset,
     lerp_hsla, with_hover_motion, with_motion_value,
@@ -39,6 +44,7 @@ use pawsh_ui::{
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -61,6 +67,33 @@ pub const CORE_POPOVER_LOCAL_PROFILES: &str = "pawsh.core.local_profiles";
 
 /// Core command ID opening the native OS folder picker to launch a local workspace tab.
 pub const CORE_CMD_OPEN_FOLDER: &str = "core.open_folder";
+
+/// Core command ID opening the native OS folder picker to launch a local split pane.
+pub const CORE_CMD_OPEN_FOLDER_SPLIT: &str = "core.open_folder_split";
+
+/// Core command ID opening a new local tab rooted in the active local tab's working folder.
+pub const CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER: &str = "core.new_tab_in_current_folder";
+
+/// Popover command ID resetting the target working folder to Default.
+pub const CORE_CMD_POPOVER_CWD_DEFAULT: &str = "core.popover.cwd_default";
+
+/// Popover command ID targeting the active local tab's current working folder.
+pub const CORE_CMD_POPOVER_CWD_CURRENT: &str = "core.popover.cwd_current";
+
+/// Popover command ID opening the native OS folder picker to select a target working folder.
+pub const CORE_CMD_POPOVER_CWD_BROWSE: &str = "core.popover.cwd_browse";
+
+/// Popover command prefix targeting a specific local folder path (`core.popover.cwd_set:<path>`).
+pub const CORE_CMD_POPOVER_CWD_SET_PREFIX: &str = "core.popover.cwd_set:";
+
+/// Popover command prefix launching a local profile by index using the active working-folder selection.
+pub const CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX: &str = "core.popover.launch_profile:";
+
+/// Popover command prefix splitting a local profile by index using the active working-folder selection.
+pub const CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX: &str = "core.popover.split_profile:";
+
+/// Popover command prefix opening the native OS folder picker for a specific local profile index.
+pub const CORE_CMD_POPOVER_PICK_FOLDER_PROFILE_PREFIX: &str = "core.popover.pick_folder_profile:";
 
 /// Command prefix opening a saved workspace folder in a new local tab (`core.workspace.open_folder:<path>`).
 pub const CORE_CMD_WORKSPACE_OPEN_PREFIX: &str = "core.workspace.open_folder:";
@@ -566,10 +599,16 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
 ///
 /// Slides smoothly **downward** from the titlebar (`PopoverEdge::Top`) on enter and glides back up
 /// click-through on exit via [`PresencePhase`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI local profiles popover threads catalog, default ID, recent workspaces, working folder selection, presence, view, and sink"
+)]
 pub fn render_local_profiles_popover(
     catalog: &LocalProfileCatalog,
     effective_default_id: Option<&str>,
     recent_workspaces: &RecentWorkspacesState,
+    popover_working_dir: &PopoverWorkingDirSelection,
+    active_local_cwd: Option<&Path>,
     presence: (PresencePhase, f32),
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -592,19 +631,43 @@ pub fn render_local_profiles_popover(
     let refresh_sink = sink.clone();
     let close_sink = sink.clone();
     let manage_sink = sink.clone();
+    let home_dir = dirs::home_dir();
+
+    let resolved_preview_path: Option<String> = match popover_working_dir {
+        PopoverWorkingDirSelection::Default => None,
+        PopoverWorkingDirSelection::CurrentTab => active_local_cwd.map(|p| {
+            normalize_workspace_folder_path(&p.to_string_lossy())
+                .unwrap_or_else(|| p.to_string_lossy().into_owned())
+        }),
+        PopoverWorkingDirSelection::Custom(path) => Some(
+            normalize_workspace_folder_path(&path.to_string_lossy())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+        ),
+    };
+    let selected_custom_key = match popover_working_dir {
+        PopoverWorkingDirSelection::Custom(path) => {
+            Some(workspace_folder_comparison_key(&path.to_string_lossy()))
+        }
+        PopoverWorkingDirSelection::Default | PopoverWorkingDirSelection::CurrentTab => None,
+    };
 
     let vp_w: f32 = view.viewport_size.width.into();
     let vp_h: f32 = view.viewport_size.height.into();
     let scale = view.ui_scale();
     let popover_w = (vp_w - 24.0).clamp(240.0, 352.0 * scale);
     let popover_max_h = (vp_h - TITLEBAR_HEIGHT * scale - 20.0).max(200.0);
-    let lists_budget = (popover_max_h - 180.0).max(112.0);
+    let working_dir_overhead = if resolved_preview_path.is_some() {
+        86.0 * scale
+    } else {
+        56.0 * scale
+    };
+    let lists_budget = (popover_max_h - 184.0 - working_dir_overhead).max(88.0);
     let (list_max_h, workspaces_max_h) = if recent_workspaces.is_empty() {
-        ((lists_budget - 34.0).clamp(80.0, 280.0), 44.0)
+        ((lists_budget - 34.0).clamp(54.0, 260.0), 42.0)
     } else {
         (
-            (lists_budget * 0.44).clamp(72.0, 220.0),
-            (lists_budget * 0.56).clamp(88.0, 264.0),
+            (lists_budget * 0.44).clamp(48.0, 210.0),
+            (lists_budget * 0.56).clamp(56.0, 248.0),
         )
     };
 
@@ -673,6 +736,201 @@ pub fn render_local_profiles_popover(
                 ),
         );
 
+    // Working Folder selector bar — applies to any profile launched from this dropdown.
+    let is_cwd_default = matches!(popover_working_dir, PopoverWorkingDirSelection::Default);
+    let has_active_local_cwd = active_local_cwd.is_some();
+    let is_cwd_current = matches!(popover_working_dir, PopoverWorkingDirSelection::CurrentTab)
+        && has_active_local_cwd;
+    let is_cwd_custom = matches!(popover_working_dir, PopoverWorkingDirSelection::Custom(_));
+
+    let cwd_default_sink = sink.clone();
+    let cwd_current_sink = sink.clone();
+    let cwd_browse_sink = sink.clone();
+    let current_tooltip = match active_local_cwd {
+        Some(path) => {
+            let display = normalize_workspace_folder_path(&path.to_string_lossy())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            view.fmt(WorkbenchKey::working_folder_current_tooltip(
+                display.as_str(),
+            ))
+        }
+        None => view.msg(WorkbenchKey::WorkingFolderCurrentUnavailable),
+    };
+
+    let mut working_dir_section = div()
+        .id("local-profiles-working-dir-bar")
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .min_w(px(0.0))
+                        .child(render_icon(IconName::Folder, 12.0, theme.text_muted))
+                        .child(
+                            div()
+                                .text_size(ui_rem(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(view.msg(WorkbenchKey::WorkingFolderLabel)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    Chip::new(
+                        "popover-cwd-default",
+                        view.msg(WorkbenchKey::WorkingFolderDefault),
+                        comp,
+                    )
+                    .size(ControlSize::Xs)
+                    .bordered(true)
+                    .active(is_cwd_default)
+                    .disabled(exiting)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cwd_default_sink(
+                            HostAction::InvokeCommand(CommandId::new(CORE_CMD_POPOVER_CWD_DEFAULT)),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    Chip::new(
+                        "popover-cwd-current",
+                        view.msg(WorkbenchKey::WorkingFolderCurrent),
+                        comp,
+                    )
+                    .size(ControlSize::Xs)
+                    .bordered(true)
+                    .active(is_cwd_current)
+                    .disabled(exiting || !has_active_local_cwd)
+                    .tooltip(current_tooltip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cwd_current_sink(
+                            HostAction::InvokeCommand(CommandId::new(CORE_CMD_POPOVER_CWD_CURRENT)),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    Chip::new(
+                        "popover-cwd-browse",
+                        view.msg(WorkbenchKey::WorkingFolderBrowse),
+                        comp,
+                    )
+                    .icon(IconName::FolderOpen)
+                    .size(ControlSize::Xs)
+                    .bordered(true)
+                    .active(is_cwd_custom)
+                    .disabled(exiting)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cwd_browse_sink(
+                            HostAction::InvokeCommand(CommandId::new(CORE_CMD_POPOVER_CWD_BROWSE)),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
+        );
+
+    if let Some(preview_path) = resolved_preview_path {
+        let entry_preview = WorkspaceFolderEntry {
+            path: preview_path.clone(),
+            pinned: false,
+            last_opened_epoch_ms: 0,
+            pinned_at_epoch_ms: None,
+        };
+        let folder_name = entry_preview.display_name().to_string();
+        let parent_hint = entry_preview.parent_display(home_dir.as_deref());
+        let label_text = match parent_hint {
+            Some(parent) => format!("{folder_name} · {parent}"),
+            None => folder_name,
+        };
+        let clear_sink = sink.clone();
+        working_dir_section = working_dir_section.child(
+            div()
+                .id("popover-cwd-preview-pill")
+                .w_full()
+                .px(px(7.0))
+                .py(px(3.5))
+                .rounded(px(6.0))
+                .bg(theme.accent_subtle_bg)
+                .border_1()
+                .border_color(comp.accent.alpha(0.28))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .tooltip(TooltipView::for_text(preview_path, comp, motion))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .overflow_hidden()
+                        .child(
+                            render_icon(IconName::FolderOpen, 12.0, theme.accent).flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(ui_rem(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(label_text),
+                        ),
+                )
+                .child(
+                    IconButton::new("popover-cwd-clear", IconName::Close, comp)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(18.0)
+                        .icon_size(11.0)
+                        .disabled(exiting)
+                        .tooltip(view.msg(WorkbenchKey::WorkingFolderClear))
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            clear_sink(
+                                HostAction::InvokeCommand(CommandId::new(
+                                    CORE_CMD_POPOVER_CWD_DEFAULT,
+                                )),
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
+        );
+    }
+
     let mut list = div()
         .id("local-profiles-popover-list")
         .w_full()
@@ -695,9 +953,14 @@ pub fn render_local_profiles_popover(
     } else {
         for (idx, profile) in catalog.profiles.iter().enumerate() {
             let is_default = effective_default_id.is_some_and(|d| d == profile.id);
-            let target_open = profile.to_session_target();
-            let target_split = target_open.clone();
+            let launch_cmd =
+                CommandId::new(format!("{CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX}{idx}"));
+            let split_cmd = CommandId::new(format!("{CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX}{idx}"));
+            let folder_cmd = CommandId::new(format!(
+                "{CORE_CMD_POPOVER_PICK_FOLDER_PROFILE_PREFIX}{idx}"
+            ));
             let open_sink = sink.clone();
+            let folder_sink = sink.clone();
             let split_sink = sink.clone();
 
             let icon_color = match profile.kind {
@@ -734,6 +997,7 @@ pub fn render_local_profiles_popover(
             };
             let profile_name = profile.name.clone();
             let profile_kind = profile.kind;
+            let folder_tip = view.msg(WorkbenchKey::TooltipChooseWorkingFolder);
             let split_tip = view.msg(WorkbenchKey::TooltipOpenInSplit);
             let comp_copy = *comp;
             let text_muted = theme.text_muted;
@@ -759,9 +1023,49 @@ pub fn render_local_profiles_popover(
 
                     if !exiting {
                         item_el = item_el.cursor_pointer().on_click(move |_, window, cx| {
-                            open_sink(HostAction::OpenTab(target_open.clone()), window, cx);
+                            open_sink(HostAction::InvokeCommand(launch_cmd.clone()), window, cx);
                         });
                     }
+
+                    let folder_btn = with_hover_motion(
+                        ("local-profile-folder-hover", idx),
+                        !exiting,
+                        &motion,
+                        move |btn_hover_t| {
+                            let fbg =
+                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t);
+                            let ffg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
+                            let mut btn = div()
+                                .id(("local-profile-folder", idx))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(4.0))
+                                .bg(fbg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(TooltipView::for_text(folder_tip, &comp_copy, motion))
+                                .opacity(row_hover_t)
+                                .child(render_icon(IconName::FolderOpen, 12.0, ffg));
+
+                            if !exiting {
+                                btn = btn
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        folder_sink(
+                                            HostAction::InvokeCommand(folder_cmd.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                            }
+                            btn
+                        },
+                    );
 
                     let split_btn = split_enabled.then(|| {
                         with_hover_motion(
@@ -797,10 +1101,7 @@ pub fn render_local_profiles_popover(
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
                                             split_sink(
-                                                HostAction::SplitActive {
-                                                    direction: SplitDirection::Horizontal,
-                                                    target: Some(target_split.clone()),
-                                                },
+                                                HostAction::InvokeCommand(split_cmd.clone()),
                                                 window,
                                                 cx,
                                             );
@@ -811,16 +1112,18 @@ pub fn render_local_profiles_popover(
                         )
                     });
 
-                    let mut trailing = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+                    let mut trailing = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
                     if let Some(hint) = shortcut_hint {
                         trailing = trailing.child(
                             div()
+                                .pr(px(2.0))
                                 .whitespace_nowrap()
                                 .text_size(ui_rem(10.5))
                                 .text_color(text_muted)
                                 .child(hint),
                         );
                     }
+                    trailing = trailing.child(folder_btn);
                     if let Some(split_el) = split_btn {
                         trailing = trailing.child(split_el);
                     }
@@ -897,7 +1200,14 @@ pub fn render_local_profiles_popover(
                 .box_size(22.0)
                 .icon_size(ICON_SM)
                 .disabled(exiting)
-                .tooltip(view.msg(WorkbenchKey::WorkspaceFoldersOpenPicker))
+                .tooltip_with_shortcut(
+                    view.msg(WorkbenchKey::WorkspaceFoldersOpenPicker),
+                    if cfg!(target_os = "macos") {
+                        "⌘⇧O"
+                    } else {
+                        "Ctrl+Shift+O"
+                    },
+                )
                 .motion(motion)
                 .on_click(move |window, cx| {
                     open_picker_sink(
@@ -973,16 +1283,21 @@ pub fn render_local_profiles_popover(
             },
         ));
     } else {
-        let home_dir = dirs::home_dir();
         let star_gold = comp.warning;
         let star_pinned_bg = comp.warning.alpha(0.14);
         let star_pinned_hover_bg = comp.warning.alpha(0.24);
         let text_muted = theme.text_muted;
         let text_fg = theme.text;
+        let accent = theme.accent;
+        let accent_subtle_bg = theme.accent_subtle_bg;
         let comp_copy = *comp;
 
         for (idx, entry) in recent_workspaces.folders.iter().enumerate() {
             let is_pinned = entry.pinned;
+            let entry_key = workspace_folder_comparison_key(&entry.path);
+            let is_selected_cwd = selected_custom_key
+                .as_deref()
+                .is_some_and(|sel| sel == entry_key);
             let folder_name = entry.display_name().to_string();
             let parent_label = entry.parent_display(home_dir.as_deref());
             let full_path = entry.path.clone();
@@ -990,27 +1305,49 @@ pub fn render_local_profiles_popover(
                 CommandId::new(format!("{CORE_CMD_WORKSPACE_OPEN_PREFIX}{}", entry.path));
             let split_cmd =
                 CommandId::new(format!("{CORE_CMD_WORKSPACE_SPLIT_PREFIX}{}", entry.path));
+            let use_cwd_cmd = if is_selected_cwd {
+                CommandId::new(CORE_CMD_POPOVER_CWD_DEFAULT)
+            } else {
+                CommandId::new(format!("{CORE_CMD_POPOVER_CWD_SET_PREFIX}{}", entry.path))
+            };
             let pin_cmd = CommandId::new(format!(
                 "{CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX}{}",
                 entry.path
             ));
             let open_sink = sink.clone();
+            let use_cwd_sink = sink.clone();
             let split_sink = sink.clone();
             let pin_sink = sink.clone();
+            let use_cwd_tip = if is_selected_cwd {
+                view.msg(WorkbenchKey::WorkingFolderClear)
+            } else {
+                view.msg(WorkbenchKey::WorkingFolderUseForProfiles)
+            };
             let split_tip = view.msg(WorkbenchKey::TooltipOpenInSplit);
             let pin_tip = if is_pinned {
                 view.msg(WorkbenchKey::WorkspaceFoldersUnpin)
             } else {
                 view.msg(WorkbenchKey::WorkspaceFoldersPin)
             };
-            let folder_icon_fg = if is_pinned { star_gold } else { text_muted };
+            let folder_icon_fg = if is_selected_cwd {
+                accent
+            } else if is_pinned {
+                star_gold
+            } else {
+                text_muted
+            };
 
             let row_el = with_hover_motion(
                 ("local-workspace-item-hover", idx),
                 !exiting,
                 &motion,
                 move |row_hover_t| {
-                    let cur_bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, row_hover_t);
+                    let row_base_bg = if is_selected_cwd {
+                        accent_subtle_bg
+                    } else {
+                        rgba(0x00000000).into()
+                    };
+                    let cur_bg = lerp_hsla(row_base_bg, hover_bg, row_hover_t);
                     let mut item_el = div()
                         .id(("local-workspace-item", idx))
                         .w_full()
@@ -1028,6 +1365,62 @@ pub fn render_local_profiles_popover(
                             open_sink(HostAction::InvokeCommand(open_cmd.clone()), window, cx);
                         });
                     }
+
+                    let use_cwd_btn = with_hover_motion(
+                        ("local-workspace-use-cwd-hover", idx),
+                        !exiting,
+                        &motion,
+                        move |btn_hover_t| {
+                            let ubg = if is_selected_cwd {
+                                lerp_hsla(accent_subtle_bg, action_hover_bg, btn_hover_t)
+                            } else {
+                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t)
+                            };
+                            let ufg = if is_selected_cwd {
+                                accent
+                            } else {
+                                lerp_hsla(text_muted, split_hover_fg, btn_hover_t)
+                            };
+                            let mut btn = div()
+                                .id(("local-workspace-use-cwd", idx))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .flex_shrink_0()
+                                .rounded(px(4.0))
+                                .bg(ubg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(TooltipView::for_text(use_cwd_tip, &comp_copy, motion))
+                                .opacity(if is_selected_cwd { 1.0 } else { row_hover_t })
+                                .child(render_icon(
+                                    if is_selected_cwd {
+                                        IconName::Check
+                                    } else {
+                                        IconName::CornerDownLeft
+                                    },
+                                    12.0,
+                                    ufg,
+                                ));
+
+                            if !exiting {
+                                btn = btn
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        use_cwd_sink(
+                                            HostAction::InvokeCommand(use_cwd_cmd.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                            }
+                            btn
+                        },
+                    );
 
                     let split_btn = split_enabled.then(|| {
                         with_hover_motion(
@@ -1160,6 +1553,7 @@ pub fn render_local_profiles_popover(
 
                     let mut trailing_btns =
                         div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+                    trailing_btns = trailing_btns.child(use_cwd_btn);
                     if let Some(split_el) = split_btn {
                         trailing_btns = trailing_btns.child(split_el);
                     }
@@ -1320,6 +1714,8 @@ pub fn render_local_profiles_popover(
         .presence(phase, progress)
         .motion(motion)
         .child(header)
+        .child(working_dir_section)
+        .child(Divider::horizontal(comp))
         .child(list)
         .child(Divider::horizontal(comp))
         .child(workspaces_header)

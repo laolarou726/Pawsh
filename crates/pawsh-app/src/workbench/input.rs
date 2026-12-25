@@ -5,8 +5,8 @@
 //! 4. Direct passthrough to the focused `Entity<TerminalPaneView>` (zero workbench re-render!)
 
 use crate::core_settings::{
-    CoreKeybindingsAction, CoreTerminalAction, CoreWorkspaceAction, TAB_KEYBINDINGS, TAB_PLUGINS,
-    TAB_TERMINAL, TAB_WORKSPACE, TerminalAdvancedAction,
+    CoreKeybindingsAction, CoreSettingsSearchAction, CoreTerminalAction, CoreWorkspaceAction,
+    TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TAB_WORKSPACE, TerminalAdvancedAction,
     keybindings_tab::format_gpui_keystroke_as_chord,
 };
 use crate::terminal_pane::font_plan::parse_font_features_list;
@@ -538,6 +538,34 @@ impl PawshWorkbench {
             return;
         }
 
+        // 0.75 Global Preferences search shortcut (`Ctrl+F` on Win/Linux, `Cmd+F` on macOS)
+        if self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.active_popover.is_none()
+            && ks.key == "f"
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+            && ((cfg!(target_os = "macos") && ks.modifiers.platform && !ks.modifiers.control)
+                || (!cfg!(target_os = "macos") && ks.modifiers.control && !ks.modifiers.platform))
+        {
+            self.handle_core_settings_search_action(
+                CoreSettingsSearchAction::FocusSearch { select_all: true },
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+            return;
+        }
+
+        // 0.8 Core Preferences global search input captures editing, navigation, Enter, and Escape
+        if self.state.settings_open
+            && self.state.settings_search_ui.search_focused
+            && self.handle_core_settings_search_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+
         // 1. Core Preferences -> Terminal inputs & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
@@ -567,6 +595,14 @@ impl PawshWorkbench {
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.log_dir_focused
             && self.handle_core_log_dir_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.working_dir_focused
+            && self.handle_core_working_dir_input_key(ks, window, cx)
         {
             cx.stop_propagation();
             return;
@@ -1016,6 +1052,20 @@ impl PawshWorkbench {
             return;
         }
 
+        // 0. Core Preferences global search bar captures committed text / IME first
+        if self.state.settings_open && self.state.settings_search_ui.search_focused {
+            if self
+                .state
+                .settings_search_ui
+                .search_input
+                .insert_single_line(text)
+            {
+                self.state.settings_search_ui.mark_query_changed();
+                cx.notify();
+            }
+            return;
+        }
+
         // 1. Core Preferences -> Terminal inputs & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
@@ -1067,6 +1117,23 @@ impl PawshWorkbench {
                 self.state.terminal_ui.log_dir_dirty = true;
                 self.state.terminal_ui.log_dir_error = None;
                 self.state.terminal_ui.log_dir_status = None;
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.working_dir_focused
+        {
+            if self
+                .state
+                .terminal_ui
+                .working_dir_input
+                .insert_single_line(text)
+            {
+                self.state.terminal_ui.working_dir_dirty = true;
+                self.state.terminal_ui.working_dir_error = None;
+                self.state.terminal_ui.working_dir_status = None;
                 cx.notify();
             }
             return;
@@ -1129,6 +1196,17 @@ impl PawshWorkbench {
 
         // 3. Do not leak committed text into the terminal while a modal or Preferences is open.
         if self.state.active_overlay.is_some() || self.state.settings_open {
+            if self.state.settings_open
+                && self.state.active_overlay.is_none()
+                && self.state.active_popover.is_none()
+                && text == "/"
+            {
+                self.handle_core_settings_search_action(
+                    CoreSettingsSearchAction::FocusSearch { select_all: true },
+                    window,
+                    cx,
+                );
+            }
             return;
         }
 
@@ -1169,6 +1247,167 @@ impl PawshWorkbench {
                 }
             }
         }
+    }
+
+    fn ensure_settings_search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.state.settings_search_ui.query_trimmed();
+        let scope = self.state.settings_search_ui.scope;
+        if query.is_empty() {
+            return;
+        }
+        let cache_ok = self
+            .state
+            .settings_search_ui
+            .cached_results()
+            .is_some_and(|r| r.query == query && r.scope == scope);
+        if cache_ok {
+            return;
+        }
+        let search_ui = &self.state.settings_search_ui;
+        let kb_cfg = &self.state.config.keybindings;
+        let kb_conflicts = &self.cached_keybinding_conflicts;
+        let ws_cfg = &self.state.config.workspace;
+        let win_cfg = &self.state.config.window;
+        let ui_cfg = &self.state.config.ui;
+        let log_cfg = &self.state.config.logging;
+        let log_dir = self.log_runtime.log_dir();
+        let profiles = &self.state.local_profiles;
+        let upd_snap = self.updater.snapshot();
+        let upd_cfg = &self.state.config.update;
+
+        let active_settings_tab = crate::core_settings::resolve_active_settings_tab(
+            &self.state.active_settings_tab,
+            &self.ui_extensions,
+        )
+        .to_string();
+        let view = pawsh_ui::WorkspaceRenderView {
+            window_id: self.state.window_id,
+            theme: &self.theme,
+            motion: &self.motion,
+            i18n: &self.cached_i18n,
+            system_tone: self.system_tone,
+            system_accent: self.system_accent,
+            terminal_settings: &self.state.config.terminal,
+            active_sessions_display: self.state.config.ui.active_sessions_display,
+            chrome_layout: self.current_chrome_layout(),
+            tabs: &self.cached_tab_summaries,
+            active_tab: self.state.active_tab,
+            active_pane: self.state.active_pane_and_session().map(|(p, _)| p),
+            active_session: self.cached_active_session.as_ref(),
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &self.cached_all_sessions,
+            zoomed_pane: self.state.zoomed_pane,
+            font_zoom_percent: self.state.font_zoom_percent(),
+            window_focused: window.is_window_active(),
+            viewport_size: window.viewport_size(),
+            active_overlay: self.state.active_overlay.as_ref(),
+            active_popover: self.state.active_popover.as_ref(),
+            settings_open: self.state.settings_open,
+            active_settings_tab: Some(active_settings_tab.as_str()),
+            reduce_motion: cx.reduce_motion(),
+            commands: self.plugin_host.commands(),
+            quick_connect: self.plugin_host.quick_connect_providers(),
+            plugin_descriptors: &self.cached_plugin_descriptors,
+            services: self.plugin_host.services(),
+        };
+        let ctx = crate::core_settings::search::make_search_context(
+            &view,
+            &self.ui_extensions,
+            kb_cfg,
+            kb_conflicts,
+            ws_cfg,
+            win_cfg,
+            ui_cfg,
+            log_cfg,
+            &log_dir,
+            profiles,
+            &upd_snap,
+            upd_cfg,
+        );
+        let _ = search_ui.evaluate(&ctx);
+    }
+
+    fn handle_core_settings_search_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .settings_search_ui
+            .search_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged => {
+                self.state.settings_search_ui.mark_query_changed();
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+
+        let no_mods = !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt;
+        let is_ctrl_n =
+            ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && ks.key == "n";
+        let is_ctrl_p =
+            ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && ks.key == "p";
+
+        if self.state.settings_search_ui.showing_results
+            && self.state.settings_search_ui.has_active_query()
+        {
+            if (no_mods && ks.key == "down") || is_ctrl_n {
+                self.ensure_settings_search_results(window, cx);
+                self.state.settings_search_ui.step_selection(1);
+                cx.notify();
+                return true;
+            }
+            if (no_mods && ks.key == "up") || is_ctrl_p {
+                self.ensure_settings_search_results(window, cx);
+                self.state.settings_search_ui.step_selection(-1);
+                cx.notify();
+                return true;
+            }
+        }
+
+        if no_mods && ks.key == "enter" && self.state.settings_search_ui.has_active_query() {
+            if self.state.settings_search_ui.showing_results {
+                self.ensure_settings_search_results(window, cx);
+                if let Some(target) = self.state.settings_search_ui.selected_jump_target() {
+                    self.handle_core_settings_search_action(
+                        CoreSettingsSearchAction::ActivateResult(target),
+                        window,
+                        cx,
+                    );
+                }
+            } else {
+                self.state.settings_search_ui.showing_results = true;
+                self.state.settings_search_ui.results_scroll_dirty.set(true);
+                cx.notify();
+            }
+            return true;
+        }
+
+        if no_mods && ks.key == "escape" {
+            if self.state.settings_search_ui.has_active_query() {
+                self.handle_core_settings_search_action(
+                    CoreSettingsSearchAction::ClearSearch,
+                    window,
+                    cx,
+                );
+            } else {
+                self.state.settings_search_ui.clear_input_focus();
+                cx.notify();
+            }
+            return true;
+        }
+
+        false
     }
 
     fn handle_core_font_input_key(
@@ -1376,6 +1615,68 @@ impl PawshWorkbench {
                 self.state.terminal_ui.log_dir_input.collapse_selection();
                 self.handle_core_terminal_action(
                     CoreTerminalAction::SetLogDir(normalized),
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_working_dir_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .working_dir_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged => {
+                self.state.terminal_ui.working_dir_dirty = true;
+                self.state.terminal_ui.working_dir_error = None;
+                self.state.terminal_ui.working_dir_status = None;
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .collapse_selection();
+                self.state.terminal_ui.working_dir_error = None;
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_terminal(&self.state.config.terminal);
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let normalized = pawsh_config::TerminalSettings::normalize_working_dir(
+                    self.state.terminal_ui.working_dir_input.text(),
+                );
+                self.state.terminal_ui.working_dir_focused = false;
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .collapse_selection();
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetDefaultWorkingDir(normalized),
                     window,
                     cx,
                 );
@@ -2288,6 +2589,156 @@ mod tests {
                 assert!(wb.state.settings_open);
                 assert!(!wb.state.plugins_ui.search_focused);
                 assert!(!wb.state.plugins_ui.search_input.has_selection());
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn global_settings_search_shortcut_ime_navigation_jump_clipboard_and_escape(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::workbench::actions::{CopySelection, PasteClipboard};
+        use gpui_kit::{AppContext as _, ClipboardItem};
+
+        let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
+            let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.focus_handle.focus(window, cx);
+            wb
+        });
+
+        window
+            .update(cx, |wb, _, cx| {
+                wb.set_settings_open(true, cx);
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // `/` focuses global settings search when no input is focused
+        window
+            .update(cx, |wb, window, cx| {
+                wb.handle_committed_text("/", window, cx);
+                assert!(wb.state.settings_search_ui.search_focused);
+                assert_eq!(wb.state.settings_search_ui.search_input.text(), "");
+            })
+            .unwrap();
+
+        // ASCII + CJK IME commits populate query and enter results view
+        window
+            .update(cx, |wb, window, cx| {
+                wb.handle_committed_text("scrollback", window, cx);
+                assert_eq!(wb.state.settings_search_ui.search_input.text(), "scrollback");
+                assert!(wb.state.settings_search_ui.showing_results);
+            })
+            .unwrap();
+
+        // Copy & Paste stay isolated to global search input
+        window
+            .update(cx, |wb, window, cx| {
+                wb.state.settings_search_ui.search_input.select_all();
+                wb.act_copy(&CopySelection, window, cx);
+                let clip = cx.read_from_clipboard().and_then(|c| c.text());
+                assert_eq!(clip.as_deref(), Some("scrollback"));
+
+                wb.handle_committed_text("回滚", window, cx);
+                assert_eq!(wb.state.settings_search_ui.search_input.text(), "回滚");
+
+                wb.state.settings_search_ui.search_input.select_all();
+                cx.write_to_clipboard(ClipboardItem::new_string("scrollback".to_string()));
+                wb.act_paste(&PasteClipboard, window, cx);
+                assert_eq!(wb.state.settings_search_ui.search_input.text(), "scrollback");
+            })
+            .unwrap();
+
+        // Down/Up/Enter navigate and activate the selected result
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("down").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("up").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_open);
+                assert!(!wb.state.settings_search_ui.showing_results);
+                assert_eq!(wb.state.active_settings_tab, TAB_TERMINAL);
+                assert_eq!(
+                    wb.state
+                        .settings_search_ui
+                        .highlighted_target
+                        .as_ref()
+                        .map(|h| h.anchor_id.as_str()),
+                    Some("scrollback")
+                );
+            })
+            .unwrap();
+
+        // Primary find shortcut re-focuses global search with select_all
+        let find_chord = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(find_chord).unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_search_ui.search_focused);
+                assert!(wb.state.settings_search_ui.search_input.has_selection());
+            })
+            .unwrap();
+
+        // Escape sequence: clear query -> blur -> close Preferences modal
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_open);
+                assert!(wb.state.settings_search_ui.search_focused);
+                assert_eq!(wb.state.settings_search_ui.search_input.text(), "");
+            })
+            .unwrap();
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_open);
+                assert!(!wb.state.settings_search_ui.search_focused);
+            })
+            .unwrap();
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(!wb.state.settings_open);
             })
             .unwrap();
     }
