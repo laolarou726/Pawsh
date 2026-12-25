@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.10] - 2026-12-25
+
+### Highlights
+
+Adds overall UI scaling (`75%–200%`) independent of terminal font size, lets users pin individual Command Palette commands to the top bar, and fixes Linux default-terminal execution for `.desktop` applications with `Terminal=true`.
+
+### Added
+
+- **Overall UI Scaling (`pawsh-config`, `pawsh-components`, `pawsh-ui`, `pawsh-app`, plugins)** (#11): Added a `75%–200%` interface scaling control in **Preferences → Workspace & Window → Interface Scaling** (slider, percentage readout, reset button, and `85%–200%` preset chips) plus Command Palette commands (`Increase UI Scale`, `Decrease UI Scale`, `Reset UI Scale (100%)`). Scales typography, controls, status bar, settings modal, titlebar, sidebars, tooltips, overlays, and command block collapse/copy action pills via `rem` sizing independently of the terminal font size and syncs live across windows.
+- **Pin Command Palette Commands to Top Bar (`pawsh.command_palette`)** (#13): Added a Pin/Unpin icon button on pinnable command rows in the Command Palette (up to 16 pinned commands, with semantic plugin-icon fallbacks via `IconName::for_plugin`). Pinned commands render in the top bar (left-click to invoke, right-click to unpin), persist in `config.toml`, sync across windows, gracefully skip disabled plugins' commands without erasing saved pins, and include a `Clear Pinned Top-Bar Commands` command.
+
+### Fixed
+
+- **Linux Default Terminal Execution for `.desktop` `Terminal=true` Apps (`pawsh-app`, `pawsh.quick_launch`, `packaging/linux`, `scripts`)** (#12): Added standard terminal-emulator CLI execution flags (`-e`, `-x`, `--execute`, `--command`, `-T`/`--title`, `--workdir`, `-H`/`--hold`) and direct PTY command execution (with `/bin/sh -c` or `cmd.exe /C` fallback for single shell-command strings). Preserves the caller's working directory, suppresses OOBE and workspace restoration for ephemeral exec windows, auto-closes the tab/window on clean exit unless `--hold` is set, forwards exec requests over single-instance IPC, and advertises `X-TerminalArgExec`, `X-TerminalArgTitle`, `X-TerminalArgDir`, and `X-TerminalArgHold` in Linux `.desktop` entries.
+
 ## [1.7.9] - 2026-12-24
 
 ### Highlights

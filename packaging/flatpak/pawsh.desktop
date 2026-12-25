@@ -14,6 +14,10 @@ Keywords=shell;prompt;command;commandline;cmd;ssh;terminal;
 Keywords[zh_CN]=终端;命令行;控制台;ssh;shell;
 StartupNotify=true
 StartupWMClass=pawsh
+X-TerminalArgExec=-e
+X-TerminalArgTitle=-T
+X-TerminalArgDir=--working-directory=
+X-TerminalArgHold=--hold
 Actions=new-window;
 
 [Desktop Action new-window]
