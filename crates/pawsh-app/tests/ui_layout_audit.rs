@@ -1960,9 +1960,7 @@ mod tests {
                             h.search_ui.search_input.set_text(*query);
                             h.search_ui.showing_results = *showing_results;
                             h.search_ui.highlighted_target = highlight.clone();
-                            h.search_ui
-                                .pending_anchor_scroll
-                                .set(highlight.is_some());
+                            h.search_ui.pending_anchor_scroll.set(highlight.is_some());
                         })
                         .unwrap();
                         cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))

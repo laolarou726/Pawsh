@@ -1204,7 +1204,12 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            vec!["demo.title", "demo.only_en", "demo.greet", "demo.dynamic_only"]
+            vec![
+                "demo.title",
+                "demo.only_en",
+                "demo.greet",
+                "demo.dynamic_only"
+            ]
         );
 
         // Unregistering win1 removes dynamic_only while keeping static keys alive for win2.

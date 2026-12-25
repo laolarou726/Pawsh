@@ -37,8 +37,7 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor,
-    StatusAlign,
+    SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;

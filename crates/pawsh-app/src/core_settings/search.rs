@@ -636,9 +636,7 @@ fn make_record(
         }
         _ => (None, Vec::new()),
     };
-    let section_lower = section_label
-        .as_deref()
-        .map_or_default(str::to_lowercase);
+    let section_lower = section_label.as_deref().map_or_default(str::to_lowercase);
 
     let (description, desc_all) = match desc_raw {
         Some(raw) if !raw.trim().is_empty() => {
@@ -647,9 +645,7 @@ fn make_record(
         }
         _ => (None, Vec::new()),
     };
-    let description_lower = description
-        .as_deref()
-        .map_or_default(str::to_lowercase);
+    let description_lower = description.as_deref().map_or_default(str::to_lowercase);
 
     let mut alt_texts = Vec::new();
     for v in title_all {
@@ -679,7 +675,11 @@ fn make_record(
 
     let tab_label_lower = tab_label_display.to_lowercase();
     let mut combined_lower = String::with_capacity(
-        tab_label_lower.len() + section_lower.len() + title_lower.len() + description_lower.len() + 64,
+        tab_label_lower.len()
+            + section_lower.len()
+            + title_lower.len()
+            + description_lower.len()
+            + 64,
     );
     combined_lower.push_str(&tab_label_lower);
     combined_lower.push(' ');
@@ -762,7 +762,9 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         AppSettingsKey::LanguageSection,
         AppSettingsKey::LanguageSection,
         None,
-        &["english", "中文", "zh-cn", "locale", "language", "auto", "i18n"],
+        &[
+            "english", "中文", "zh-cn", "locale", "language", "auto", "i18n",
+        ],
     );
 
     let mut profile_kws: Vec<String> = vec![
@@ -795,7 +797,9 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
     ));
 
     let mut wd_kws = vec![
-        AppSettingsKey::WorkingDirModeProfileDefault.key().to_string(),
+        AppSettingsKey::WorkingDirModeProfileDefault
+            .key()
+            .to_string(),
         AppSettingsKey::WorkingDirModeReuseCurrent.key().to_string(),
         AppSettingsKey::WorkingDirModeCustom.key().to_string(),
         AppSettingsKey::WorkingDirModeAskEveryTime.key().to_string(),
@@ -1129,7 +1133,9 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         AppSettingsKey::WorkspaceSectionUiScale,
         AppSettingsKey::WorkspaceUiScaleTitle,
         Some(AppSettingsKey::WorkspaceUiScaleDesc),
-        &["dpi", "scale", "zoom", "75%", "100%", "125%", "150%", "200%"],
+        &[
+            "dpi", "scale", "zoom", "75%", "100%", "125%", "150%", "200%",
+        ],
     );
     push_ws(
         &mut out,
@@ -1246,7 +1252,12 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         None,
         AppSettingsKey::TabKeybindings.key(),
         Some(AppSettingsKey::KeybindingsSection.key()),
-        &["shortcut".into(), "hotkey".into(), "chord".into(), "keybind".into()],
+        &[
+            "shortcut".into(),
+            "hotkey".into(),
+            "chord".into(),
+            "keybind".into(),
+        ],
         &kb_tab_bi,
         i18n,
     );
@@ -1309,7 +1320,10 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
                 Tone::Neutral
             };
         } else if row.is_unbound {
-            rec.badge_text = Some(i18n.msg(AppSettingsKey::KeybindingsBadgeUnbound).into_owned());
+            rec.badge_text = Some(
+                i18n.msg(AppSettingsKey::KeybindingsBadgeUnbound)
+                    .into_owned(),
+            );
         }
         rec.prefill_sub_query = Some(row.title.to_string());
         out.push(rec);
@@ -1328,7 +1342,12 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         None,
         CoreKey::TabPlugins.key(),
         Some(AppSettingsKey::PluginsSection.key()),
-        &["extension".into(), "plugin".into(), "enable".into(), "disable".into()],
+        &[
+            "extension".into(),
+            "plugin".into(),
+            "enable".into(),
+            "disable".into(),
+        ],
         &plugins_tab_bi,
         i18n,
     );
@@ -1654,9 +1673,9 @@ fn compact_fuzzy_score(haystack_lower: &str, token_lower: &str) -> Option<i32> {
         }
         let idx = matched?;
         let is_boundary = idx == 0
-            || hay_chars.get(idx - 1).is_some_and(|&c| {
-                matches!(c, ' ' | '-' | '_' | '.' | '/' | ':' | '(' | '[' | '>')
-            });
+            || hay_chars
+                .get(idx - 1)
+                .is_some_and(|&c| matches!(c, ' ' | '-' | '_' | '.' | '/' | ':' | '(' | '[' | '>'));
         if is_boundary {
             boundary_hits += 1;
         }
@@ -1745,11 +1764,12 @@ fn score_record(
     } else if rec.title_lower.starts_with(full_query_lower) {
         score += 650;
     } else if let Some(pos) = rec.title_lower.find(full_query_lower) {
-        score += 420 + if is_word_boundary_byte(&rec.title_lower, pos) {
-            80
-        } else {
-            0
-        };
+        score += 420
+            + if is_word_boundary_byte(&rec.title_lower, pos) {
+                80
+            } else {
+                0
+            };
     }
 
     let mut title_hits = 0usize;
@@ -2363,11 +2383,11 @@ pub fn render_settings_search_pane(
                 if let Some(badge) = badge_el {
                     row = row.child(div().flex_shrink_0().child(badge));
                 }
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .child(Icon::new(IconName::ChevronRight, ICON_SM, chevron_color)),
-                )
+                row.child(div().flex_shrink_0().child(Icon::new(
+                    IconName::ChevronRight,
+                    ICON_SM,
+                    chevron_color,
+                )))
             },
         );
 
@@ -2393,10 +2413,12 @@ pub fn render_settings_search_pane(
                 .pb(px(4.0))
                 .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
-                .child(i18n.fmt_shared(AppSettingsKey::settings_search_truncated_hint(
-                    results.displayed.len(),
-                    results.total_in_scope,
-                ))),
+                .child(
+                    i18n.fmt_shared(AppSettingsKey::settings_search_truncated_hint(
+                        results.displayed.len(),
+                        results.total_in_scope,
+                    )),
+                ),
         );
     }
 
@@ -2636,7 +2658,10 @@ pub fn make_search_context<'a>(
 }
 
 /// Renders an unused-warning-free stub check when building in Pure Core Mode.
-#[allow(dead_code, reason = "helper used by unit tests and callers inspecting kb ui state")]
+#[allow(
+    dead_code,
+    reason = "helper used by unit tests and callers inspecting kb ui state"
+)]
 pub(crate) fn _reset_kb_for_jump(kb_ui: &mut CoreKeybindingsUiState, query: String) {
     kb_ui.search_input.set_text(query);
     kb_ui.filter_mode = crate::core_settings::KeybindingsFilterMode::All;
@@ -2648,7 +2673,9 @@ mod tests {
     use crate::i18n::test_snapshot_for_locale;
     use crate::updater::{DEFAULT_GITHUB_REPO, InstallKind, RuntimePlatform};
     use gpui_kit::{px, size};
-    use pawsh_core::{PluginId, SurfaceStyle, TabId, ThemePalette, ThemeTone, WindowId, global_i18n};
+    use pawsh_core::{
+        PluginId, SurfaceStyle, TabId, ThemePalette, ThemeTone, WindowId, global_i18n,
+    };
     use pawsh_plugin_api::{
         CommandRegistry, CommandSpec, PluginCapabilities, PluginCategory, PluginDescriptor,
         PluginManifest, ServiceRegistry,
@@ -2697,7 +2724,10 @@ mod tests {
                 assert!(text.is_char_boundary(r.end), "bad end in {text}: {r:?}");
             }
             for w in ranges.windows(2) {
-                assert!(w[0].end < w[1].start, "unmerged ranges in {text}: {ranges:?}");
+                assert!(
+                    w[0].end < w[1].start,
+                    "unmerged ranges in {text}: {ranges:?}"
+                );
             }
         }
     }
@@ -2905,7 +2935,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn owner_i18n_fallback_indexes_unannotated_active_plugin_tab(cx: &mut gpui_kit::TestAppContext) {
+    fn owner_i18n_fallback_indexes_unannotated_active_plugin_tab(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         struct UnannotatedPlugin;
         impl UiPlugin for UnannotatedPlugin {
             fn id(&self) -> PluginId {

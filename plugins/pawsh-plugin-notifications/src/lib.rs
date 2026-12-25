@@ -848,9 +848,15 @@ impl UiPlugin for NotificationsUiPlugin {
             SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsBellTitle.key())
                 .with_section(K::SettingsSectionContent.key())
                 .with_description(K::SettingsBellSubtitle.key())
-                .with_keywords([K::SettingsIncludeCmdTitle.key(), K::SettingsIncludeExitTitle.key()]),
+                .with_keywords([
+                    K::SettingsIncludeCmdTitle.key(),
+                    K::SettingsIncludeExitTitle.key(),
+                ]),
             SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionFilters.key())
-                .with_keywords([K::SettingsIgnoredPlaceholder.key(), K::SettingsSectionHistory.key()]),
+                .with_keywords([
+                    K::SettingsIgnoredPlaceholder.key(),
+                    K::SettingsSectionHistory.key(),
+                ]),
         ]
     }
 

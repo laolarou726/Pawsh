@@ -37,8 +37,8 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsSearchItem, SettingsTabDescriptor,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, ModifierCancelReason, UiPlugin, WorkspaceRenderView};
 use std::any::Any;

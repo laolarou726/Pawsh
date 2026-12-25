@@ -3317,10 +3317,7 @@ impl PawshWorkbench {
                 }
                 self.state.terminal_ui.clear_input_focus();
                 self.state.keybindings_ui.search_focused = false;
-                self.state
-                    .keybindings_ui
-                    .search_input
-                    .collapse_selection();
+                self.state.keybindings_ui.search_input.collapse_selection();
                 self.state.keybindings_ui.recording_action_id = None;
                 self.state.plugins_ui.clear_input_focus();
                 self.state.workspace_ui.clear_input_focus();

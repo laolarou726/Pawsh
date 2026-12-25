@@ -17,8 +17,7 @@ use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId};
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor,
-    TitlebarSlot,
+    SettingsTabDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
@@ -801,8 +800,11 @@ impl UiPlugin for ContainersUiPlugin {
         vec![
             SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsSecRuntimes.key())
                 .with_keywords(["docker", "podman", "kubernetes", "kubectl", "lima", "wsl"]),
-            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsDefaultShellTitle.key())
-                .with_section(ContainersKey::SettingsSecExec.key()),
+            SettingsSearchItem::new(
+                TAB_CONTAINERS,
+                ContainersKey::SettingsDefaultShellTitle.key(),
+            )
+            .with_section(ContainersKey::SettingsSecExec.key()),
             SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsLogTailTitle.key())
                 .with_section(ContainersKey::SettingsSecExec.key()),
             SettingsSearchItem::new(
@@ -810,10 +812,16 @@ impl UiPlugin for ContainersUiPlugin {
                 ContainersKey::SettingsLogTimestampsTitle.key(),
             )
             .with_section(ContainersKey::SettingsSecExec.key()),
-            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsAutoRefreshTitle.key())
-                .with_section(ContainersKey::SettingsSecDiscovery.key()),
-            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsShowStoppedTitle.key())
-                .with_section(ContainersKey::SettingsSecDiscovery.key()),
+            SettingsSearchItem::new(
+                TAB_CONTAINERS,
+                ContainersKey::SettingsAutoRefreshTitle.key(),
+            )
+            .with_section(ContainersKey::SettingsSecDiscovery.key()),
+            SettingsSearchItem::new(
+                TAB_CONTAINERS,
+                ContainersKey::SettingsShowStoppedTitle.key(),
+            )
+            .with_section(ContainersKey::SettingsSecDiscovery.key()),
             SettingsSearchItem::new(
                 TAB_CONTAINERS,
                 ContainersKey::SettingsAllNamespacesTitle.key(),

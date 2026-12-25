@@ -36,8 +36,8 @@ use pawsh_core::{PluginId, SessionId, SessionWatermark, TabId, format_hex_color,
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsSearchItem, SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,

@@ -24,8 +24,8 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pawsh_core::{CoreKey, PluginId, SessionId};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsSearchItem,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,

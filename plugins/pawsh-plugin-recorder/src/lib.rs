@@ -60,8 +60,8 @@ use pawsh_core::{PluginId, SessionTarget, TerminalSize, ThemePalette, global_i18
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{StatusDot, Tone};
@@ -1115,19 +1115,23 @@ impl UiPlugin for RecorderUiPlugin {
                     ".cast",
                     "session record",
                 ]),
-            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionExport.key()).with_keywords([
-                RecorderKey::FieldExportDir.key(),
-                RecorderKey::FieldExportTemplate.key(),
-                RecorderKey::ActionExportText.key(),
-                RecorderKey::ActionExportAnsi.key(),
-                RecorderKey::ActionExportHtml.key(),
-            ]),
-            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionAutolog.key()).with_keywords([
-                RecorderKey::ToggleAutoLogAll.key(),
-                RecorderKey::ToggleTimestamps.key(),
-                RecorderKey::FieldLogFormat.key(),
-                RecorderKey::FieldLogTemplate.key(),
-            ]),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionExport.key()).with_keywords(
+                [
+                    RecorderKey::FieldExportDir.key(),
+                    RecorderKey::FieldExportTemplate.key(),
+                    RecorderKey::ActionExportText.key(),
+                    RecorderKey::ActionExportAnsi.key(),
+                    RecorderKey::ActionExportHtml.key(),
+                ],
+            ),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionAutolog.key()).with_keywords(
+                [
+                    RecorderKey::ToggleAutoLogAll.key(),
+                    RecorderKey::ToggleTimestamps.key(),
+                    RecorderKey::FieldLogFormat.key(),
+                    RecorderKey::FieldLogTemplate.key(),
+                ],
+            ),
             SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionRedaction.key())
                 .with_keywords([
                     RecorderKey::ToggleRedactSecrets.key(),

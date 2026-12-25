@@ -54,8 +54,8 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::credentials::CredentialStore;
 use pawsh_ui::components::Tone;

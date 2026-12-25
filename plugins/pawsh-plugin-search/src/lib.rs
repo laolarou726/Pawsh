@@ -596,18 +596,14 @@ impl UiPlugin for SearchUiPlugin {
                 "case sensitive",
                 "whole word",
             ]),
-            SettingsSearchItem::new(TAB_SEARCH, K::SettingsBehaviorSection.key()).with_keywords([
-                K::SettingsWrapAround.key(),
-                K::SettingsAutoJump.key(),
+            SettingsSearchItem::new(TAB_SEARCH, K::SettingsBehaviorSection.key())
+                .with_keywords([K::SettingsWrapAround.key(), K::SettingsAutoJump.key()]),
+            SettingsSearchItem::new(TAB_SEARCH, K::SettingsShortcutsSection.key()).with_keywords([
+                K::SettingsShortcutOpen.key(),
+                K::SettingsShortcutNext.key(),
+                K::SettingsShortcutPrev.key(),
+                K::SettingsShortcutClose.key(),
             ]),
-            SettingsSearchItem::new(TAB_SEARCH, K::SettingsShortcutsSection.key()).with_keywords(
-                [
-                    K::SettingsShortcutOpen.key(),
-                    K::SettingsShortcutNext.key(),
-                    K::SettingsShortcutPrev.key(),
-                    K::SettingsShortcutClose.key(),
-                ],
-            ),
         ]
     }
 

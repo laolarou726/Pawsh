@@ -19,8 +19,7 @@ use pawsh_core::{
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
     PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry, SettingsSearchItem,
-    SettingsTabDescriptor,
-    StatusAlign, TerminalBarDock, TitlebarSlot,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TitlebarSlot,
 };
 use std::any::Any;
 use std::borrow::Cow;

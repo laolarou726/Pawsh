@@ -7,7 +7,9 @@
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div, px};
+use gpui_kit::{
+    AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div, px,
+};
 use pawsh_components::{
     Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
     SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput, ToggleRow,

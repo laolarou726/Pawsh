@@ -26,9 +26,8 @@ pub use events::{
     CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, GuardSeverity, HostAction,
     HostEvent, MAX_TERMINAL_LINE_EVENT_BYTES, NotificationUrgency, OverlayId, SessionCwdUpdate,
     SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock, TerminalInputKind,
-    TerminalLineEvent,
-    TerminalNotificationPayload, TerminalNotificationSource, TerminalProgressState,
-    TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarSlot,
+    TerminalLineEvent, TerminalNotificationPayload, TerminalNotificationSource,
+    TerminalProgressState, TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarSlot,
 };
 pub use hooks::{ActiveHookMask, HookFlags};
 pub use host::PluginHost;

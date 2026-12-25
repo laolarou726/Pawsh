@@ -36,8 +36,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsSearchItem,
-    SettingsTabDescriptor,
-    TerminalInputKind,
+    SettingsTabDescriptor, TerminalInputKind,
 };
 use pawsh_ui::{
     ActiveCursorContext, HostActionSink, IconName, PaneOverlayContext, UiPlugin,

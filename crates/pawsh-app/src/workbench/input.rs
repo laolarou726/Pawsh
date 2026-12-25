@@ -2627,7 +2627,10 @@ mod tests {
         window
             .update(cx, |wb, window, cx| {
                 wb.handle_committed_text("scrollback", window, cx);
-                assert_eq!(wb.state.settings_search_ui.search_input.text(), "scrollback");
+                assert_eq!(
+                    wb.state.settings_search_ui.search_input.text(),
+                    "scrollback"
+                );
                 assert!(wb.state.settings_search_ui.showing_results);
             })
             .unwrap();
@@ -2646,7 +2649,10 @@ mod tests {
                 wb.state.settings_search_ui.search_input.select_all();
                 cx.write_to_clipboard(ClipboardItem::new_string("scrollback".to_string()));
                 wb.act_paste(&PasteClipboard, window, cx);
-                assert_eq!(wb.state.settings_search_ui.search_input.text(), "scrollback");
+                assert_eq!(
+                    wb.state.settings_search_ui.search_input.text(),
+                    "scrollback"
+                );
             })
             .unwrap();
 

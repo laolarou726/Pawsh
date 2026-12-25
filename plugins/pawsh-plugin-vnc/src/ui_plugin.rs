@@ -34,8 +34,8 @@ use pawsh_core::{
     PluginId, SecretString, SessionId, SessionTarget,
 };
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsSearchItem,
+    SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
