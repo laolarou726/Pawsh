@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.11] - 2026-12-25
+
+### Highlights
+
+Adds a fast, bilingual global search bar inside **Preferences** indexing every Core tab, keybinding, plugin, and configurable setting, plus configurable starting working folders for new local terminal sessions with an integrated titlebar folder picker and split-folder commands.
+
+### Added
+
+- **Global Bilingual Preferences Search (`pawsh-core`, `pawsh-plugin-api`, `pawsh-ui`, `pawsh-app`, 29 built-in plugins)**: Added a two-level cached search engine and search bar inside **Preferences** indexing all 5 Core tabs (sections, controls, presets, dynamic font chains, local profiles, keybindings, plugins, and build/release info), structured `SettingsSearchItem` descriptors across all 29 configurable built-in plugins, and an automatic owner-scoped i18n key fallback (`I18nSnapshot::keys_for_owner`) for external and future plugins. Includes scope filter chips (`All`, `Settings`, `Keybindings`, `Plugins`), UTF-8/CJK-safe match highlighting, keyboard navigation, jump-to-section scroll and highlight banners, and a "Back to results" workflow.
+- **Configurable New Session Working Folder & Titlebar Folder Picker (`pawsh-config`, `pawsh-app`)**: Added `NewSessionWorkingDirMode` (`Default`, `Current`, `Custom`, `Ask`) and `default_working_dir` (with `~` expansion) in **Preferences → Terminal → New Session Working Folder** with custom path input, native OS folder picker (`Browse…`), validation, and reset controls. Added a **Working Folder** selector inside the titlebar local-profiles popover (`Default`, `Current`, `Browse…`, `Reset to Default Folder`) and two new commands: **Open Folder in Split Pane…** (`core.open_folder_split`) and **New Local Tab in Current Folder** (`core.new_tab_in_current_folder`).
+
 ## [1.7.10] - 2026-12-25
 
 ### Highlights
