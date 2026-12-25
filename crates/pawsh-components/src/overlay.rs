@@ -241,21 +241,27 @@ impl RenderOnce for Modal {
         }
 
         let scale = crate::tokens::window_ui_scale(window);
-        let avail_h = (f32::from(window.viewport_size().height) - 40.0).max(0.0);
-        let card_max_h = self.max_height.map(|h| {
-            let scaled = h * scale;
-            let clamped = if avail_h > 0.0 {
-                scaled.min(avail_h)
-            } else {
-                scaled
-            };
-            clamped / scale
-        });
+        let avail_h = (f32::from(window.viewport_size().height) - 40.0 * scale).max(0.0);
+        let card_max_h = match self.max_height {
+            Some(h) => {
+                let scaled = h * scale;
+                let clamped = if avail_h > 0.0 {
+                    scaled.min(avail_h)
+                } else {
+                    scaled
+                };
+                Some(clamped / scale)
+            }
+            None if avail_h > 0.0 => Some(avail_h / scale),
+            None => None,
+        };
 
         let mut card = div()
             .id("modal-card")
+            .debug_selector(|| "pawsh-modal-card".to_string())
             .relative()
             .w_full()
+            .min_w(ui_rem(0.0))
             .max_w(ui_rem(self.width.unwrap_or(self.max_width)))
             .when_some(card_max_h, |d, h| d.max_h(ui_rem(h)))
             .when(card_max_h.is_none(), Styled::max_h_full)
@@ -421,36 +427,17 @@ impl RenderOnce for Modal {
             );
         }
 
-        let card_for_motion: AnyElement = if let Some(ref fh) = modal_focus_trap {
+        let (scrim_alpha, card_el): (f32, AnyElement) = if let Some(ref fh) = modal_focus_trap {
             use gpui_kit::base::FocusTrapElement as _;
-            card.focus_trap(trap_id, fh).into_any_element()
+            apply_modal_motion(
+                card.focus_trap(trap_id, fh),
+                self.id.clone(),
+                self.presence,
+                &policy,
+            )
         } else {
-            card.into_any_element()
+            apply_modal_motion(card, self.id.clone(), self.presence, &policy)
         };
-
-        let (scrim_alpha, card_el): (f32, AnyElement) =
-            if let Some((_phase, progress)) = self.presence {
-                let p = progress.clamp(0.0, 1.0);
-                let travel_y = if policy.should_animate_overlay() && policy.page_slide_motion {
-                    MotionTokens::DEFAULT.slide_md * (1.0 - p)
-                } else {
-                    0.0
-                };
-                let el = PrepaintMotionElement::new(
-                    div().opacity(p).child(card_for_motion),
-                    point(px(0.0), px(travel_y)),
-                    false,
-                )
-                .into_any_element();
-                (p, el)
-            } else {
-                let el = div().child(card_for_motion).motion_enter(
-                    self.id.clone(),
-                    &policy,
-                    TransitionPreset::ModalEnter,
-                );
-                (1.0, el)
-            };
 
         let mut backdrop = div()
             .id(self.id)
@@ -481,6 +468,28 @@ impl RenderOnce for Modal {
         }
 
         backdrop.into_any_element()
+    }
+}
+
+fn apply_modal_motion<E: Styled + IntoElement + 'static>(
+    card: E,
+    id: ElementId,
+    presence: Option<(PresencePhase, f32)>,
+    policy: &MotionPolicy,
+) -> (f32, AnyElement) {
+    if let Some((_phase, progress)) = presence {
+        let p = progress.clamp(0.0, 1.0);
+        let travel_y = if policy.should_animate_overlay() && policy.page_slide_motion {
+            MotionTokens::DEFAULT.slide_md * (1.0 - p)
+        } else {
+            0.0
+        };
+        let el = PrepaintMotionElement::new(card.opacity(p), point(px(0.0), px(travel_y)), false)
+            .into_any_element();
+        (p, el)
+    } else {
+        let el = card.motion_enter(id, policy, TransitionPreset::ModalEnter);
+        (1.0, el)
     }
 }
 
@@ -560,7 +569,7 @@ impl ParentElement for Popover {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if let Some((PresencePhase::Hidden, _)) = self.presence {
             return div().into_any_element();
         }
@@ -568,11 +577,29 @@ impl RenderOnce for Popover {
         let policy = resolve_motion(self.motion, cx);
         let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
         let interactive = self.interactive && !exiting;
+        let scale = crate::tokens::window_ui_scale(window);
+        let vp_w = f32::from(window.viewport_size().width);
+        let vp_h = f32::from(window.viewport_size().height);
+        let clamped_w = self.width.map(|w| {
+            if vp_w > 1.0 {
+                w.min(((vp_w - 16.0).max(160.0)) / scale)
+            } else {
+                w
+            }
+        });
+        let clamped_max_h = self.max_height.map(|h| {
+            if vp_h > 1.0 {
+                h.min(((vp_h - 16.0).max(120.0)) / scale)
+            } else {
+                h
+            }
+        });
         let panel = div()
             .id("popover-surface")
+            .debug_selector(|| "pawsh-popover-card".to_string())
             .relative()
-            .when_some(self.width, |d, w| d.w(ui_rem(w)).max_w_full())
-            .when_some(self.max_height, |d, h| d.max_h(ui_rem(h)))
+            .when_some(clamped_w, |d, w| d.w(ui_rem(w)).max_w_full())
+            .when_some(clamped_max_h, |d, h| d.max_h(ui_rem(h)))
             .p(ui_rem(self.padding))
             .rounded(ui_rem(self.theme.radius_md))
             .overflow_hidden()

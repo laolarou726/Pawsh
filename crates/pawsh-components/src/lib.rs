@@ -3029,4 +3029,171 @@ mod tests {
         click_at(cx, passive_chip_pt);
         assert_eq!(passive_chip_parent_clicks.get(), 1);
     }
+
+    #[gpui_kit::test]
+    fn modal_expands_to_requested_width_across_presence_and_focus_trap_modes(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{Bounds, FocusHandle, Pixels, canvas};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct ModalWidthHarness {
+            with_presence: bool,
+            focus_handle: Option<FocusHandle>,
+            ui_scale: f32,
+            probe: Rc<Cell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for ModalWidthHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let theme = ComponentTheme::dark_default();
+                let probe = Rc::clone(&self.probe);
+                let mut modal = Modal::new("width-test-modal", &theme)
+                    .title("Tiny")
+                    .width(520.0)
+                    .motion(MotionPolicy::instant())
+                    .child(
+                        div().relative().w_full().h(px(24.0)).child("Hi").child(
+                            canvas(
+                                move |bounds, _, _| probe.set(Some(bounds)),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    );
+                if self.with_presence {
+                    modal = modal.presence(PresencePhase::Entered, 1.0);
+                }
+                if let Some(ref fh) = self.focus_handle {
+                    modal = modal.focus_handle(fh.clone());
+                }
+                div().size_full().relative().child(modal)
+            }
+        }
+
+        for with_presence in [false, true] {
+            for with_trap in [false, true] {
+                let probe = Rc::new(Cell::new(None));
+                let win = cx.open_window(size(px(1000.0), px(700.0)), {
+                    let probe = Rc::clone(&probe);
+                    move |_, cx| ModalWidthHarness {
+                        with_presence,
+                        focus_handle: with_trap.then(|| cx.focus_handle()),
+                        ui_scale: 1.0,
+                        probe,
+                    }
+                });
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+                let b = probe.get().expect("modal body probe should prepaint");
+                // Modal body has 16px horizontal padding on each side + 1px card border each side.
+                let card_w = f32::from(b.size.width) + 34.0;
+                assert!(
+                    (card_w - 520.0).abs() <= 2.5,
+                    "modal collapsed/drifted (presence={with_presence}, trap={with_trap}): card_w={card_w}"
+                );
+            }
+        }
+
+        // Clamps cleanly inside narrow 400x600 viewport (400 - 2*20 backdrop pad = 360px).
+        let narrow_probe = Rc::new(Cell::new(None));
+        let narrow_win = cx.open_window(size(px(400.0), px(600.0)), {
+            let probe = Rc::clone(&narrow_probe);
+            move |_, _| ModalWidthHarness {
+                with_presence: false,
+                focus_handle: None,
+                ui_scale: 1.0,
+                probe,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(narrow_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let nb = narrow_probe.get().expect("narrow modal probe");
+        let narrow_card_w = f32::from(nb.size.width) + 34.0;
+        assert!(
+            (355.0..=361.5).contains(&narrow_card_w),
+            "narrow modal did not clamp cleanly: {narrow_card_w}"
+        );
+
+        // Respects 1.5x UI scale (520 * 1.5 = 780px inside 1000x700 viewport).
+        let scaled_probe = Rc::new(Cell::new(None));
+        let scaled_win = cx.open_window(size(px(1000.0), px(700.0)), {
+            let probe = Rc::clone(&scaled_probe);
+            move |_, _| ModalWidthHarness {
+                with_presence: true,
+                focus_handle: None,
+                ui_scale: 1.5,
+                probe,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(scaled_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let sb = scaled_probe.get().expect("scaled modal probe");
+        // Body padding scales with 1.5x: 16 * 1.5 * 2 = 48px + 2px border = 50px.
+        let scaled_card_w = f32::from(sb.size.width) + 50.0;
+        assert!(
+            (scaled_card_w - 780.0).abs() <= 3.0,
+            "scaled modal width mismatch: {scaled_card_w}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn popover_clamps_width_and_height_to_viewport_under_ui_scale(cx: &mut TestAppContext) {
+        use gpui_kit::{Bounds, Pixels, canvas};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct PopoverClampHarness {
+            probe: Rc<Cell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for PopoverClampHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(24.0)); // 1.5x UI scale
+                let theme = ComponentTheme::dark_default();
+                let probe = Rc::clone(&self.probe);
+                let pop = Popover::new("clamp-popover", &theme)
+                    .width(400.0)
+                    .max_height(400.0)
+                    .motion(MotionPolicy::instant())
+                    .child(
+                        div().relative().w_full().h(px(600.0)).child("tall").child(
+                            canvas(
+                                move |bounds, _, _| probe.set(Some(bounds)),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    );
+                div().size_full().relative().child(pop)
+            }
+        }
+
+        let probe = Rc::new(Cell::new(None));
+        let win = cx.open_window(size(px(500.0), px(400.0)), {
+            let probe = Rc::clone(&probe);
+            move |_, _| PopoverClampHarness { probe }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let b = probe.get().expect("popover probe should prepaint");
+        // At 1.5x scale, Popover padding is 10 * 1.5 = 15px each side + 1px border each side = 32px.
+        let popover_w = f32::from(b.size.width) + 32.0;
+        assert!(
+            (470.0..=485.0).contains(&popover_w),
+            "popover width should clamp to vp_w - 16 (484px): {popover_w}"
+        );
+        assert!(
+            f32::from(b.size.height) <= 600.5,
+            "popover child probe prepainted cleanly"
+        );
+    }
 }
