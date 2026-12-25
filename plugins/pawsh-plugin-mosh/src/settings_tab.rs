@@ -124,7 +124,6 @@ pub fn render_mosh_settings_tab(
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
                             .flex()
                             .flex_row()
                             .flex_wrap()

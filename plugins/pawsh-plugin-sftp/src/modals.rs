@@ -957,18 +957,8 @@ pub fn render_conflict_modal(
             )),
         );
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let conflict_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(320.0, 500.0)
-    } else {
-        500.0
-    };
-    let conflict_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 48.0).max(240.0)
-    } else {
-        560.0
-    };
+    let conflict_w = 520.0_f32;
+    let conflict_max_h = 600.0_f32;
 
     Modal::new(format!("sftp-conflict-modal-{}", cid.0), ct)
         .width(conflict_w)
@@ -993,20 +983,21 @@ pub fn render_conflict_modal(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_stretch()
-                .gap(px(10.0))
-                .child(info_card(
+                .gap(ui_rem(10.0))
+                .child(div().flex_1().min_w(ui_rem(200.0)).child(info_card(
                     view.msg(SftpKey::ConflictSource),
                     prompt.source_info.size,
                     prompt.source_info.mtime,
                     prompt.source_path.clone(),
-                ))
-                .child(info_card(
+                )))
+                .child(div().flex_1().min_w(ui_rem(200.0)).child(info_card(
                     view.msg(SftpKey::ConflictExisting),
                     prompt.existing_info.size,
                     prompt.existing_info.mtime,
                     prompt.target_path.clone(),
-                )),
+                ))),
         )
         .child(
             Checkbox::new(
@@ -1198,8 +1189,8 @@ pub fn render_preview_modal(
             .justify_center()
             .child(
                 img(local_path.clone())
-                    .max_w(px(560.0))
-                    .max_h(px(340.0))
+                    .max_w_full()
+                    .max_h(ui_rem(340.0))
                     .object_fit(ObjectFit::Contain),
             )
             .into_any_element(),
@@ -1230,7 +1221,7 @@ pub fn render_preview_modal(
             let mut lines_col = div()
                 .id(SharedString::from(format!("sftp-{slug}-prev-code")))
                 .w_full()
-                .max_h(px(340.0))
+                .max_h(ui_rem(340.0))
                 .overflow_y_scroll()
                 .p(px(10.0))
                 .rounded(px(ct.radius_sm))
@@ -1256,7 +1247,7 @@ pub fn render_preview_modal(
                         .gap(px(10.0))
                         .child(
                             div()
-                                .w(px(34.0))
+                                .w(ui_rem(38.0))
                                 .flex_shrink_0()
                                 .text_right()
                                 .font_family(platform_mono_font())
@@ -1287,9 +1278,10 @@ pub fn render_preview_modal(
     let mut footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(8.0));
+        .gap(ui_rem(8.0));
     if dirty {
         footer = footer.child(
             Button::new(
@@ -1334,18 +1326,8 @@ pub fn render_preview_modal(
         );
     }
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let preview_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(320.0, 640.0)
-    } else {
-        640.0
-    };
-    let preview_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 48.0).max(260.0)
-    } else {
-        580.0
-    };
+    let preview_w = 660.0_f32;
+    let preview_max_h = 660.0_f32;
 
     let mut modal = Modal::new(format!("sftp-{slug}-preview-modal"), ct)
         .width(preview_w)

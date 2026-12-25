@@ -480,18 +480,8 @@ impl SerialUiPlugin {
             (st.discovered_ports.clone(), st.config.profiles.clone())
         };
 
-        let vw = f32::from(view.viewport_size.width);
-        let vh = f32::from(view.viewport_size.height);
-        let card_w = if vw.is_finite() && vw > 0.0 {
-            (vw - 32.0).clamp(360.0, 560.0)
-        } else {
-            540.0
-        };
-        let modal_max_h = if vh.is_finite() && vh > 0.0 {
-            (vh - 40.0).max(280.0)
-        } else {
-            680.0
-        };
+        let card_w = 580.0_f32;
+        let modal_max_h = 680.0_f32;
 
         let dismiss_sink = Rc::clone(sink);
         let cancel_sink = Rc::clone(sink);
@@ -527,6 +517,7 @@ impl SerialUiPlugin {
                     Chip::new(("serial-disc-port", idx), label, ct)
                         .active(is_selected)
                         .bordered(true)
+                        .max_width(240.0)
                         .size(ControlSize::Xs)
                         .motion(motion)
                         .on_click(move |w, cx| {
@@ -785,14 +776,16 @@ impl SerialUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(
                                 Button::new(
                                     "serial-modal-cancel",
@@ -896,22 +889,29 @@ impl SerialUiPlugin {
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
-                        "serial-input-port",
-                        view.msg(SerialKey::PanelFieldPort),
-                        &self.draft.port,
-                        view.msg(SerialKey::PanelPlaceholderPort),
-                        SerialInputFocus::DraftPort,
-                        self.focused_input,
-                        true,
-                        self.draft.validation_error == Some(SerialKey::PanelErrPortRequired.key()),
-                        view,
-                        sink,
-                    )))
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
                     .child(
                         div()
-                            .w(px(130.0))
+                            .flex_1()
+                            .min_w(ui_rem(180.0))
+                            .child(render_labeled_input(
+                                "serial-input-port",
+                                view.msg(SerialKey::PanelFieldPort),
+                                &self.draft.port,
+                                view.msg(SerialKey::PanelPlaceholderPort),
+                                SerialInputFocus::DraftPort,
+                                self.focused_input,
+                                true,
+                                self.draft.validation_error
+                                    == Some(SerialKey::PanelErrPortRequired.key()),
+                                view,
+                                sink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(ui_rem(136.0))
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "serial-input-baud",
@@ -946,34 +946,34 @@ impl SerialUiPlugin {
                     .w_full()
                     .flex()
                     .flex_wrap()
-                    .gap(px(10.0))
-                    .child(labeled_box(
+                    .gap(ui_rem(10.0))
+                    .child(div().flex_1().min_w(ui_rem(180.0)).child(labeled_box(
                         view.msg(SerialKey::PanelFieldDataBits),
                         data_bits_seg.into_any_element(),
                         ct,
-                    ))
-                    .child(labeled_box(
+                    )))
+                    .child(div().flex_1().min_w(ui_rem(140.0)).child(labeled_box(
                         view.msg(SerialKey::PanelFieldStopBits),
                         stop_bits_seg.into_any_element(),
                         ct,
-                    )),
+                    ))),
             )
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_wrap()
-                    .gap(px(10.0))
-                    .child(labeled_box(
+                    .gap(ui_rem(10.0))
+                    .child(div().flex_1().min_w(ui_rem(200.0)).child(labeled_box(
                         view.msg(SerialKey::PanelFieldParity),
                         parity_seg.into_any_element(),
                         ct,
-                    ))
-                    .child(labeled_box(
+                    )))
+                    .child(div().flex_1().min_w(ui_rem(220.0)).child(labeled_box(
                         view.msg(SerialKey::PanelFieldLineEnding),
                         eol_seg.into_any_element(),
                         ct,
-                    )),
+                    ))),
             )
             .child(labeled_box(
                 view.msg(SerialKey::PanelFieldFlow),
@@ -987,12 +987,13 @@ impl SerialUiPlugin {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         div()
                             .w_full()
                             .flex()
-                            .gap(px(16.0))
+                            .flex_wrap()
+                            .gap(ui_rem(16.0))
                             .child(
                                 Checkbox::new(
                                     "serial-draft-dtr",
@@ -2020,11 +2021,11 @@ fn labeled_box(
     ct: &pawsh_ui::ComponentTheme,
 ) -> AnyElement {
     div()
-        .flex_1()
-        .min_w(px(0.0))
+        .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             div()
                 .text_size(ui_rem(11.0))

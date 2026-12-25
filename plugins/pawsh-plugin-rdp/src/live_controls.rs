@@ -16,10 +16,10 @@ use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{DesktopLiveSettings, DesktopTelemetry, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
-    ToggleRow, Tone,
+    Badge, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    SettingsGroup, ToggleRow, Tone,
 };
-use pawsh_ui::{HostActionSink, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
 
 /// Renders RDP-specific live settings and negotiated session diagnostics inside the desktop drawer.
@@ -43,71 +43,63 @@ pub fn render_rdp_live_controls(
     let disp_ready = diag.is_some_and(|d| d.disp_ready);
 
     // Keyboard mode [LIVE]
-    let kb_base = live.clone();
-    let kb_sink = Rc::clone(sink);
-    let kb_seg = SegmentedControl::new(
-        "rdp-live-kb",
-        RdpKeyboardMode::ALL
-            .iter()
-            .map(|k| SegmentedItem::new(view.msg(k.message_key())))
-            .collect(),
-        kb_mode.index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        let next = RdpKeyboardMode::from_index(idx);
-        kb_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::PatchLiveExtra {
-                    session_id,
-                    base: kb_base.clone(),
-                    key: EXTRA_KEYBOARD_MODE,
-                    value: serde_json::Value::String(next.as_str().to_string()),
-                },
-            ),
-            w,
-            cx,
+    let mut kb_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, k) in RdpKeyboardMode::ALL.iter().enumerate() {
+        let kb_base = live.clone();
+        let kb_sink = Rc::clone(sink);
+        let next = *k;
+        kb_seg = kb_seg.child(
+            Chip::new(("rdp-live-kb", idx), view.msg(k.message_key()), ct)
+                .active(kb_mode == next)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    kb_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            RdpUiMsg::PatchLiveExtra {
+                                session_id,
+                                base: kb_base.clone(),
+                                key: EXTRA_KEYBOARD_MODE,
+                                value: serde_json::Value::String(next.as_str().to_string()),
+                            },
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
     // DPI scale [LIVE via DISP]
-    let dpi_idx = DPI_SCALE_PRESETS
-        .iter()
-        .position(|&d| d == dpi_scale)
-        .unwrap_or(0);
-    let dpi_base = live.clone();
-    let dpi_sink = Rc::clone(sink);
-    let dpi_seg = SegmentedControl::new(
-        "rdp-live-dpi",
-        DPI_SCALE_PRESETS
-            .iter()
-            .map(|&d| SegmentedItem::new(format!("{d}%")))
-            .collect(),
-        dpi_idx,
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        if let Some(&dpi) = DPI_SCALE_PRESETS.get(idx) {
-            dpi_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    RdpUiMsg::PatchLiveExtra {
-                        session_id,
-                        base: dpi_base.clone(),
-                        key: EXTRA_DPI_SCALE_PERCENT,
-                        value: serde_json::Value::Number(serde_json::Number::from(dpi)),
-                    },
-                ),
-                w,
-                cx,
-            );
-        }
-    });
+    let mut dpi_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, &dpi) in DPI_SCALE_PRESETS.iter().enumerate() {
+        let dpi_base = live.clone();
+        let dpi_sink = Rc::clone(sink);
+        dpi_seg = dpi_seg.child(
+            Chip::new(("rdp-live-dpi", idx), format!("{dpi}%"), ct)
+                .active(dpi_scale == dpi)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    dpi_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            RdpUiMsg::PatchLiveExtra {
+                                session_id,
+                                base: dpi_base.clone(),
+                                key: EXTRA_DPI_SCALE_PERCENT,
+                                value: serde_json::Value::Number(serde_json::Number::from(dpi)),
+                            },
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+    }
 
     // Reconnect policy [LIVE]
     let rec_base = live.clone();

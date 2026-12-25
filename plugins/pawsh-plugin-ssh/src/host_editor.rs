@@ -12,14 +12,14 @@ use crate::state::{
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    SharedString, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal, SecretInput,
     SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
 use std::path::Path;
@@ -50,23 +50,8 @@ pub fn render_host_editor_modal(
         .as_ref()
         .and_then(|_| draft.invalid_field());
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(320.0, 480.0)
-    } else {
-        480.0
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(260.0)
-    } else {
-        700.0
-    };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 180.0).clamp(160.0, 500.0)
-    } else {
-        500.0
-    };
+    let card_w = 560.0_f32;
+    let modal_max_h = 680.0_f32;
 
     let dismiss_sink = Rc::clone(sink);
     let cancel_sink = Rc::clone(sink);
@@ -266,17 +251,22 @@ pub fn render_host_editor_modal(
                         motion,
                         sink,
                     )))
-                    .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
-                        view.msg(SshKey::EditorFieldProxyPort),
-                        HostDraftField::ProxyPort,
-                        &draft.proxy_port,
-                        default_port_ph,
-                        ui_state,
-                        invalid_field,
-                        theme,
-                        motion,
-                        sink,
-                    ))),
+                    .child(
+                        div()
+                            .w(ui_rem(104.0))
+                            .flex_shrink_0()
+                            .child(render_text_field(
+                                view.msg(SshKey::EditorFieldProxyPort),
+                                HostDraftField::ProxyPort,
+                                &draft.proxy_port,
+                                default_port_ph,
+                                ui_state,
+                                invalid_field,
+                                theme,
+                                motion,
+                                sink,
+                            )),
+                    ),
             )
             .child(render_text_field(
                 view.msg(SshKey::EditorFieldProxyUser),
@@ -563,12 +553,11 @@ pub fn render_host_editor_modal(
 
     let mut body = div()
         .id("ssh-host-editor-body")
-        .min_h_0()
-        .max_h(px(body_max_h))
-        .overflow_y_scroll()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(ui_rem(12.0))
         .child(render_text_field(
             view.msg(SshKey::EditorFieldName),
             HostDraftField::Name,
@@ -598,17 +587,22 @@ pub fn render_host_editor_modal(
                     motion,
                     sink,
                 )))
-                .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
-                    view.msg(SshKey::EditorFieldPort),
-                    HostDraftField::Port,
-                    &draft.port,
-                    SharedString::new_static("22"),
-                    ui_state,
-                    invalid_field,
-                    theme,
-                    motion,
-                    sink,
-                ))),
+                .child(
+                    div()
+                        .w(ui_rem(104.0))
+                        .flex_shrink_0()
+                        .child(render_text_field(
+                            view.msg(SshKey::EditorFieldPort),
+                            HostDraftField::Port,
+                            &draft.port,
+                            SharedString::new_static("22"),
+                            ui_state,
+                            invalid_field,
+                            theme,
+                            motion,
+                            sink,
+                        )),
+                ),
         )
         .child(
             div()
@@ -628,17 +622,22 @@ pub fn render_host_editor_modal(
                     motion,
                     sink,
                 )))
-                .child(div().w(px(148.0)).flex_shrink_0().child(render_text_field(
-                    view.msg(SshKey::EditorFieldGroup),
-                    HostDraftField::Group,
-                    &draft.group,
-                    view.msg(SshKey::EditorPlaceholderGroup),
-                    ui_state,
-                    invalid_field,
-                    theme,
-                    motion,
-                    sink,
-                ))),
+                .child(
+                    div()
+                        .w(ui_rem(156.0))
+                        .flex_shrink_0()
+                        .child(render_text_field(
+                            view.msg(SshKey::EditorFieldGroup),
+                            HostDraftField::Group,
+                            &draft.group,
+                            view.msg(SshKey::EditorPlaceholderGroup),
+                            ui_state,
+                            invalid_field,
+                            theme,
+                            motion,
+                            sink,
+                        )),
+                ),
         )
         .child(Divider::horizontal(ct))
         .child(
@@ -757,11 +756,12 @@ pub fn render_host_editor_modal(
     }
     footer = footer.child(
         div()
-            .flex_shrink_0()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(px(8.0))
+            .justify_end()
+            .gap(ui_rem(8.0))
             .child(
                 Button::new("ssh-host-editor-cancel", view.msg(SshKey::EditorCancel), ct)
                     .variant(ButtonVariant::Secondary)
@@ -810,15 +810,16 @@ pub fn render_host_editor_modal(
 
     let mut modal = Modal::new("ssh-host-editor-card-enter", ct)
         .width(card_w)
-        .max_width(480.0)
+        .max_width(560.0)
         .max_height(modal_max_h)
+        .scrollable(true)
         .icon(IconName::Server)
         .title(title)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)
         .footer(footer)
-        .child(body.smooth_scroll());
+        .child(body);
 
     if let Some(err) = &draft.validation_error {
         modal = modal.child(
@@ -1105,7 +1106,7 @@ fn render_auth_segmented(
     let act_sink = Rc::clone(sink);
 
     SegmentedControl::new("ssh-host-auth-seg", items, active_idx, ct)
-        .size(ControlSize::Sm)
+        .size(ControlSize::Xs)
         .motion(motion)
         .on_change(move |idx, window, cx| {
             if let Some(&choice) = choices.get(idx) {
@@ -1127,35 +1128,35 @@ fn render_agent_selector(
 ) -> AnyElement {
     let ct = &view.theme.components;
     let choices = [
-        HostAgentChoice::Auto,
-        HostAgentChoice::System,
-        HostAgentChoice::OnePassword,
-        HostAgentChoice::CustomPath,
-        HostAgentChoice::Disabled,
+        (HostAgentChoice::Auto, SshKey::EditorAgentAuto),
+        (HostAgentChoice::System, SshKey::EditorAgentSystem),
+        (HostAgentChoice::OnePassword, SshKey::EditorAgentOnePassword),
+        (HostAgentChoice::CustomPath, SshKey::EditorAgentCustom),
+        (HostAgentChoice::Disabled, SshKey::EditorAgentDisabled),
     ];
-    let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
-    let items = vec![
-        SegmentedItem::new(view.msg(SshKey::EditorAgentAuto)),
-        SegmentedItem::new(view.msg(SshKey::EditorAgentSystem)),
-        SegmentedItem::new(view.msg(SshKey::EditorAgentOnePassword)),
-        SegmentedItem::new(view.msg(SshKey::EditorAgentCustom)),
-        SegmentedItem::new(view.msg(SshKey::EditorAgentDisabled)),
-    ];
-    let act_sink = Rc::clone(sink);
 
-    SegmentedControl::new("ssh-host-agent-seg", items, active_idx, ct)
-        .size(ControlSize::Sm)
-        .motion(motion)
-        .on_change(move |idx, window, cx| {
-            if let Some(&choice) = choices.get(idx) {
-                act_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetHostDraftAgent(choice)),
-                    window,
-                    cx,
-                );
-            }
-        })
-        .into_any_element()
+    let mut chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, (choice, label_key)) in choices.into_iter().enumerate() {
+        let act_sink = Rc::clone(sink);
+        chips = chips.child(
+            Chip::new(("ssh-host-agent-seg", idx), view.msg(label_key), ct)
+                .active(current == choice)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    act_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetHostDraftAgent(choice),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+    chips.into_any_element()
 }
 
 fn render_proxy_selector(
@@ -1321,4 +1322,676 @@ fn render_color_tag_picker(
     }
 
     row.into_any_element()
+}
+
+#[cfg(test)]
+mod gpui_tests {
+    use super::*;
+    use crate::plugin::SshSharedState;
+    use crate::ui_plugin::SshUiPlugin;
+    use crate::{CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU};
+    use gpui_kit::{
+        AppContext as _, Context, Modifiers, MouseDownEvent, MouseUpEvent, Render, ScrollDelta,
+        ScrollEvent, ScrollSource, TestAppContext, Window, point, size,
+    };
+    use parking_lot::RwLock;
+    use pawsh_core::{
+        I18nRegistry, I18nSnapshot, Locale, PluginId, SurfaceStyle, TabId, ThemePalette, ThemeTone,
+        WindowId,
+    };
+    use pawsh_plugin_api::{CommandId, CommandRegistry, OverlayId, ServiceRegistry};
+    use pawsh_ui::motion::{MotionTokens, PrepaintMotionElement, PresenceSlot};
+    use pawsh_ui::{UiPlugin, host_action_sink};
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    struct HostEditorHarness {
+        shared: Arc<RwLock<SshSharedState>>,
+        ui: SshUiPlugin,
+        theme: Arc<ResolvedTheme>,
+        terminal_settings: pawsh_ui::TerminalSettings,
+        motion: MotionPolicy,
+        i18n: Arc<I18nSnapshot>,
+        commands: CommandRegistry,
+        services: ServiceRegistry,
+        active_overlay: Option<OverlayId>,
+        active_popover: Option<OverlayId>,
+        overlay_slot: PresenceSlot<OverlayId>,
+        popover_slot: PresenceSlot<OverlayId>,
+        pending_actions: Rc<RefCell<Vec<HostAction>>>,
+        renders: usize,
+    }
+
+    impl HostEditorHarness {
+        fn new(
+            ssh_config_path: PathBuf,
+            theme: ResolvedTheme,
+            motion: MotionPolicy,
+            locale: Locale,
+        ) -> Self {
+            let reg = I18nRegistry::with_core_bundles(locale);
+            reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+            let i18n = reg.snapshot();
+            let shared = Arc::new(RwLock::new(SshSharedState {
+                ssh_config_path_override: Some(ssh_config_path),
+                sidebar_open: true,
+                ..Default::default()
+            }));
+            let ui = SshUiPlugin::new(Arc::clone(&shared));
+            Self {
+                shared,
+                ui,
+                theme: Arc::new(theme),
+                terminal_settings: pawsh_ui::TerminalSettings::default(),
+                motion,
+                i18n,
+                commands: CommandRegistry::new(),
+                services: ServiceRegistry::new(),
+                active_overlay: None,
+                active_popover: None,
+                overlay_slot: PresenceSlot::new(&motion),
+                popover_slot: PresenceSlot::new(&motion),
+                pending_actions: Rc::new(RefCell::new(Vec::new())),
+                renders: 0,
+            }
+        }
+
+        fn process_actions(
+            &mut self,
+            initial: Vec<HostAction>,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let mut queue = std::collections::VecDeque::from(initial);
+            let mut steps = 0;
+            while let Some(action) = queue.pop_front() {
+                steps += 1;
+                assert!(steps < 64, "action dispatch loop overflow");
+                match action {
+                    HostAction::OpenOverlay(id) => {
+                        self.active_popover = None;
+                        let now = cx.background_executor().now();
+                        self.popover_slot.set_target(None, now, &self.motion);
+                        self.active_overlay = Some(id.clone());
+                        self.overlay_slot.set_target(Some(id), now, &self.motion);
+                        cx.notify();
+                    }
+                    HostAction::CloseOverlay => {
+                        self.active_overlay = None;
+                        let now = cx.background_executor().now();
+                        self.overlay_slot.set_target(None, now, &self.motion);
+                        cx.notify();
+                    }
+                    HostAction::TogglePopover(id) => {
+                        let now = cx.background_executor().now();
+                        if self.active_popover.as_ref() == Some(&id) {
+                            self.active_popover = None;
+                            self.popover_slot.set_target(None, now, &self.motion);
+                        } else {
+                            self.active_overlay = None;
+                            self.overlay_slot.set_target(None, now, &self.motion);
+                            self.active_popover = Some(id.clone());
+                            self.popover_slot.set_target(Some(id), now, &self.motion);
+                        }
+                        cx.notify();
+                    }
+                    HostAction::ClosePopover => {
+                        self.active_popover = None;
+                        let now = cx.background_executor().now();
+                        self.popover_slot.set_target(None, now, &self.motion);
+                        cx.notify();
+                    }
+                    HostAction::PluginMessage { payload, .. } => {
+                        let emitted = self.ui.handle_message(payload, window, cx);
+                        queue.extend(emitted);
+                        cx.notify();
+                    }
+                    HostAction::InvokeCommand(cmd_id) => {
+                        let emitted = {
+                            let view = WorkspaceRenderView {
+                                window_id: WindowId::new(),
+                                theme: &self.theme,
+                                motion: &self.motion,
+                                i18n: &self.i18n,
+                                system_tone: ThemeTone::Dark,
+                                system_accent: None,
+                                terminal_settings: &self.terminal_settings,
+                                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                                tabs: &[],
+                                active_tab: TabId::new(),
+                                active_pane: None,
+                                active_session: None,
+                                active_cursor: None,
+                                active_env_style: None,
+                                all_sessions: &[],
+                                zoomed_pane: None,
+                                font_zoom_percent: None,
+                                window_focused: true,
+                                viewport_size: window.viewport_size(),
+                                active_overlay: self.active_overlay.as_ref(),
+                                active_popover: self.active_popover.as_ref(),
+                                settings_open: false,
+                                active_settings_tab: None,
+                                reduce_motion: false,
+                                commands: &self.commands,
+                                quick_connect: &[],
+                                plugin_descriptors: &[],
+                                services: &self.services,
+                            };
+                            self.ui.handle_command(&cmd_id, &view, window, cx)
+                        };
+                        queue.extend(emitted);
+                        cx.notify();
+                    }
+                    HostAction::SavePluginConfig { config, .. } => {
+                        let parsed = crate::plugin::SshPluginConfig::from_toml_value(Some(&config));
+                        self.shared.write().apply_config(parsed);
+                    }
+                    HostAction::NotifyPluginUi => {
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn drain_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let actions = std::mem::take(&mut *self.pending_actions.borrow_mut());
+            if !actions.is_empty() {
+                self.process_actions(actions, window, cx);
+            }
+        }
+    }
+
+    impl Render for HostEditorHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            let overlay_progress = self.overlay_slot.tick_with_cx(window, cx, &self.motion);
+            let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.motion);
+            let entity = cx.entity();
+            let pending = Rc::clone(&self.pending_actions);
+            let sink = host_action_sink(move |action, window, cx| {
+                pending.borrow_mut().push(action);
+                entity.update(cx, |this, cx| {
+                    this.drain_pending(window, cx);
+                });
+            });
+
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &self.theme,
+                motion: &self.motion,
+                i18n: &self.i18n,
+                system_tone: if self.theme.palette.is_light {
+                    ThemeTone::Light
+                } else {
+                    ThemeTone::Dark
+                },
+                system_accent: None,
+                terminal_settings: &self.terminal_settings,
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: window.viewport_size(),
+                active_overlay: self.active_overlay.as_ref(),
+                active_popover: self.active_popover.as_ref(),
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &self.services,
+            };
+
+            let sidebar = self.ui.render_sidebar(&view, window, &sink);
+            let popover_exiting = self.popover_slot.is_exiting();
+            let popover_el = self.popover_slot.rendered().and_then(|id| {
+                self.ui.render_overlay(id, &view, &sink).map(|el| {
+                    if popover_exiting {
+                        let p = popover_progress.clamp(0.0, 1.0);
+                        let exit_dy = MotionTokens::DEFAULT.slide_sm * (1.0 - p);
+                        PrepaintMotionElement::new(
+                            div().absolute().inset_0().opacity(p).child(el),
+                            point(px(0.0), px(exit_dy)),
+                            false,
+                        )
+                        .into_any_element()
+                    } else {
+                        el
+                    }
+                })
+            });
+
+            let overlay_exiting = self.overlay_slot.is_exiting();
+            let overlay_el = self.overlay_slot.rendered().and_then(|id| {
+                self.ui.render_overlay(id, &view, &sink).map(|el| {
+                    if overlay_exiting {
+                        let p = overlay_progress.clamp(0.0, 1.0);
+                        let exit_dy = MotionTokens::DEFAULT.slide_sm * (1.0 - p);
+                        PrepaintMotionElement::new(
+                            div().absolute().inset_0().opacity(p).child(el),
+                            point(px(0.0), px(exit_dy)),
+                            false,
+                        )
+                        .into_any_element()
+                    } else {
+                        el
+                    }
+                })
+            });
+
+            let mut root = div().size_full().relative().flex().flex_row();
+            if let Some(sb) = sidebar {
+                root = root.child(sb.element);
+            }
+            root = root.child(div().flex_1().h_full());
+            if let Some(pop) = popover_el {
+                let mut layer = div()
+                    .id("pawsh-popover-layer")
+                    .absolute()
+                    .inset_0()
+                    .child(pop);
+                if !popover_exiting {
+                    layer = layer.occlude().cursor_default();
+                }
+                root = root.child(layer);
+            }
+            if let Some(modal) = overlay_el {
+                let mut layer = div()
+                    .id("pawsh-overlay-layer")
+                    .absolute()
+                    .inset_0()
+                    .child(modal);
+                if !overlay_exiting {
+                    layer = layer.occlude().cursor_default();
+                }
+                root = root.child(layer);
+            }
+            root
+        }
+    }
+
+    fn unique_ssh_cfg_path(tag: &str) -> (PathBuf, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pawsh-ssh-host-editor-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config");
+        (dir, cfg)
+    }
+
+    #[gpui_kit::test]
+    fn host_editor_modal_interactive_lifecycle_never_panics(cx: &mut TestAppContext) {
+        let (dir, ssh_cfg) = unique_ssh_cfg_path("lifecycle");
+        let configs: Vec<(&str, ResolvedTheme, MotionPolicy, Locale, (f32, f32))> = vec![
+            (
+                "ultra-dark-acrylic-zh",
+                ResolvedTheme::resolve(
+                    &ThemePalette::core_default(),
+                    &SurfaceStyle::acrylic_default(),
+                ),
+                MotionPolicy::ultra(),
+                Locale::ZhCn,
+                (1200.0, 760.0),
+            ),
+            (
+                "balanced-light-opaque-en",
+                ResolvedTheme::resolve(
+                    &ThemePalette::core_light_default(),
+                    &SurfaceStyle::core_opaque(),
+                ),
+                MotionPolicy::balanced(),
+                Locale::En,
+                (640.0, 480.0),
+            ),
+        ];
+
+        for (label, theme, motion, locale, (w, h)) in configs {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_global(motion);
+            });
+            let (win, visual_cx) = cx.add_window_view({
+                let ssh_cfg = ssh_cfg.clone();
+                move |window, cx| {
+                    let harness =
+                        cx.new(|_| HostEditorHarness::new(ssh_cfg, theme, motion, locale));
+                    gpui_kit::base::Root::new(harness, window, cx)
+                }
+            });
+            let harness = win.read_with(visual_cx, |root, _| {
+                root.view()
+                    .clone()
+                    .downcast::<HostEditorHarness>()
+                    .expect("HostEditorHarness")
+            });
+            let win_handle = visual_cx.update(|window, _| window.window_handle());
+            visual_cx.simulate_window_resize(win_handle, size(px(w), px(h)));
+            visual_cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual_cx.run_until_parked();
+
+            // 1. Open New Connection Menu popover, then immediately trigger CMD_NEW_HOST
+            //    (so popover exits while host editor modal enters simultaneously).
+            visual_cx.update(|window, cx| {
+                harness.update(cx, |h, cx| {
+                    h.process_actions(
+                        vec![HostAction::TogglePopover(OverlayId::new(
+                            OVERLAY_NEW_CONNECTION_MENU,
+                        ))],
+                        window,
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+            });
+            visual_cx.update(|window, cx| {
+                harness.update(cx, |h, cx| {
+                    h.process_actions(
+                        vec![
+                            HostAction::ClosePopover,
+                            HostAction::InvokeCommand(CommandId::new(CMD_NEW_HOST)),
+                        ],
+                        window,
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            // 2. Sweep mouse across modal, trigger tooltip hover delay, scroll modal body!
+            for step in 0..18 {
+                let pt = point(px(w * 0.5), px(80.0 + (step as f32) * 28.0));
+                visual_cx.simulate_mouse_move(pt, None, Modifiers::default());
+                visual_cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                visual_cx
+                    .executor()
+                    .advance_clock(Duration::from_millis(16));
+                visual_cx.run_until_parked();
+            }
+
+            // Simulate scroll wheel inside the modal body
+            for dy in [-3.0_f32, -3.0, -3.0, 2.0] {
+                visual_cx.simulate_event(ScrollEvent {
+                    position: point(px(w * 0.5), px(h * 0.5)),
+                    delta: ScrollDelta::Lines(point(0.0, dy)),
+                    modifiers: Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    source: ScrollSource::default(),
+                });
+                visual_cx
+                    .executor()
+                    .advance_clock(Duration::from_millis(16));
+                visual_cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                visual_cx.run_until_parked();
+            }
+
+            // 3. Interactive click sweep over the modal card (inputs, segments, checkboxes,
+            //    swatches, chips, and buttons).
+            let card_w = (w - 40.0).clamp(320.0, 560.0);
+            let card_left = (w - card_w).max(20.0) * 0.5;
+            for row in 0..10 {
+                for col in 0..4 {
+                    visual_cx.update(|window, cx| {
+                        let open = harness.read(cx).active_overlay.is_some();
+                        if !open {
+                            harness.update(cx, |h, cx| {
+                                h.process_actions(
+                                    vec![HostAction::InvokeCommand(CommandId::new(CMD_NEW_HOST))],
+                                    window,
+                                    cx,
+                                );
+                            });
+                            window.draw(cx).clear(cx);
+                        }
+                    });
+                    let pt = point(
+                        px(card_left + 20.0 + (card_w - 40.0) * (col as f32 / 3.0)),
+                        px(44.0 + (h - 88.0) * (row as f32 / 9.0)),
+                    );
+                    visual_cx.simulate_mouse_move(pt, None, Modifiers::default());
+                    visual_cx.simulate_event(MouseDownEvent {
+                        position: pt,
+                        modifiers: Modifiers::default(),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        first_mouse: false,
+                    });
+                    visual_cx.simulate_event(MouseUpEvent {
+                        position: pt,
+                        modifiers: Modifiers::default(),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                    });
+                    visual_cx
+                        .executor()
+                        .advance_clock(Duration::from_millis(16));
+                    visual_cx.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                    });
+                    visual_cx.run_until_parked();
+                }
+            }
+
+            // 3b. Test double-click, triple-click, drag-select, and UI scaling 1.25x.
+            let scale = 1.25_f32;
+            visual_cx.update(|window, cx| {
+                window.set_rem_size(px(16.0 * scale));
+                harness.update(cx, |h, cx| {
+                    h.process_actions(
+                        vec![HostAction::InvokeCommand(CommandId::new(CMD_NEW_HOST))],
+                        window,
+                        cx,
+                    );
+                    let draft = &mut h.ui.ui_state_mut_for_test().host_draft;
+                    draft.name = "生产环境-服务器-01".to_string();
+                    draft.hostname = "prod.example.com".to_string();
+                    draft.username = "deploy".to_string();
+                    draft.auth = HostAuthChoice::Password;
+                    draft.secret_input = "密码🔐12345!".to_string();
+                });
+                window.draw(cx).clear(cx);
+            });
+            for click_count in [1usize, 2, 3] {
+                let pt = point(px(w * 0.5), px(h * 0.30));
+                visual_cx.simulate_mouse_move(pt, None, Modifiers::default());
+                visual_cx.simulate_event(MouseDownEvent {
+                    position: pt,
+                    modifiers: Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count,
+                    first_mouse: false,
+                });
+                visual_cx.simulate_mouse_move(
+                    point(px(w * 0.5 + 80.0), px(h * 0.30)),
+                    Some(MouseButton::Left),
+                    Modifiers::default(),
+                );
+                visual_cx.simulate_event(MouseUpEvent {
+                    position: point(px(w * 0.5 + 80.0), px(h * 0.30)),
+                    modifiers: Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count,
+                });
+                visual_cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                visual_cx.run_until_parked();
+            }
+
+            // Allow ModalEnter prepaint slide animation to settle before hit-testing Save Host.
+            visual_cx
+                .executor()
+                .advance_clock(Duration::from_millis(400));
+            visual_cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual_cx.run_until_parked();
+
+            // 3c. Directly click the Save Host button (inside bottom-right footer of scaled modal)
+            //     without hitting the outer backdrop scrim (which would dismiss the modal).
+            let card = visual_cx
+                .debug_bounds("pawsh-modal-card")
+                .expect("host editor modal card debug bounds");
+            let save_pt = point(
+                card.origin.x + card.size.width - px(40.0 * scale),
+                card.origin.y + card.size.height - px(26.0 * scale),
+            );
+            visual_cx.simulate_mouse_move(save_pt, None, Modifiers::default());
+            visual_cx.simulate_event(MouseDownEvent {
+                position: save_pt,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            });
+            visual_cx.simulate_event(MouseUpEvent {
+                position: save_pt,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+            });
+            visual_cx
+                .executor()
+                .advance_clock(Duration::from_millis(16));
+            visual_cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual_cx.run_until_parked();
+            let (overlay_open, saved_len, val_err) = harness.read_with(visual_cx, |h, _| {
+                (
+                    h.active_overlay.is_some(),
+                    h.shared.read().saved_profiles.len(),
+                    h.ui.ui_state().host_draft.validation_error.clone(),
+                )
+            });
+            assert!(
+                !overlay_open && saved_len > 0,
+                "expected mouse click on Save Host button at {save_pt:?} (card={card:?}, {label}) to submit and close modal; overlay_open={overlay_open}, saved_len={saved_len}, val_err={val_err:?}"
+            );
+            visual_cx.update(|window, _| window.set_rem_size(px(16.0)));
+
+            // 4. Reopen cleanly, toggle all modes + checkboxes, trigger validation error, then submit valid host!
+            visual_cx.update(|window, cx| {
+                harness.update(cx, |h, cx| {
+                    h.process_actions(
+                        vec![HostAction::InvokeCommand(CommandId::new(CMD_NEW_HOST))],
+                        window,
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            let toggle_msgs = vec![
+                SshUiMessage::SetHostDraftAuth(HostAuthChoice::PrivateKey),
+                SshUiMessage::SetHostDraftAuth(HostAuthChoice::Password),
+                SshUiMessage::SetHostDraftAuth(HostAuthChoice::HardwareKey),
+                SshUiMessage::ToggleHostDraftHardwareResident,
+                SshUiMessage::SetHostDraftAgent(HostAgentChoice::CustomPath),
+                SshUiMessage::SetHostDraftProxy(HostProxyChoice::Socks5),
+                SshUiMessage::SetHostDraftEnvironment(HostEnvironmentChoice::Custom),
+                SshUiMessage::ToggleHostDraftForwardAgent,
+                SshUiMessage::ToggleHostDraftForwardX11,
+                SshUiMessage::ToggleHostDraftForwardX11Trusted,
+                SshUiMessage::ToggleHostDraftGssapiAuth,
+                SshUiMessage::ToggleHostDraftGssapiDelegate,
+                SshUiMessage::ToggleHostDraftFavorite,
+                SshUiMessage::SubmitHostEditor, // triggers validation error banner
+            ];
+            for msg in toggle_msgs {
+                visual_cx.update(|window, cx| {
+                    harness.update(cx, |h, cx| {
+                        h.process_actions(
+                            vec![HostAction::plugin_message(PLUGIN_ID, msg)],
+                            window,
+                            cx,
+                        );
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                visual_cx
+                    .executor()
+                    .advance_clock(Duration::from_millis(16));
+                visual_cx.run_until_parked();
+            }
+
+            // Fill valid PrivateKey + CustomPath agent with non-ASCII Windows paths and a
+            // non-ASCII custom environment color (6-byte UTF-8 "红色") and submit!
+            visual_cx.update(|window, cx| {
+                harness.update(cx, |h, cx| {
+                    h.process_actions(
+                        vec![HostAction::InvokeCommand(CommandId::new(CMD_NEW_HOST))],
+                        window,
+                        cx,
+                    );
+                    let draft = &mut h.ui.ui_state_mut_for_test().host_draft;
+                    draft.name = "测试服务器".to_string();
+                    draft.hostname = "10.0.0.88".to_string();
+                    draft.username = "deploy".to_string();
+                    draft.auth = HostAuthChoice::PrivateKey;
+                    draft.identity_file = r"D:\工作\密钥\id_ed25519".to_string();
+                    draft.agent_choice = HostAgentChoice::CustomPath;
+                    draft.custom_agent_path = r"D:\工具\代理\agent.sock".to_string();
+                    draft.env_choice = HostEnvironmentChoice::Production;
+                    draft.env_custom_color = "红色".to_string();
+                    draft.sync_with_ssh_config = true;
+                    h.process_actions(
+                        vec![HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SubmitHostEditor,
+                        )],
+                        window,
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            // 5. Animate modal exit frames while hovering over the newly created host in the sidebar!
+            for step in 0..24 {
+                visual_cx
+                    .executor()
+                    .advance_clock(Duration::from_millis(16));
+                let pt = point(px(120.0), px(90.0 + (step as f32) * 14.0));
+                visual_cx.simulate_mouse_move(pt, None, Modifiers::default());
+                visual_cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                visual_cx.run_until_parked();
+            }
+
+            // Verify at least 1 saved host exists and was rendered cleanly
+            let saved_count =
+                harness.read_with(visual_cx, |h, _| h.shared.read().saved_profiles.len());
+            assert!(saved_count >= 1);
+            let renders = harness.read_with(visual_cx, |h, _| h.renders);
+            assert!(renders > 30, "expected many rendered frames, got {renders}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

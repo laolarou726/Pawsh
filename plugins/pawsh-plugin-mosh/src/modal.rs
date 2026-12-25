@@ -35,18 +35,8 @@ pub fn render_mosh_connect_modal(
     let draft = &ui_state.draft;
     let is_editing = draft.editing_id.is_some();
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(340.0, 560.0)
-    } else {
-        560.0
-    };
-    let max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 48.0).max(300.0)
-    } else {
-        680.0
-    };
+    let card_w = 580.0_f32;
+    let max_h = 660.0_f32;
 
     // Only warn when mosh is missing from the system (ready status lives in Preferences -> Mosh).
     let env_ready = env.mosh_path.is_some() || (config.use_wsl_fallback && env.wsl_path.is_some());
@@ -150,8 +140,9 @@ pub fn render_mosh_connect_modal(
                 .w_full()
                 .flex()
                 .flex_row()
-                .gap(px(8.0))
-                .child(div().flex_1().min_w(px(0.0)).child(render_field(
+                .flex_wrap()
+                .gap(ui_rem(8.0))
+                .child(div().flex_1().min_w(ui_rem(180.0)).child(render_field(
                     view.msg(MoshKey::ModalFieldHost),
                     MoshDraftField::Host,
                     view.msg(MoshKey::ModalPlaceholderHost),
@@ -160,7 +151,7 @@ pub fn render_mosh_connect_modal(
                     motion,
                     sink,
                 )))
-                .child(div().w(px(140.0)).flex_shrink_0().child(render_field(
+                .child(div().w(ui_rem(148.0)).flex_shrink_0().child(render_field(
                     view.msg(MoshKey::ModalFieldUsername),
                     MoshDraftField::Username,
                     view.msg(MoshKey::ModalPlaceholderUsername),
@@ -175,8 +166,9 @@ pub fn render_mosh_connect_modal(
                 .w_full()
                 .flex()
                 .flex_row()
-                .gap(px(8.0))
-                .child(div().w(px(110.0)).flex_shrink_0().child(render_field(
+                .flex_wrap()
+                .gap(ui_rem(8.0))
+                .child(div().w(ui_rem(116.0)).flex_shrink_0().child(render_field(
                     view.msg(MoshKey::ModalFieldSshPort),
                     MoshDraftField::SshPort,
                     "22",
@@ -185,7 +177,7 @@ pub fn render_mosh_connect_modal(
                     motion,
                     sink,
                 )))
-                .child(div().flex_1().min_w(px(0.0)).child(render_field(
+                .child(div().flex_1().min_w(ui_rem(160.0)).child(render_field(
                     view.msg(MoshKey::ModalFieldUdpRange),
                     MoshDraftField::UdpRange,
                     "60000:61000",
@@ -289,15 +281,16 @@ pub fn render_mosh_connect_modal(
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(8.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
-                .flex_shrink_0()
+                .w_full()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .justify_end()
+                .gap(ui_rem(6.0))
                 .child(
                     Button::new("mosh-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
                         .variant(ButtonVariant::Ghost)

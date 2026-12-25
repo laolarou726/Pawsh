@@ -293,16 +293,22 @@ pub fn render_tunnels_page(
     let cfg = shared.config();
     let agg = shared.aggregate_stats();
     let drawer_open = ui.draft.is_some();
+    let scale = view.ui_scale();
     let viewport_w = f32::from(view.viewport_size.width);
-    let drawer_w = if viewport_w.is_finite() && viewport_w > 520.0 {
-        410.0f32.min((viewport_w * 0.45).max(320.0))
-    } else if viewport_w.is_finite() && viewport_w > 0.0 {
-        (viewport_w - 32.0).clamp(260.0, 380.0)
+    let logical_vw = if viewport_w.is_finite() && viewport_w > 0.0 {
+        viewport_w / scale
+    } else {
+        viewport_w
+    };
+    let drawer_w = if logical_vw.is_finite() && logical_vw > 520.0 {
+        410.0f32.min((logical_vw * 0.45).max(320.0))
+    } else if logical_vw.is_finite() && logical_vw > 0.0 {
+        (logical_vw - 32.0).clamp(260.0, 380.0)
     } else {
         380.0
     };
-    let effective_page_w = if viewport_w.is_finite() && viewport_w > 0.0 {
-        (viewport_w - if drawer_open { drawer_w } else { 0.0 }).max(240.0)
+    let effective_page_w = if logical_vw.is_finite() && logical_vw > 0.0 {
+        (logical_vw - if drawer_open { drawer_w } else { 0.0 }).max(240.0)
     } else {
         960.0
     };
@@ -378,7 +384,7 @@ pub fn render_tunnels_page(
         .child(
             div()
                 .flex_1()
-                .min_w(px(220.0))
+                .min_w(ui_rem(220.0))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -548,7 +554,7 @@ pub fn render_tunnels_page(
     // 4. Main body container
     let mut content = div()
         .w_full()
-        .max_w(px(1040.0))
+        .max_w(ui_rem(1040.0))
         .mx_auto()
         .p(px(20.0))
         .flex()
@@ -1199,7 +1205,7 @@ fn render_editor_drawer(
             .id("ssh-tunnel-draft-hosts")
             .w_full()
             .min_h_0()
-            .max_h(px(120.0))
+            .max_h(ui_rem(120.0))
             .overflow_y_scroll()
             .flex()
             .items_center()
@@ -1283,9 +1289,10 @@ fn render_editor_drawer(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_end()
                 .gap(px(10.0))
-                .child(div().flex_1().min_w_0().child(render_text_input(
+                .child(div().flex_1().min_w(ui_rem(180.0)).child(render_text_input(
                     "ssh-tunnel-draft-bind-host",
                     TunnelDraftField::BindHost,
                     view.msg(bind_host_key),
@@ -1298,19 +1305,24 @@ fn render_editor_drawer(
                     motion,
                     sink,
                 )))
-                .child(div().w(px(142.0)).flex_shrink_0().child(render_text_input(
-                    "ssh-tunnel-draft-local-port",
-                    TunnelDraftField::LocalPort,
-                    view.msg(bind_port_key),
-                    &draft.local_port,
-                    Some(SharedString::new_static("5432")),
-                    interactive && draft.focused_field == Some(TunnelDraftField::LocalPort),
-                    !interactive,
-                    invalid_field == Some(TunnelDraftField::LocalPort),
-                    theme,
-                    motion,
-                    sink,
-                ))),
+                .child(
+                    div()
+                        .w(ui_rem(164.0))
+                        .flex_shrink_0()
+                        .child(render_text_input(
+                            "ssh-tunnel-draft-local-port",
+                            TunnelDraftField::LocalPort,
+                            view.msg(bind_port_key),
+                            &draft.local_port,
+                            Some(SharedString::new_static("5432")),
+                            interactive && draft.focused_field == Some(TunnelDraftField::LocalPort),
+                            !interactive,
+                            invalid_field == Some(TunnelDraftField::LocalPort),
+                            theme,
+                            motion,
+                            sink,
+                        )),
+                ),
         );
 
     if let (Some(th_key), Some(tp_key)) = (target_host_key, target_port_key) {
@@ -1318,9 +1330,10 @@ fn render_editor_drawer(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_end()
                 .gap(px(10.0))
-                .child(div().flex_1().min_w_0().child(render_text_input(
+                .child(div().flex_1().min_w(ui_rem(180.0)).child(render_text_input(
                     "ssh-tunnel-draft-target-host",
                     TunnelDraftField::TargetHost,
                     view.msg(th_key),
@@ -1333,19 +1346,25 @@ fn render_editor_drawer(
                     motion,
                     sink,
                 )))
-                .child(div().w(px(142.0)).flex_shrink_0().child(render_text_input(
-                    "ssh-tunnel-draft-target-port",
-                    TunnelDraftField::TargetPort,
-                    view.msg(tp_key),
-                    &draft.target_port,
-                    Some(SharedString::new_static("5432")),
-                    interactive && draft.focused_field == Some(TunnelDraftField::TargetPort),
-                    !interactive,
-                    invalid_field == Some(TunnelDraftField::TargetPort),
-                    theme,
-                    motion,
-                    sink,
-                ))),
+                .child(
+                    div()
+                        .w(ui_rem(164.0))
+                        .flex_shrink_0()
+                        .child(render_text_input(
+                            "ssh-tunnel-draft-target-port",
+                            TunnelDraftField::TargetPort,
+                            view.msg(tp_key),
+                            &draft.target_port,
+                            Some(SharedString::new_static("5432")),
+                            interactive
+                                && draft.focused_field == Some(TunnelDraftField::TargetPort),
+                            !interactive,
+                            invalid_field == Some(TunnelDraftField::TargetPort),
+                            theme,
+                            motion,
+                            sink,
+                        )),
+                ),
         );
     }
 

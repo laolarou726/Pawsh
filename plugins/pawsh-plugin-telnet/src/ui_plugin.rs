@@ -461,18 +461,8 @@ impl TelnetUiPlugin {
         let motion = view.effective_motion();
         let saved_hosts = self.shared.read().config.hosts.clone();
 
-        let vw = f32::from(view.viewport_size.width);
-        let vh = f32::from(view.viewport_size.height);
-        let card_w = if vw.is_finite() && vw > 0.0 {
-            (vw - 32.0).clamp(360.0, 540.0)
-        } else {
-            520.0
-        };
-        let modal_max_h = if vh.is_finite() && vh > 0.0 {
-            (vh - 40.0).max(280.0)
-        } else {
-            660.0
-        };
+        let card_w = 560.0_f32;
+        let modal_max_h = 680.0_f32;
 
         let dismiss_sink = Rc::clone(sink);
         let cancel_sink = Rc::clone(sink);
@@ -652,14 +642,16 @@ impl TelnetUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(
                                 Button::new(
                                     "telnet-modal-cancel",
@@ -729,24 +721,31 @@ impl TelnetUiPlugin {
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
-                        "telnet-input-host",
-                        view.msg(TelnetKey::DialogFieldHost),
-                        &self.draft.host,
-                        view.msg(TelnetKey::DialogPlaceholderHost),
-                        TelnetInputFocus::DraftHost,
-                        self.focused_input,
-                        true,
-                        self.draft.validation_error == Some(TelnetKey::DialogErrHostRequired.key())
-                            || self.draft.validation_error
-                                == Some(TelnetKey::DialogErrHostInvalid.key()),
-                        view,
-                        sink,
-                    )))
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
                     .child(
                         div()
-                            .w(px(100.0))
+                            .flex_1()
+                            .min_w(ui_rem(200.0))
+                            .child(render_labeled_input(
+                                "telnet-input-host",
+                                view.msg(TelnetKey::DialogFieldHost),
+                                &self.draft.host,
+                                view.msg(TelnetKey::DialogPlaceholderHost),
+                                TelnetInputFocus::DraftHost,
+                                self.focused_input,
+                                true,
+                                self.draft.validation_error
+                                    == Some(TelnetKey::DialogErrHostRequired.key())
+                                    || self.draft.validation_error
+                                        == Some(TelnetKey::DialogErrHostInvalid.key()),
+                                view,
+                                sink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(ui_rem(104.0))
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "telnet-input-port",
@@ -780,17 +779,17 @@ impl TelnetUiPlugin {
                     .w_full()
                     .flex()
                     .flex_wrap()
-                    .gap(px(10.0))
-                    .child(labeled_box(
+                    .gap(ui_rem(10.0))
+                    .child(div().flex_1().min_w(ui_rem(196.0)).child(labeled_box(
                         view.msg(TelnetKey::DialogFieldLocalEcho),
                         echo_seg.into_any_element(),
                         ct,
-                    ))
-                    .child(labeled_box(
+                    )))
+                    .child(div().flex_1().min_w(ui_rem(196.0)).child(labeled_box(
                         view.msg(TelnetKey::DialogFieldEol),
                         eol_seg.into_any_element(),
                         ct,
-                    )),
+                    ))),
             );
 
         if self.draft.mode == TransportMode::Telnet {
@@ -798,22 +797,28 @@ impl TelnetUiPlugin {
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
-                        "telnet-input-ttype",
-                        view.msg(TelnetKey::DialogFieldTermType),
-                        &self.draft.term_type,
-                        DEFAULT_TERM_TYPE,
-                        TelnetInputFocus::DraftTermType,
-                        self.focused_input,
-                        true,
-                        false,
-                        view,
-                        sink,
-                    )))
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
                     .child(
                         div()
-                            .w(px(90.0))
+                            .flex_1()
+                            .min_w(ui_rem(160.0))
+                            .child(render_labeled_input(
+                                "telnet-input-ttype",
+                                view.msg(TelnetKey::DialogFieldTermType),
+                                &self.draft.term_type,
+                                DEFAULT_TERM_TYPE,
+                                TelnetInputFocus::DraftTermType,
+                                self.focused_input,
+                                true,
+                                false,
+                                view,
+                                sink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(ui_rem(108.0))
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "telnet-input-timeout",
@@ -830,7 +835,7 @@ impl TelnetUiPlugin {
                     )
                     .child(
                         div()
-                            .w(px(96.0))
+                            .w(ui_rem(128.0))
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "telnet-input-keepalive",
@@ -847,7 +852,7 @@ impl TelnetUiPlugin {
                     ),
             );
         } else {
-            modal = modal.child(div().w(px(120.0)).child(render_labeled_input(
+            modal = modal.child(div().w(ui_rem(140.0)).child(render_labeled_input(
                 "telnet-input-timeout-raw",
                 view.msg(TelnetKey::DialogFieldTimeout),
                 &self.draft.timeout_secs,
@@ -1263,7 +1268,7 @@ impl UiPlugin for TelnetUiPlugin {
             let send_sink = Rc::clone(sink);
             row = row
                 .child(
-                    div().flex_1().min_w(px(140.0)).child(
+                    div().flex_1().min_w(ui_rem(140.0)).child(
                         TextInput::from_state("telnet-hex-send-input", &self.hex_send_input, ct)
                             .size(ControlSize::Xs)
                             .monospace(true)
@@ -1728,11 +1733,11 @@ fn labeled_box(
     ct: &pawsh_ui::ComponentTheme,
 ) -> AnyElement {
     div()
-        .flex_1()
-        .min_w(px(0.0))
+        .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             div()
                 .text_size(ui_rem(11.0))

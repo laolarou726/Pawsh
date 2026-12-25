@@ -93,9 +93,9 @@ fn row_action_button(
     with_hover_motion(id.into(), true, &motion, move |hover_t| {
         div()
             .id("sftp-row-act-body")
-            .w(px(20.0))
-            .h(px(20.0))
-            .rounded(px(5.0))
+            .w(ui_rem(20.0))
+            .h(ui_rem(20.0))
+            .rounded(ui_rem(5.0))
             .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
             .flex()
             .items_center()
@@ -240,12 +240,19 @@ pub fn render_drawer(
                 ),
         );
 
+    let scale = view.ui_scale();
     let viewport_w = f32::from(view.viewport_size.width);
-    let effective_drawer_w = if viewport_w.is_finite() && viewport_w > 0.0 {
-        if viewport_w > 480.0 {
-            (drawer_width_px as f32).min((viewport_w * 0.45).max(260.0))
+    let viewport_h = f32::from(view.viewport_size.height);
+    let logical_vw = if viewport_w.is_finite() && viewport_w > 0.0 {
+        viewport_w / scale
+    } else {
+        viewport_w
+    };
+    let effective_drawer_w = if logical_vw.is_finite() && logical_vw > 0.0 {
+        if logical_vw > 480.0 {
+            (drawer_width_px as f32).min((logical_vw * 0.45).max(260.0))
         } else {
-            (drawer_width_px as f32).min((viewport_w - 40.0).max(220.0))
+            (drawer_width_px as f32).min((logical_vw - 40.0).max(220.0))
         }
     } else {
         drawer_width_px as f32
@@ -306,16 +313,29 @@ pub fn render_drawer(
         sink,
     ));
 
+    let portal_modal =
+        viewport_w.is_finite() && viewport_w > 1.0 && viewport_h.is_finite() && viewport_h > 1.0;
+    let mut modal_overlays: Vec<AnyElement> = Vec::new();
     if let Some(ref preview) = snap.preview {
-        body = body.child(render_preview_modal(snap, preview, view, sink));
+        let el = render_preview_modal(snap, preview, view, sink);
+        if portal_modal {
+            modal_overlays.push(el);
+        } else {
+            body = body.child(el);
+        }
     }
     if let Some(prompt) = conflict_prompt {
-        body = body.child(render_conflict_modal(prompt, view, sink));
+        let el = render_conflict_modal(prompt, view, sink);
+        if portal_modal {
+            modal_overlays.push(el);
+        } else {
+            body = body.child(el);
+        }
     }
 
     let mut drawer_theme = *ct;
     drawer_theme.surface = theme.sidebar_bg;
-    DrawerContainer::new(
+    let drawer = DrawerContainer::new(
         DrawerDock::Right,
         effective_drawer_w,
         progress,
@@ -323,7 +343,30 @@ pub fn render_drawer(
     )
     .motion(motion)
     .child(body)
-    .into_any_element()
+    .into_any_element();
+
+    if modal_overlays.is_empty() {
+        drawer
+    } else {
+        let mut wrap = div().h_full().flex_shrink_0().child(drawer);
+        for modal in modal_overlays {
+            wrap = wrap.child(
+                gpui_kit::deferred(
+                    gpui_kit::anchored()
+                        .position(gpui_kit::point(px(0.0), px(0.0)))
+                        .child(
+                            div()
+                                .w(view.viewport_size.width)
+                                .h(view.viewport_size.height)
+                                .relative()
+                                .child(modal),
+                        ),
+                )
+                .with_priority(1),
+            );
+        }
+        wrap.into_any_element()
+    }
 }
 
 /// Renders the full dual-pane SFTP workspace view (used in Workspace Tabs & Standalone OS Windows).
@@ -360,11 +403,11 @@ pub fn render_workspace_view(
         SharedString::from(editor_draft.clone())
     };
     let top_right = div()
-        .flex_shrink_0()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .justify_end()
+        .gap(ui_rem(6.0))
         .children((!key.is_standalone()).then(|| {
             Chip::new(
                 format!("sftp-{slug}-ws-follow-cwd"),
@@ -890,8 +933,9 @@ fn render_active_input_bar(
             .border_b_1()
             .border_color(theme.accent)
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div().flex_shrink_0().child(
                     Badge::new(mode_label, ct)
@@ -901,7 +945,7 @@ fn render_active_input_bar(
                 ),
             )
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w(ui_rem(120.0)).child(
                     TextInput::from_state(
                         format!("sftp-{slug}-active-input"),
                         &snap.input_edit,
@@ -1868,7 +1912,11 @@ fn render_local_file_list(
             false,
         ));
     }
-    header = header.child(div().w(px(COL_ACTION_WIDTH)).flex_shrink_0());
+    header = header.child(
+        div()
+            .w(ui_rem(COL_ACTION_WIDTH * 2.0 + 2.0))
+            .flex_shrink_0(),
+    );
 
     let mut list = div()
         .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
@@ -1992,14 +2040,14 @@ fn render_local_row(
         )
     } else {
         div()
-            .w(px(COL_ACTION_WIDTH))
+            .w(ui_rem(COL_ACTION_WIDTH))
             .flex_shrink_0()
             .into_any_element()
     };
 
     let mut trailing = div().flex().items_center().gap(px(8.0)).child(
         div()
-            .w(px(COL_SIZE_WIDTH))
+            .w(ui_rem(COL_SIZE_WIDTH))
             .font_family(platform_mono_font())
             .text_size(ui_rem(11.0))
             .text_color(theme.text_muted)
@@ -2012,7 +2060,7 @@ fn render_local_row(
     if show_modified {
         trailing = trailing.child(
             div()
-                .w(px(COL_MODIFIED_WIDTH))
+                .w(ui_rem(COL_MODIFIED_WIDTH))
                 .font_family(platform_mono_font())
                 .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
@@ -2153,7 +2201,11 @@ fn render_remote_file_list(
             false,
         ));
     }
-    header = header.child(div().w(px(COL_ACTION_WIDTH)).flex_shrink_0());
+    header = header.child(
+        div()
+            .w(ui_rem(COL_ACTION_WIDTH * 2.0 + 2.0))
+            .flex_shrink_0(),
+    );
 
     let mut list = div()
         .id(SharedString::from(format!("sftp-{slug}-remote-scroll")))
@@ -2258,7 +2310,7 @@ fn render_remote_row(
 
     let mut trailing = div().flex().items_center().gap(px(8.0)).child(
         div()
-            .w(px(COL_SIZE_WIDTH))
+            .w(ui_rem(COL_SIZE_WIDTH))
             .font_family(platform_mono_font())
             .text_size(ui_rem(11.0))
             .text_color(theme.text_muted)
@@ -2272,7 +2324,7 @@ fn render_remote_row(
     if show_perms {
         trailing = trailing.child(
             div()
-                .w(px(COL_PERMS_WIDTH))
+                .w(ui_rem(COL_PERMS_WIDTH))
                 .font_family(platform_mono_font())
                 .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
@@ -2285,7 +2337,7 @@ fn render_remote_row(
     if show_modified {
         trailing = trailing.child(
             div()
-                .w(px(COL_MODIFIED_WIDTH))
+                .w(ui_rem(COL_MODIFIED_WIDTH))
                 .font_family(platform_mono_font())
                 .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)

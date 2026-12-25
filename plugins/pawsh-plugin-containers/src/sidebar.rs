@@ -56,27 +56,30 @@ pub fn render_containers_sidebar(
     let refresh_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
     let header = div()
-        .h(px(36.0))
+        .h(ui_rem(36.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(10.0))
+        .px(ui_rem(10.0))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .border_b_1()
         .border_color(glass.divider)
         .child(
             div()
+                .flex_1()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
-                .min_w(px(0.0))
+                .gap(ui_rem(6.0))
+                .min_w(ui_rem(0.0))
                 .child(render_icon(IconName::Layers, ICON_TOOLBAR, theme.accent))
                 .child(
                     div()
+                        .min_w(ui_rem(0.0))
+                        .whitespace_nowrap()
                         .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -1223,10 +1226,11 @@ fn render_pod_card(
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(ui_rem(4.0))
                             .child(
                                 Button::new(
                                     ("pod-c-exec", elem_key),

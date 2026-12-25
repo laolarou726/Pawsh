@@ -473,9 +473,9 @@ impl UiPlugin for MuxUiPlugin {
 
         let mut pill = div()
             .id("mux-status-badge")
-            .h(px(22.0))
-            .px(px(7.0))
-            .rounded(px(ct.radius_sm))
+            .h(ui_rem(22.0))
+            .px(ui_rem(7.0))
+            .rounded(ui_rem(ct.radius_sm))
             .bg(glass.control_bg)
             .flex_shrink_0()
             .flex()

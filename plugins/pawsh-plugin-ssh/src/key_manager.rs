@@ -13,7 +13,7 @@ use crate::i18n::{SshKey, localize, localize_fmt};
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    SharedString, Styled, div, px,
 };
 use pawsh_core::SessionId;
 use pawsh_plugin_api::HostAction;
@@ -27,7 +27,7 @@ use pawsh_ui::components::{
     IconButton, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SelectableCard,
     StatusDot, TextInput, Tone,
 };
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
@@ -549,23 +549,8 @@ pub fn render_key_manager_modal(
     let km = &ui_state.key_manager;
     let ssh_dir = runtime.effective_ssh_dir();
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(360.0, 580.0)
-    } else {
-        580.0
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(280.0)
-    } else {
-        700.0
-    };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 200.0).clamp(180.0, 490.0)
-    } else {
-        490.0
-    };
+    let card_w = 620.0_f32;
+    let modal_max_h = 680.0_f32;
 
     let tab_sink = Rc::clone(sink);
     let tabs = [
@@ -623,12 +608,11 @@ pub fn render_key_manager_modal(
 
     let mut body = div()
         .id("ssh-keymgr-body")
-        .min_h_0()
-        .max_h(px(body_max_h))
-        .overflow_y_scroll()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(tab_bar);
 
     if let Some(ref banner) = runtime.banner {
@@ -753,15 +737,16 @@ pub fn render_key_manager_modal(
 
     let mut modal = Modal::new("ssh-keymgr-card-enter", ct)
         .width(card_w)
-        .max_width(580.0)
+        .max_width(620.0)
         .max_height(modal_max_h)
+        .scrollable(true)
         .icon(IconName::Key)
         .title(view.msg(SshKey::KeymgrTitle))
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)
         .footer(footer)
-        .child(body.smooth_scroll());
+        .child(body);
 
     if !exiting {
         modal = modal.on_dismiss(move |window, cx| {
@@ -1127,28 +1112,28 @@ fn render_generate_tab(
         (KeyAlgorithmSpec::Rsa2048, SshKey::KeymgrAlgRsa2048),
         (KeyAlgorithmSpec::Rsa4096, SshKey::KeymgrAlgRsa4096),
     ];
-    let alg_idx = specs
-        .iter()
-        .position(|(s, _)| *s == km.algorithm)
-        .unwrap_or(0);
-    let alg_items: Vec<SegmentedItem> = specs
-        .iter()
-        .map(|(_, k)| SegmentedItem::new(view.msg(*k)))
-        .collect();
-    let alg_sink = Rc::clone(sink);
-
-    let alg_selector = SegmentedControl::new("ssh-keymgr-alg-seg", alg_items, alg_idx, ct)
-        .size(ControlSize::Sm)
-        .motion(motion)
-        .on_change(move |idx, window, cx| {
-            if let Some(&(spec, _)) = specs.get(idx) {
-                alg_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetKeyGenAlgorithm(spec)),
-                    window,
-                    cx,
-                );
-            }
-        });
+    let mut alg_selector = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, (spec, k)) in specs.iter().enumerate() {
+        let alg_sink = Rc::clone(sink);
+        let chosen = *spec;
+        alg_selector = alg_selector.child(
+            Chip::new(("ssh-keymgr-alg-seg", idx), view.msg(*k), ct)
+                .active(km.algorithm == chosen)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    alg_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetKeyGenAlgorithm(chosen),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
 
     let resolved_path = km.resolve_target_key_path(ssh_dir).ok();
     let target_exists = km.target_key_exists(ssh_dir);
@@ -1447,12 +1432,12 @@ fn render_copy_id_tab(
                     .child(
                         div()
                             .w_full()
-                            .pr(px(22.0))
+                            .pr(ui_rem(22.0))
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -1544,12 +1529,12 @@ fn render_copy_id_tab(
                     .child(
                         div()
                             .w_full()
-                            .pr(px(22.0))
+                            .pr(ui_rem(22.0))
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .child(
                                 div()
                                     .flex_1()

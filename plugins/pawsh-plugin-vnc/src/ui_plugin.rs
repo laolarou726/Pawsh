@@ -25,8 +25,8 @@ use crate::{
     PLUGIN_ID, TAB_VNC,
 };
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, Task,
-    Window, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{
@@ -616,26 +616,14 @@ impl VncUiPlugin {
         let motion = view.effective_motion();
         let saved_hosts = self.shared.read().config.hosts.clone();
 
-        let vw = f32::from(view.viewport_size.width);
-        let vh = f32::from(view.viewport_size.height);
-        let card_w = if vw.is_finite() && vw > 0.0 {
-            (vw - 32.0).clamp(380.0, 580.0)
-        } else {
-            560.0
-        };
-        let modal_max_h = if vh.is_finite() && vh > 0.0 {
-            (vh - 40.0).max(320.0)
-        } else {
-            700.0
-        };
+        let card_w = 600.0_f32;
+        let modal_max_h = 680.0_f32;
 
         let dismiss_sink = Rc::clone(sink);
         let cancel_sink = Rc::clone(sink);
         let save_sink = Rc::clone(sink);
         let connect_sink = Rc::clone(sink);
-        let sec_sink = Rc::clone(sink);
         let tls_sink = Rc::clone(sink);
-        let enc_sink = Rc::clone(sink);
         let depth_sink = Rc::clone(sink);
         let shared_sink = Rc::clone(sink);
         let vo_sink = Rc::clone(sink);
@@ -645,28 +633,25 @@ impl VncUiPlugin {
         let pw_reveal_sink = Rc::clone(sink);
         let pw_sel_sink = Rc::clone(sink);
 
-        let sec_seg = SegmentedControl::new(
-            "vnc-draft-sec",
-            VncSecurityMode::ALL
-                .iter()
-                .map(|m| SegmentedItem::new(m.label()))
-                .collect(),
-            self.draft.security_mode.index(),
-            ct,
-        )
-        .size(ControlSize::Xs)
-        .compact()
-        .motion(motion)
-        .on_change(move |idx, w, cx| {
-            sec_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    VncUiMsg::SetDraftSecurity(VncSecurityMode::from_index(idx)),
-                ),
-                w,
-                cx,
+        let mut sec_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+        for (idx, m) in VncSecurityMode::ALL.iter().enumerate() {
+            let sec_sink = Rc::clone(sink);
+            let mode = *m;
+            sec_seg = sec_seg.child(
+                Chip::new(("vnc-draft-sec", idx), m.label(), ct)
+                    .active(self.draft.security_mode == mode)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        sec_sink(
+                            HostAction::plugin_message(PLUGIN_ID, VncUiMsg::SetDraftSecurity(mode)),
+                            w,
+                            cx,
+                        );
+                    }),
             );
-        });
+        }
 
         let tls_seg = SegmentedControl::new(
             "vnc-draft-tls",
@@ -691,28 +676,25 @@ impl VncUiPlugin {
             );
         });
 
-        let enc_seg = SegmentedControl::new(
-            "vnc-draft-enc",
-            VncEncodingPreset::ALL
-                .iter()
-                .map(|e| SegmentedItem::new(e.label()))
-                .collect(),
-            self.draft.encoding_preset.index(),
-            ct,
-        )
-        .size(ControlSize::Xs)
-        .compact()
-        .motion(motion)
-        .on_change(move |idx, w, cx| {
-            enc_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    VncUiMsg::SetDraftEncoding(VncEncodingPreset::from_index(idx)),
-                ),
-                w,
-                cx,
+        let mut enc_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+        for (idx, e) in VncEncodingPreset::ALL.iter().enumerate() {
+            let enc_sink = Rc::clone(sink);
+            let enc = *e;
+            enc_seg = enc_seg.child(
+                Chip::new(("vnc-draft-enc", idx), e.label(), ct)
+                    .active(self.draft.encoding_preset == enc)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        enc_sink(
+                            HostAction::plugin_message(PLUGIN_ID, VncUiMsg::SetDraftEncoding(enc)),
+                            w,
+                            cx,
+                        );
+                    }),
             );
-        });
+        }
 
         let depth_seg = SegmentedControl::new(
             "vnc-draft-depth",
@@ -893,14 +875,16 @@ impl VncUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(
                                 Button::new(
                                     "vnc-modal-cancel",
@@ -962,24 +946,31 @@ impl VncUiPlugin {
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
-                        "vnc-input-host",
-                        view.msg(VncKey::DialogFieldHost),
-                        &self.draft.host,
-                        view.msg(VncKey::DialogPlaceholderHost),
-                        VncInputFocus::DraftHost,
-                        self.focused_input,
-                        true,
-                        self.draft.validation_error == Some(VncKey::DialogErrHostRequired.key())
-                            || self.draft.validation_error
-                                == Some(VncKey::DialogErrHostInvalid.key()),
-                        view,
-                        sink,
-                    )))
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
                     .child(
                         div()
-                            .w(px(116.0))
+                            .flex_1()
+                            .min_w(ui_rem(180.0))
+                            .child(render_labeled_input(
+                                "vnc-input-host",
+                                view.msg(VncKey::DialogFieldHost),
+                                &self.draft.host,
+                                view.msg(VncKey::DialogPlaceholderHost),
+                                VncInputFocus::DraftHost,
+                                self.focused_input,
+                                true,
+                                self.draft.validation_error
+                                    == Some(VncKey::DialogErrHostRequired.key())
+                                    || self.draft.validation_error
+                                        == Some(VncKey::DialogErrHostInvalid.key()),
+                                view,
+                                sink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(ui_rem(136.0))
                             .flex_shrink_0()
                             .child(render_labeled_input(
                                 "vnc-input-port",
@@ -1000,31 +991,42 @@ impl VncUiPlugin {
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
-                        "vnc-input-name",
-                        view.msg(VncKey::DialogFieldName),
-                        &self.draft.name,
-                        view.msg(VncKey::DialogPlaceholderName),
-                        VncInputFocus::DraftName,
-                        self.focused_input,
-                        false,
-                        false,
-                        view,
-                        sink,
-                    )))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
-                        "vnc-input-user",
-                        view.msg(VncKey::DialogFieldUsername),
-                        &self.draft.username,
-                        "ubuntu",
-                        VncInputFocus::DraftUsername,
-                        self.focused_input,
-                        true,
-                        false,
-                        view,
-                        sink,
-                    ))),
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(160.0))
+                            .child(render_labeled_input(
+                                "vnc-input-name",
+                                view.msg(VncKey::DialogFieldName),
+                                &self.draft.name,
+                                view.msg(VncKey::DialogPlaceholderName),
+                                VncInputFocus::DraftName,
+                                self.focused_input,
+                                false,
+                                false,
+                                view,
+                                sink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(160.0))
+                            .child(render_labeled_input(
+                                "vnc-input-user",
+                                view.msg(VncKey::DialogFieldUsername),
+                                &self.draft.username,
+                                "ubuntu",
+                                VncInputFocus::DraftUsername,
+                                self.focused_input,
+                                true,
+                                false,
+                                view,
+                                sink,
+                            )),
+                    ),
             )
             .child(pw_input)
             .child(labeled_box(
@@ -1182,7 +1184,9 @@ impl VncUiPlugin {
         let pw_sel_sink = Rc::clone(sink);
 
         let mut modal = Modal::new("vnc-auth-modal", ct)
-            .width(420.0)
+            .width(440.0)
+            .max_height(520.0)
+            .scrollable(true)
             .icon(IconName::Key)
             .title(view.msg(VncKey::AuthTitle))
             .close_icon(IconName::Close)
@@ -1199,8 +1203,9 @@ impl VncUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         Button::new("vnc-auth-cancel", view.msg(CoreKey::CommonCancel), ct)
                             .variant(ButtonVariant::Ghost)
@@ -1323,7 +1328,9 @@ impl VncUiPlugin {
         let save_sink = Rc::clone(sink);
 
         let mut modal = Modal::new("vnc-tls-cert-modal", ct)
-            .width(480.0)
+            .width(520.0)
+            .max_height(560.0)
+            .scrollable(true)
             .icon(if is_mismatch {
                 IconName::ShieldAlert
             } else {
@@ -1351,8 +1358,9 @@ impl VncUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         Button::new("vnc-cert-reject", view.msg(VncKey::CertBtnReject), ct)
                             .variant(ButtonVariant::Ghost)
@@ -1417,8 +1425,13 @@ impl VncUiPlugin {
                 modal = modal.child(labeled_box(
                     view.msg(VncKey::CertExpectedLabel),
                     div()
-                        .p(px(8.0))
-                        .rounded(px(6.0))
+                        .id("vnc-cert-expected-fp")
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .overflow_x_scroll()
+                        .whitespace_nowrap()
+                        .p(ui_rem(8.0))
+                        .rounded(ui_rem(6.0))
                         .bg(ct.surface)
                         .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
@@ -1439,8 +1452,13 @@ impl VncUiPlugin {
         modal = modal.child(labeled_box(
             view.msg(VncKey::CertReceivedLabel),
             div()
-                .p(px(8.0))
-                .rounded(px(6.0))
+                .id("vnc-cert-received-fp")
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .overflow_x_scroll()
+                .whitespace_nowrap()
+                .p(ui_rem(8.0))
+                .rounded(ui_rem(6.0))
                 .bg(ct.surface)
                 .text_size(ui_rem(11.0))
                 .text_color(ct.text)
@@ -1820,36 +1838,37 @@ impl UiPlugin for VncUiPlugin {
             .child(badges)
             .child(labeled_box(
                 view.msg(VncKey::LiveEncoding),
-                SegmentedControl::new(
-                    "vnc-live-enc",
-                    VncEncodingPreset::ALL
-                        .iter()
-                        .map(|e| SegmentedItem::new(e.label()))
-                        .collect(),
-                    cur_enc.index(),
-                    ct,
-                )
-                .size(ControlSize::Xs)
-                .compact()
-                .motion(motion)
-                .on_change(move |idx, w, cx| {
-                    let mut next = base1.clone();
-                    next.protocol_extra.insert(
-                        EXTRA_ENCODING_PRESET.to_string(),
-                        serde_json::Value::String(
-                            VncEncodingPreset::from_index(idx).as_str().to_string(),
-                        ),
-                    );
-                    s1(
-                        HostAction::UpdateDesktopLiveSettings {
-                            session_id,
-                            settings: next,
-                        },
-                        w,
-                        cx,
-                    );
-                })
-                .into_any_element(),
+                {
+                    let mut enc_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+                    for (idx, e) in VncEncodingPreset::ALL.iter().enumerate() {
+                        let base = base1.clone();
+                        let s = Rc::clone(&s1);
+                        let enc = *e;
+                        enc_chips = enc_chips.child(
+                            Chip::new(("vnc-live-enc", idx), e.label(), ct)
+                                .active(cur_enc == enc)
+                                .bordered(true)
+                                .size(ControlSize::Xs)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    let mut next = base.clone();
+                                    next.protocol_extra.insert(
+                                        EXTRA_ENCODING_PRESET.to_string(),
+                                        serde_json::Value::String(enc.as_str().to_string()),
+                                    );
+                                    s(
+                                        HostAction::UpdateDesktopLiveSettings {
+                                            session_id,
+                                            settings: next,
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                        );
+                    }
+                    enc_chips.into_any_element()
+                },
                 ct,
             ))
             .child(labeled_box(
@@ -1892,8 +1911,11 @@ impl UiPlugin for VncUiPlugin {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.5))
                             .text_color(ct.text)
                             .child(view.msg(VncKey::LiveTightJpeg)),
@@ -1925,8 +1947,11 @@ impl UiPlugin for VncUiPlugin {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.5))
                             .text_color(ct.text)
                             .child(view.msg(VncKey::LiveContinuous)),
@@ -2236,32 +2261,31 @@ impl UiPlugin for VncUiPlugin {
                             ct,
                         )
                         .stacked(true)
-                        .control(
-                            SegmentedControl::new(
-                                "vnc-set-sec",
-                                VncSecurityMode::ALL
-                                    .iter()
-                                    .map(|m| SegmentedItem::new(m.label()))
-                                    .collect(),
-                                cfg.default_security_mode.index(),
-                                ct,
-                            )
-                            .size(ControlSize::Xs)
-                            .compact()
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                sec_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        VncUiMsg::SetDefaultSecurity(VncSecurityMode::from_index(
-                                            idx,
-                                        )),
-                                    ),
-                                    w,
-                                    cx,
+                        .control({
+                            let mut sec_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+                            for (idx, m) in VncSecurityMode::ALL.iter().enumerate() {
+                                let sec_sink = Rc::clone(&sec_sink);
+                                let mode = *m;
+                                sec_chips = sec_chips.child(
+                                    Chip::new(("vnc-set-sec", idx), m.label(), ct)
+                                        .active(cfg.default_security_mode == mode)
+                                        .bordered(true)
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_click(move |w, cx| {
+                                            sec_sink(
+                                                HostAction::plugin_message(
+                                                    PLUGIN_ID,
+                                                    VncUiMsg::SetDefaultSecurity(mode),
+                                                ),
+                                                w,
+                                                cx,
+                                            );
+                                        }),
                                 );
-                            }),
-                        )
+                            }
+                            sec_chips
+                        })
                         .motion(motion),
                     )
                     .child(
@@ -2270,6 +2294,7 @@ impl UiPlugin for VncUiPlugin {
                             view.msg(VncKey::DialogFieldTlsPolicy),
                             ct,
                         )
+                        .stacked(true)
                         .control(
                             SegmentedControl::new(
                                 "vnc-set-tls",
@@ -2332,32 +2357,31 @@ impl UiPlugin for VncUiPlugin {
                             ct,
                         )
                         .stacked(true)
-                        .control(
-                            SegmentedControl::new(
-                                "vnc-set-enc",
-                                VncEncodingPreset::ALL
-                                    .iter()
-                                    .map(|e| SegmentedItem::new(e.label()))
-                                    .collect(),
-                                cfg.default_encoding_preset.index(),
-                                ct,
-                            )
-                            .size(ControlSize::Xs)
-                            .compact()
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                enc_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        VncUiMsg::SetDefaultEncoding(
-                                            VncEncodingPreset::from_index(idx),
-                                        ),
-                                    ),
-                                    w,
-                                    cx,
+                        .control({
+                            let mut enc_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+                            for (idx, e) in VncEncodingPreset::ALL.iter().enumerate() {
+                                let enc_sink = Rc::clone(&enc_sink);
+                                let enc = *e;
+                                enc_chips = enc_chips.child(
+                                    Chip::new(("vnc-set-enc", idx), e.label(), ct)
+                                        .active(cfg.default_encoding_preset == enc)
+                                        .bordered(true)
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_click(move |w, cx| {
+                                            enc_sink(
+                                                HostAction::plugin_message(
+                                                    PLUGIN_ID,
+                                                    VncUiMsg::SetDefaultEncoding(enc),
+                                                ),
+                                                w,
+                                                cx,
+                                            );
+                                        }),
                                 );
-                            }),
-                        )
+                            }
+                            enc_chips
+                        })
                         .motion(motion),
                     )
                     .child(
@@ -2651,11 +2675,11 @@ fn labeled_box(
     ct: &pawsh_ui::ComponentTheme,
 ) -> AnyElement {
     div()
-        .flex_1()
-        .min_w(px(0.0))
+        .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             div()
                 .text_size(ui_rem(11.0))

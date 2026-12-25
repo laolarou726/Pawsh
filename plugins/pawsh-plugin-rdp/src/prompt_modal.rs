@@ -8,8 +8,8 @@ use crate::plugin::ActiveRdpPrompt;
 use crate::rdp::tls::{TlsCertPromptInfo, TlsTrustDecision};
 use crate::ui_plugin::{RdpInputFocus, RdpPromptInputState, RdpUiMsg};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
@@ -48,7 +48,9 @@ fn render_credentials_modal(
     let submit_sink = Rc::clone(sink);
 
     let modal = Modal::new("rdp-cred-prompt-modal", ct)
-        .width(440.0)
+        .width(460.0)
+        .max_height(520.0)
+        .scrollable(true)
         .icon(IconName::Lock)
         .title(view.msg(RdpKey::PromptCredTitle))
         .subtitle(view.fmt(RdpKey::prompt_cred_subtitle(endpoint)))
@@ -64,9 +66,10 @@ fn render_credentials_modal(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_end()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     Button::new("rdp-prompt-cancel", view.msg(CoreKey::CommonCancel), ct)
                         .variant(ButtonVariant::Ghost)
@@ -181,6 +184,11 @@ fn render_tls_cert_modal(
         )
         .child(
             div()
+                .id("rdp-tls-fp-scroll")
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .overflow_x_scroll()
+                .whitespace_nowrap()
                 .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
@@ -198,6 +206,11 @@ fn render_tls_cert_modal(
             )
             .child(
                 div()
+                    .id("rdp-tls-prev-fp-scroll")
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
                     .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(prev.clone()),
@@ -220,7 +233,9 @@ fn render_tls_cert_modal(
         );
 
     let modal = Modal::new("rdp-tls-prompt-modal", &modal_theme)
-        .width(480.0)
+        .width(520.0)
+        .max_height(560.0)
+        .scrollable(true)
         .icon(IconName::ShieldAlert)
         .title(title)
         .motion(motion)
@@ -238,9 +253,10 @@ fn render_tls_cert_modal(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     Button::new("rdp-tls-reject", view.msg(RdpKey::PromptBtnReject), ct)
                         .variant(ButtonVariant::Danger)
@@ -260,8 +276,9 @@ fn render_tls_cert_modal(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             Button::new("rdp-tls-once", view.msg(RdpKey::PromptBtnTrustOnce), ct)
                                 .variant(ButtonVariant::Secondary)

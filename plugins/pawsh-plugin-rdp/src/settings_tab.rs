@@ -12,7 +12,7 @@ use crate::ui_plugin::RdpUiMsg;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Button, ButtonVariant, Card, ControlSize, ListRow, SectionHeader, SegmentedControl,
+    Button, ButtonVariant, Card, Chip, ControlSize, ListRow, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
 };
 use pawsh_ui::ui_rem;
@@ -34,14 +34,17 @@ pub fn render_rdp_settings_tab(
         div()
             .w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(ui_rem(160.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(ui_rem(2.0))
                     .child(
                         div()
                             .text_size(ui_rem(13.0))
@@ -76,28 +79,25 @@ pub fn render_rdp_settings_tab(
             ),
     );
 
-    let sec_sink = Rc::clone(sink);
-    let sec_seg = SegmentedControl::new(
-        "rdp-set-sec",
-        RdpSecurityProtocol::ALL
-            .iter()
-            .map(|s| SegmentedItem::new(view.msg(s.message_key())))
-            .collect(),
-        config.default_security_protocol.index(),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        sec_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDefaultSecurity(RdpSecurityProtocol::from_index(idx)),
-            ),
-            w,
-            cx,
+    let mut sec_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, s) in RdpSecurityProtocol::ALL.iter().enumerate() {
+        let sec_sink = Rc::clone(sink);
+        let proto = *s;
+        sec_seg = sec_seg.child(
+            Chip::new(("rdp-set-sec", idx), view.msg(s.message_key()), ct)
+                .active(config.default_security_protocol == proto)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    sec_sink(
+                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDefaultSecurity(proto)),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
     let cert_sink = Rc::clone(sink);
     let cert_seg = SegmentedControl::new(
@@ -122,74 +122,71 @@ pub fn render_rdp_settings_tab(
         );
     });
 
-    let preset_sink = Rc::clone(sink);
-    let preset_seg = SegmentedControl::new(
-        "rdp-set-preset",
-        RdpNetworkPreset::ALL
-            .iter()
-            .map(|p| SegmentedItem::new(view.msg(p.message_key())))
-            .collect(),
-        config.default_network_preset.index(),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        preset_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDefaultNetworkPreset(RdpNetworkPreset::from_index(idx)),
-            ),
-            w,
-            cx,
+    let mut preset_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, p) in RdpNetworkPreset::ALL.iter().enumerate() {
+        let preset_sink = Rc::clone(sink);
+        let preset = *p;
+        preset_seg = preset_seg.child(
+            Chip::new(("rdp-set-preset", idx), view.msg(p.message_key()), ct)
+                .active(config.default_network_preset == preset)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    preset_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            RdpUiMsg::SetDefaultNetworkPreset(preset),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
-    let gfx_sink = Rc::clone(sink);
-    let gfx_seg = SegmentedControl::new(
-        "rdp-set-gfx",
-        RdpGraphicsPipeline::ALL
-            .iter()
-            .map(|g| SegmentedItem::new(view.msg(g.message_key())))
-            .collect(),
-        config.default_graphics_pipeline.index(),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        gfx_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDefaultGraphics(RdpGraphicsPipeline::from_index(idx)),
-            ),
-            w,
-            cx,
+    let mut gfx_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, g) in RdpGraphicsPipeline::ALL.iter().enumerate() {
+        let gfx_sink = Rc::clone(sink);
+        let gfx = *g;
+        gfx_seg = gfx_seg.child(
+            Chip::new(("rdp-set-gfx", idx), view.msg(g.message_key()), ct)
+                .active(config.default_graphics_pipeline == gfx)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    gfx_sink(
+                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDefaultGraphics(gfx)),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
-    let comp_sink = Rc::clone(sink);
-    let comp_seg = SegmentedControl::new(
-        "rdp-set-comp",
-        RdpBulkCompression::ALL
-            .iter()
-            .map(|c| SegmentedItem::new(c.label()))
-            .collect(),
-        config.default_bulk_compression.index(),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        comp_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDefaultCompression(RdpBulkCompression::from_index(idx)),
-            ),
-            w,
-            cx,
+    let mut comp_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, c) in RdpBulkCompression::ALL.iter().enumerate() {
+        let comp_sink = Rc::clone(sink);
+        let comp = *c;
+        comp_seg = comp_seg.child(
+            Chip::new(("rdp-set-comp", idx), c.label(), ct)
+                .active(config.default_bulk_compression == comp)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    comp_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            RdpUiMsg::SetDefaultCompression(comp),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
     let bpp_sink = Rc::clone(sink);
     let bpp_seg = SegmentedControl::new(

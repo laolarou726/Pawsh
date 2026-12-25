@@ -12,9 +12,9 @@ use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString,
 use pawsh_core::{CoreKey, DesktopClipboardMode};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, ControlSize, Divider, IconButton, ListRow,
-    Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, TextEditState, TextInput,
-    Tone,
+    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
+    ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, TextEditState,
+    TextInput, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
@@ -32,42 +32,29 @@ pub fn render_rdp_connect_modal(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(400.0, 620.0)
-    } else {
-        600.0
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(320.0)
-    } else {
-        720.0
-    };
+    let card_w = 640.0_f32;
+    let modal_max_h = 700.0_f32;
 
-    // --- Security & TLS policy segmented controls ---
-    let sec_sink = Rc::clone(sink);
-    let sec_seg = SegmentedControl::new(
-        "rdp-draft-security",
-        RdpSecurityProtocol::ALL
-            .iter()
-            .map(|s| SegmentedItem::new(view.msg(s.message_key())))
-            .collect(),
-        draft.security_protocol.index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        sec_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftSecurity(RdpSecurityProtocol::from_index(idx)),
-            ),
-            w,
-            cx,
+    // --- Security & TLS policy controls ---
+    let mut sec_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, s) in RdpSecurityProtocol::ALL.iter().enumerate() {
+        let sec_sink = Rc::clone(sink);
+        let proto = *s;
+        sec_seg = sec_seg.child(
+            Chip::new(("rdp-draft-security", idx), view.msg(s.message_key()), ct)
+                .active(draft.security_protocol == proto)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    sec_sink(
+                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftSecurity(proto)),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
     let cert_sink = Rc::clone(sink);
     let cert_seg = SegmentedControl::new(
@@ -106,31 +93,47 @@ pub fn render_rdp_connect_modal(
         } => 3,
         RdpResolutionMode::Preset { .. } | RdpResolutionMode::Custom { .. } => 4,
     };
-    let res_sink = Rc::clone(sink);
-    let res_seg = SegmentedControl::new(
-        "rdp-draft-resolution",
-        vec![
-            SegmentedItem::new(view.msg(RdpKey::ResDynamic)),
-            SegmentedItem::new("1280×720"),
-            SegmentedItem::new("1920×1080"),
-            SegmentedItem::new("2560×1440"),
-            SegmentedItem::new(view.msg(RdpKey::ResCustom)),
-        ],
-        res_idx,
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        let msg = match idx {
-            1 => RdpUiMsg::SetDraftResolutionPreset(RdpResolutionPreset::Hd720),
-            2 => RdpUiMsg::SetDraftResolutionPreset(RdpResolutionPreset::Fhd1080),
-            3 => RdpUiMsg::SetDraftResolutionPreset(RdpResolutionPreset::Qhd1440),
-            4 => RdpUiMsg::SetDraftResolutionCustom,
-            _ => RdpUiMsg::SetDraftResolutionDynamic,
-        };
-        res_sink(HostAction::plugin_message(PLUGIN_ID, msg), w, cx);
-    });
+    let mut res_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    let res_options: [(usize, SharedString, RdpUiMsg); 5] = [
+        (
+            0,
+            view.msg(RdpKey::ResDynamic),
+            RdpUiMsg::SetDraftResolutionDynamic,
+        ),
+        (
+            1,
+            SharedString::new_static("1280×720"),
+            RdpUiMsg::SetDraftResolutionPreset(RdpResolutionPreset::Hd720),
+        ),
+        (
+            2,
+            SharedString::new_static("1920×1080"),
+            RdpUiMsg::SetDraftResolutionPreset(RdpResolutionPreset::Fhd1080),
+        ),
+        (
+            3,
+            SharedString::new_static("2560×1440"),
+            RdpUiMsg::SetDraftResolutionPreset(RdpResolutionPreset::Qhd1440),
+        ),
+        (
+            4,
+            view.msg(RdpKey::ResCustom),
+            RdpUiMsg::SetDraftResolutionCustom,
+        ),
+    ];
+    for (idx, label, msg) in res_options {
+        let res_sink = Rc::clone(sink);
+        res_seg = res_seg.child(
+            Chip::new(("rdp-draft-resolution", idx), label, ct)
+                .active(res_idx == idx)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    res_sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), w, cx);
+                }),
+        );
+    }
 
     let dpi_idx = DPI_SCALE_PRESETS
         .iter()
@@ -181,75 +184,69 @@ pub fn render_rdp_connect_modal(
         );
     });
 
-    // --- Performance & Codec segmented controls ---
-    let preset_sink = Rc::clone(sink);
-    let preset_seg = SegmentedControl::new(
-        "rdp-draft-net-preset",
-        RdpNetworkPreset::ALL
-            .iter()
-            .map(|p| SegmentedItem::new(view.msg(p.message_key())))
-            .collect(),
-        draft.network_preset.index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        preset_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftNetworkPreset(RdpNetworkPreset::from_index(idx)),
-            ),
-            w,
-            cx,
+    // --- Performance & Codec controls ---
+    let mut preset_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, p) in RdpNetworkPreset::ALL.iter().enumerate() {
+        let preset_sink = Rc::clone(sink);
+        let preset = *p;
+        preset_seg = preset_seg.child(
+            Chip::new(("rdp-draft-net-preset", idx), view.msg(p.message_key()), ct)
+                .active(draft.network_preset == preset)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    preset_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            RdpUiMsg::SetDraftNetworkPreset(preset),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
-    let gfx_sink = Rc::clone(sink);
-    let gfx_seg = SegmentedControl::new(
-        "rdp-draft-gfx",
-        RdpGraphicsPipeline::ALL
-            .iter()
-            .map(|g| SegmentedItem::new(view.msg(g.message_key())))
-            .collect(),
-        draft.graphics_pipeline.index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        gfx_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftGraphics(RdpGraphicsPipeline::from_index(idx)),
-            ),
-            w,
-            cx,
+    let mut gfx_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, g) in RdpGraphicsPipeline::ALL.iter().enumerate() {
+        let gfx_sink = Rc::clone(sink);
+        let gfx = *g;
+        gfx_seg = gfx_seg.child(
+            Chip::new(("rdp-draft-gfx", idx), view.msg(g.message_key()), ct)
+                .active(draft.graphics_pipeline == gfx)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    gfx_sink(
+                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftGraphics(gfx)),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
-    let comp_sink = Rc::clone(sink);
-    let comp_seg = SegmentedControl::new(
-        "rdp-draft-comp",
-        RdpBulkCompression::ALL
-            .iter()
-            .map(|c| SegmentedItem::new(c.label()))
-            .collect(),
-        draft.bulk_compression.index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, w, cx| {
-        comp_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftCompression(RdpBulkCompression::from_index(idx)),
-            ),
-            w,
-            cx,
+    let mut comp_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, c) in RdpBulkCompression::ALL.iter().enumerate() {
+        let comp_sink = Rc::clone(sink);
+        let comp = *c;
+        comp_seg = comp_seg.child(
+            Chip::new(("rdp-draft-comp", idx), c.label(), ct)
+                .active(draft.bulk_compression == comp)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    comp_sink(
+                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftCompression(comp)),
+                        w,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
     let fps_idx = FPS_PRESETS
         .iter()
@@ -467,14 +464,16 @@ pub fn render_rdp_connect_modal(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_end()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             Button::new(
                                 "rdp-modal-cancel",
@@ -537,58 +536,80 @@ pub fn render_rdp_connect_modal(
             div()
                 .w_full()
                 .flex()
-                .gap(px(10.0))
-                .child(div().flex_1().min_w_0().child(render_text_field(
-                    view.msg(RdpKey::DialogFieldHost),
-                    &draft.host,
-                    view.msg(RdpKey::DialogPlaceholderHost),
-                    RdpInputFocus::DraftHost,
-                    focused_input,
-                    draft.validation_error == Some(RdpKey::ErrHostRequired.key())
-                        || draft.validation_error == Some(RdpKey::ErrHostInvalid.key()),
-                    view,
-                    motion,
-                    sink,
-                )))
-                .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
-                    view.msg(RdpKey::DialogFieldPort),
-                    &draft.port,
-                    "3389",
-                    RdpInputFocus::DraftPort,
-                    focused_input,
-                    draft.validation_error == Some(RdpKey::ErrPortInvalid.key()),
-                    view,
-                    motion,
-                    sink,
-                ))),
+                .flex_wrap()
+                .gap(ui_rem(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(180.0))
+                        .child(render_text_field(
+                            view.msg(RdpKey::DialogFieldHost),
+                            &draft.host,
+                            view.msg(RdpKey::DialogPlaceholderHost),
+                            RdpInputFocus::DraftHost,
+                            focused_input,
+                            draft.validation_error == Some(RdpKey::ErrHostRequired.key())
+                                || draft.validation_error == Some(RdpKey::ErrHostInvalid.key()),
+                            view,
+                            motion,
+                            sink,
+                        )),
+                )
+                .child(
+                    div()
+                        .w(ui_rem(104.0))
+                        .flex_shrink_0()
+                        .child(render_text_field(
+                            view.msg(RdpKey::DialogFieldPort),
+                            &draft.port,
+                            "3389",
+                            RdpInputFocus::DraftPort,
+                            focused_input,
+                            draft.validation_error == Some(RdpKey::ErrPortInvalid.key()),
+                            view,
+                            motion,
+                            sink,
+                        )),
+                ),
         )
         .child(
             div()
                 .w_full()
                 .flex()
-                .gap(px(10.0))
-                .child(div().flex_1().min_w_0().child(render_text_field(
-                    view.msg(RdpKey::DialogFieldUsername),
-                    &draft.username,
-                    view.msg(RdpKey::DialogPlaceholderUsername),
-                    RdpInputFocus::DraftUsername,
-                    focused_input,
-                    false,
-                    view,
-                    motion,
-                    sink,
-                )))
-                .child(div().w(px(150.0)).flex_shrink_0().child(render_text_field(
-                    view.msg(RdpKey::DialogFieldDomain),
-                    &draft.domain,
-                    view.msg(RdpKey::DialogPlaceholderDomain),
-                    RdpInputFocus::DraftDomain,
-                    focused_input,
-                    false,
-                    view,
-                    motion,
-                    sink,
-                ))),
+                .flex_wrap()
+                .gap(ui_rem(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(180.0))
+                        .child(render_text_field(
+                            view.msg(RdpKey::DialogFieldUsername),
+                            &draft.username,
+                            view.msg(RdpKey::DialogPlaceholderUsername),
+                            RdpInputFocus::DraftUsername,
+                            focused_input,
+                            false,
+                            view,
+                            motion,
+                            sink,
+                        )),
+                )
+                .child(
+                    div()
+                        .w(ui_rem(156.0))
+                        .flex_shrink_0()
+                        .child(render_text_field(
+                            view.msg(RdpKey::DialogFieldDomain),
+                            &draft.domain,
+                            view.msg(RdpKey::DialogPlaceholderDomain),
+                            RdpInputFocus::DraftDomain,
+                            focused_input,
+                            false,
+                            view,
+                            motion,
+                            sink,
+                        )),
+                ),
         )
         .child(render_secret_field(
             view.msg(RdpKey::DialogFieldPassword),
@@ -697,17 +718,17 @@ pub fn render_rdp_connect_modal(
                 .w_full()
                 .flex()
                 .flex_wrap()
-                .gap(px(10.0))
-                .child(labeled_block(
+                .gap(ui_rem(10.0))
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
                     view.msg(RdpKey::DialogFieldDpiScale),
                     dpi_seg.into_any_element(),
                     theme.text,
-                ))
-                .child(labeled_block(
+                )))
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
                     view.msg(RdpKey::DialogFieldColorDepth),
                     bpp_seg.into_any_element(),
                     theme.text,
-                )),
+                ))),
         )
         // 4. Performance & Experience Flags
         .child(Divider::horizontal(ct))
@@ -741,17 +762,17 @@ pub fn render_rdp_connect_modal(
                 .w_full()
                 .flex()
                 .flex_wrap()
-                .gap(px(10.0))
-                .child(labeled_block(
+                .gap(ui_rem(10.0))
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
                     view.msg(RdpKey::DialogFieldClipboard),
                     clip_seg.into_any_element(),
                     theme.text,
-                ))
-                .child(labeled_block(
+                )))
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
                     view.msg(RdpKey::DialogFieldAudio),
                     audio_seg.into_any_element(),
                     theme.text,
-                )),
+                ))),
         )
         .child(labeled_block(
             view.msg(RdpKey::DialogFieldKeyboard),
@@ -889,9 +910,11 @@ fn labeled_block(
     text_color: gpui_kit::Hsla,
 ) -> AnyElement {
     div()
+        .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             div()
                 .text_size(ui_rem(11.5))

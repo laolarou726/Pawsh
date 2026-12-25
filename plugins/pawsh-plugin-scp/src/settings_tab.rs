@@ -80,7 +80,7 @@ pub fn render_settings_tab(
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        div().flex_1().min_w(px(160.0)).child(
+                        div().flex_1().min_w(ui_rem(160.0)).child(
                             TextInput::from_state("scp-fallback-input", dir_draft, ct)
                                 .focused(true)
                                 .monospace(true)

@@ -56,6 +56,7 @@ use pawsh_plugin_api::{
 };
 use pawsh_ui::components::{Badge, ButtonVariant, IconButton, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, TextEditOutcome,
     Tone, UiPlugin, WorkspaceRenderView, render_icon,
@@ -1253,9 +1254,9 @@ impl UiPlugin for SftpUiPlugin {
             move |hover_t| {
                 div()
                     .id("sftp-titlebar-toggle")
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
+                    .h(ui_rem(26.0))
+                    .px(ui_rem(6.0))
+                    .rounded(ui_rem(6.0))
                     .bg(pawsh_ui::motion::lerp_hsla(bg, hover_bg, hover_t))
                     .flex_shrink_0()
                     .flex()

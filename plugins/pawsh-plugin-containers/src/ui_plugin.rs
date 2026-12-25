@@ -751,9 +751,15 @@ impl UiPlugin for ContainersUiPlugin {
                 st.active_kube_selection(),
             )
         };
+        let scale = view.ui_scale();
         let vw = f32::from(view.viewport_size.width);
-        let max_w = if vw.is_finite() && vw > 0.0 {
-            (vw * 0.42).clamp(220.0, 420.0)
+        let logical_vw = if vw.is_finite() && vw > 0.0 {
+            vw / scale
+        } else {
+            vw
+        };
+        let max_w = if logical_vw.is_finite() && logical_vw > 0.0 {
+            (logical_vw * 0.42).clamp(220.0, 420.0)
         } else {
             420.0
         };

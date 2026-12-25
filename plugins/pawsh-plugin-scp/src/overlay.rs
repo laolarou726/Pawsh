@@ -329,6 +329,7 @@ pub fn render_scp_overlay(
             ctx.pane_id.as_u64(),
             pane_w,
             pane_h,
+            view.ui_scale(),
             true,
             items,
         ));
@@ -487,6 +488,7 @@ pub fn render_scp_overlay_with_motion(
             ctx.pane_id.as_u64(),
             pane_w,
             pane_h,
+            view.ui_scale(),
             any_interactive,
             children,
         ));
@@ -530,8 +532,8 @@ fn render_drop_zone_view(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .w(px(38.0))
-                        .h(px(38.0))
+                        .w(ui_rem(38.0))
+                        .h(ui_rem(38.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(ct.accent_subtle)
@@ -577,7 +579,7 @@ fn render_drop_zone_view(
                 ),
         );
 
-    let card_shell = div().w_full().max_w(px(360.0)).min_w_0().child(card);
+    let card_shell = div().w_full().max_w(ui_rem(360.0)).min_w_0().child(card);
 
     let (scrim_alpha, card_el): (f32, AnyElement) = if let Some((_phase, progress)) = presence {
         let p = progress.clamp(0.0, 1.0);
@@ -627,13 +629,14 @@ fn render_toast_stack_container(
     pane_id_u64: u64,
     pane_width_px: f32,
     pane_height_px: f32,
+    ui_scale: f32,
     interactive: bool,
     items: Vec<AnyElement>,
 ) -> AnyElement {
     let stack_width = if pane_width_px.is_finite() && pane_width_px > 40.0 {
-        (pane_width_px - 28.0).clamp(220.0, 320.0)
+        (pane_width_px - 28.0).clamp(160.0, 320.0 * ui_scale)
     } else {
-        310.0
+        310.0 * ui_scale
     };
     let max_stack_h = if pane_height_px.is_finite() && pane_height_px > 80.0 {
         (pane_height_px - 48.0).max(96.0)

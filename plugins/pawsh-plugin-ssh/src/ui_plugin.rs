@@ -231,6 +231,11 @@ impl SshUiPlugin {
         &self.ui_state
     }
 
+    #[cfg(test)]
+    pub(crate) fn ui_state_mut_for_test(&mut self) -> &mut SshUiState {
+        &mut self.ui_state
+    }
+
     pub fn filter_cache(&self) -> &SidebarFilterCache {
         &self.filter_cache
     }
@@ -1973,8 +1978,11 @@ impl UiPlugin for SshUiPlugin {
         }
 
         let shared = self.shared.read();
-        let target_width =
-            compute_sidebar_width(shared.sidebar_width, f32::from(view.viewport_size.width));
+        let scale = view.ui_scale();
+        let target_width = compute_sidebar_width(
+            shared.sidebar_width,
+            f32::from(view.viewport_size.width) / scale,
+        );
         self.filter_cache.ensure_fresh(
             &self.ui_state.sidebar_filter,
             shared.profiles_version,
@@ -2045,17 +2053,17 @@ impl UiPlugin for SshUiPlugin {
                     segments.push(
                         div()
                             .id("ssh-statusbar-reconnecting-pill")
-                            .h(px(22.0))
+                            .h(ui_rem(22.0))
                             .flex_shrink_0()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(ui_rem(4.0))
                             .child(
                                 div()
-                                    .h(px(22.0))
-                                    .px(px(7.0))
-                                    .rounded(px(ct.radius_sm))
+                                    .h(ui_rem(22.0))
+                                    .px(ui_rem(7.0))
+                                    .rounded(ui_rem(ct.radius_sm))
                                     .bg(glass.warning_tint)
                                     .flex_shrink_0()
                                     .flex()

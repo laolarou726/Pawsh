@@ -129,7 +129,7 @@ impl Render for SidebarTabDragPreview {
             )
             .child(
                 div()
-                    .max_w(px(180.0))
+                    .max_w(ui_rem(180.0))
                     .min_w(px(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(if self.is_group {
@@ -422,25 +422,28 @@ pub fn render_new_connection_menu_popover(
     let theme = view.theme;
     let ct = &theme.components;
     let motion = view.effective_motion();
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
 
     let menu_w = if vw.is_finite() && vw > 0.0 {
-        252.0_f32.min((vw - 16.0).max(180.0))
+        252.0_f32.min(((vw - 16.0) / scale).max(180.0))
     } else {
         252.0
     };
     let left_px = if vw.is_finite() && vw > 0.0 {
-        (sidebar_width - menu_w - 8.0).clamp(8.0, (vw - menu_w - 8.0).max(8.0))
+        let menu_w_px = menu_w * scale;
+        (sidebar_width * scale - menu_w_px - 8.0 * scale)
+            .clamp(8.0, (vw - menu_w_px - 8.0).max(8.0))
     } else {
         8.0
     };
     let max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - TITLEBAR_HEIGHT - 64.0).clamp(140.0, 420.0)
+        (vh - (TITLEBAR_HEIGHT + 64.0) * scale).clamp(140.0 * scale, 420.0 * scale)
     } else {
-        380.0
+        380.0 * scale
     };
-    let list_max_h = (max_h - 44.0).max(96.0);
+    let list_max_h = (max_h - 44.0 * scale).max(96.0);
 
     let close_sink = Rc::clone(sink);
     let header = div()
@@ -539,7 +542,7 @@ pub fn render_new_connection_menu_popover(
     let mut container = div()
         .absolute()
         .left(px(left_px))
-        .top(px(TITLEBAR_HEIGHT + 42.0));
+        .top(ui_rem(TITLEBAR_HEIGHT + 42.0));
     if !exiting {
         container = container
             .occlude()
@@ -565,25 +568,28 @@ pub fn render_type_filter_popover(
     let theme = view.theme;
     let ct = &theme.components;
     let motion = view.effective_motion();
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
 
     let menu_w = if vw.is_finite() && vw > 0.0 {
-        232.0_f32.min((vw - 16.0).max(180.0))
+        232.0_f32.min(((vw - 16.0) / scale).max(180.0))
     } else {
         232.0
     };
     let left_px = if vw.is_finite() && vw > 0.0 {
-        (sidebar_width - menu_w - 8.0).clamp(8.0, (vw - menu_w - 8.0).max(8.0))
+        let menu_w_px = menu_w * scale;
+        (sidebar_width * scale - menu_w_px - 8.0 * scale)
+            .clamp(8.0, (vw - menu_w_px - 8.0).max(8.0))
     } else {
         8.0
     };
     let max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - TITLEBAR_HEIGHT - 64.0).clamp(140.0, 380.0)
+        (vh - (TITLEBAR_HEIGHT + 64.0) * scale).clamp(140.0 * scale, 380.0 * scale)
     } else {
-        340.0
+        340.0 * scale
     };
-    let list_max_h = (max_h - 44.0).max(96.0);
+    let list_max_h = (max_h - 44.0 * scale).max(96.0);
 
     let sorted_providers = collect_sidebar_providers(view);
     let mut ssh_meta = default_ssh_provider_meta();
@@ -732,7 +738,7 @@ pub fn render_type_filter_popover(
     let mut container = div()
         .absolute()
         .left(px(left_px))
-        .top(px(TITLEBAR_HEIGHT + 42.0));
+        .top(ui_rem(TITLEBAR_HEIGHT + 42.0));
     if !exiting {
         container = container
             .occlude()
@@ -1034,10 +1040,10 @@ pub fn render_ssh_sidebar(
         );
 
     let mut top_bar = div()
-        .h(px(40.0))
+        .h(ui_rem(40.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(8.0))
+        .px(ui_rem(8.0))
         .flex()
         .flex_row()
         .items_center()
@@ -1060,10 +1066,10 @@ pub fn render_ssh_sidebar(
         );
         div()
             .id("ssh-sidebar-active-filter-strip")
-            .h(px(28.0))
+            .h(ui_rem(28.0))
             .w_full()
             .flex_shrink_0()
-            .px(px(10.0))
+            .px(ui_rem(10.0))
             .bg(ct
                 .accent_subtle
                 .alpha(if ct.is_light { 0.52 } else { 0.42 }))
@@ -1664,7 +1670,7 @@ pub fn render_ssh_sidebar(
         .map_or_else(|| "SFTP".to_string(), |s| s.target.display_label());
 
     let mut footer_bar = div()
-        .h(px(34.0))
+        .h(ui_rem(34.0))
         .w_full()
         .flex_shrink_0()
         .px(px(6.0))
@@ -1811,8 +1817,8 @@ fn render_footer_text_action(
         let cb = Rc::clone(&click_cb);
         div()
             .id(id)
-            .h(px(24.0))
-            .min_w(px(0.0))
+            .h(ui_rem(24.0))
+            .min_w(ui_rem(0.0))
             .px(px(6.5))
             .rounded(px(radius_sm))
             .bg(bg)
@@ -1857,7 +1863,7 @@ fn render_quiet_meta_label(
     };
     let mut el = div()
         .flex_shrink_0()
-        .max_w(px(74.0))
+        .max_w(ui_rem(74.0))
         .text_size(ui_rem(10.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ct.text_muted.alpha(0.62))
@@ -2070,7 +2076,7 @@ fn render_collapsible_section_header(
             .group(hdr_grp)
             .mx(px(6.0))
             .px(px(6.0))
-            .h(px(24.0))
+            .h(ui_rem(24.0))
             .rounded(px(radius_sm))
             .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
             .flex()
@@ -3651,7 +3657,7 @@ fn render_profile_row(
         trailing = trailing.child(
             div()
                 .flex_shrink_0()
-                .max_w(px(72.0))
+                .max_w(ui_rem(72.0))
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(4.0))

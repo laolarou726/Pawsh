@@ -612,23 +612,8 @@ pub fn render_host_importer_modal(
     let motion = view.effective_motion();
     let imp = &ui_state.host_importer;
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(380.0, 640.0)
-    } else {
-        640.0
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(300.0)
-    } else {
-        740.0
-    };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 200.0).clamp(180.0, 520.0)
-    } else {
-        520.0
-    };
+    let card_w = 660.0_f32;
+    let modal_max_h = 680.0_f32;
 
     // 1. Format selector chips (Auto-Detect default + all competitor formats)
     let mut format_chips = div().flex().flex_row().flex_wrap().gap(px(5.0));
@@ -757,12 +742,11 @@ pub fn render_host_importer_modal(
 
     let mut body = div()
         .id("ssh-import-body")
-        .min_h_0()
-        .max_h(px(body_max_h))
-        .overflow_y_scroll()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(SectionHeader::new(
             view.msg(SshKey::ImportSectionFormat),
             ct,
@@ -813,9 +797,10 @@ pub fn render_host_importer_modal(
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             Button::new("ssh-import-close", view.msg(SshKey::EditorCancel), ct)
                 .variant(ButtonVariant::Secondary)
@@ -852,15 +837,16 @@ pub fn render_host_importer_modal(
 
     let mut modal = Modal::new("ssh-import-card-enter", ct)
         .width(card_w)
-        .max_width(640.0)
+        .max_width(660.0)
         .max_height(modal_max_h)
+        .scrollable(true)
         .icon(IconName::FileInput)
         .title(view.msg(SshKey::ImportTitle))
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)
         .footer(footer)
-        .child(body.smooth_scroll());
+        .child(body);
 
     if !exiting {
         modal = modal.on_dismiss(move |window, cx| {
@@ -1007,11 +993,14 @@ fn render_paste_input(
                 .w_full()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(ui_rem(140.0))
                         .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if is_focused {
@@ -1025,8 +1014,9 @@ fn render_paste_input(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             div()
                                 .text_size(ui_rem(10.5))
@@ -1085,8 +1075,8 @@ fn render_paste_input(
             div()
                 .id("ssh-import-paste-box")
                 .w_full()
-                .min_h(px(96.0))
-                .max_h(px(156.0))
+                .min_h(ui_rem(96.0))
+                .max_h(ui_rem(156.0))
                 .overflow_y_scroll()
                 .p(px(8.0))
                 .rounded(px(ct.radius_sm))
@@ -1388,7 +1378,7 @@ fn render_preview_section(
                 dup_idx,
                 ct,
             )
-            .size(ControlSize::Sm)
+            .size(ControlSize::Xs)
             .motion(motion)
             .on_change(move |idx, window, cx| {
                 if let Some(&policy) = dup_policies.get(idx) {

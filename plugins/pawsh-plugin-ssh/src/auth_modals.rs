@@ -83,24 +83,9 @@ pub fn render_host_key_modal(
         format!("{}:{}", prompt.host, prompt.port)
     };
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let max_card_w = if is_mismatch { 490.0 } else { 460.0 };
-    let card_width = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(320.0, max_card_w)
-    } else {
-        max_card_w
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(240.0)
-    } else {
-        640.0
-    };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        px((vh - 180.0).clamp(140.0, 460.0))
-    } else {
-        px(460.0)
-    };
+    let max_card_w = if is_mismatch { 520.0 } else { 490.0 };
+    let card_width = max_card_w;
+    let modal_max_h = 640.0_f32;
 
     let mut modal_theme = *ct;
     if is_mismatch {
@@ -124,9 +109,8 @@ pub fn render_host_key_modal(
 
     let mut body = div()
         .id(("ssh-hostkey-body", seq))
-        .min_h_0()
-        .max_h(body_max_h)
-        .overflow_y_scroll()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -284,6 +268,7 @@ pub fn render_host_key_modal(
         .width(card_width)
         .max_width(max_card_w)
         .max_height(modal_max_h)
+        .scrollable(true)
         .icon(IconName::ShieldAlert)
         .title(title)
         .subtitle(subtitle)
@@ -530,33 +515,16 @@ pub fn render_auth_modal(
     let cancel_sink = Rc::clone(sink);
     let submit_sink = Rc::clone(sink);
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(300.0, 410.0)
-    } else {
-        410.0
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(240.0)
-    } else {
-        560.0
-    };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 180.0).clamp(160.0, 420.0)
-    } else {
-        420.0
-    };
+    let card_w = 460.0_f32;
+    let modal_max_h = 560.0_f32;
 
     let mut body = div()
         .id(("ssh-auth-body", seq))
-        .min_h_0()
-        .max_h(px(body_max_h))
-        .overflow_y_scroll()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .smooth_scroll();
+        .gap(ui_rem(10.0));
 
     if let Some(callout) = server_callout {
         body = body.child(
@@ -565,7 +533,7 @@ pub fn render_auth_modal(
                     .id(("ssh-auth-server-callout", seq))
                     .w_full()
                     .min_w_0()
-                    .max_h(px(160.0))
+                    .max_h(ui_rem(160.0))
                     .overflow_y_scroll()
                     .font_family(platform_mono_font())
                     .text_size(ui_rem(11.0))
@@ -758,8 +726,9 @@ pub fn render_auth_modal(
 
     let modal = Modal::new(("ssh-auth-card-enter", seq), ct)
         .width(card_w)
-        .max_width(410.0)
+        .max_width(460.0)
         .max_height(modal_max_h)
+        .scrollable(true)
         .icon(header_icon)
         .title(title)
         .subtitle(subtitle)
@@ -789,23 +758,8 @@ pub fn render_hardware_key_touch_modal(
     let copy_fp_sink = Rc::clone(sink);
     let fp_copy = prompt.fingerprint.clone();
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(300.0, 420.0)
-    } else {
-        420.0
-    };
-    let modal_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 40.0).max(240.0)
-    } else {
-        520.0
-    };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 180.0).clamp(140.0, 380.0)
-    } else {
-        380.0
-    };
+    let card_w = 460.0_f32;
+    let modal_max_h = 520.0_f32;
 
     let fp_row = div()
         .flex()
@@ -856,13 +810,11 @@ pub fn render_hardware_key_touch_modal(
 
     let body = div()
         .id(("ssh-fido2-body", seq))
-        .min_h_0()
-        .max_h(px(body_max_h))
-        .overflow_y_scroll()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .smooth_scroll()
+        .gap(ui_rem(8.0))
         .child(
             Card::new(ct).padding(10.0).motion(motion).child(
                 div()
@@ -931,8 +883,9 @@ pub fn render_hardware_key_touch_modal(
 
     let modal = Modal::new(("ssh-fido2-touch-enter", seq), ct)
         .width(card_w)
-        .max_width(420.0)
+        .max_width(460.0)
         .max_height(modal_max_h)
+        .scrollable(true)
         .icon(IconName::Fingerprint)
         .title(view.msg(SshKey::Fido2Title))
         .subtitle(view.fmt(SshKey::fido2_subtitle(prompt.host.as_str())))

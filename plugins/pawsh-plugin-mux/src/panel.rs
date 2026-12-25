@@ -34,18 +34,8 @@ pub fn render_mux_panel_modal(
     let motion = view.effective_motion();
     let draft = &ui_state.draft;
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw.is_finite() && vw > 0.0 {
-        (vw - 32.0).clamp(340.0, 560.0)
-    } else {
-        540.0
-    };
-    let max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 48.0).max(280.0)
-    } else {
-        640.0
-    };
+    let card_w = 560.0_f32;
+    let max_h = 640.0_f32;
 
     let mode_idx = MuxMode::ALL
         .iter()
@@ -216,15 +206,16 @@ pub fn render_mux_panel_modal(
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(8.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
-                .flex_shrink_0()
+                .w_full()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .justify_end()
+                .gap(ui_rem(6.0))
                 .child(
                     Button::new("mux-panel-detach", view.msg(MuxKey::PanelBtnDetach), ct)
                         .variant(ButtonVariant::Ghost)
@@ -318,7 +309,11 @@ pub fn render_mux_settings_tab(
                         view.msg(MuxKey::SettingsTmuxBinaryTitle),
                         ct,
                     )
-                    .control(Badge::new(config.tmux_binary.clone(), ct).tone(Tone::Neutral))
+                    .control(
+                        Badge::new(config.tmux_binary.clone(), ct)
+                            .tone(Tone::Neutral)
+                            .max_width(220.0),
+                    )
                     .motion(motion),
                 )
                 .child(
@@ -407,6 +402,7 @@ fn render_field(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(px(4.0))
