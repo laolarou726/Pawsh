@@ -26,7 +26,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor, StatusAlign,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{Chip, ControlSize, Tone};
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
@@ -494,6 +494,23 @@ impl UiPlugin for ScpUiPlugin {
             icon_path: Some(IconName::Upload.asset_path().to_string()),
             priority: 68,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_SCP, ScpKey::SettingsEnabledTitle.key())
+                .with_section(ScpKey::SettingsSectionGeneral.key())
+                .with_keywords([
+                    ScpKey::SettingsStatusBarTitle.key(),
+                    "scp",
+                    "upload",
+                    "drag and drop",
+                ]),
+            SettingsSearchItem::new(TAB_SCP, ScpKey::SettingsFallbackDirTitle.key())
+                .with_section(ScpKey::SettingsSectionGeneral.key())
+                .with_description(ScpKey::SettingsFallbackDirSubtitle.key()),
+            SettingsSearchItem::new(TAB_SCP, ScpKey::SettingsSectionHistory.key()),
+        ]
     }
 
     fn render_settings_tab(

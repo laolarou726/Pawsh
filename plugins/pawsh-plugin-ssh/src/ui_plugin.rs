@@ -46,7 +46,7 @@ use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, HookFlags, HostAction, HostEvent, OverlayId,
-    PluginCapabilities, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    PluginCapabilities, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::{
     AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileJumpHostResolver,
@@ -2254,6 +2254,82 @@ impl UiPlugin for SshUiPlugin {
             icon_path: Some(IconName::Server.asset_path().to_string()),
             priority: 40,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSecVault.key()).with_keywords([
+                "keychain",
+                "credential manager",
+                "secret service",
+                "dpapi",
+            ]),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsUseSystemStoreTitle.key())
+                .with_section(SshKey::SettingsSecPolicy.key()),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSaveByDefaultTitle.key())
+                .with_section(SshKey::SettingsSecPolicy.key()),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsVerifyWindowsTitle.key())
+                .with_section(SshKey::SettingsSecPolicy.key())
+                .with_description(SshKey::SettingsVerifyWindowsDesc.key())
+                .with_keywords([
+                    SshKey::SettingsVerifyOtherTitle.key(),
+                    "windows hello",
+                    "touch id",
+                    "biometric",
+                ]),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSyncEnableTitle.key())
+                .with_section(SshKey::SettingsSecSync.key())
+                .with_description(SshKey::SettingsSyncEnableDesc.key())
+                .with_keywords([
+                    SshKey::SettingsSyncWatchTitle.key(),
+                    SshKey::SettingsSyncNewHostsTitle.key(),
+                    SshKey::SettingsSyncNow.key(),
+                    SshKey::SettingsSyncPushAll.key(),
+                    "~/.ssh/config",
+                    "openssh",
+                ]),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsAgentsHeading.key())
+                .with_section(SshKey::SettingsSecAgents.key())
+                .with_keywords([
+                    "ssh-agent",
+                    "1password",
+                    "pageant",
+                    "openssh",
+                    "ssh_auth_sock",
+                    "fido2",
+                    "yubikey",
+                ]),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsReconnectEnableTitle.key())
+                .with_section(SshKey::SettingsSecReconnect.key())
+                .with_keywords([
+                    SshKey::SettingsReconnectWakeTitle.key(),
+                    SshKey::SettingsReconnectNetTitle.key(),
+                    SshKey::SettingsReconnectAttemptsTitle.key(),
+                    SshKey::SettingsReconnectUnlimited.key(),
+                    "reconnect",
+                    "keepalive",
+                ]),
+        ];
+        if let Some(st) = self.shared.try_read() {
+            items.push(
+                SettingsSearchItem::new(TAB_SSH, st.vault_status.display_name.clone())
+                    .with_section(SshKey::SettingsSecVault.key()),
+            );
+            for agent in &st.discovered_agents {
+                items.push(
+                    SettingsSearchItem::new(TAB_SSH, agent.display_name.clone())
+                        .with_section(SshKey::SettingsSecAgents.key())
+                        .with_keyword(agent.endpoint.display_path()),
+                );
+            }
+            if let Some(ref p) = st.ssh_config_sync_status.config_path {
+                items.push(
+                    SettingsSearchItem::new(TAB_SSH, p.display().to_string())
+                        .with_section(SshKey::SettingsSecSync.key()),
+                );
+            }
+        }
+        items
     }
 
     fn render_settings_tab(

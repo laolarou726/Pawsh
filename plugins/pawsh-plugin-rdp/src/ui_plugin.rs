@@ -36,7 +36,8 @@ use pawsh_core::{
     SessionTarget,
 };
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
+    SettingsTabDescriptor,
     StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
@@ -1253,6 +1254,37 @@ impl UiPlugin for RdpUiPlugin {
             icon_path: Some(IconName::Monitor.asset_path().to_string()),
             priority: 48,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecDefaults.key()).with_keywords([
+                RdpKey::DialogFieldSecurity.key(),
+                RdpKey::DialogFieldCertPolicy.key(),
+                RdpKey::DialogFieldNetworkPreset.key(),
+                RdpKey::DialogFieldGraphics.key(),
+                RdpKey::DialogFieldCompression.key(),
+                RdpKey::DialogFieldColorDepth.key(),
+                RdpKey::DialogFieldTargetFps.key(),
+                RdpKey::DialogFieldDpiScale.key(),
+                RdpKey::DialogFieldAudio.key(),
+                RdpKey::DialogFieldKeyboard.key(),
+                "nla",
+                "tls",
+                "egfx",
+                "remote desktop",
+                "rdp",
+            ]),
+            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecExperience.key()).with_keywords([
+                RdpKey::LiveSuppressHidden.key(),
+                RdpKey::LiveServerCursor.key(),
+                "bitmap cache",
+                "audio",
+                "dpi",
+            ]),
+            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecTrustedCerts.key())
+                .with_keywords([RdpKey::SettingsClearCerts.key(), "certificate"]),
+        ]
     }
 
     fn render_settings_tab(

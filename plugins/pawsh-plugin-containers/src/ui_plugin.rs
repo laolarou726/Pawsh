@@ -16,7 +16,8 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, PluginCapabilities, SettingsTabDescriptor,
+    CommandId, HookFlags, HostAction, HostEvent, PluginCapabilities, SettingsSearchItem,
+    SettingsTabDescriptor,
     TitlebarSlot,
 };
 use pawsh_ui::components::{
@@ -794,6 +795,37 @@ impl UiPlugin for ContainersUiPlugin {
             icon_path: Some(IconName::Container.asset_path().to_string()),
             priority: 45,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsSecRuntimes.key())
+                .with_keywords(["docker", "podman", "kubernetes", "kubectl", "lima", "wsl"]),
+            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsDefaultShellTitle.key())
+                .with_section(ContainersKey::SettingsSecExec.key()),
+            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsLogTailTitle.key())
+                .with_section(ContainersKey::SettingsSecExec.key()),
+            SettingsSearchItem::new(
+                TAB_CONTAINERS,
+                ContainersKey::SettingsLogTimestampsTitle.key(),
+            )
+            .with_section(ContainersKey::SettingsSecExec.key()),
+            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsAutoRefreshTitle.key())
+                .with_section(ContainersKey::SettingsSecDiscovery.key()),
+            SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsShowStoppedTitle.key())
+                .with_section(ContainersKey::SettingsSecDiscovery.key()),
+            SettingsSearchItem::new(
+                TAB_CONTAINERS,
+                ContainersKey::SettingsAllNamespacesTitle.key(),
+            )
+            .with_section(ContainersKey::SettingsSecDiscovery.key()),
+            SettingsSearchItem::new(
+                TAB_CONTAINERS,
+                ContainersKey::SettingsRemoteDiscoveryTitle.key(),
+            )
+            .with_section(ContainersKey::SettingsSecDiscovery.key())
+            .with_keyword(ContainersKey::SettingsFollowRemoteTitle.key()),
+        ]
     }
 
     fn render_settings_tab(

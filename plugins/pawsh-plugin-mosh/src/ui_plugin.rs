@@ -15,7 +15,8 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
+    SettingsTabDescriptor,
     StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
@@ -752,6 +753,21 @@ impl UiPlugin for MoshUiPlugin {
             icon_path: Some(IconName::Wifi.asset_path().to_string()),
             priority: 46,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_MOSH, MoshKey::SettingsSecEnvironment.key())
+                .with_keywords(["mosh", "udp", "roaming", "wsl"]),
+            SettingsSearchItem::new(TAB_MOSH, MoshKey::SettingsDefaultPredictTitle.key())
+                .with_section(MoshKey::SettingsSecDefaults.key())
+                .with_keywords([
+                    MoshKey::SettingsWslFallbackTitle.key(),
+                    MoshKey::SettingsAdaptiveMsTitle.key(),
+                    MoshKey::SettingsUnderlineMsTitle.key(),
+                    "predictive echo",
+                ]),
+        ]
     }
 
     fn render_settings_tab(

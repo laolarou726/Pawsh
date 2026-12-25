@@ -25,7 +25,7 @@ use parking_lot::RwLock;
 use pawsh_core::{CoreKey, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -1436,6 +1436,29 @@ impl UiPlugin for TelnetUiPlugin {
             icon_path: Some(IconName::MonitorTerminal.asset_path().to_string()),
             priority: 47,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_TELNET, TelnetKey::SettingsTermType.key())
+                .with_section(TelnetKey::SettingsSecDefaults.key())
+                .with_keywords([
+                    "xterm-256color",
+                    "xterm",
+                    "vt100",
+                    "vt220",
+                    "ansi",
+                    "telnet",
+                    "raw tcp",
+                ]),
+            SettingsSearchItem::new(TAB_TELNET, TelnetKey::SettingsLocalEcho.key())
+                .with_section(TelnetKey::SettingsSecDefaults.key())
+                .with_keywords([
+                    TelnetKey::SettingsLineEnding.key(),
+                    TelnetKey::SettingsTimeout.key(),
+                    TelnetKey::SettingsKeepalive.key(),
+                ]),
+        ]
     }
 
     fn render_settings_tab(

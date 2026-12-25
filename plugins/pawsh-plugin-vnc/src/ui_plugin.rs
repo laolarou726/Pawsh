@@ -35,7 +35,7 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -2037,6 +2037,37 @@ impl UiPlugin for VncUiPlugin {
             icon_path: Some(IconName::ScreenShare.asset_path().to_string()),
             priority: 44,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecSecurity.key()).with_keywords([
+                VncKey::DialogFieldSecurity.key(),
+                VncKey::DialogFieldTlsPolicy.key(),
+                VncKey::SettingsAutoReconnect.key(),
+                "vnc",
+                "rfb",
+                "tls",
+            ]),
+            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecCodec.key()).with_keywords([
+                VncKey::DialogFieldEncoding.key(),
+                VncKey::DialogFieldDepth.key(),
+                VncKey::SettingsCompression.key(),
+                VncKey::LiveTightJpeg.key(),
+                VncKey::SettingsJpegQuality.key(),
+                VncKey::SettingsTargetFps.key(),
+                "tight",
+                "zrle",
+                "raw",
+                "jpeg",
+            ]),
+            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecDisplay.key()).with_keywords([
+                VncKey::SettingsScaling.key(),
+                VncKey::SettingsClipboard.key(),
+                VncKey::SettingsTelemetryHud.key(),
+                VncKey::SettingsSecCerts.key(),
+            ]),
+        ]
     }
 
     fn render_settings_tab(

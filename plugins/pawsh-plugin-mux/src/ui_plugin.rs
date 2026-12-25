@@ -19,7 +19,8 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId, TransportControl};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
+    SettingsTabDescriptor,
     StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
@@ -517,6 +518,23 @@ impl UiPlugin for MuxUiPlugin {
             icon_path: Some(IconName::LayoutGrid.asset_path().to_string()),
             priority: 47,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_MUX, MuxKey::SettingsTmuxBinaryTitle.key())
+                .with_section(MuxKey::SettingsSecTmux.key())
+                .with_keywords([
+                    MuxKey::SettingsSyncLayoutTitle.key(),
+                    MuxKey::SettingsScrollbackTitle.key(),
+                    "tmux",
+                    "zellij",
+                    "screen",
+                    "multiplexer",
+                ]),
+            SettingsSearchItem::new(TAB_MUX, MuxKey::SettingsSecDaemon.key())
+                .with_keywords([MuxKey::SettingsSavedProfiles.key(), "session daemon"]),
+        ]
     }
 
     fn render_settings_tab(

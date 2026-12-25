@@ -30,7 +30,7 @@ use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::{ProfileId, TunnelId};
 use pawsh_ui::{
@@ -803,6 +803,24 @@ impl UiPlugin for SshTunnelsUiPlugin {
             icon_path: Some(IconName::Route.asset_path().to_string()),
             priority: 65,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_TUNNELS, SshTunnelsKey::SettingsAutoStartTitle.key())
+                .with_section(SshTunnelsKey::SettingsSectionBehavior.key())
+                .with_keywords([
+                    SshTunnelsKey::SettingsConflictTitle.key(),
+                    SshTunnelsKey::SettingsConflictDesc.key(),
+                    SshTunnelsKey::SettingsStatusBarTitle.key(),
+                    SshTunnelsKey::SettingsRefreshTitle.key(),
+                    "port forward",
+                    "socks5",
+                    "-L",
+                    "-R",
+                    "-D",
+                ]),
+        ]
     }
 
     fn render_settings_tab(

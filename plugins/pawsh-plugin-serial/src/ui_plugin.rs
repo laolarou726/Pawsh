@@ -25,7 +25,7 @@ use parking_lot::RwLock;
 use pawsh_core::{CoreKey, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -1695,6 +1695,37 @@ impl UiPlugin for SerialUiPlugin {
             icon_path: Some(ICON_SERIAL_PATH.to_string()),
             priority: 46,
         }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        vec![
+            SettingsSearchItem::new(TAB_SERIAL, SerialKey::SettingsDefaultBaud.key())
+                .with_section(SerialKey::SettingsSecDefaults.key())
+                .with_keywords([
+                    "9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600",
+                    "baud", "uart", "com port",
+                ]),
+            SettingsSearchItem::new(TAB_SERIAL, SerialKey::PanelFieldDataBits.key())
+                .with_section(SerialKey::SettingsSecDefaults.key())
+                .with_keywords([
+                    SerialKey::PanelFieldParity.key(),
+                    SerialKey::PanelFieldStopBits.key(),
+                    SerialKey::SettingsDefaultFlow.key(),
+                    "rts/cts",
+                    "xon/xoff",
+                    "odd",
+                    "even",
+                ]),
+            SettingsSearchItem::new(TAB_SERIAL, SerialKey::SettingsDefaultDtrTitle.key())
+                .with_section(SerialKey::SettingsSecDefaults.key())
+                .with_keywords([
+                    SerialKey::SettingsDefaultRtsTitle.key(),
+                    SerialKey::SettingsDefaultHexTitle.key(),
+                    "dtr",
+                    "rts",
+                    "hex",
+                ]),
+        ]
     }
 
     fn render_settings_tab(
