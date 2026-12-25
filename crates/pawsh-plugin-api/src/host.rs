@@ -187,7 +187,10 @@ impl PluginHost {
             &mut self.svg_assets,
             &mut init_translations,
         );
-        let init_outcome = catch_unwind(AssertUnwindSafe(|| plugin.init(&mut init_ctx)));
+        let init_outcome = catch_unwind(AssertUnwindSafe(|| {
+            let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+            plugin.init(&mut init_ctx)
+        }));
 
         let (state, fault_reason, has_i18n) = match init_outcome {
             Ok(Ok(())) => (PluginState::Inactive, None, !init_translations.is_empty()),
@@ -196,12 +199,13 @@ impl PluginHost {
                 tracing::error!(plugin = %id, %err, "plugin init failed");
                 (PluginState::Faulted, Some(err.to_string()), false)
             }
-            Err(_) => {
+            Err(payload) => {
                 init_translations.clear();
-                tracing::error!(plugin = %id, "plugin panicked during init");
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                tracing::error!(plugin = %id, panic = %panic_msg, "plugin panicked during init");
                 (
                     PluginState::Faulted,
-                    Some("panic during plugin init".to_string()),
+                    Some(format!("panic during plugin init: {panic_msg}")),
                     false,
                 )
             }
@@ -225,8 +229,10 @@ impl PluginHost {
     /// Activates every enabled plugin in soft-dependency order (`optional_dependencies` first),
     /// batching any activation-time i18n updates and rebuilding host caches **once** at the end.
     pub fn activate_configured(&mut self, config: &PluginsConfig, config_root: &Path) {
+        let started = std::time::Instant::now();
         let order = self.activation_order();
         let mut pending_i18n = Vec::new();
+        let mut faulted = 0usize;
         for id in order {
             let Some(&idx) = self.index_by_id.get(&id) else {
                 continue;
@@ -241,11 +247,20 @@ impl PluginHost {
                     Some(&mut pending_i18n),
                 )
             {
+                faulted += 1;
                 tracing::warn!(plugin = %id, %err, "skipping faulted plugin during startup");
             }
         }
         self.commit_pending_i18n(pending_i18n);
         self.rebuild_caches();
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(
+            active = self.active_count(),
+            total = self.total_count(),
+            faulted,
+            elapsed_ms,
+            "plugins activated"
+        );
     }
 
     /// Activates a single registered plugin with capability enforcement and panic isolation.
@@ -288,6 +303,7 @@ impl PluginHost {
         );
 
         let result = catch_unwind(AssertUnwindSafe(|| {
+            let _panic_scope = pawsh_core::enter_isolated_panic_scope();
             self.slots[idx].plugin.activate(&mut act_ctx)
         }));
 
@@ -346,22 +362,26 @@ impl PluginHost {
                 self.slots[idx].fault_reason = None;
                 if rebuild_now {
                     self.rebuild_caches();
+                    tracing::info!(plugin = %id, "plugin activated");
                 }
                 Ok(())
             }
             Ok(Err(err)) => {
+                tracing::error!(plugin = %id, %err, "plugin activation failed");
                 self.slots[idx].state = PluginState::Faulted;
                 self.slots[idx].fault_reason = Some(err.to_string());
                 self.purge_plugin_contributions_inner(id, rebuild_now);
                 Err(err)
             }
-            Err(_) => {
+            Err(payload) => {
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                tracing::error!(plugin = %id, panic = %panic_msg, "plugin panicked during activate");
                 let err = PluginError::Panicked {
                     plugin_id: id.clone(),
                     phase: "activate",
                 };
                 self.slots[idx].state = PluginState::Faulted;
-                self.slots[idx].fault_reason = Some(err.to_string());
+                self.slots[idx].fault_reason = Some(format!("{err}: {panic_msg}"));
                 self.purge_plugin_contributions_inner(id, rebuild_now);
                 Err(err)
             }
@@ -423,6 +443,7 @@ impl PluginHost {
             plugin_id: id.clone(),
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
+            let _panic_scope = pawsh_core::enter_isolated_panic_scope();
             self.slots[idx].plugin.deactivate(&mut deact_ctx)
         }));
 
@@ -431,22 +452,26 @@ impl PluginHost {
 
         match result {
             Ok(Ok(())) => {
+                tracing::info!(plugin = %id, "plugin deactivated");
                 self.slots[idx].state = PluginState::Inactive;
                 self.slots[idx].fault_reason = None;
                 Ok(())
             }
             Ok(Err(err)) => {
+                tracing::error!(plugin = %id, %err, "plugin deactivation failed");
                 self.slots[idx].state = PluginState::Faulted;
                 self.slots[idx].fault_reason = Some(err.to_string());
                 Err(err)
             }
-            Err(_) => {
+            Err(payload) => {
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                tracing::error!(plugin = %id, panic = %panic_msg, "plugin panicked during deactivate");
                 let err = PluginError::Panicked {
                     plugin_id: id.clone(),
                     phase: "deactivate",
                 };
                 self.slots[idx].state = PluginState::Faulted;
-                self.slots[idx].fault_reason = Some(err.to_string());
+                self.slots[idx].fault_reason = Some(format!("{err}: {panic_msg}"));
                 Err(err)
             }
         }
@@ -470,16 +495,44 @@ impl PluginHost {
     pub fn shutdown_all(&mut self) {
         self.deactivate_all();
         for slot in self.slots.iter_mut().rev() {
-            let _ = catch_unwind(AssertUnwindSafe(|| slot.plugin.shutdown()));
+            match catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                slot.plugin.shutdown()
+            })) {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::error!(
+                        plugin = %slot.manifest.id,
+                        %err,
+                        "plugin shutdown failed"
+                    );
+                }
+                Err(payload) => {
+                    let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                    tracing::error!(
+                        plugin = %slot.manifest.id,
+                        panic = %panic_msg,
+                        "plugin panicked during shutdown"
+                    );
+                }
+            }
         }
     }
 
     /// Forwards a config update to a specific plugin if present.
     pub fn notify_config_changed(&mut self, id: &PluginId, value: &toml::Value) {
-        if let Some(&idx) = self.index_by_id.get(id) {
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(&idx) = self.index_by_id.get(id)
+            && let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
                 self.slots[idx].plugin.on_config_changed(value);
-            }));
+            }))
+        {
+            let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+            tracing::error!(
+                plugin = %id,
+                panic = %panic_msg,
+                "plugin panicked during on_config_changed"
+            );
         }
     }
 
@@ -494,11 +547,16 @@ impl PluginHost {
         let mut actions = Vec::new();
         for slot in &mut self.slots {
             if slot.state == PluginState::Active && slot.hooks.contains(flag) {
-                match catch_unwind(AssertUnwindSafe(|| slot.plugin.on_host_event(event))) {
+                match catch_unwind(AssertUnwindSafe(|| {
+                    let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                    slot.plugin.on_host_event(event)
+                })) {
                     Ok(mut emitted) => actions.append(&mut emitted),
-                    Err(_) => {
+                    Err(payload) => {
+                        let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                         tracing::error!(
                             plugin = %slot.manifest.id,
+                            panic = %panic_msg,
                             "plugin panicked during on_host_event"
                         );
                     }
@@ -524,13 +582,18 @@ impl PluginHost {
             if slot.state == PluginState::Active
                 && slot.hooks.contains(HookFlags::ON_COMMAND_INTERCEPT)
             {
-                match catch_unwind(AssertUnwindSafe(|| slot.plugin.before_command_execute(ctx))) {
+                match catch_unwind(AssertUnwindSafe(|| {
+                    let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                    slot.plugin.before_command_execute(ctx)
+                })) {
                     Ok(decision) => {
                         combined = combined.merge_strictest(decision);
                     }
-                    Err(_) => {
+                    Err(payload) => {
+                        let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                         tracing::error!(
                             plugin = %slot.manifest.id,
+                            panic = %panic_msg,
                             "plugin panicked during before_command_execute"
                         );
                     }
@@ -557,11 +620,16 @@ impl PluginHost {
                     && !slot.has_output_observer
                     && slot.hooks.contains(HookFlags::ON_LINE_OUTPUT)
                 {
-                    match catch_unwind(AssertUnwindSafe(|| slot.plugin.on_host_event(&host_ev))) {
+                    match catch_unwind(AssertUnwindSafe(|| {
+                        let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                        slot.plugin.on_host_event(&host_ev)
+                    })) {
                         Ok(mut emitted) => actions.append(&mut emitted),
-                        Err(_) => {
+                        Err(payload) => {
+                            let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                             tracing::error!(
                                 plugin = %slot.manifest.id,
+                                panic = %panic_msg,
                                 "plugin panicked during on_host_event"
                             );
                         }

@@ -941,6 +941,7 @@ impl UiExtensionRegistry {
             .on_activate(config, config_root, window, cx);
         self.slots[idx].active = true;
         self.rebuild_indices();
+        tracing::debug!(plugin = %id, "UI plugin activated");
         actions
     }
 
@@ -954,7 +955,7 @@ impl UiExtensionRegistry {
         cx: &mut App,
     ) -> Vec<HostAction> {
         let mut actions = Vec::new();
-        let mut changed = false;
+        let mut activated_count = 0usize;
         for (id, config) in entries {
             let Some(&idx) = self.index_by_id.get(id) else {
                 continue;
@@ -968,10 +969,11 @@ impl UiExtensionRegistry {
                     .on_activate(config, config_root, window, cx),
             );
             self.slots[idx].active = true;
-            changed = true;
+            activated_count += 1;
         }
-        if changed {
+        if activated_count > 0 {
             self.rebuild_indices();
+            tracing::info!(activated_count, "UI plugins activated");
         }
         actions
     }
@@ -991,6 +993,7 @@ impl UiExtensionRegistry {
         let actions = self.slots[idx].plugin.on_deactivate(window, cx);
         self.slots[idx].active = false;
         self.rebuild_indices();
+        tracing::debug!(plugin = %id, "UI plugin deactivated");
         actions
     }
 

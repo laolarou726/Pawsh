@@ -751,11 +751,16 @@ impl TerminalOutputObserverRegistry {
             if !observer_interest_safe(owner, observer.as_ref()).wants_line() {
                 continue;
             }
-            match catch_unwind(AssertUnwindSafe(|| observer.on_line_output(event))) {
+            match catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                observer.on_line_output(event)
+            })) {
                 Ok(mut emitted) => actions.append(&mut emitted),
-                Err(_) => {
+                Err(payload) => {
+                    let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                     tracing::error!(
                         plugin = %owner,
+                        panic = %panic_msg,
                         "terminal output observer panicked in on_line_output"
                     );
                 }
@@ -780,9 +785,14 @@ impl TerminalOutputObserverRegistry {
             if !observer_interest_safe(owner, observer.as_ref()).contains(needed) {
                 continue;
             }
-            if catch_unwind(AssertUnwindSafe(|| observer.on_raw_chunk(event))).is_err() {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                observer.on_raw_chunk(event);
+            })) {
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                 tracing::error!(
                     plugin = %owner,
+                    panic = %panic_msg,
                     "terminal output observer panicked in on_raw_chunk"
                 );
             }
@@ -800,9 +810,14 @@ impl TerminalOutputObserverRegistry {
             if !observer_interest_safe(owner, observer.as_ref()).wants_raw_input() {
                 continue;
             }
-            if catch_unwind(AssertUnwindSafe(|| observer.on_raw_chunk(event))).is_err() {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                observer.on_raw_chunk(event);
+            })) {
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                 tracing::error!(
                     plugin = %owner,
+                    panic = %panic_msg,
                     "terminal output observer panicked in on_raw_chunk"
                 );
             }
@@ -817,13 +832,14 @@ impl TerminalOutputObserverRegistry {
             return;
         }
         for (owner, observer) in snapshot.iter() {
-            if catch_unwind(AssertUnwindSafe(|| {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
                 observer.on_session_resize(session_id, size);
-            }))
-            .is_err()
-            {
+            })) {
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
                 tracing::error!(
                     plugin = %owner,
+                    panic = %panic_msg,
                     "terminal output observer panicked in on_session_resize"
                 );
             }
@@ -835,14 +851,20 @@ fn observer_interest_safe(
     owner: &PluginId,
     observer: &dyn TerminalOutputObserver,
 ) -> ObserverInterest {
-    if let Ok(mask) = catch_unwind(AssertUnwindSafe(|| observer.interest())) {
-        mask
-    } else {
-        tracing::error!(
-            plugin = %owner,
-            "terminal output observer panicked in interest()"
-        );
-        ObserverInterest::EMPTY
+    match catch_unwind(AssertUnwindSafe(|| {
+        let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+        observer.interest()
+    })) {
+        Ok(mask) => mask,
+        Err(payload) => {
+            let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+            tracing::error!(
+                plugin = %owner,
+                panic = %panic_msg,
+                "terminal output observer panicked in interest()"
+            );
+            ObserverInterest::EMPTY
+        }
     }
 }
 

@@ -12,10 +12,13 @@
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +31,10 @@ use tracing_subscriber::fmt::MakeWriter;
 pub const DEFAULT_LOG_CHANNEL_CAPACITY: usize = 4096;
 /// Background writer buffered I/O chunk size (`64 KiB`).
 pub const LOG_WRITER_BUF_CAPACITY: usize = 64 * 1024;
+/// Filename prefix for standalone panic and native crash report files.
+pub const CRASH_LOG_PREFIX: &str = "pawsh-crash-";
+/// Default maximum number of retained crash report files.
+pub const DEFAULT_MAX_CRASH_FILES: usize = 10;
 /// Maximum recycled `Vec<u8>` buffers held in the pool.
 const BUFFER_POOL_MAX_ITEMS: usize = 256;
 /// Maximum retained capacity per recycled buffer (`8 KiB`) to bound memory after outlier lines.
@@ -36,6 +43,97 @@ const BUFFER_POOL_MAX_CAP: usize = 8 * 1024;
 const BUFFER_INIT_CAP: usize = 256;
 /// Monotonic probe sequence counter for [`validate_writable_log_dir`].
 static WRITE_PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static ISOLATED_PANIC_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Thread-local RAII guard marking a `catch_unwind` boundary (e.g. plugin isolation).
+///
+/// While at least one guard is live on the current thread, [`is_in_isolated_panic_scope`]
+/// returns `true`, allowing the global panic hook to log the panic without writing a fatal
+/// standalone crash report.
+pub struct IsolatedPanicGuard {
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for IsolatedPanicGuard {
+    fn drop(&mut self) {
+        ISOLATED_PANIC_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+    }
+}
+
+/// Enters an isolated panic scope on the current thread for the lifetime of the returned guard.
+#[inline]
+pub fn enter_isolated_panic_scope() -> IsolatedPanicGuard {
+    ISOLATED_PANIC_DEPTH.with(|depth| {
+        depth.set(depth.get().saturating_add(1));
+    });
+    IsolatedPanicGuard {
+        _not_send: PhantomData,
+    }
+}
+
+/// Returns `true` if the current thread is inside an [`IsolatedPanicGuard`] scope.
+#[inline]
+pub fn is_in_isolated_panic_scope() -> bool {
+    ISOLATED_PANIC_DEPTH.with(Cell::get) > 0
+}
+
+/// Extracts a human-readable message from a Rust panic payload.
+pub fn extract_panic_payload(payload: &(dyn Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "<non-string panic payload>".to_string()
+    }
+}
+
+/// Returns today's active log file path (`<dir>/<file_prefix>.YYYY-MM-DD.log`).
+pub fn active_log_file_path(dir: &Path, file_prefix: &str) -> PathBuf {
+    let date_tag = utc_date_tag(SystemTime::now());
+    dir.join(format!("{file_prefix}.{date_tag}.log"))
+}
+
+/// Lists standalone crash report files in `dir`, sorted newest first.
+pub fn list_crash_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut matched: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(CRASH_LOG_PREFIX)
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+        {
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            matched.push((modified, name.to_string(), path));
+        }
+    }
+    matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    matched.into_iter().map(|(_, _, path)| path).collect()
+}
+
+/// Prunes older standalone crash report files in `dir` beyond `max_files`.
+pub fn prune_crash_files(dir: &Path, max_files: usize) {
+    let max_keep = max_files.max(1);
+    let files = list_crash_files(dir);
+    for path in files.into_iter().skip(max_keep) {
+        let _ = fs::remove_file(path);
+    }
+}
 
 /// Ensures `dir` exists (creating missing directories on demand) and verifies the current
 /// process has write permission to create log files inside it without leaving probe artifacts.
@@ -166,6 +264,7 @@ pub struct LogStats {
     pub records_written: AtomicU64,
     pub bytes_written: AtomicU64,
     pub records_dropped: AtomicU64,
+    pub write_errors: AtomicU64,
     pub rotations: AtomicU64,
 }
 
@@ -175,6 +274,7 @@ pub struct LogStatsSnapshot {
     pub records_written: u64,
     pub bytes_written: u64,
     pub records_dropped: u64,
+    pub write_errors: u64,
     pub rotations: u64,
 }
 
@@ -185,6 +285,7 @@ impl LogStats {
             records_written: self.records_written.load(Ordering::Relaxed),
             bytes_written: self.bytes_written.load(Ordering::Relaxed),
             records_dropped: self.records_dropped.load(Ordering::Relaxed),
+            write_errors: self.write_errors.load(Ordering::Relaxed),
             rotations: self.rotations.load(Ordering::Relaxed),
         }
     }
@@ -196,6 +297,10 @@ enum LogCommand {
     SwitchDir {
         dir: PathBuf,
         ack: SyncSender<io::Result<()>>,
+    },
+    UpdateRotation {
+        max_file_bytes: u64,
+        max_files: usize,
     },
     Shutdown,
 }
@@ -285,6 +390,14 @@ impl LogGuard {
         }
     }
 
+    /// Updates rotation size and file retention limits live on the background writer thread.
+    pub fn update_rotation(&self, max_file_bytes: u64, max_files: usize) {
+        let _ = self.tx.send(LogCommand::UpdateRotation {
+            max_file_bytes,
+            max_files,
+        });
+    }
+
     /// Validates `new_dir`, flushes and closes the currently open log file, and switches the
     /// background writer thread to emit subsequent log files into `new_dir` without restarting.
     ///
@@ -363,6 +476,24 @@ impl NonBlockingLogSink {
     #[inline]
     pub fn stats(&self) -> &Arc<LogStats> {
         &self.stats
+    }
+
+    /// Synchronously appends `bytes` directly to today's log file and calls `sync_data()`.
+    ///
+    /// Intended strictly for fatal panic/emergency paths when the background writer thread may
+    /// be unavailable, saturated, or disabled.
+    pub fn write_emergency_sync(
+        dir: &Path,
+        file_prefix: &str,
+        bytes: &[u8],
+    ) -> io::Result<PathBuf> {
+        fs::create_dir_all(dir)?;
+        let path = active_log_file_path(dir, file_prefix);
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_data()?;
+        Ok(path)
     }
 
     /// Enqueues a single raw byte slice non-blockingly (`try_send`).
@@ -556,78 +687,121 @@ fn run_log_writer_thread(
     pool: &BufferPool,
     stats: &LogStats,
 ) {
-    let max_bytes = config.max_file_bytes.max(1024);
-    let max_files = config.max_files.max(1);
-    let mut active: Option<ActiveLogFile> = open_today_file(config).ok();
+    let mut max_bytes = config.max_file_bytes.max(1024);
+    let mut max_files = config.max_files.max(1);
+    let mut active: Option<ActiveLogFile> = if let Ok(file) = open_today_file(config) {
+        Some(file)
+    } else {
+        stats.write_errors.fetch_add(1, Ordering::Relaxed);
+        None
+    };
 
     let flush_active = |active: &mut Option<ActiveLogFile>| {
-        if let Some(file) = active.as_mut() {
-            let _ = file.writer.flush();
+        let flush_failed = active
+            .as_mut()
+            .is_some_and(|file| file.writer.flush().is_err());
+        if flush_failed {
+            stats.write_errors.fetch_add(1, Ordering::Relaxed);
+            *active = None;
         }
     };
 
-    let write_record =
-        |config: &LogRotationConfig, active: &mut Option<ActiveLogFile>, bytes: &[u8]| {
-            let today = utc_date_tag(SystemTime::now());
-            let needs_daily_roll = active.as_ref().is_some_and(|f| f.date_tag != today);
-            let needs_size_roll = active.as_ref().is_some_and(|f| {
-                f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > max_bytes
-            });
+    let write_record = |config: &LogRotationConfig,
+                        active: &mut Option<ActiveLogFile>,
+                        bytes: &[u8],
+                        cur_max_bytes: u64,
+                        cur_max_files: usize| {
+        let today = utc_date_tag(SystemTime::now());
+        let needs_daily_roll = active.as_ref().is_some_and(|f| f.date_tag != today);
+        let needs_size_roll = active.as_ref().is_some_and(|f| {
+            f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > cur_max_bytes
+        });
 
-            if needs_daily_roll || needs_size_roll {
-                if let Some(mut old) = active.take() {
-                    let _ = old.writer.flush();
-                    drop(old.writer);
-                    if needs_size_roll && !needs_daily_roll {
-                        let _ = rotate_size_file(
-                            &config.dir,
-                            &config.file_prefix,
-                            &old.date_tag,
-                            &old.path,
-                        );
-                    }
-                    stats.rotations.fetch_add(1, Ordering::Relaxed);
+        if needs_daily_roll || needs_size_roll {
+            if let Some(mut old) = active.take() {
+                if old.writer.flush().is_err() {
+                    stats.write_errors.fetch_add(1, Ordering::Relaxed);
                 }
-                prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+                drop(old.writer);
+                if needs_size_roll && !needs_daily_roll {
+                    let _ = rotate_size_file(
+                        &config.dir,
+                        &config.file_prefix,
+                        &old.date_tag,
+                        &old.path,
+                    );
+                }
+                stats.rotations.fetch_add(1, Ordering::Relaxed);
             }
+            prune_old_log_files(&config.dir, &config.file_prefix, cur_max_files);
+        }
 
-            if active.is_none() {
-                *active = open_today_file(config).ok();
-                prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+        if active.is_none() {
+            match open_today_file(config) {
+                Ok(file) => *active = Some(file),
+                Err(_) => {
+                    stats.write_errors.fetch_add(1, Ordering::Relaxed);
+                }
             }
+            prune_old_log_files(&config.dir, &config.file_prefix, cur_max_files);
+        }
 
-            if let Some(file) = active.as_mut()
-                && file.writer.write_all(bytes).is_ok()
-            {
+        let mut failed = false;
+        if let Some(file) = active.as_mut() {
+            if file.writer.write_all(bytes).is_ok() {
                 file.written_bytes = file.written_bytes.saturating_add(bytes.len() as u64);
                 stats.records_written.fetch_add(1, Ordering::Relaxed);
                 stats
                     .bytes_written
                     .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            } else {
+                stats.write_errors.fetch_add(1, Ordering::Relaxed);
+                failed = true;
             }
-        };
+        }
+        if failed {
+            *active = None;
+        }
+    };
 
     let apply_switch_dir = |config: &mut LogRotationConfig,
                             active: &mut Option<ActiveLogFile>,
-                            dir: PathBuf|
+                            dir: PathBuf,
+                            cur_max_files: usize|
      -> io::Result<()> {
         if dir == config.dir {
             return validate_writable_log_dir(&dir);
         }
         validate_writable_log_dir(&dir)?;
         if let Some(mut old) = active.take() {
-            let _ = old.writer.flush();
+            if old.writer.flush().is_err() {
+                stats.write_errors.fetch_add(1, Ordering::Relaxed);
+            }
             drop(old.writer);
         }
         config.dir = dir;
-        prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+        prune_old_log_files(&config.dir, &config.file_prefix, cur_max_files);
         Ok(())
+    };
+
+    let apply_rotation_update = |config: &mut LogRotationConfig,
+                                 cur_max_bytes: &mut u64,
+                                 cur_max_files: &mut usize,
+                                 new_max_bytes: u64,
+                                 new_max_files: usize| {
+        let clamped_bytes = new_max_bytes.max(1024);
+        let clamped_files = new_max_files.max(1);
+        *cur_max_bytes = clamped_bytes;
+        *cur_max_files = clamped_files;
+        config.max_file_bytes = clamped_bytes;
+        config.max_files = clamped_files;
+        prune_old_log_files(&config.dir, &config.file_prefix, clamped_files);
     };
 
     loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(LogCommand::Write(buf)) => {
-                write_record(config, &mut active, &buf);
+                write_record(config, &mut active, &buf, max_bytes, max_files);
                 pool.recycle(buf);
 
                 // Drain immediately available burst records before flushing once.
@@ -636,7 +810,7 @@ fn run_log_writer_thread(
                 for _ in 0..256 {
                     match rx.try_recv() {
                         Ok(LogCommand::Write(more)) => {
-                            write_record(config, &mut active, &more);
+                            write_record(config, &mut active, &more, max_bytes, max_files);
                             pool.recycle(more);
                         }
                         Ok(LogCommand::Flush(ack)) => {
@@ -647,8 +821,20 @@ fn run_log_writer_thread(
                             for pending_ack in std::mem::take(&mut flush_acks) {
                                 let _ = pending_ack.try_send(());
                             }
-                            let res = apply_switch_dir(config, &mut active, dir);
+                            let res = apply_switch_dir(config, &mut active, dir, max_files);
                             let _ = ack.try_send(res);
+                        }
+                        Ok(LogCommand::UpdateRotation {
+                            max_file_bytes,
+                            max_files: next_files,
+                        }) => {
+                            apply_rotation_update(
+                                config,
+                                &mut max_bytes,
+                                &mut max_files,
+                                max_file_bytes,
+                                next_files,
+                            );
                         }
                         Ok(LogCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                             shutdown = true;
@@ -671,8 +857,20 @@ fn run_log_writer_thread(
             }
             Ok(LogCommand::SwitchDir { dir, ack }) => {
                 flush_active(&mut active);
-                let res = apply_switch_dir(config, &mut active, dir);
+                let res = apply_switch_dir(config, &mut active, dir, max_files);
                 let _ = ack.try_send(res);
+            }
+            Ok(LogCommand::UpdateRotation {
+                max_file_bytes,
+                max_files: next_files,
+            }) => {
+                apply_rotation_update(
+                    config,
+                    &mut max_bytes,
+                    &mut max_files,
+                    max_file_bytes,
+                    next_files,
+                );
             }
             Ok(LogCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 flush_active(&mut active);
@@ -764,6 +962,30 @@ pub fn utc_date_tag(now: SystemTime) -> String {
     let days = (secs / 86_400).cast_signed();
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Converts a [`SystemTime`] into a compact UTC timestamp (`"YYYYMMDD-HHMMSS"`).
+pub fn format_utc_timestamp_compact(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400).cast_signed();
+    let day_secs = secs % 86_400;
+    let hour = day_secs / 3600;
+    let min = (day_secs % 3600) / 60;
+    let sec = day_secs % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
+}
+
+/// Converts a [`SystemTime`] into an ISO-8601 UTC timestamp (`"YYYY-MM-DDTHH:MM:SSZ"`).
+pub fn format_utc_timestamp_iso(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400).cast_signed();
+    let day_secs = secs % 86_400;
+    let hour = day_secs / 3600;
+    let min = (day_secs % 3600) / 60;
+    let sec = day_secs % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 #[inline]
@@ -941,5 +1163,103 @@ mod tests {
         let log_b = fs::read_to_string(dir_b.join(format!("pawsh-switch.{date_tag}.log"))).unwrap();
         assert!(log_b.contains("record-in-b"));
         assert!(!log_b.contains("record-in-a"));
+    }
+
+    #[test]
+    fn guard_update_rotation_prunes_existing_files_live() {
+        let dir = TempDir::new().unwrap();
+        let (sink, guard) = NonBlockingLogSink::new(LogRotationConfig {
+            dir: dir.path().to_path_buf(),
+            file_prefix: "pawsh-rot".to_string(),
+            max_file_bytes: 1024,
+            max_files: 6,
+            channel_capacity: 256,
+        })
+        .unwrap();
+
+        let line = "INFO pawsh_core: rotation update payload 0123456789abcdef0123456789abcdef\n";
+        for _ in 0..80 {
+            assert!(sink.try_enqueue_bytes(line.as_bytes()));
+        }
+        guard.flush();
+
+        guard.update_rotation(1024, 2);
+        guard.flush();
+
+        let remaining: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("pawsh-rot."))
+            .collect();
+        assert!(
+            remaining.len() <= 2,
+            "expected <= 2 files after live retention update, found {remaining:?}"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn emergency_sync_write_creates_dir_and_appends() {
+        let base = TempDir::new().unwrap();
+        let logs = base.path().join("nested").join("logs");
+        let p1 = NonBlockingLogSink::write_emergency_sync(&logs, "pawsh", b"first fatal line\n")
+            .unwrap();
+        let p2 = NonBlockingLogSink::write_emergency_sync(&logs, "pawsh", b"second fatal line\n")
+            .unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(p1, active_log_file_path(&logs, "pawsh"));
+        let contents = fs::read_to_string(&p1).unwrap();
+        assert!(contents.contains("first fatal line"));
+        assert!(contents.contains("second fatal line"));
+    }
+
+    #[test]
+    fn isolated_panic_scope_tracks_nesting_and_unwind_safety() {
+        assert!(!is_in_isolated_panic_scope());
+        {
+            let _outer = enter_isolated_panic_scope();
+            assert!(is_in_isolated_panic_scope());
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _inner = enter_isolated_panic_scope();
+                assert!(is_in_isolated_panic_scope());
+                panic!("boom-str");
+            }));
+            assert!(is_in_isolated_panic_scope());
+            let err_payload = caught.unwrap_err();
+            assert_eq!(extract_panic_payload(&*err_payload), "boom-str");
+        }
+        assert!(!is_in_isolated_panic_scope());
+
+        let owned: Box<dyn Any + Send> = Box::new(String::from("owned boom"));
+        assert_eq!(extract_panic_payload(&*owned), "owned boom");
+        let other: Box<dyn Any + Send> = Box::new(42u32);
+        assert_eq!(extract_panic_payload(&*other), "<non-string panic payload>");
+    }
+
+    #[test]
+    fn timestamp_formatters_and_crash_file_retention() {
+        assert_eq!(format_utc_timestamp_compact(UNIX_EPOCH), "19700101-000000");
+        assert_eq!(format_utc_timestamp_iso(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        let ts = UNIX_EPOCH + Duration::from_secs(1_767_225_600 + 3661);
+        assert_eq!(format_utc_timestamp_compact(ts), "20260101-010101");
+        assert_eq!(format_utc_timestamp_iso(ts), "2026-01-01T01:01:01Z");
+
+        let dir = TempDir::new().unwrap();
+        for i in 0..5u32 {
+            let p = dir
+                .path()
+                .join(format!("{CRASH_LOG_PREFIX}2026010{i}-000000-pid1.log"));
+            fs::write(&p, format!("crash {i}")).unwrap();
+        }
+        // Unrelated file must never be pruned or listed.
+        fs::write(dir.path().join("pawsh.2026-01-01.log"), b"normal").unwrap();
+
+        let before = list_crash_files(dir.path());
+        assert_eq!(before.len(), 5);
+        prune_crash_files(dir.path(), 3);
+        let after = list_crash_files(dir.path());
+        assert_eq!(after.len(), 3);
+        assert!(dir.path().join("pawsh.2026-01-01.log").exists());
     }
 }

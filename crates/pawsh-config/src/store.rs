@@ -223,12 +223,20 @@ impl ConfigStore {
         let path = self.config_path();
         if !path.exists() {
             let defaults = AppConfig::default();
-            if let Err(err) = self.save_config(&defaults) {
-                tracing::warn!(
-                    ?err,
-                    path = %path.display(),
-                    "failed to write initial default config.toml; continuing with in-memory defaults"
-                );
+            match self.save_config(&defaults) {
+                Ok(()) => {
+                    tracing::info!(
+                        path = %path.display(),
+                        "created initial default config.toml"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        ?err,
+                        path = %path.display(),
+                        "failed to write initial default config.toml; continuing with in-memory defaults"
+                    );
+                }
             }
             return Ok(defaults);
         }
@@ -290,12 +298,14 @@ impl ConfigStore {
         };
 
         if let Err(err) = atomic_write(&path, bytes) {
+            tracing::error!(path = %path.display(), %err, "failed to write config.toml");
             let mut tracker = lock_unpoisoned(&self.self_writes);
             tracker.config_write_generation = previous.0;
             tracker.last_config_hash = previous.1;
             return Err(err);
         }
 
+        tracing::debug!(path = %path.display(), bytes = bytes.len(), "saved config.toml");
         Ok(())
     }
 
@@ -316,6 +326,7 @@ impl ConfigStore {
         };
 
         if let Err(err) = atomic_write(&target, bytes) {
+            tracing::error!(path = %target.display(), %err, "failed to write custom theme file");
             let mut tracker = lock_unpoisoned(&self.self_writes);
             tracker.theme_write_generation = prev.0;
             if let Some(old_entry) = prev.1 {
@@ -326,6 +337,7 @@ impl ConfigStore {
             return Err(err);
         }
 
+        tracing::debug!(path = %target.display(), bytes = bytes.len(), "saved custom theme file");
         Ok(target)
     }
 
@@ -596,6 +608,10 @@ impl ConfigWatchState {
             match std::str::from_utf8(&bytes) {
                 Ok(raw) => match parse_config_str(raw) {
                     Ok((cfg, _)) => {
+                        tracing::info!(
+                            path = %path.display(),
+                            "detected external config.toml change; reloading"
+                        );
                         self.last_known_good = cfg.clone();
                         self.last_known_good_revision =
                             self.last_known_good_revision.wrapping_add(1);
@@ -603,6 +619,11 @@ impl ConfigWatchState {
                         events.push(ConfigWatchEvent::ConfigReloaded(cfg));
                     }
                     Err(err) => {
+                        tracing::error!(
+                            path = %path.display(),
+                            %err,
+                            "external config.toml reload failed to parse"
+                        );
                         self.last_seen_config_hash = pending_hash;
                         events.push(ConfigWatchEvent::ReloadFailed {
                             path,
@@ -611,6 +632,11 @@ impl ConfigWatchState {
                     }
                 },
                 Err(err) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        %err,
+                        "external config.toml contains invalid UTF-8"
+                    );
                     self.last_seen_config_hash = pending_hash;
                     events.push(ConfigWatchEvent::ReloadFailed {
                         path,
@@ -619,6 +645,10 @@ impl ConfigWatchState {
                 }
             }
         } else {
+            tracing::error!(
+                path = %path.display(),
+                "external config.toml could not be read or was removed"
+            );
             self.last_seen_config_hash = None;
             events.push(ConfigWatchEvent::ReloadFailed {
                 path,
@@ -753,6 +783,10 @@ impl ConfigWatchState {
         let changed = diff_theme_digests(&self.last_seen_themes, &snapshot);
         self.last_seen_themes = snapshot;
         if !changed.is_empty() {
+            tracing::info!(
+                count = changed.len(),
+                "detected external custom theme file change(s)"
+            );
             events.push(ConfigWatchEvent::ThemesChanged(changed));
         }
     }

@@ -65,8 +65,11 @@ pub use layout::{
     ExtractedPane, LayoutNode, PaneBounds, PaneRect, SpatialDirection, SplitDirection,
 };
 pub use logging::{
-    DEFAULT_LOG_CHANNEL_CAPACITY, LOG_WRITER_BUF_CAPACITY, LogGuard, LogLevel, LogRotationConfig,
-    LogStats, LogStatsSnapshot, NonBlockingLogSink, NonBlockingLogWriter, PluginLogger,
+    CRASH_LOG_PREFIX, DEFAULT_LOG_CHANNEL_CAPACITY, DEFAULT_MAX_CRASH_FILES, IsolatedPanicGuard,
+    LOG_WRITER_BUF_CAPACITY, LogGuard, LogLevel, LogRotationConfig, LogStats, LogStatsSnapshot,
+    NonBlockingLogSink, NonBlockingLogWriter, PluginLogger, active_log_file_path,
+    enter_isolated_panic_scope, extract_panic_payload, format_utc_timestamp_compact,
+    format_utc_timestamp_iso, is_in_isolated_panic_scope, list_crash_files, prune_crash_files,
     utc_date_tag, validate_writable_log_dir,
 };
 pub use palette::{

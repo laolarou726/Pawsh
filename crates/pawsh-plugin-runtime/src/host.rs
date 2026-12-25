@@ -534,6 +534,7 @@ impl ExternalPluginHost {
 
         let instantiate_outcome = catch_unwind(AssertUnwindSafe(
             || -> Result<RuntimeEngine, RuntimeError> {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
                 match valid.runtime {
                     ExternalRuntimeKind::Wasm => {
                         let bytes =
@@ -608,15 +609,18 @@ impl ExternalPluginHost {
                 Ok(plugin_id)
             }
             Ok(Err(err)) => {
+                tracing::error!(plugin = %plugin_id, dir = %dir.display(), %err, "failed to load external plugin");
                 self.record_fault(dir, &valid, err.to_string());
                 Err(err)
             }
-            Err(_) => {
+            Err(payload) => {
+                let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                tracing::error!(plugin = %plugin_id, dir = %dir.display(), panic = %panic_msg, "external plugin panicked during activate");
                 let err = RuntimeError::Panicked {
                     plugin_id: plugin_id.clone(),
                     phase: "activate",
                 };
-                self.record_fault(dir, &valid, err.to_string());
+                self.record_fault(dir, &valid, format!("{err}: {panic_msg}"));
                 Err(err)
             }
         }
@@ -666,23 +670,36 @@ impl ExternalPluginHost {
         for ev in events {
             match ev {
                 ExternalReloadEvent::Added(dir) => match self.load_plugin_dir(dir) {
-                    Ok(id) => outcomes.push(ExternalLoadOutcome::Loaded(id)),
-                    Err(err) => outcomes.push(ExternalLoadOutcome::Faulted {
-                        dir: dir.clone(),
-                        plugin_id: self.inner.read().dir_to_id.get(dir).cloned(),
-                        reason: err.to_string(),
-                    }),
+                    Ok(id) => {
+                        tracing::info!(plugin = %id, dir = %dir.display(), "external plugin loaded");
+                        outcomes.push(ExternalLoadOutcome::Loaded(id));
+                    }
+                    Err(err) => {
+                        tracing::error!(dir = %dir.display(), %err, "external plugin load faulted");
+                        outcomes.push(ExternalLoadOutcome::Faulted {
+                            dir: dir.clone(),
+                            plugin_id: self.inner.read().dir_to_id.get(dir).cloned(),
+                            reason: err.to_string(),
+                        });
+                    }
                 },
                 ExternalReloadEvent::Modified(dir) => match self.reload_plugin_dir(dir) {
-                    Ok(id) => outcomes.push(ExternalLoadOutcome::Reloaded(id)),
-                    Err(err) => outcomes.push(ExternalLoadOutcome::Faulted {
-                        dir: dir.clone(),
-                        plugin_id: self.inner.read().dir_to_id.get(dir).cloned(),
-                        reason: err.to_string(),
-                    }),
+                    Ok(id) => {
+                        tracing::info!(plugin = %id, dir = %dir.display(), "external plugin reloaded");
+                        outcomes.push(ExternalLoadOutcome::Reloaded(id));
+                    }
+                    Err(err) => {
+                        tracing::error!(dir = %dir.display(), %err, "external plugin reload faulted");
+                        outcomes.push(ExternalLoadOutcome::Faulted {
+                            dir: dir.clone(),
+                            plugin_id: self.inner.read().dir_to_id.get(dir).cloned(),
+                            reason: err.to_string(),
+                        });
+                    }
                 },
                 ExternalReloadEvent::Removed(dir) => {
                     if let Some(id) = self.unload_plugin_by_dir(dir) {
+                        tracing::info!(plugin = %id, dir = %dir.display(), "external plugin unloaded");
                         outcomes.push(ExternalLoadOutcome::Unloaded(id));
                     }
                 }
@@ -769,21 +786,24 @@ impl ExternalPluginHost {
                 });
             }
             slot.bridge.set_event_json(args_json);
-            let outcome = catch_unwind(AssertUnwindSafe(|| match slot.engine.as_mut() {
-                Some(RuntimeEngine::Wasm(inst)) => {
-                    let export = handler_name.as_deref().unwrap_or("on_command");
-                    if inst.has_export(export) {
-                        let _ = inst.call_export(export, &[], &mut slot.bridge)?;
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let _panic_scope = pawsh_core::enter_isolated_panic_scope();
+                match slot.engine.as_mut() {
+                    Some(RuntimeEngine::Wasm(inst)) => {
+                        let export = handler_name.as_deref().unwrap_or("on_command");
+                        if inst.has_export(export) {
+                            let _ = inst.call_export(export, &[], &mut slot.bridge)?;
+                        }
+                        Ok(slot.bridge.take_result_json())
                     }
-                    Ok(slot.bridge.take_result_json())
+                    Some(RuntimeEngine::Lua(vm)) => vm.invoke_command(
+                        command_id.as_str(),
+                        handler_name.as_deref(),
+                        args_json,
+                        &mut slot.bridge,
+                    ),
+                    None => Ok(None),
                 }
-                Some(RuntimeEngine::Lua(vm)) => vm.invoke_command(
-                    command_id.as_str(),
-                    handler_name.as_deref(),
-                    args_json,
-                    &mut slot.bridge,
-                ),
-                None => Ok(None),
             }));
 
             match outcome {
@@ -792,19 +812,22 @@ impl ExternalPluginHost {
                     Ok(res)
                 }
                 Ok(Err(err)) => {
+                    tracing::error!(plugin = %plugin_id, command = %command_id, %err, "external plugin command failed");
                     slot.state = PluginState::Faulted;
                     slot.fault_reason = Some(err.to_string());
                     slot.engine = None;
                     guard.revision = guard.revision.wrapping_add(1);
                     Err(err)
                 }
-                Err(_) => {
+                Err(payload) => {
+                    let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                    tracing::error!(plugin = %plugin_id, command = %command_id, panic = %panic_msg, "external plugin panicked during invoke_command");
                     let err = RuntimeError::Panicked {
                         plugin_id: plugin_id.clone(),
                         phase: "invoke_command",
                     };
                     slot.state = PluginState::Faulted;
-                    slot.fault_reason = Some(err.to_string());
+                    slot.fault_reason = Some(format!("{err}: {panic_msg}"));
                     slot.engine = None;
                     guard.revision = guard.revision.wrapping_add(1);
                     Err(err)
@@ -861,6 +884,7 @@ impl ExternalPluginHost {
 
                 slot.bridge.set_event_json(payload_str.clone());
                 let res = catch_unwind(AssertUnwindSafe(|| -> Result<(), RuntimeError> {
+                    let _panic_scope = pawsh_core::enter_isolated_panic_scope();
                     match slot.engine.as_mut() {
                         Some(RuntimeEngine::Wasm(inst)) => {
                             for handler in &subscribed {
@@ -880,15 +904,17 @@ impl ExternalPluginHost {
                 match res {
                     Ok(Ok(())) => {}
                     Ok(Err(err)) => {
-                        tracing::error!(plugin = %pid, %err, "external plugin faulted handling event");
+                        tracing::error!(plugin = %pid, event = event_name, %err, "external plugin faulted handling event");
                         slot.state = PluginState::Faulted;
                         slot.fault_reason = Some(err.to_string());
                         slot.engine = None;
                     }
-                    Err(_) => {
-                        tracing::error!(plugin = %pid, "external plugin panicked handling event");
+                    Err(payload) => {
+                        let panic_msg = pawsh_core::extract_panic_payload(&*payload);
+                        tracing::error!(plugin = %pid, event = event_name, panic = %panic_msg, "external plugin panicked handling event");
                         slot.state = PluginState::Faulted;
-                        slot.fault_reason = Some("panic during event dispatch".to_string());
+                        slot.fault_reason =
+                            Some(format!("panic during event dispatch: {panic_msg}"));
                         slot.engine = None;
                     }
                 }
