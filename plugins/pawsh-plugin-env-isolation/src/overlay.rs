@@ -120,10 +120,10 @@ pub fn render_env_pane_overlay(
         let badge_border = rgb_to_hsla(accent_rgb, if ctx.is_focused { 0.58 } else { 0.36 });
 
         let mut badge = div()
-            .max_w(px(160.0))
-            .px(px(7.0))
-            .py(px(2.0))
-            .rounded(px(theme.components.radius_xs + 1.0))
+            .max_w(ui_rem(160.0))
+            .px(ui_rem(7.0))
+            .py(ui_rem(2.0))
+            .rounded(ui_rem(theme.components.radius_xs + 1.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .bg(badge_bg)
@@ -161,7 +161,7 @@ pub fn render_env_pane_overlay(
             div()
                 .absolute()
                 .bottom(px(8.0))
-                .right(px(18.0))
+                .right(px(ctx.scrollbar_inset_px + 10.0))
                 .child(badge.motion_enter(enter_id, &motion, TransitionPreset::Fade))
                 .into_any_element(),
         );

@@ -84,20 +84,21 @@ pub fn render_shortcuts_hud_overlay(
     );
     let total_entries: usize = groups.iter().map(|(_, entries)| entries.len()).sum();
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
     let card_w = if vw > 1.0 {
-        (vw - 48.0).clamp(340.0, 860.0)
+        (vw - 48.0).clamp(320.0, 860.0 * scale)
     } else {
-        820.0
+        820.0 * scale
     };
     let card_max_h = if vh > 1.0 {
-        (vh - 64.0).clamp(240.0, 660.0)
+        (vh - 64.0).clamp(240.0, 660.0 * scale)
     } else {
-        600.0
+        600.0 * scale
     };
-    let two_columns = card_w >= 620.0 && groups.len() > 1;
-    let header_and_footer_h = if is_pinned { 152.0 } else { 98.0 };
+    let two_columns = (card_w / scale) >= 620.0 && groups.len() > 1;
+    let header_and_footer_h = (if is_pinned { 152.0 } else { 98.0 }) * scale;
     let body_max_h = (card_max_h - header_and_footer_h).max(120.0);
 
     // Header row
@@ -109,12 +110,12 @@ pub fn render_shortcuts_hud_overlay(
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
-                .w(px(30.0))
-                .h(px(30.0))
-                .rounded(px(7.0))
+                .w(ui_rem(30.0))
+                .h(ui_rem(30.0))
+                .rounded(ui_rem(7.0))
                 .bg(ct.accent_subtle)
                 .border_1()
                 .border_color(ct.accent.alpha(0.28))
@@ -407,7 +408,7 @@ pub fn render_shortcuts_hud_overlay(
         .id("shortcuts-hud-card")
         .w(px(card_w))
         .max_h(px(card_max_h))
-        .rounded(px(ct.radius_lg))
+        .rounded(ui_rem(ct.radius_lg))
         .overflow_hidden()
         .when(!ct.acrylic_blur, |d| d.bg(ct.modal_bg))
         .border_1()
@@ -680,7 +681,7 @@ fn render_shortcut_row(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.0))
                 .text_color(ct.text)
                 .whitespace_nowrap()

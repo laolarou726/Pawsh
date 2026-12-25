@@ -19,9 +19,9 @@ use gpui_kit::{
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, ControlSize, Divider, EmptyState, ListRow,
-    Modal, SearchInput, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, EmptyState,
+    ListRow, Modal, SearchInput, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
@@ -137,7 +137,7 @@ pub fn render_quick_run_modal(
     let mut list = div()
         .id("snippets-quick-run-list")
         .w_full()
-        .max_h(px(340.0))
+        .max_h(ui_rem(340.0))
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -195,18 +195,8 @@ pub fn render_quick_run_modal(
         }
     }
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 560.0)
-    } else {
-        560.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(280.0, 620.0)
-    } else {
-        620.0
-    };
+    let modal_w = 580.0_f32;
+    let modal_max_h = 640.0_f32;
 
     Modal::new("snippets-quick-run-modal", ct)
         .width(modal_w)
@@ -256,14 +246,19 @@ pub fn render_param_prompt_modal(
                 .gap(px(4.0))
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(ui_rem(6.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
+                                .truncate()
                                 .child(spec.display_label().to_string()),
                         )
                         .child(
@@ -309,10 +304,14 @@ pub fn render_param_prompt_modal(
         .child(SectionHeader::new(view.msg(SnippetsKey::PromptPreview), ct))
         .child(
             div()
+                .id("snippets-param-preview-scroll")
                 .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(6.0))
+                .min_w(ui_rem(0.0))
+                .overflow_x_scroll()
+                .whitespace_nowrap()
+                .px(ui_rem(10.0))
+                .py(ui_rem(8.0))
+                .rounded(ui_rem(6.0))
                 .bg(ct.elevated)
                 .border_1()
                 .border_color(ct.border_subtle)
@@ -360,9 +359,10 @@ pub fn render_param_prompt_modal(
     let footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new("snippets-param-cancel", view.msg(CoreKey::CommonCancel), ct)
                 .variant(ButtonVariant::Secondary)
@@ -377,18 +377,8 @@ pub fn render_param_prompt_modal(
                 .on_click(dispatch(sink, SnippetsMessage::ConfirmParamPrompt)),
         );
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 520.0)
-    } else {
-        520.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(280.0, 620.0)
-    } else {
-        620.0
-    };
+    let modal_w = 540.0_f32;
+    let modal_max_h = 640.0_f32;
 
     Modal::new("snippets-param-prompt-modal", ct)
         .width(modal_w)
@@ -443,9 +433,10 @@ pub fn render_editor_modal(
         let sel_sink = Rc::clone(sink);
         div()
             .w_full()
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .child(
                 div()
                     .text_size(ui_rem(12.0))
@@ -477,28 +468,28 @@ pub fn render_editor_modal(
             )
     };
 
-    let shell_sink = Rc::clone(sink);
-    let shell_control = SegmentedControl::new(
-        "snippets-editor-shell",
-        ShellHint::ALL
-            .iter()
-            .map(|s| SegmentedItem::new(view.msg(s.key())))
-            .collect(),
-        editor.shell_hint.index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |idx, window, cx| {
-        shell_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                SnippetsMessage::SetEditorShell(ShellHint::from_index(idx)),
-            ),
-            window,
-            cx,
+    let mut shell_control = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, s) in ShellHint::ALL.iter().enumerate() {
+        let shell_sink = Rc::clone(sink);
+        let hint = *s;
+        shell_control = shell_control.child(
+            Chip::new(("snippets-editor-shell", idx), view.msg(s.key()), ct)
+                .active(editor.shell_hint == hint)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    shell_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SnippetsMessage::SetEditorShell(hint),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
         );
-    });
+    }
 
     let os_sink = Rc::clone(sink);
     let os_control = SegmentedControl::new(
@@ -621,9 +612,10 @@ pub fn render_editor_modal(
     let footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new("snippets-ed-cancel", view.msg(CoreKey::CommonCancel), ct)
                 .variant(ButtonVariant::Secondary)
@@ -638,18 +630,8 @@ pub fn render_editor_modal(
                 .on_click(dispatch(sink, SnippetsMessage::SaveEditor)),
         );
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 540.0)
-    } else {
-        540.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(280.0, 660.0)
-    } else {
-        660.0
-    };
+    let modal_w = 580.0_f32;
+    let modal_max_h = 680.0_f32;
 
     Modal::new("snippets-editor-modal", ct)
         .width(modal_w)

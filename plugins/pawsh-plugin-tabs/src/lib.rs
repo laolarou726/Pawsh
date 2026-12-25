@@ -1410,9 +1410,15 @@ impl UiPlugin for TabsUiPlugin {
             .write()
             .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
         let st = self.shared.read();
+        let scale = view.ui_scale();
         let vw = f32::from(view.viewport_size.width);
-        let max_w = if vw.is_finite() && vw > 0.0 {
-            (vw * 0.36).clamp(196.0, 340.0)
+        let logical_vw = if vw.is_finite() && vw > 0.0 {
+            vw / scale
+        } else {
+            vw
+        };
+        let max_w = if logical_vw.is_finite() && logical_vw > 0.0 {
+            (logical_vw * 0.36).clamp(196.0, 380.0)
         } else {
             340.0
         };

@@ -21,6 +21,7 @@ use std::rc::Rc;
 pub fn render_search_bar(
     session_id: SessionId,
     session: &PaneSearchSession,
+    pane_width_px: f32,
     right_inset_px: f32,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -206,15 +207,20 @@ pub fn render_search_bar(
         comp.border_overlay
     };
 
+    let max_bar_w = if pane_width_px.is_finite() && pane_width_px > 40.0 {
+        (pane_width_px - right_inset_px - 20.0).max(200.0)
+    } else {
+        480.0
+    };
     let mut bar = div()
         .id(("pawsh-search-bar", session_id.as_u64()))
         .absolute()
-        .top(px(8.0))
+        .top(ui_rem(8.0))
         .right(px(12.0 + right_inset_px))
-        .max_w(gpui_kit::relative(0.94))
-        .px(px(8.0))
-        .py(px(5.0))
-        .rounded(px(8.0))
+        .max_w(px(max_bar_w))
+        .px(ui_rem(8.0))
+        .py(ui_rem(5.0))
+        .rounded(ui_rem(8.0))
         .overflow_hidden()
         .when(!comp.acrylic_blur, |d| d.bg(theme.elevated))
         .border_1()
@@ -222,7 +228,7 @@ pub fn render_search_bar(
         .shadow(comp.popover_shadow(&motion))
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(ui_rem(5.0))
         .occlude()
         .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -235,16 +241,17 @@ pub fn render_search_bar(
         .child(
             div()
                 .flex_1()
-                .min_w(px(108.0))
-                .max_w(px(196.0))
-                .w(px(196.0))
+                .min_w(ui_rem(108.0))
+                .max_w(ui_rem(196.0))
+                .w(ui_rem(196.0))
                 .child(search_input),
         );
 
     if !status_text.is_empty() {
         bar = bar.child(
             div()
-                .px(px(5.0))
+                .flex_shrink_0()
+                .px(ui_rem(5.0))
                 .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(status_color)
@@ -255,19 +262,27 @@ pub fn render_search_bar(
 
     bar.child(
         div()
+            .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .child(case_btn)
             .child(word_btn)
             .child(regex_btn),
     )
-    .child(div().w(px(1.0)).h(px(16.0)).bg(theme.divider_hairline))
     .child(
         div()
+            .flex_shrink_0()
+            .w(px(1.0))
+            .h(ui_rem(16.0))
+            .bg(theme.divider_hairline),
+    )
+    .child(
+        div()
+            .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(1.0))
+            .gap(ui_rem(1.0))
             .child(prev_btn)
             .child(next_btn)
             .child(close_btn),
@@ -316,9 +331,10 @@ fn render_option_toggle(
         div()
             .id("search-chip-body")
             .h(ui_rem(22.0))
-            .min_w(px(24.0))
-            .px(px(5.0))
-            .rounded(px(4.0))
+            .min_w(ui_rem(24.0))
+            .flex_shrink_0()
+            .px(ui_rem(5.0))
+            .rounded(ui_rem(4.0))
             .bg(lerp_hsla(bg, hover_bg, hover_t))
             .border_1()
             .border_color(border)

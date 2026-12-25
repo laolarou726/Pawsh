@@ -281,14 +281,14 @@ pub fn render_command_palette_modal_with_pinned(
         560.0 * scale
     };
     let top_pad = if vh > 1.0 {
-        (vh * 0.12).clamp(24.0, 84.0)
+        (vh * 0.12).clamp(24.0, 84.0 * scale)
     } else {
-        84.0
+        84.0 * scale
     };
     let results_max_h = if vh > 1.0 {
-        (vh - top_pad - 56.0 - 30.0 - 20.0).clamp(80.0, 340.0)
+        (vh - top_pad - (56.0 + 30.0 + 20.0) * scale).clamp(80.0 * scale, 340.0 * scale)
     } else {
-        340.0
+        340.0 * scale
     };
 
     let leading_icon = if trimmed.starts_with('>') {
@@ -467,7 +467,7 @@ pub fn render_command_palette_modal_with_pinned(
                 .child(footer_left),
         );
 
-    if card_w >= 380.0 {
+    if card_w >= 380.0 * scale {
         footer = footer.child(
             Badge::new(view.msg(PaletteKey::FooterCommandsPrefix), components)
                 .tone(Tone::Neutral)
@@ -484,7 +484,7 @@ pub fn render_command_palette_modal_with_pinned(
     let mut card = div()
         .id("command-palette-card")
         .w(px(card_w))
-        .rounded(px(components.radius_lg))
+        .rounded(ui_rem(components.radius_lg))
         .overflow_hidden()
         .when(!components.acrylic_blur, |d| d.bg(components.modal_bg))
         .border_1()

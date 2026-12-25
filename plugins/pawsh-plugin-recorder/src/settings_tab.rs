@@ -319,6 +319,7 @@ pub fn render_settings_tab(
                             view.msg(RecorderKey::FieldDefaultScope),
                             ct,
                         )
+                        .stacked(true)
                         .control(
                             SegmentedControl::new(
                                 "recorder-scope-seg",

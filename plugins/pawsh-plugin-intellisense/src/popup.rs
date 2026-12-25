@@ -940,7 +940,7 @@ fn render_signature_pill_v2(
     let mono = monospace_font_family();
 
     let mut content = div()
-        .min_h(px(PILL_HEIGHT))
+        .min_h(ui_rem(PILL_HEIGHT))
         .w_full()
         .px(px(10.0))
         .py(px(5.0))
@@ -1163,7 +1163,7 @@ fn render_signature_header_strip(
     }
 
     div()
-        .h(px(SIGNATURE_HEADER_HEIGHT))
+        .h(ui_rem(SIGNATURE_HEADER_HEIGHT))
         .w_full()
         .flex_shrink_0()
         .px(px(10.0))
@@ -1294,7 +1294,7 @@ fn render_selected_docs_strip(
                 .w_full()
                 .min_w(px(0.0))
                 .text_size(ui_rem(11.0))
-                .line_height(px(14.5))
+                .line_height(ui_rem(14.5))
                 .text_color(ct.text_muted)
                 .child(item.description.clone()),
         );
@@ -1389,7 +1389,7 @@ fn render_footer_strip_v2(
     );
 
     div()
-        .h(px(FOOTER_HEIGHT))
+        .h(ui_rem(FOOTER_HEIGHT))
         .w_full()
         .flex_shrink_0()
         .px(px(8.0))
@@ -1507,7 +1507,7 @@ fn render_completion_row_v2(
             let click_cb = Rc::clone(&on_click);
             let mut row = div()
                 .id(("intellisense-item-v2", idx))
-                .h(px(ROW_HEIGHT))
+                .h(ui_rem(ROW_HEIGHT))
                 .w_full()
                 .flex_shrink_0()
                 .px(px(6.0))
@@ -1541,7 +1541,7 @@ fn render_completion_row_v2(
                 row = row.child(
                     div()
                         .min_w(px(0.0))
-                        .max_w(px(desc_max_w))
+                        .max_w(ui_rem(desc_max_w))
                         .text_size(ui_rem(10.5))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()

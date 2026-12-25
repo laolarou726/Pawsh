@@ -136,7 +136,7 @@ fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> 
         .border_color(ct.border_overlay)
         .font_family(mono_family)
         .text_size(ui_rem(11.5))
-        .line_height(px(17.0))
+        .line_height(ui_rem(17.0))
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -261,7 +261,7 @@ fn render_inline_color_editor(
     let cur_tip = i18n.fmt_shared(ThemesKey::tooltip_current_color(cur_hex.as_str()));
     let mut orig_half = div()
         .id("color-editor-before-swatch")
-        .w(px(18.0))
+        .w(ui_rem(18.0))
         .h_full()
         .bg(rgb_to_hsla(original, 1.0))
         .tooltip(TooltipView::for_text(orig_tip, ct, motion));
@@ -280,7 +280,7 @@ fn render_inline_color_editor(
 
     let cur_half = div()
         .id("color-editor-after-swatch")
-        .w(px(18.0))
+        .w(ui_rem(18.0))
         .h_full()
         .bg(rgb_to_hsla(current, 1.0))
         .tooltip(TooltipView::for_text(cur_tip, ct, motion));
@@ -751,7 +751,7 @@ fn render_channel_row(
         .gap(px(6.0))
         .child(
             div()
-                .w(px(14.0))
+                .w(ui_rem(14.0))
                 .flex_shrink_0()
                 .text_center()
                 .whitespace_nowrap()
@@ -843,7 +843,7 @@ fn render_token_card(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .w(px(18.0))
+                        .w(ui_rem(18.0))
                         .h(px(18.0))
                         .rounded(px(ct.radius_xs))
                         .flex_shrink_0()
@@ -979,7 +979,7 @@ fn render_ansi_row(
                     .relative()
                     .flex_1()
                     .min_w(px(0.0))
-                    .h(px(28.0))
+                    .h(ui_rem(28.0))
                     .rounded(px(radius_sm))
                     .bg(bg_col)
                     .border_1()

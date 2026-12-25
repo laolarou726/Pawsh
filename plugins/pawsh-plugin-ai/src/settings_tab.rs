@@ -85,7 +85,7 @@ pub fn render_settings_tab(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(180.0))
+                        .min_w(ui_rem(180.0))
                         .flex()
                         .items_center()
                         .flex_wrap()
@@ -98,7 +98,7 @@ pub fn render_settings_tab(
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(120.0))
+                                .min_w(ui_rem(120.0))
                                 .text_size(ui_rem(11.5))
                                 .text_color(ct.text_muted)
                                 .child(view.fmt(AiKey::settings_quick_tip(shortcut))),

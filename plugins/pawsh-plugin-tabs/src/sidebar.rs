@@ -128,23 +128,24 @@ pub fn render_tabs_sidebar(
         );
 
     let top_bar = div()
-        .h(px(40.0))
+        .h(ui_rem(40.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(ui_rem(12.0))
         .border_b_1()
         .border_color(glass.divider)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
+                .flex_1()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .min_w(px(0.0))
+                .gap(ui_rem(6.0))
+                .min_w(ui_rem(0.0))
                 .child(render_icon(IconName::ListTree, 14.0, theme.accent))
                 .child(
                     div()
@@ -505,6 +506,7 @@ fn render_sidebar_group_header(
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_size(ui_rem(10.5))
                         .text_color(text_muted)
                         .child(count.to_string()),

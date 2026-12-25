@@ -50,7 +50,7 @@ pub fn render_settings_tab(
         cfg.trigger_key.to_index(),
         ct,
     )
-    .size(ControlSize::Sm)
+    .size(ControlSize::Xs)
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(child_disabled)
     .motion(motion)

@@ -169,6 +169,7 @@ fn render_history_row(
         .child(
             div()
                 .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
@@ -229,6 +230,7 @@ pub fn render_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(child_disabled)
     .motion(motion)

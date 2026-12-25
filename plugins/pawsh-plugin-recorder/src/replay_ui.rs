@@ -171,19 +171,12 @@ pub fn render_replay_overlay(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 48.0).clamp(340.0, 1040.0)
-    } else {
-        920.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 64.0).clamp(320.0, 720.0)
-    } else {
-        660.0
-    };
-    let stacked_layout = modal_w < 720.0;
+    let modal_w = 960.0_f32;
+    let modal_max_h = 700.0_f32;
+    let logical_vw = if vw > 1.0 { vw / scale } else { 960.0 };
+    let stacked_layout = logical_vw < 760.0;
 
     // Quick export toolbar row for the active live session
     let mut top_bar = div()
@@ -196,7 +189,7 @@ pub fn render_replay_overlay(
         .child(
             div()
                 .flex_1()
-                .min_w(px(220.0))
+                .min_w(ui_rem(200.0))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -251,6 +244,7 @@ pub fn render_replay_overlay(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
                 .child(
@@ -403,7 +397,7 @@ fn render_recent_recordings_rail(
         .id("recorder-recent-list")
         .w_full()
         .flex_1()
-        .max_h(px(400.0))
+        .max_h(ui_rem(400.0))
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -450,7 +444,7 @@ fn render_recent_recordings_rail(
     panel = if full_width {
         panel.w_full()
     } else {
-        panel.w(px(230.0)).flex_shrink_0()
+        panel.w(ui_rem(230.0)).flex_shrink_0()
     };
 
     panel.into_any_element()
@@ -521,7 +515,7 @@ fn render_replay_stage(
         )
         .child(
             div()
-                .max_w(px(180.0))
+                .max_w(ui_rem(180.0))
                 .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
@@ -655,7 +649,7 @@ fn render_replay_stage(
                     .motion(motion)
                     .on_click(dispatch(sink, RecorderMessage::ReplayRestart)),
                 )
-                .child(div().flex_1().min_w(px(120.0)).child(
+                .child(div().flex_1().min_w(ui_rem(120.0)).child(
                     Slider::new("recorder-replay-seek", snap.progress, ct, on_seek).motion(motion),
                 ))
                 .child(
@@ -681,6 +675,8 @@ fn render_replay_stage(
                         .gap(px(6.0))
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_size(ui_rem(11.0))
                                 .text_color(ct.text_muted)
                                 .child(view.msg(RecorderKey::ReplaySpeed)),
@@ -712,19 +708,19 @@ fn render_terminal_snapshot_preview(
     let mut canvas = div()
         .id("recorder-replay-canvas")
         .w_full()
-        .h(px(320.0))
-        .rounded(px(ct.radius_sm))
+        .h(ui_rem(320.0))
+        .rounded(ui_rem(ct.radius_sm))
         .bg(theme.term_bg)
         .border_1()
         .border_color(ct.border_subtle)
-        .p(px(10.0))
+        .p(ui_rem(10.0))
         .overflow_y_scroll()
         .overflow_x_scroll()
         .flex()
         .flex_col()
         .font_family("monospace")
         .text_size(ui_rem(12.0))
-        .line_height(px(16.0))
+        .line_height(ui_rem(16.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     if let Some(snap) = snapshot {
@@ -743,7 +739,7 @@ fn render_snapshot_row(row_idx: usize, row: &TerminalRow, theme: &ResolvedTheme)
     if limit == 0 {
         return div()
             .id(SharedString::from(format!("replay-row-{row_idx}")))
-            .h(px(16.0))
+            .h(ui_rem(16.0))
             .w_full()
             .child(" ")
             .into_any_element();
@@ -751,7 +747,7 @@ fn render_snapshot_row(row_idx: usize, row: &TerminalRow, theme: &ResolvedTheme)
 
     let mut line_div = div()
         .id(SharedString::from(format!("replay-row-{row_idx}")))
-        .h(px(16.0))
+        .h(ui_rem(16.0))
         .flex()
         .flex_row()
         .items_center()

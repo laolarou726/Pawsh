@@ -614,15 +614,15 @@ pub fn render_status_bar_segments(
                     model_label
                 };
                 let text_size = if config.style == TelemetryStyle::Bars {
-                    px(10.5)
+                    ui_rem(10.5)
                 } else {
-                    px(11.0)
+                    ui_rem(11.0)
                 };
                 children.push(
                     div()
                         .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .max_w(px(220.0))
+                        .min_w(ui_rem(0.0))
+                        .max_w(ui_rem(220.0))
                         .text_size(text_size)
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()

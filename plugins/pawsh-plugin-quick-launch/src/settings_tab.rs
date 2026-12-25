@@ -153,6 +153,7 @@ fn render_history_row(
         text_col = text_col.child(
             div()
                 .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
@@ -243,6 +244,7 @@ pub fn render_settings_tab(
     let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
         Badge::new(view.msg(platform_label_key), ct)
             .tone(platform_tone)
+            .max_width(170.0)
             .size(ControlSize::Xs),
     );
     if state.sync_feedback_ok && state.last_sync_error.is_none() {
@@ -296,6 +298,7 @@ pub fn render_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(child_disabled)
     .motion(motion)

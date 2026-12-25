@@ -207,7 +207,7 @@ fn render_presets_section(
                         div()
                             .w_full()
                             .min_w(px(0.0))
-                            .pr(px(22.0))
+                            .pr(ui_rem(22.0))
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -234,7 +234,7 @@ fn render_presets_section(
                             .w_full()
                             .min_w(px(0.0))
                             .text_size(ui_rem(11.0))
-                            .line_height(px(15.5))
+                            .line_height(ui_rem(15.5))
                             .text_color(ct.text_muted)
                             .child(i18n.msg_shared(desc_key)),
                     ),
@@ -594,7 +594,7 @@ fn render_system_and_pacing_section(
                 )
                 .child(
                     div()
-                        .min_w(px(46.0))
+                        .min_w(ui_rem(46.0))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()

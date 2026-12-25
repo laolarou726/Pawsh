@@ -178,18 +178,8 @@ pub fn render_revision_history_modal(
     .motion(motion)
     .on_click(dispatch(sink, CloudSyncMessage::CloseRevisionHistory));
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 740.0)
-    } else {
-        740.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(280.0, 600.0)
-    } else {
-        600.0
-    };
+    let modal_w = 740.0_f32;
+    let modal_max_h = 640.0_f32;
 
     Modal::new("cloud-sync-history-modal", comp)
         .width(modal_w)
@@ -337,7 +327,7 @@ fn render_history_row(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(160.0))
+                        .min_w(ui_rem(160.0))
                         .flex()
                         .items_center()
                         .flex_wrap()

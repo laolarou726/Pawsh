@@ -149,7 +149,7 @@ pub fn render_settings_tab(
         .flex_wrap()
         .gap(px(8.0))
         .child(
-            div().flex_1().min_w(px(100.0)).child(
+            div().flex_1().min_w(ui_rem(100.0)).child(
                 SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionRules), ct)
                     .icon(IconName::ShieldAlert),
             ),
@@ -346,7 +346,7 @@ fn render_command_guard_section(
         .flex_wrap()
         .gap(px(8.0))
         .child(
-            div().flex_1().min_w(px(120.0)).child(
+            div().flex_1().min_w(ui_rem(120.0)).child(
                 SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionGuard), ct)
                     .icon(IconName::ShieldAlert),
             ),
@@ -423,7 +423,7 @@ fn render_command_guard_section(
         .items_center()
         .gap(px(6.0))
         .child(
-            div().flex_1().min_w(px(140.0)).child(
+            div().flex_1().min_w(ui_rem(140.0)).child(
                 TextInput::from_state("env-guard-new-pattern", &state.guard_pattern_input, ct)
                     .placeholder(view.msg(EnvIsolationKey::SettingsGuardAddPlaceholder))
                     .focused(state.guard_pattern_focused)

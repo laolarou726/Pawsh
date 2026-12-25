@@ -206,7 +206,7 @@ pub(crate) fn compute_pill_height_scaled(line_height: f32, ui_scale: f32) -> f32
         1.0
     };
     let min_h = 16.0 * s;
-    let max_h = 22.0 * s;
+    let max_h = 24.0 * s;
     (line_height - 2.0).clamp(min_h, max_h)
 }
 
@@ -1227,9 +1227,9 @@ mod tests {
     #[test]
     fn scaled_pill_height_and_horizontal_budget_scale_cleanly() {
         assert_eq!(compute_pill_height_scaled(18.0, 1.0), 16.0);
-        assert_eq!(compute_pill_height_scaled(30.0, 1.0), 22.0);
+        assert_eq!(compute_pill_height_scaled(30.0, 1.0), 24.0);
         assert_eq!(compute_pill_height_scaled(18.0, 1.5), 24.0);
-        assert_eq!(compute_pill_height_scaled(40.0, 1.5), 33.0);
+        assert_eq!(compute_pill_height_scaled(40.0, 1.5), 36.0);
 
         let (_, _, labels_at_100, ts_at_100) =
             resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 22.0, true, 1.0);

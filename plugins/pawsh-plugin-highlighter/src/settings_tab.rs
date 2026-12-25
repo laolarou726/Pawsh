@@ -447,7 +447,7 @@ fn render_rule_card(
 
     let sample_badge = div()
         .flex_shrink_0()
-        .max_w(px(108.0))
+        .max_w(ui_rem(108.0))
         .px(px(6.0))
         .py(px(2.0))
         .rounded(px(ct.radius_xs))
@@ -1157,8 +1157,8 @@ fn render_color_picker_row(
     if let Some(preview_color) = parsed_hex.or(args.current) {
         hex_input = hex_input.trailing(
             div()
-                .w(px(10.0))
-                .h(px(10.0))
+                .w(ui_rem(10.0))
+                .h(ui_rem(10.0))
                 .rounded_full()
                 .flex_shrink_0()
                 .bg(rgb_to_hsla(preview_color, 1.0))
@@ -1167,7 +1167,7 @@ fn render_color_picker_row(
         );
     }
 
-    row = row.child(div().w(px(104.0)).flex_shrink_0().child(hex_input));
+    row = row.child(div().w(ui_rem(112.0)).flex_shrink_0().child(hex_input));
 
     div()
         .w_full()

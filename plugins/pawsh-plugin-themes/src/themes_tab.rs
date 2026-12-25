@@ -732,7 +732,7 @@ fn render_theme_card(
     ];
     let mut swatch_bar = div()
         .w_full()
-        .h(px(14.0))
+        .h(ui_rem(14.0))
         .rounded(px(ct.radius_xs))
         .overflow_hidden()
         .border_1()
@@ -785,7 +785,7 @@ fn render_theme_card(
                     div()
                         .w_full()
                         .min_w(px(0.0))
-                        .pr(px(24.0))
+                        .pr(ui_rem(24.0))
                         .flex()
                         .flex_col()
                         .gap(px(1.5))

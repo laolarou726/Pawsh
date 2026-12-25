@@ -425,21 +425,14 @@ fn render_rules_section(
     let ct = &view.theme.components;
     let motion = view.effective_motion();
 
-    let header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(SectionHeader::new(view.msg(TriggersKey::SectionRules), ct))
-        .child(
-            Button::new("trig-add-rule", view.msg(TriggersKey::ActionAddRule), ct)
-                .variant(ButtonVariant::Subtle)
-                .size(ControlSize::Sm)
-                .icon(IconName::Plus)
-                .motion(motion)
-                .on_click(dispatch(sink, TriggersMessage::AddRule)),
-        );
+    let header = SectionHeader::new(view.msg(TriggersKey::SectionRules), ct).trailing_element(
+        Button::new("trig-add-rule", view.msg(TriggersKey::ActionAddRule), ct)
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::Plus)
+            .motion(motion)
+            .on_click(dispatch(sink, TriggersMessage::AddRule)),
+    );
 
     let mut body = div().w_full().flex().flex_col().gap(px(8.0)).child(header);
 
@@ -527,6 +520,7 @@ fn render_rule_card(
         .child(
             Badge::new(scope_badge, ct)
                 .tone(Tone::Neutral)
+                .max_width(180.0)
                 .size(ControlSize::Xs),
         );
     if rule.guardrails.fire_once {
@@ -1307,25 +1301,19 @@ fn render_audit_section(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(SectionHeader::new(view.msg(TriggersKey::SectionAudit), ct))
-        .child(
-            Button::new(
-                "trig-clear-audit",
-                view.msg(TriggersKey::ActionClearLog),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Xs)
-            .icon(IconName::Trash)
-            .disabled(guard.audit_log.is_empty())
-            .motion(motion)
-            .on_click(dispatch(sink, TriggersMessage::ClearAuditLog)),
-        );
+    let header = SectionHeader::new(view.msg(TriggersKey::SectionAudit), ct).trailing_element(
+        Button::new(
+            "trig-clear-audit",
+            view.msg(TriggersKey::ActionClearLog),
+            ct,
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Xs)
+        .icon(IconName::Trash)
+        .disabled(guard.audit_log.is_empty())
+        .motion(motion)
+        .on_click(dispatch(sink, TriggersMessage::ClearAuditLog)),
+    );
 
     let mut box_el = div().w_full().flex().flex_col().gap(px(6.0)).child(header);
 

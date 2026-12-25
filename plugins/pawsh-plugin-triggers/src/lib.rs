@@ -850,9 +850,13 @@ impl UiPlugin for TriggersUiPlugin {
 
         Some(
             div()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
+                .max_w(ui_rem(140.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .px(ui_rem(5.0))
+                .py(ui_rem(1.0))
+                .rounded(ui_rem(4.0))
                 .bg(bg)
                 .text_color(fg)
                 .text_size(ui_rem(9.5))
@@ -897,9 +901,13 @@ impl UiPlugin for TriggersUiPlugin {
                             .absolute()
                             .top(px(8.0))
                             .right(px(inset_right))
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(5.0))
+                            .max_w(ui_rem(140.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .px(ui_rem(7.0))
+                            .py(ui_rem(2.0))
+                            .rounded(ui_rem(5.0))
                             .bg(color)
                             .text_color(fg)
                             .text_size(ui_rem(10.5))
@@ -927,12 +935,19 @@ impl UiPlugin for TriggersUiPlugin {
             let progress = (remaining as f32 / total as f32).clamp(0.0, 1.0);
             let dismiss_sink = Rc::clone(sink);
             let sid = ctx.session_id;
+            let pane_w = f32::from(ctx.pane_bounds.size.width);
+            let scale = view.ui_scale();
+            let toast_max_w = if pane_w.is_finite() && pane_w > 40.0 {
+                (pane_w - inset_right - 16.0).clamp(180.0, 320.0 * scale)
+            } else {
+                320.0 * scale
+            };
             elements.push(
                 div()
                     .absolute()
                     .bottom(px(12.0))
                     .right(px(inset_right))
-                    .max_w(px(320.0))
+                    .w(px(toast_max_w))
                     .child(
                         Toast::new(
                             SharedString::from(format!("trig-toast-{}", toast.tag)),
@@ -940,6 +955,7 @@ impl UiPlugin for TriggersUiPlugin {
                             ct,
                         )
                         .tone(tone)
+                        .full_width(true)
                         .progress(progress)
                         .close_icon(IconName::Close)
                         .motion(motion)

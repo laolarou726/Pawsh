@@ -169,20 +169,26 @@ pub fn render_ai_drawer(
     let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
-    let drawer_w = if vw.is_finite() && vw > 1.0 {
-        let max_w = (vw * 0.44).clamp(260.0, 440.0);
-        snap.drawer_width_px.clamp(260.0_f32.min(max_w), max_w)
+    let logical_vw = if vw.is_finite() && vw > 1.0 {
+        vw / scale
+    } else {
+        vw
+    };
+    let drawer_w = if logical_vw.is_finite() && logical_vw > 1.0 {
+        let max_w = (logical_vw * 0.44).clamp(310.0, 440.0);
+        snap.drawer_width_px.clamp(310.0_f32.min(max_w), max_w)
     } else {
         snap.drawer_width_px
     };
 
     // Compact 38px header matching Snippets & SFTP right drawers
     let header = div()
-        .h(px(38.0))
+        .h(ui_rem(38.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(ui_rem(12.0))
         .border_b_1()
         .border_color(glass.divider)
         .flex()
@@ -273,18 +279,8 @@ pub fn render_ai_overlay(
     let ct = &view.theme.components;
     let motion = view.effective_motion();
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 48.0).clamp(320.0, 760.0)
-    } else {
-        680.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 64.0).clamp(320.0, 680.0)
-    } else {
-        620.0
-    };
+    let modal_w = 680.0_f32;
+    let modal_max_h = 660.0_f32;
 
     Modal::new("ai-assistant-modal", ct)
         .width(modal_w)
@@ -324,7 +320,7 @@ fn render_ai_panel_body(
         mode_idx,
         ct,
     )
-    .compact()
+    .size(ControlSize::Xs)
     .full_width(true)
     .motion(motion)
     .on_change(move |idx, window, cx| {

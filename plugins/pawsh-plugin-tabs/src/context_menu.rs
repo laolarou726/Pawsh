@@ -93,16 +93,18 @@ pub fn render_context_menu_popover(
             } else {
                 8.0
             };
+            let scale = view.ui_scale();
             let bottom_pad = if bar_bottom {
-                chrome.titlebar_height() + 8.0
+                chrome.titlebar_height() * scale + 8.0
             } else {
                 8.0
             };
-            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
+            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX * scale - 8.0).max(8.0));
             let top = anchor_y.clamp(
                 top_pad,
-                (vh - TAB_MENU_EST_HEIGHT_PX - bottom_pad).max(top_pad),
+                (vh - TAB_MENU_EST_HEIGHT_PX * scale - bottom_pad).max(top_pad),
             );
+            let avail_menu_h = (vh - top - bottom_pad - 8.0).max(160.0);
 
             let mut pop = Popover::new("tabs-context-menu-popover", ct)
                 .edge(if bar_bottom {
@@ -111,7 +113,7 @@ pub fn render_context_menu_popover(
                     PopoverEdge::Top
                 })
                 .width(MENU_WIDTH_PX)
-                .max_height((vh - top_pad - bottom_pad - 8.0).max(200.0))
+                .max_height(avail_menu_h / scale)
                 .padding(6.0)
                 .motion(motion);
 
@@ -119,7 +121,7 @@ pub fn render_context_menu_popover(
                 .id("tabs-context-menu-scroll")
                 .w_full()
                 .min_h(px(0.0))
-                .max_h(px((vh - top_pad - bottom_pad - 24.0).max(160.0)))
+                .max_h(px((avail_menu_h - 16.0 * scale).max(120.0)))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col();
@@ -357,7 +359,7 @@ pub fn render_context_menu_popover(
                                 .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(gcolor))
                                 .child(
                                     div()
-                                        .max_w(px(84.0))
+                                        .max_w(ui_rem(84.0))
                                         .min_w(px(0.0))
                                         .text_size(ui_rem(10.5))
                                         .font_weight(FontWeight::MEDIUM)
@@ -466,12 +468,14 @@ pub fn render_context_menu_popover(
             } else {
                 8.0
             };
+            let scale = view.ui_scale();
             let group = state.group_by_id(*group_id)?;
-            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
+            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX * scale - 8.0).max(8.0));
             let top = anchor_y.clamp(
                 top_pad,
-                (vh - GROUP_MENU_EST_HEIGHT_PX - bottom_pad).max(top_pad),
+                (vh - GROUP_MENU_EST_HEIGHT_PX * scale - bottom_pad).max(top_pad),
             );
+            let avail_menu_h = (vh - top - bottom_pad - 8.0).max(160.0);
 
             let mut pop = Popover::new("tabs-group-menu-popover", ct)
                 .edge(if bar_bottom {
@@ -480,6 +484,7 @@ pub fn render_context_menu_popover(
                     PopoverEdge::Top
                 })
                 .width(MENU_WIDTH_PX)
+                .max_height(avail_menu_h / scale)
                 .padding(6.0)
                 .motion(motion);
 
@@ -607,7 +612,7 @@ pub fn render_rename_modal(
         );
     });
 
-    let mut footer = div().flex().items_center().gap(px(8.0));
+    let mut footer = div().flex().flex_wrap().items_center().gap(px(8.0));
     if matches!(dialog.target, RenameTarget::Tab(_)) && dialog.has_custom_title {
         footer = footer.child(
             Button::new("tabs-rename-reset", view.msg(TabsKey::RenameReset), ct)
@@ -651,8 +656,8 @@ pub fn render_rename_modal(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .w(px(20.0))
-                        .h(px(20.0))
+                        .w(ui_rem(20.0))
+                        .h(ui_rem(20.0))
                         .rounded(px(5.0))
                         .bg(preview_color)
                         .border_1()
@@ -668,7 +673,9 @@ pub fn render_rename_modal(
     }
 
     Modal::new("tabs-rename-modal", ct)
-        .width(380.0)
+        .width(400.0)
+        .max_height(360.0)
+        .scrollable(true)
         .title(view.msg(title_key))
         .icon(icon)
         .close_icon(IconName::Close)
@@ -859,7 +866,7 @@ pub fn render_watermark_modal(
 
     let preview_box = div()
         .w_full()
-        .h(px(64.0))
+        .h(ui_rem(64.0))
         .rounded(px(ct.radius_sm))
         .bg(theme.term_bg)
         .border_1()
@@ -880,6 +887,7 @@ pub fn render_watermark_modal(
     let footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
@@ -917,10 +925,9 @@ pub fn render_watermark_modal(
                 ),
         );
 
-    let modal_max_h = (f32::from(view.viewport_size.height) - 48.0).max(280.0);
     Modal::new("tabs-watermark-modal", ct)
-        .width(440.0)
-        .max_height(modal_max_h)
+        .width(460.0)
+        .max_height(600.0)
         .scrollable(true)
         .title(view.msg(TabsKey::WatermarkModalTitle))
         .icon(IconName::Stamp)
@@ -1031,7 +1038,7 @@ fn menu_row(
         div()
             .id(inner_id.clone())
             .w_full()
-            .h(px(28.0))
+            .h(ui_rem(28.0))
             .px(px(8.0))
             .rounded(px(radius_sm))
             .bg(lerp_hsla(transparent_black(), hover_bg, hover_t))
@@ -1089,8 +1096,8 @@ fn render_color_picker_row(
         swatches = swatches.child(
             div()
                 .id(("tabs-color-swatch", idx))
-                .w(px(18.0))
-                .h(px(18.0))
+                .w(ui_rem(18.0))
+                .h(ui_rem(18.0))
                 .rounded_full()
                 .bg(color)
                 .border_2()
@@ -1132,8 +1139,8 @@ fn render_color_picker_row(
             move |hover_t| {
                 div()
                     .id("tabs-color-swatch-clear")
-                    .w(px(18.0))
-                    .h(px(18.0))
+                    .w(ui_rem(18.0))
+                    .h(ui_rem(18.0))
                     .rounded_full()
                     .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
                     .border_1()
@@ -1171,8 +1178,8 @@ fn render_color_picker_row(
             move |hover_t| {
                 div()
                     .id("tabs-color-swatch-custom")
-                    .h(px(18.0))
-                    .px(px(5.0))
+                    .h(ui_rem(18.0))
+                    .px(ui_rem(5.0))
                     .rounded_full()
                     .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
                     .border_1()

@@ -10,8 +10,8 @@ use crate::conflict::{ConflictCategory, ConflictSession, FieldChoice, FieldConfl
 use crate::i18n::CloudSyncKey;
 use crate::state::CloudSyncMessage;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -47,28 +47,13 @@ pub fn render_conflict_diff_modal(
     let motion = view.effective_motion();
 
     let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let empty_modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 640.0)
-    } else {
-        640.0
-    };
-    let empty_modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(240.0, 520.0)
-    } else {
-        520.0
-    };
-    let modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 780.0)
-    } else {
-        780.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(280.0, 620.0)
-    } else {
-        620.0
-    };
-    let stacked_diff = modal_w < 600.0;
+    let scale = view.ui_scale();
+    let logical_vw = if vw > 1.0 { vw / scale } else { 960.0 };
+    let empty_modal_w = 560.0_f32;
+    let empty_modal_max_h = 520.0_f32;
+    let modal_w = 780.0_f32;
+    let modal_max_h = 660.0_f32;
+    let stacked_diff = logical_vw < 640.0;
 
     let Some(session) = session else {
         return Modal::new("cloud-sync-conflict-modal", comp)
@@ -296,10 +281,12 @@ fn render_field_conflict_row(
     };
 
     let mut header_left = div()
+        .flex_1()
+        .min_w(ui_rem(0.0))
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(Badge::new(cat_label, comp).tone(Tone::Accent))
         .child(
             div()
@@ -367,11 +354,15 @@ fn render_field_conflict_row(
         .fill_height(true)
         .child(
             div()
+                .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(ui_rem(6.0))
                 .child(
                     div()
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if local_chosen {
@@ -405,7 +396,10 @@ fn render_field_conflict_row(
         )
         .child(
             div()
-                .min_w(px(0.0))
+                .id(("conflict-local-val", idx))
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .overflow_x_scroll()
                 .text_size(ui_rem(11.5))
                 .text_color(theme.text)
                 .child(conflict.display_local()),
@@ -422,11 +416,15 @@ fn render_field_conflict_row(
         .fill_height(true)
         .child(
             div()
+                .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(ui_rem(6.0))
                 .child(
                     div()
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if remote_chosen {
@@ -460,7 +458,10 @@ fn render_field_conflict_row(
         )
         .child(
             div()
-                .min_w(px(0.0))
+                .id(("conflict-remote-val", idx))
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .overflow_x_scroll()
                 .text_size(ui_rem(11.5))
                 .text_color(theme.text)
                 .child(conflict.display_remote()),

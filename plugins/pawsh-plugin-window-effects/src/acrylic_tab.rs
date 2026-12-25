@@ -636,7 +636,7 @@ fn render_shader_section(
         config.shader_preset.index(),
         ct,
     )
-    .size(ControlSize::Sm)
+    .size(ControlSize::Xs)
     .motion(motion);
 
     let intensity_control = render_opacity_control(
@@ -726,7 +726,7 @@ fn render_terminal_padding_control(
     }
     header_right = header_right.child(
         div()
-            .min_w(px(46.0))
+            .min_w(ui_rem(46.0))
             .flex_shrink_0()
             .flex()
             .justify_end()
@@ -861,7 +861,7 @@ fn render_blur_radius_control(
     }
     header_right = header_right.child(
         div()
-            .min_w(px(46.0))
+            .min_w(ui_rem(46.0))
             .flex_shrink_0()
             .flex()
             .justify_end()
@@ -1012,7 +1012,7 @@ pub fn render_opacity_control(
     }
     header_right = header_right.child(
         div()
-            .min_w(px(46.0))
+            .min_w(ui_rem(46.0))
             .flex_shrink_0()
             .flex()
             .justify_end()

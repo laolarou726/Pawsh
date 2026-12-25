@@ -14,6 +14,7 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader,
 };
 use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge, ResolvedTheme,
     STATUSBAR_HEIGHT, Tone, WorkspaceRenderView, render_icon, rgb_to_hsla,
@@ -26,8 +27,8 @@ fn active_check_slot(is_active: bool, theme: &ResolvedTheme) -> AnyElement {
         render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
     } else {
         div()
-            .w(px(ICON_SM))
-            .h(px(ICON_SM))
+            .w(ui_rem(ICON_SM))
+            .h(ui_rem(ICON_SM))
             .flex_shrink_0()
             .into_any_element()
     }
@@ -59,12 +60,13 @@ pub fn render_theme_popover_with_scroll(
     let detected_accent = view.system_accent.or(shared.system_accent);
     let themes = shared.registry.list();
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
     let card_w = if vw > 1.0 {
-        (vw - 24.0).clamp(220.0, 288.0)
+        ((vw - 24.0) / scale).clamp(220.0, 296.0)
     } else {
-        288.0
+        296.0
     };
     let status_h = if view.chrome_layout.show_status_bar {
         view.chrome_layout.status_bar_height()
@@ -73,14 +75,15 @@ pub fn render_theme_popover_with_scroll(
     };
     let anchored_top = view.chrome_layout.status_bar_at_top();
     let list_max_h = if vh > 1.0 {
-        (vh - status_h - 208.0).clamp(96.0, 248.0)
+        (vh - (status_h + 208.0) * scale).clamp(96.0 * scale, 248.0 * scale)
     } else {
-        248.0
+        248.0 * scale
     };
     let right_offset = if vw > 1.0 {
-        92.0_f32.min((vw - card_w - 12.0).max(12.0))
+        let card_w_px = card_w * scale;
+        (92.0 * scale).min((vw - card_w_px - 12.0).max(12.0))
     } else {
-        92.0
+        92.0 * scale
     };
 
     let mut list = div()
@@ -240,11 +243,13 @@ pub fn render_theme_popover_with_scroll(
                 .border_1()
                 .border_color(swatch_dot_border(rgb, theme)),
         );
-        accent_right = accent_right.child(
-            Badge::new(rgb.to_hex(), ct)
-                .size(ControlSize::Xs)
-                .monospace(true),
-        );
+        if card_w >= 250.0 {
+            accent_right = accent_right.child(
+                Badge::new(rgb.to_hex(), ct)
+                    .size(ControlSize::Xs)
+                    .monospace(true),
+            );
+        }
     }
     accent_right = accent_right.child(
         Badge::new(

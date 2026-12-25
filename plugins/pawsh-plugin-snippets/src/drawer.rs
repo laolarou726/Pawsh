@@ -179,9 +179,15 @@ pub fn render_snippets_drawer(
     let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
-    let drawer_w = if vw.is_finite() && vw > 1.0 {
-        let max_w = (vw * 0.45).clamp(240.0, 520.0);
+    let logical_vw = if vw.is_finite() && vw > 1.0 {
+        vw / scale
+    } else {
+        vw
+    };
+    let drawer_w = if logical_vw.is_finite() && logical_vw > 1.0 {
+        let max_w = (logical_vw * 0.45).clamp(240.0, 520.0);
         state
             .config
             .drawer_width_px
@@ -205,10 +211,10 @@ pub fn render_snippets_drawer(
     // Compact single-row header bar
     let count_s = state.config.snippets.len().to_string();
     let header = div()
-        .h(px(38.0))
+        .h(ui_rem(38.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(ui_rem(12.0))
         .border_b_1()
         .border_color(glass.divider)
         .flex()
@@ -686,9 +692,9 @@ fn render_root_folder_pill(
         div()
             .id(id)
             .w_full()
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
+            .h(ui_rem(26.0))
+            .px(ui_rem(8.0))
+            .rounded(ui_rem(6.0))
             .bg(if selected {
                 base_bg
             } else {
@@ -697,17 +703,20 @@ fn render_root_folder_pill(
             .flex()
             .items_center()
             .justify_between()
+            .gap(ui_rem(6.0))
             .cursor_pointer()
             .on_click(move |_, window, cx| on_click(window, cx))
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .min_w(px(0.0))
+                    .gap(ui_rem(6.0))
+                    .min_w(ui_rem(0.0))
                     .child(render_icon(IconName::Code, 13.0, fg))
                     .child(
                         div()
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(12.0))
                             .font_weight(if selected {
                                 FontWeight::MEDIUM
@@ -721,6 +730,7 @@ fn render_root_folder_pill(
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(ui_rem(11.0))
                     .text_color(count_fg)
                     .child(count.to_string()),
@@ -851,8 +861,8 @@ fn render_folder_tree_row(
                 left = left.child(
                     div()
                         .id(SharedString::from(format!("snippets-folder-chev-{idx}")))
-                        .w(px(16.0))
-                        .h(px(16.0))
+                        .w(ui_rem(16.0))
+                        .h(ui_rem(16.0))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -865,11 +875,12 @@ fn render_folder_tree_row(
                         .child(render_icon(chev_icon, 11.0, muted)),
                 );
             } else {
-                left = left.child(div().w(px(16.0)));
+                left = left.child(div().w(ui_rem(16.0)).flex_shrink_0());
             }
 
             left = left.child(render_icon(IconName::Folder, 13.0, fg)).child(
                 div()
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(if selected {
                         FontWeight::MEDIUM
@@ -884,9 +895,9 @@ fn render_folder_tree_row(
             div()
                 .id(SharedString::from(format!("snippets-folder-item-{idx}")))
                 .w_full()
-                .h(px(26.0))
-                .pl(px(6.0 + indent))
-                .pr(px(8.0))
+                .h(ui_rem(26.0))
+                .pl(ui_rem(6.0 + indent))
+                .pr(ui_rem(8.0))
                 .rounded(px(6.0))
                 .bg(if selected {
                     base_bg
@@ -973,8 +984,8 @@ pub fn render_snippet_card(
         };
         div()
             .id(("snip-fav", idx))
-            .w(px(22.0))
-            .h(px(22.0))
+            .w(ui_rem(22.0))
+            .h(ui_rem(22.0))
             .flex_shrink_0()
             .rounded(px(5.0))
             .bg(lerp_hsla(transparent_black(), fav_hover_bg, hover_t))
@@ -1138,7 +1149,7 @@ pub fn render_snippet_card(
                     .child(render_icon(IconName::Folder, 11.0, theme.text_muted))
                     .child(
                         div()
-                            .max_w(px(130.0))
+                            .max_w(ui_rem(130.0))
                             .text_size(ui_rem(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)

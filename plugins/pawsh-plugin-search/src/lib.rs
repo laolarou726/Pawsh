@@ -568,6 +568,7 @@ impl UiPlugin for SearchUiPlugin {
         vec![overlay::render_search_bar(
             ctx.session_id,
             &session,
+            f32::from(ctx.pane_bounds.size.width),
             ctx.scrollbar_inset_px,
             view,
             sink,

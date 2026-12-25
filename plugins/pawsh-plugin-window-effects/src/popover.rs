@@ -78,11 +78,12 @@ pub fn render_acrylic_popover(
     let sink_close = Rc::clone(sink);
     let sink_open = Rc::clone(sink);
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
     let card_w = if vw > 1.0 {
-        (vw - 24.0).clamp(220.0, 272.0)
+        ((vw - 24.0) / scale).clamp(220.0, 280.0)
     } else {
-        272.0
+        280.0
     };
 
     let header = SectionHeader::new(i18n.msg_shared(WindowEffectsKey::PopoverTitle), ct)

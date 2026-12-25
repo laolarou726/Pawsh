@@ -407,7 +407,7 @@ fn build_broadcast_bar_div(
         )
         .child(
             div()
-                .h(px(14.0))
+                .h(ui_rem(14.0))
                 .flex_shrink_0()
                 .child(Divider::vertical(ct).margin(2.0)),
         )
@@ -454,7 +454,7 @@ fn build_broadcast_bar_div(
     let targets_scroll = div()
         .id("broadcast-targets-scroll")
         .w_full()
-        .max_h(px(78.0))
+        .max_h(ui_rem(78.0))
         .overflow_y_scroll()
         .child(target_row)
         .smooth_scroll();
@@ -574,7 +574,7 @@ fn build_broadcast_bar_div(
     let ctrl_c_targets = targets;
     let can_send = selected_count > 0 && !prod_blocked;
     let vw = f32::from(view.viewport_size.width);
-    let show_clear_btn = vw <= 1.0 || vw >= 680.0;
+    let show_clear_btn = vw <= 1.0 || vw >= 680.0 * view.ui_scale();
 
     let send_btn = div()
         .flex_shrink_0()
@@ -733,7 +733,7 @@ fn render_target_chip(
                     let mut chip = root
                         .id(("broadcast-target", session_key))
                         .h(ui_rem(22.0))
-                        .max_w(px(220.0))
+                        .max_w(ui_rem(220.0))
                         .flex_shrink_0()
                         .overflow_hidden()
                         .px(px(7.0))

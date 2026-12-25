@@ -56,17 +56,8 @@ pub fn render_team_vaults_section(
 ) -> AnyElement {
     let comp = &theme.components;
 
-    let header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(SectionHeader::new(
-            view.msg(CloudSyncKey::SectionTeamVaults),
-            comp,
-        ))
-        .child(
+    let header = SectionHeader::new(view.msg(CloudSyncKey::SectionTeamVaults), comp)
+        .trailing_element(
             Button::new("cloud-sync-team-add", view.msg(CloudSyncKey::TeamAdd), comp)
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Xs)
@@ -707,18 +698,8 @@ pub fn render_team_vault_editor_modal(
                 .on_click(dispatch(sink, CloudSyncMessage::TeamEditorSave)),
         );
 
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let modal_w = if vw > 1.0 {
-        (vw - 40.0).clamp(320.0, 560.0)
-    } else {
-        560.0
-    };
-    let modal_max_h = if vh > 1.0 {
-        (vh - 48.0).clamp(280.0, 600.0)
-    } else {
-        600.0
-    };
+    let modal_w = 560.0_f32;
+    let modal_max_h = 640.0_f32;
 
     Modal::new("cloud-sync-team-editor-modal", comp)
         .width(modal_w)
@@ -755,6 +736,7 @@ fn render_modal_text_field(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(px(4.0))
@@ -832,6 +814,7 @@ fn render_modal_secret_field(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(px(4.0))

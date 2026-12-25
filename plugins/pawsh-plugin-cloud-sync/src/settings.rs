@@ -1268,10 +1268,12 @@ fn render_provider_fields(
                 );
                 col = col.child(
                     div()
+                        .w_full()
                         .flex()
+                        .flex_wrap()
                         .items_end()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                        .gap(ui_rem(8.0))
+                        .child(div().flex_1().min_w(ui_rem(180.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldWebDavUsername),
                             CloudSyncInputFocus::WebDavUsername,
                             "user@example.com",
@@ -1280,17 +1282,22 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(0.0)).child(render_secret_field(
-                            view.msg(CloudSyncKey::FieldWebDavPassword),
-                            dav_badge,
-                            CloudSyncInputFocus::WebDavPassword,
-                            dav_placeholder,
-                            inputs,
-                            view,
-                            theme,
-                            motion,
-                            sink,
-                        ))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(200.0))
+                                .child(render_secret_field(
+                                    view.msg(CloudSyncKey::FieldWebDavPassword),
+                                    dav_badge,
+                                    CloudSyncInputFocus::WebDavPassword,
+                                    dav_placeholder,
+                                    inputs,
+                                    view,
+                                    theme,
+                                    motion,
+                                    sink,
+                                )),
+                        ),
                 );
             } else {
                 let (tok_badge, tok_placeholder) = provider_secret_status(
@@ -1363,8 +1370,8 @@ fn render_provider_fields(
                         .w_full()
                         .flex()
                         .flex_wrap()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(96.0)).child(render_text_field(
+                        .gap(ui_rem(8.0))
+                        .child(div().flex_1().min_w(ui_rem(110.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldS3Region),
                             CloudSyncInputFocus::S3Region,
                             "auto",
@@ -1373,7 +1380,7 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(130.0)).child(render_text_field(
+                        .child(div().flex_1().min_w(ui_rem(140.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldS3Bucket),
                             CloudSyncInputFocus::S3Bucket,
                             "pawsh-sync",
@@ -1382,7 +1389,7 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(140.0)).child(render_text_field(
+                        .child(div().flex_1().min_w(ui_rem(150.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldS3ObjectKey),
                             CloudSyncInputFocus::S3ObjectKey,
                             "pawsh-sync-v1.json",
@@ -1398,8 +1405,8 @@ fn render_provider_fields(
                         .flex()
                         .items_end()
                         .flex_wrap()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
+                        .gap(ui_rem(8.0))
+                        .child(div().flex_1().min_w(ui_rem(160.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldS3AccessKey),
                             CloudSyncInputFocus::S3AccessKeyId,
                             "AKIA…",
@@ -1408,17 +1415,22 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(150.0)).child(render_secret_field(
-                            view.msg(CloudSyncKey::FieldS3SecretKey),
-                            s3_badge,
-                            CloudSyncInputFocus::S3SecretKey,
-                            s3_placeholder,
-                            inputs,
-                            view,
-                            theme,
-                            motion,
-                            sink,
-                        ))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(200.0))
+                                .child(render_secret_field(
+                                    view.msg(CloudSyncKey::FieldS3SecretKey),
+                                    s3_badge,
+                                    CloudSyncInputFocus::S3SecretKey,
+                                    s3_placeholder,
+                                    inputs,
+                                    view,
+                                    theme,
+                                    motion,
+                                    sink,
+                                )),
+                        ),
                 )
                 .child(
                     SettingsGroup::new(comp)
