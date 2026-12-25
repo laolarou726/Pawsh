@@ -34,6 +34,7 @@ use pawsh_plugin_api::{
 };
 use pawsh_ui::ResolvedTheme;
 use pawsh_ui::a11y::FocusKeyEvent;
+use pawsh_ui::ui_rem;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -246,7 +247,7 @@ pub(crate) fn render_ime_preedit_overlay(
         .bg(theme.elevated)
         .border_1()
         .border_color(theme.border)
-        .text_size(px(13.0))
+        .text_size(ui_rem(13.0))
         .text_color(theme.text)
         .whitespace_nowrap()
         .max_w(px(max_pill_w))

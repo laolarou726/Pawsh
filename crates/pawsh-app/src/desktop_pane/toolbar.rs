@@ -18,6 +18,7 @@ use pawsh_core::{
 use pawsh_motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon, render_icon_path};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, ResolvedTheme, WhenExt,
     status_dot_color,
@@ -173,7 +174,7 @@ pub fn render_desktop_toolbar(
             div()
                 .min_w(px(0.0))
                 .max_w(px(220.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .whitespace_nowrap()
@@ -190,7 +191,7 @@ pub fn render_desktop_toolbar(
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(theme.control_bg)
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .child(hud_text),
@@ -483,7 +484,7 @@ pub fn render_connection_overlay(
         ))
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(ui_rem(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(title),
@@ -492,7 +493,7 @@ pub fn render_connection_overlay(
     if !detail.is_empty() {
         card_body = card_body.child(
             div()
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text_muted)
                 .child(detail),
         );
@@ -583,7 +584,7 @@ pub fn render_live_settings_drawer(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(13.0))
+                .text_size(ui_rem(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(i18n.msg_shared(DesktopKey::DrawerTitle)),
@@ -679,7 +680,7 @@ pub fn render_live_settings_drawer(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text)
                         .child(i18n.msg_shared(DesktopKey::LabelScalingMode)),
                 )
@@ -707,7 +708,7 @@ pub fn render_live_settings_drawer(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text)
                         .child(i18n.msg_shared(DesktopKey::LabelCursorMode)),
                 )
@@ -780,7 +781,7 @@ pub fn render_live_settings_drawer(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text)
                         .child(i18n.msg_shared(DesktopKey::LabelTargetFps)),
                 )
@@ -794,7 +795,7 @@ pub fn render_live_settings_drawer(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text)
                         .child(i18n.msg_shared(DesktopKey::LabelQualityPreset)),
                 )
@@ -982,7 +983,7 @@ pub fn render_live_settings_drawer(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text)
                         .child(i18n.msg_shared(DesktopKey::LabelClipboard)),
                 )

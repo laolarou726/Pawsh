@@ -58,6 +58,7 @@ use pawsh_ui::components::{
     Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
     WorkspaceRenderView, spawn_notify_refresh_task,
@@ -2062,7 +2063,7 @@ impl UiPlugin for SshUiPlugin {
                                     .items_center()
                                     .gap(px(5.0))
                                     .whitespace_nowrap()
-                                    .text_size(px(11.0))
+                                    .text_size(ui_rem(11.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.warning)
                                     .child(

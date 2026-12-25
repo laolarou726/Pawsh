@@ -74,8 +74,12 @@ impl ActiveSessionsDisplay {
     }
 }
 
+const fn default_ui_scale() -> f32 {
+    UiSettings::DEFAULT_UI_SCALE
+}
+
 /// Persisted core UI preferences (always active even in pure Core mode).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     /// Explicit UI language override (`Some(Locale::En)` / `Some(Locale::ZhCn)`), or `None` to follow OS locale.
@@ -97,9 +101,84 @@ pub struct UiSettings {
     /// Controls whether active sessions are displayed in the top tab area, left list, or both.
     #[serde(default)]
     pub active_sessions_display: ActiveSessionsDisplay,
+    /// Overall UI scale factor (`0.75..=2.0`, default `1.0`) scaling chrome, settings, status
+    /// bar, tooltips, and terminal command block pills independently of terminal font size.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            locale: None,
+            oobe_completed: false,
+            reduce_motion: None,
+            window_close_behavior: WindowCloseBehavior::default(),
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            ui_scale: Self::DEFAULT_UI_SCALE,
+        }
+    }
 }
 
 impl UiSettings {
+    /// Minimum allowed overall UI scale factor (`75%`).
+    pub const MIN_UI_SCALE: f32 = 0.75;
+    /// Maximum allowed overall UI scale factor (`200%`).
+    pub const MAX_UI_SCALE: f32 = 2.0;
+    /// Default overall UI scale factor (`100%`).
+    pub const DEFAULT_UI_SCALE: f32 = 1.0;
+    /// Increment step used by zoom controls and the scaling slider (`5%`).
+    pub const UI_SCALE_STEP: f32 = 0.05;
+    /// Curated one-click UI scale presets.
+    pub const UI_SCALE_PRESETS: [f32; 7] = [0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0];
+
+    /// Clamps a raw UI scale factor into `[MIN_UI_SCALE, MAX_UI_SCALE]`, replacing non-finite
+    /// values with [`Self::DEFAULT_UI_SCALE`] and rounding to the nearest `0.01`.
+    #[inline]
+    pub fn clamp_ui_scale(scale: f32) -> f32 {
+        if !scale.is_finite() {
+            return Self::DEFAULT_UI_SCALE;
+        }
+        let clamped = scale.clamp(Self::MIN_UI_SCALE, Self::MAX_UI_SCALE);
+        (clamped * 100.0).round() / 100.0
+    }
+
+    /// Returns the sanitized overall UI scale factor (`0.75..=2.0`).
+    #[inline]
+    pub fn resolved_ui_scale(&self) -> f32 {
+        Self::clamp_ui_scale(self.ui_scale)
+    }
+
+    /// Returns the resolved overall UI scale expressed as an integer percentage (`75..=200`).
+    #[inline]
+    pub fn ui_scale_percent(&self) -> u16 {
+        let pct = (self.resolved_ui_scale() * 100.0)
+            .round()
+            .clamp(75.0, 200.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped finite percentage in 75.0..=200.0 fits cleanly in u16"
+        )]
+        {
+            pct as u16
+        }
+    }
+
+    /// Returns a copy with `ui_scale` clamped to safe bounds.
+    #[inline]
+    #[must_use]
+    pub fn clamped(&self) -> Self {
+        Self {
+            locale: self.locale,
+            oobe_completed: self.oobe_completed,
+            reduce_motion: self.reduce_motion,
+            window_close_behavior: self.window_close_behavior,
+            active_sessions_display: self.active_sessions_display,
+            ui_scale: self.resolved_ui_scale(),
+        }
+    }
+
     /// Resolves the active [`Locale`], falling back to [`Locale::detect_system`] when unset.
     #[inline]
     pub fn resolved_locale(&self) -> Locale {
@@ -144,6 +223,7 @@ mod tests {
             reduce_motion: Some(true),
             window_close_behavior: WindowCloseBehavior::ExitImmediately,
             active_sessions_display: ActiveSessionsDisplay::LeftList,
+            ui_scale: 1.25,
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
@@ -151,6 +231,7 @@ mod tests {
         assert!(toml_str.contains("reduce_motion = true"));
         assert!(toml_str.contains("window_close_behavior = \"exit_immediately\""));
         assert!(toml_str.contains("active_sessions_display = \"left_list\""));
+        assert!(toml_str.contains("ui_scale = 1.25"));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
@@ -164,6 +245,28 @@ mod tests {
             parsed.active_sessions_display,
             ActiveSessionsDisplay::LeftList
         );
+        assert_eq!(parsed.ui_scale_percent(), 125);
+    }
+
+    #[test]
+    fn ui_scale_defaults_to_one_and_clamps_non_finite_and_out_of_range() {
+        let legacy: AppConfig = toml::from_str("[ui]\nlocale = \"en\"\n").unwrap();
+        assert!((legacy.ui.ui_scale - 1.0).abs() < f32::EPSILON);
+        assert_eq!(legacy.ui.ui_scale_percent(), 100);
+
+        assert_eq!(UiSettings::clamp_ui_scale(f32::NAN), 1.0);
+        assert_eq!(UiSettings::clamp_ui_scale(f32::INFINITY), 1.0);
+        assert_eq!(UiSettings::clamp_ui_scale(0.1), UiSettings::MIN_UI_SCALE);
+        assert_eq!(UiSettings::clamp_ui_scale(5.0), UiSettings::MAX_UI_SCALE);
+        assert_eq!(UiSettings::clamp_ui_scale(1.254), 1.25);
+
+        let clamped = UiSettings {
+            ui_scale: 3.5,
+            ..UiSettings::default()
+        }
+        .clamped();
+        assert_eq!(clamped.ui_scale, 2.0);
+        assert_eq!(clamped.ui_scale_percent(), 200);
     }
 
     #[test]

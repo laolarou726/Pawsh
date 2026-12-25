@@ -19,6 +19,7 @@ use pawsh_ui::components::{
     SectionHeader, StatusDot, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
     WorkspaceRenderView, render_icon,
@@ -76,7 +77,7 @@ pub fn render_containers_sidebar(
                 .child(render_icon(IconName::Layers, ICON_TOOLBAR, theme.accent))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .truncate()
@@ -226,7 +227,7 @@ pub fn render_containers_sidebar(
         scroll = scroll.child(
             div()
                 .px(px(10.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.msg(ContainersKey::SidebarRefreshing)),
         );
@@ -368,7 +369,7 @@ pub fn render_containers_sidebar(
                 div()
                     .px(px(12.0))
                     .py(px(8.0))
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(msg),
             );
@@ -617,7 +618,7 @@ fn render_runtime_section(
         sec = sec.child(
             div()
                 .px(px(12.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(msg),
         );
@@ -643,7 +644,7 @@ fn render_runtime_section(
         sec = sec.child(
             div()
                 .px(px(12.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.msg(ContainersKey::SidebarNoContainers)),
         );
@@ -671,7 +672,7 @@ fn render_runtime_section(
                 div()
                     .px(px(12.0))
                     .pt(px(2.0))
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
                     .truncate()
@@ -825,7 +826,7 @@ fn render_container_row(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .truncate()
@@ -837,7 +838,7 @@ fn render_container_row(
         .child(
             div()
                 .min_w_0()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .truncate()
                 .child(subtitle),
@@ -853,7 +854,7 @@ fn render_container_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(if let Some(first_port) = container.ports.first() {
@@ -900,7 +901,7 @@ fn render_kubernetes_section(
         sec = sec.child(
             div()
                 .px(px(12.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(msg),
         );
@@ -921,7 +922,7 @@ fn render_kubernetes_section(
             sec = sec.child(
                 div()
                     .px(px(12.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
                     .child(view.msg(ContainersKey::SidebarNoContexts)),
             );
@@ -1043,7 +1044,7 @@ fn render_kubernetes_section(
         sec = sec.child(
             div()
                 .px(px(12.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.msg(ContainersKey::SidebarNoPods)),
         );
@@ -1110,7 +1111,7 @@ fn render_pod_card(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .truncate()
@@ -1122,7 +1123,7 @@ fn render_pod_card(
         .child(
             div()
                 .min_w_0()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .truncate()
                 .child(match pod.node.as_deref() {
@@ -1215,7 +1216,7 @@ fn render_pod_card(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(theme.text)
                             .truncate()
                             .child(cname.clone()),

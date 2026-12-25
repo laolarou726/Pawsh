@@ -21,6 +21,7 @@ use pawsh_ui::components::{
     SecretInput, StatusDot, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
 };
@@ -334,7 +335,7 @@ fn render_fingerprint_card(
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(theme.text_muted)
                             .child(view.msg(SshKey::HostkeyLabelHost)),
                     )
@@ -342,7 +343,7 @@ fn render_fingerprint_card(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .truncate()
@@ -360,7 +361,7 @@ fn render_fingerprint_card(
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
                         .child(view.msg(SshKey::HostkeyExpectedFp)),
@@ -377,7 +378,7 @@ fn render_fingerprint_card(
                         .border_1()
                         .border_color(glass.subtle_border)
                         .font_family(platform_mono_font())
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(expected.to_string())
                         .smooth_scroll(),
@@ -400,7 +401,7 @@ fn render_fingerprint_card(
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if expected_fp.is_some() {
                                 theme.danger
@@ -441,7 +442,7 @@ fn render_fingerprint_card(
                         glass.subtle_border
                     })
                     .font_family(platform_mono_font())
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text)
                     .child(received_fp.to_string())
                     .smooth_scroll(),
@@ -567,7 +568,7 @@ pub fn render_auth_modal(
                     .max_h(px(160.0))
                     .overflow_y_scroll()
                     .font_family(platform_mono_font())
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text)
                     .child(callout)
                     .smooth_scroll(),
@@ -816,7 +817,7 @@ pub fn render_hardware_key_touch_modal(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.msg(SshKey::Fido2Fingerprint)),
         )
@@ -835,7 +836,7 @@ pub fn render_hardware_key_touch_modal(
                         .min_w_0()
                         .text_right()
                         .font_family(platform_mono_font())
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text)
                         .truncate()
                         .child(prompt.fingerprint.clone()),
@@ -904,7 +905,7 @@ pub fn render_hardware_key_touch_modal(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.accent)
                                 .child(view.msg(SshKey::Fido2Waiting)),
@@ -956,7 +957,7 @@ fn render_kv_row(label: impl Into<SharedString>, value: &str, theme: &ResolvedTh
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(label.into()),
         )
@@ -966,7 +967,7 @@ fn render_kv_row(label: impl Into<SharedString>, value: &str, theme: &ResolvedTh
                 .min_w_0()
                 .text_right()
                 .font_family(platform_mono_font())
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text)
                 .truncate()
                 .child(value.to_string()),

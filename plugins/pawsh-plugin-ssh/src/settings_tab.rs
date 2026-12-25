@@ -21,6 +21,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, IconButton, SectionHeader,
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon,
 };
@@ -107,7 +108,7 @@ pub fn render_ssh_settings_tab(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.0))
+                            .text_size(ui_rem(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .truncate()
@@ -145,7 +146,7 @@ pub fn render_ssh_settings_tab(
     if !vault_status.available {
         status_card_body = status_card_body.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(vault_status.detail.clone()),
         );
@@ -181,7 +182,7 @@ pub fn render_ssh_settings_tab(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(ui_rem(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .truncate()
@@ -211,7 +212,7 @@ pub fn render_ssh_settings_tab(
     if discovered_agents.is_empty() {
         agents_body = agents_body.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(view.msg(SshKey::SettingsAgentsEmpty)),
         );
@@ -255,7 +256,7 @@ pub fn render_ssh_settings_tab(
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(12.0))
+                                            .text_size(ui_rem(12.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text)
                                             .truncate()
@@ -265,7 +266,7 @@ pub fn render_ssh_settings_tab(
                                         div()
                                             .min_w_0()
                                             .font_family(platform_mono_font())
-                                            .text_size(px(10.5))
+                                            .text_size(ui_rem(10.5))
                                             .text_color(theme.text_muted)
                                             .truncate()
                                             .child(agent.endpoint.display_path()),
@@ -372,7 +373,7 @@ pub fn render_ssh_settings_tab(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .truncate()
@@ -383,7 +384,7 @@ pub fn render_ssh_settings_tab(
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(sync_counts),
         );

@@ -17,6 +17,7 @@ use pawsh_ui::components::{
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, TextInput, ToggleRow,
     Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -80,7 +81,7 @@ pub fn render_mux_panel_modal(
     if active_sessions.is_empty() {
         active_sec = active_sec.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(view.msg(MuxKey::PanelNoActive)),
         );
@@ -121,7 +122,7 @@ pub fn render_mux_panel_modal(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.5))
+                                    .text_size(ui_rem(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .truncate()
@@ -137,7 +138,7 @@ pub fn render_mux_panel_modal(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(theme.text_muted)
                             .child(detail),
                     ),
@@ -411,7 +412,7 @@ fn render_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .child(label),

@@ -21,6 +21,7 @@ use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::surface::ProgressBar;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
+    ui_rem,
 };
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FocusHandle, FontWeight, Hsla,
@@ -239,19 +240,26 @@ impl RenderOnce for Modal {
             card_shadows.extend(focus_ring_style(&self.theme, self.theme.modal_bg).shadows);
         }
 
+        let scale = crate::tokens::window_ui_scale(window);
         let avail_h = (f32::from(window.viewport_size().height) - 40.0).max(0.0);
-        let card_max_h = self
-            .max_height
-            .map(|h| if avail_h > 0.0 { h.min(avail_h) } else { h });
+        let card_max_h = self.max_height.map(|h| {
+            let scaled = h * scale;
+            let clamped = if avail_h > 0.0 {
+                scaled.min(avail_h)
+            } else {
+                scaled
+            };
+            clamped / scale
+        });
 
         let mut card = div()
             .id("modal-card")
             .relative()
             .w_full()
-            .max_w(px(self.width.unwrap_or(self.max_width)))
-            .when_some(card_max_h, |d, h| d.max_h(px(h)))
+            .max_w(ui_rem(self.width.unwrap_or(self.max_width)))
+            .when_some(card_max_h, |d, h| d.max_h(ui_rem(h)))
             .when(card_max_h.is_none(), Styled::max_h_full)
-            .rounded(px(self.theme.radius_lg))
+            .rounded(ui_rem(self.theme.radius_lg))
             .overflow_hidden()
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.modal_bg))
             .border_1()
@@ -295,7 +303,7 @@ impl RenderOnce for Modal {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(1.0))
+                    .h(ui_rem(1.0))
                     .bg(self.theme.specular_rim),
             );
         }
@@ -304,20 +312,25 @@ impl RenderOnce for Modal {
         if self.title.is_some() || self.close_icon.is_some() {
             let mut header_left = div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0));
+                .gap(ui_rem(8.0));
             if let Some(ic) = self.icon {
                 header_left = header_left.child(render_svg_icon(ic, 17.0, self.theme.accent));
             }
-            let mut title_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
+            let mut title_col = div()
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(2.0));
             if let Some(title) = self.title {
                 title_col = title_col.child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .whitespace_nowrap()
-                        .text_size(px(14.0))
+                        .text_size(ui_rem(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.text)
                         .truncate()
@@ -327,9 +340,9 @@ impl RenderOnce for Modal {
             if let Some(sub) = self.subtitle {
                 title_col = title_col.child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .whitespace_nowrap()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(self.theme.text_muted)
                         .truncate()
                         .child(sub),
@@ -340,14 +353,14 @@ impl RenderOnce for Modal {
             let mut header = div()
                 .w_full()
                 .flex_shrink_0()
-                .px(px(16.0))
-                .py(px(12.0))
+                .px(ui_rem(16.0))
+                .py(ui_rem(12.0))
                 .border_b_1()
                 .border_color(self.theme.border_divider)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(header_left);
 
             if let Some(close_ic) = self.close_icon {
@@ -375,13 +388,13 @@ impl RenderOnce for Modal {
         let body = div()
             .id("modal-body")
             .flex_1()
-            .min_h(px(0.0))
-            .min_w(px(0.0))
-            .px(px(16.0))
-            .py(px(14.0))
+            .min_h(ui_rem(0.0))
+            .min_w(ui_rem(0.0))
+            .px(ui_rem(16.0))
+            .py(ui_rem(14.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(ui_rem(10.0))
             .children(self.children);
         let body_el: AnyElement = if self.scrollable {
             body.overflow_y_scroll().smooth_scroll().into_any_element()
@@ -396,14 +409,14 @@ impl RenderOnce for Modal {
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .px(ui_rem(16.0))
+                    .py(ui_rem(12.0))
                     .border_t_1()
                     .border_color(self.theme.border_divider)
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(footer),
             );
         }
@@ -447,7 +460,7 @@ impl RenderOnce for Modal {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(20.0))
+            .p(ui_rem(20.0))
             .child(card_el);
 
         if interactive {
@@ -558,10 +571,10 @@ impl RenderOnce for Popover {
         let panel = div()
             .id("popover-surface")
             .relative()
-            .when_some(self.width, |d, w| d.w(px(w)).max_w_full())
-            .when_some(self.max_height, |d, h| d.max_h(px(h)))
-            .p(px(self.padding))
-            .rounded(px(self.theme.radius_md))
+            .when_some(self.width, |d, w| d.w(ui_rem(w)).max_w_full())
+            .when_some(self.max_height, |d, h| d.max_h(ui_rem(h)))
+            .p(ui_rem(self.padding))
+            .rounded(ui_rem(self.theme.radius_md))
             .overflow_hidden()
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
             .border_1()
@@ -569,7 +582,7 @@ impl RenderOnce for Popover {
             .shadow(self.theme.popover_shadow(&policy))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .when(interactive, |d| {
                 d.occlude()
                     .cursor_default()
@@ -645,16 +658,16 @@ impl RenderOnce for Tooltip {
         let mut pill = div()
             .relative()
             .overflow_hidden()
-            .px(px(8.0))
-            .py(px(5.0))
-            .rounded(px(self.theme.radius_sm))
+            .px(ui_rem(8.0))
+            .py(ui_rem(5.0))
+            .rounded(ui_rem(self.theme.radius_sm))
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
             .border_1()
             .border_color(self.theme.border_overlay)
             .shadow(self.theme.popover_shadow(&policy))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 AcrylicBackdrop::new(
                     AcrylicSurfaceKind::FloatingPopover,
@@ -666,7 +679,7 @@ impl RenderOnce for Tooltip {
             .child(
                 div()
                     .whitespace_nowrap()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.text)
                     .child(self.text),
@@ -675,14 +688,14 @@ impl RenderOnce for Tooltip {
         if let Some(key) = self.shortcut {
             pill = pill.child(
                 gpui_kit::component::kbd::Kbd::label(key)
-                    .px(px(4.5))
-                    .py(px(1.0))
-                    .rounded(px(self.theme.radius_xs))
+                    .px(ui_rem(4.5))
+                    .py(ui_rem(1.0))
+                    .rounded(ui_rem(self.theme.radius_xs))
                     .bg(self.theme.pill_bg)
                     .border_1()
                     .border_color(self.theme.border_subtle)
                     .whitespace_nowrap()
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.text_muted),
             );
@@ -893,11 +906,16 @@ impl RenderOnce for Toast {
             _ => border,
         };
 
-        let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
+        let mut text_col = div()
+            .flex_1()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(2.0));
         if let Some(title) = self.title {
             text_col = text_col.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.text)
                     .child(title),
@@ -905,17 +923,17 @@ impl RenderOnce for Toast {
         }
         text_col = text_col.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(self.theme.text_muted)
                 .child(self.message),
         );
 
         let mut body_row = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .when_some(self.icon, |d, ic| {
                 d.child(render_svg_icon(ic, 15.0, accent_fg))
             })
@@ -951,18 +969,20 @@ impl RenderOnce for Toast {
             .role(gpui_kit::Role::Alert)
             .relative()
             .overflow_hidden()
-            .when(self.full_width, |d| d.w_full().min_w(px(0.0)))
-            .when(!self.full_width, |d| d.min_w(px(220.0)).max_w(px(360.0)))
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(self.theme.radius_md))
+            .when(self.full_width, |d| d.w_full().min_w(ui_rem(0.0)))
+            .when(!self.full_width, |d| {
+                d.min_w(ui_rem(220.0)).max_w(ui_rem(360.0))
+            })
+            .px(ui_rem(12.0))
+            .py(ui_rem(9.0))
+            .rounded(ui_rem(self.theme.radius_md))
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
             .border_1()
             .border_color(border_color)
             .shadow(self.theme.popover_shadow(&policy))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .when(interactive, |d| {
                 d.occlude()
                     .cursor_default()
@@ -1088,18 +1108,24 @@ impl ParentElement for DrawerContainer {
 }
 
 impl RenderOnce for DrawerContainer {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.progress.clamp(0.0, 1.0);
         if p <= 0.001 {
-            return div().w(px(0.0)).h_full().into_any_element();
+            return div().w(ui_rem(0.0)).h_full().into_any_element();
         }
         let policy = resolve_motion(self.motion, cx);
-        let full_w = self.width_px.max(0.0);
+        let scale = crate::tokens::window_ui_scale(window);
+        let vp_w = f32::from(window.viewport_size().width);
+        let full_w = if vp_w > 1.0 {
+            self.width_px.max(0.0).min((vp_w * 0.55 / scale).max(120.0))
+        } else {
+            self.width_px.max(0.0)
+        };
         let (visible_w, offset_x) = self.dock.slide_geometry(full_w, p);
 
         let inner = div()
             .relative()
-            .w(px(full_w))
+            .w(ui_rem(full_w))
             .h_full()
             .flex_shrink_0()
             .bg(self.theme.surface)
@@ -1119,10 +1145,10 @@ impl RenderOnce for DrawerContainer {
             ))
             .children(self.children);
 
-        let clipped = PrepaintMotionElement::new(inner, point(px(offset_x), px(0.0)), true);
+        let clipped = PrepaintMotionElement::new(inner, point(px(offset_x * scale), px(0.0)), true);
 
         div()
-            .w(px(visible_w))
+            .w(ui_rem(visible_w))
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
@@ -1213,14 +1239,14 @@ impl RenderOnce for CollapsibleSection {
             div()
                 .id("collapsible-header")
                 .w_full()
-                .px(px(6.0))
-                .py(px(6.0))
-                .rounded(px(radius_sm))
+                .px(ui_rem(6.0))
+                .py(ui_rem(6.0))
+                .rounded(ui_rem(radius_sm))
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .cursor_pointer()
                 .when_some(on_toggle, |d, cb| {
                     d.on_click(move |_, window, cx| cb(window, cx))
@@ -1228,10 +1254,10 @@ impl RenderOnce for CollapsibleSection {
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             with_motion_value(
                                 "collapsible-chevron",
@@ -1251,9 +1277,9 @@ impl RenderOnce for CollapsibleSection {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .whitespace_nowrap()
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text_color)
                                 .truncate()
@@ -1265,7 +1291,7 @@ impl RenderOnce for CollapsibleSection {
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(text_muted)
                             .child(right),
                     )
@@ -1278,11 +1304,11 @@ impl RenderOnce for CollapsibleSection {
             .content(
                 div()
                     .w_full()
-                    .min_w(px(0.0))
-                    .pl(px(14.0))
+                    .min_w(ui_rem(0.0))
+                    .pl(ui_rem(14.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .children(self.children),
             );
         if policy.enabled && policy.control_transitions && policy.allows_springs() {
@@ -1292,10 +1318,10 @@ impl RenderOnce for CollapsibleSection {
         div()
             .id(self.id)
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .child(header)
             .child(collapsible)
     }
@@ -1512,13 +1538,13 @@ impl RenderOnce for ListRow {
 
                     let mut text_col = div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .flex_col()
-                        .gap(px(if compact { 1.0 } else { 1.5 }));
+                        .gap(ui_rem(if compact { 1.0 } else { 1.5 }));
                     text_col = text_col.child(
                         div()
-                            .text_size(px(if compact { 12.0 } else { 12.5 }))
+                            .text_size(ui_rem(if compact { 12.0 } else { 12.5 }))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1532,7 +1558,7 @@ impl RenderOnce for ListRow {
                     if let Some(sub) = subtitle {
                         text_col = text_col.child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(if disabled {
                                     theme.disabled_text()
                                 } else if compact {
@@ -1549,20 +1575,20 @@ impl RenderOnce for ListRow {
                     let mut row = root
                         .id("list-row-body")
                         .w_full()
-                        .min_w(px(0.0))
-                        .px(px(if compact { 8.0 } else { 9.0 }))
-                        .py(px(if compact { 4.5 } else { 7.0 }))
-                        .rounded(px(theme.radius_sm))
+                        .min_w(ui_rem(0.0))
+                        .px(ui_rem(if compact { 8.0 } else { 9.0 }))
+                        .py(ui_rem(if compact { 4.5 } else { 7.0 }))
+                        .rounded(ui_rem(theme.radius_sm))
                         .bg(bg)
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(ui_rem(8.0))
                         .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                         .when_some(status_color, |d, color| {
                             d.child(
                                 div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
+                                    .w(ui_rem(6.0))
+                                    .h(ui_rem(6.0))
                                     .flex_shrink_0()
                                     .rounded_full()
                                     .bg(if disabled { color.alpha(0.45) } else { color }),
@@ -1607,7 +1633,7 @@ impl RenderOnce for ListRow {
                             .active(move |s| {
                                 let styled = s.bg(active_bg);
                                 if allow_detent {
-                                    styled.relative().top(px(0.5))
+                                    styled.relative().top(ui_rem(0.5))
                                 } else {
                                     styled
                                 }
@@ -1619,7 +1645,7 @@ impl RenderOnce for ListRow {
                     row
                 });
 
-                div().w_full().min_w(px(0.0)).child(row)
+                div().w_full().min_w(ui_rem(0.0)).child(row)
             },
         )
         .channel(MotionChannel::Control)

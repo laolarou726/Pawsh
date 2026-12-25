@@ -23,6 +23,7 @@ use pawsh_plugin_api::{
     StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::net::SocketAddr;
@@ -483,7 +484,7 @@ impl UiPlugin for MuxUiPlugin {
             .gap(px(5.0))
             .cursor_pointer()
             .whitespace_nowrap()
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text)
             .on_click(move |_ev, window, cx| {

@@ -18,6 +18,7 @@ use pawsh_ui::components::{
     ToggleRow, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -177,7 +178,7 @@ fn render_auto_configure_card(
                                 .child(
                                     div()
                                         .min_w(px(0.0))
-                                        .text_size(px(12.5))
+                                        .text_size(ui_rem(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(ct.text)
                                         .whitespace_nowrap()
@@ -189,7 +190,7 @@ fn render_auto_configure_card(
                                 .child(
                                     div()
                                         .min_w(px(0.0))
-                                        .text_size(px(11.0))
+                                        .text_size(ui_rem(11.0))
                                         .text_color(ct.text_muted)
                                         .whitespace_nowrap()
                                         .truncate()
@@ -201,7 +202,7 @@ fn render_auto_configure_card(
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .child(view.msg(CommandBlocksKey::SettingsShellAutoCardSubtitle)),
         );
@@ -416,7 +417,7 @@ pub fn render_settings_tab(
                 .bg(theme.window_bg)
                 .border_1()
                 .border_color(ct.border_subtle)
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_family(mono_font.clone())
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
@@ -454,7 +455,7 @@ pub fn render_settings_tab(
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(11.0))
+                                    .text_size(ui_rem(11.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ct.text)
                                     .child(target.label.clone()),
@@ -464,7 +465,7 @@ pub fn render_settings_tab(
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .font_family(mono_font.clone())
-                                    .text_size(px(10.5))
+                                    .text_size(ui_rem(10.5))
                                     .text_color(ct.text_muted)
                                     .whitespace_nowrap()
                                     .truncate()
@@ -507,7 +508,7 @@ pub fn render_settings_tab(
                         .min_w(px(0.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ct.text)
                                 .child(selected_shell.label()),
@@ -547,7 +548,7 @@ pub fn render_settings_tab(
             .border_color(ct.border_subtle)
             .overflow_scroll()
             .font_family(mono_font)
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .text_color(ct.text)
             .child(snippet_lines)
             .smooth_scroll(),

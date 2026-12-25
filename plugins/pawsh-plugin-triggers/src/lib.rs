@@ -15,6 +15,7 @@
 //! - Bilingual (`en` + `zh-CN`) Trigger Rules Manager UI with live sample-line rule tester and
 //!   firing/suppression audit log
 
+use pawsh_ui::ui_rem;
 pub mod engine;
 pub mod guardrails;
 pub mod i18n;
@@ -822,7 +823,7 @@ impl UiPlugin for TriggersUiPlugin {
                 .rounded(px(4.0))
                 .bg(bg)
                 .text_color(fg)
-                .text_size(px(9.5))
+                .text_size(ui_rem(9.5))
                 .font_weight(FontWeight::BOLD)
                 .flex_shrink_0()
                 .child(badge.label)
@@ -869,7 +870,7 @@ impl UiPlugin for TriggersUiPlugin {
                             .rounded(px(5.0))
                             .bg(color)
                             .text_color(fg)
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .font_weight(FontWeight::BOLD)
                             .child(badge.label),
                     )

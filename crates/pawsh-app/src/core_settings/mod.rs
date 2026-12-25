@@ -5,6 +5,7 @@
 //! Designed to scale cleanly to 13–30+ plugin settings tabs in both English and `zh-CN`
 //! with zero text overlap, zero horizontal clipping, and zero PTY resize storms.
 
+use pawsh_ui::ui_rem;
 pub mod about_tab;
 pub mod keybindings_tab;
 pub mod plugins_tab;
@@ -161,29 +162,46 @@ pub fn ordered_settings_tabs(ui_extensions: &UiExtensionRegistry) -> Vec<&str> {
 /// Computes responsive `(modal_width, modal_height, nav_rail_width)` from window viewport size.
 #[must_use]
 pub fn compute_settings_modal_geometry(viewport_w: f32, viewport_h: f32) -> (f32, f32, f32) {
+    compute_settings_modal_geometry_scaled(viewport_w, viewport_h, 1.0)
+}
+
+/// Computes responsive `(modal_width, modal_height, nav_rail_width)` scaled by `ui_scale`
+/// (`0.75..=2.0`) while clamping cleanly inside the window viewport.
+#[must_use]
+pub fn compute_settings_modal_geometry_scaled(
+    viewport_w: f32,
+    viewport_h: f32,
+    ui_scale: f32,
+) -> (f32, f32, f32) {
+    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
     let modal_w = if viewport_w.is_finite() && viewport_w > 1.0 {
         let max_fit = (viewport_w - 24.0).max(320.0);
         (viewport_w - 64.0)
-            .clamp(SETTINGS_MODAL_MIN_WIDTH, SETTINGS_MODAL_MAX_WIDTH)
+            .clamp(SETTINGS_MODAL_MIN_WIDTH * s, SETTINGS_MODAL_MAX_WIDTH * s)
             .min(max_fit)
     } else {
-        SETTINGS_PANEL_WIDTH
+        SETTINGS_PANEL_WIDTH * s
     };
     let modal_h = if viewport_h.is_finite() && viewport_h > 1.0 {
         let max_fit = (viewport_h - 24.0).max(280.0);
         (viewport_h - 72.0)
-            .clamp(SETTINGS_MODAL_MIN_HEIGHT, SETTINGS_MODAL_MAX_HEIGHT)
+            .clamp(SETTINGS_MODAL_MIN_HEIGHT * s, SETTINGS_MODAL_MAX_HEIGHT * s)
             .min(max_fit)
     } else {
-        SETTINGS_MODAL_DEFAULT_HEIGHT
+        SETTINGS_MODAL_DEFAULT_HEIGHT * s
     };
-    let nav_w = if modal_w < 640.0 {
-        SETTINGS_NAV_NARROW_WIDTH
-    } else if modal_w < 700.0 {
-        SETTINGS_NAV_COMPACT_WIDTH
+    let nav_w = if modal_w < 640.0 * s {
+        SETTINGS_NAV_NARROW_WIDTH * s
+    } else if modal_w < 700.0 * s {
+        SETTINGS_NAV_COMPACT_WIDTH * s
     } else {
-        SETTINGS_NAV_WIDTH
-    };
+        SETTINGS_NAV_WIDTH * s
+    }
+    .min((modal_w * 0.34).max(120.0));
     (modal_w, modal_h, nav_w)
 }
 
@@ -259,9 +277,10 @@ pub fn render_core_settings_modal(
     let exiting = modal_motion.presence_phase.is_exiting();
     let presence_p = modal_motion.presence_progress.clamp(0.0, 1.0);
 
-    let (modal_w, modal_h, nav_w) = compute_settings_modal_geometry(
+    let (modal_w, modal_h, nav_w) = compute_settings_modal_geometry_scaled(
         f32::from(view.viewport_size.width),
         f32::from(view.viewport_size.height),
+        view.ui_scale(),
     );
 
     let close_sink = sink.clone();
@@ -280,7 +299,7 @@ pub fn render_core_settings_modal(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(14.0))
+                .text_size(ui_rem(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .whitespace_nowrap()
@@ -497,6 +516,7 @@ pub fn render_core_settings_modal(
                 window_settings,
                 current_window_size,
                 ui_settings.active_sessions_display,
+                ui_settings.resolved_ui_scale(),
                 &view.terminal_settings.audio_bell,
                 i18n,
                 theme,
@@ -561,7 +581,7 @@ pub fn render_core_settings_modal(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(16.0))
+                .text_size(ui_rem(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .whitespace_nowrap()
@@ -581,7 +601,7 @@ pub fn render_core_settings_modal(
                 div()
                     .w_full()
                     .min_w(px(0.0))
-                    .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
+                    .max_w(ui_rem(SETTINGS_CONTENT_MAX_WIDTH))
                     .mx_auto()
                     .child(page_header)
                     .child(render_tab_body(slug)),
@@ -970,6 +990,18 @@ mod tests {
         assert_eq!(w_def, SETTINGS_PANEL_WIDTH);
         assert_eq!(h_def, SETTINGS_MODAL_DEFAULT_HEIGHT);
         assert_eq!(nav_def, SETTINGS_NAV_WIDTH);
+
+        // Scaled geometry grows proportionally and stays clamped inside smaller viewports.
+        let (w_big, h_big, nav_big) = compute_settings_modal_geometry_scaled(1920.0, 1200.0, 1.5);
+        assert_eq!(w_big, SETTINGS_MODAL_MAX_WIDTH * 1.5);
+        assert_eq!(h_big, SETTINGS_MODAL_MAX_HEIGHT * 1.5);
+        assert_eq!(nav_big, SETTINGS_NAV_WIDTH * 1.5);
+
+        let (w_clamped, h_clamped, nav_clamped) =
+            compute_settings_modal_geometry_scaled(1000.0, 700.0, 1.5);
+        assert_eq!(w_clamped, 960.0);
+        assert_eq!(h_clamped, 628.0);
+        assert!(nav_clamped <= w_clamped * 0.34 + 0.01);
     }
 
     #[test]

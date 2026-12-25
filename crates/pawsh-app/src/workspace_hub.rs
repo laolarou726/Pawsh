@@ -594,6 +594,7 @@ pub struct AppSharedContext {
     pub revision: u64,
     pub locale_revision: u64,
     pub appearance_revision: u64,
+    pub plugin_config_revision: u64,
     pub config_watch_revision: u64,
     pub last_config_watch_event: Option<Arc<SharedConfigWatchEvent>>,
     pub tab_transfer_revision: u64,
@@ -602,6 +603,7 @@ pub struct AppSharedContext {
     pub external_plugins_revision: u64,
     pub shared_motion_policy: Option<MotionPolicy>,
     pub ui_reduce_motion: Option<bool>,
+    pub shared_ui_scale: f32,
     pub shared_system_accent: Option<RgbColor>,
     pub shared_plugin_configs: HashMap<String, toml::Value>,
     pub runtime: Arc<Runtime>,
@@ -634,6 +636,8 @@ impl AppSharedContext {
     pub fn publish_plugin_config(&mut self, plugin_id: &str, config: toml::Value) {
         self.shared_plugin_configs
             .insert(plugin_id.to_string(), config);
+        self.plugin_config_revision = self.plugin_config_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
     }
 
     pub fn publish_config_watch_event(&mut self, event: ConfigWatchEvent) {
@@ -663,10 +667,12 @@ impl AppSharedContext {
         &mut self,
         motion: MotionPolicy,
         ui_reduce_motion: Option<bool>,
+        ui_scale: f32,
         system_accent: Option<RgbColor>,
     ) {
         self.shared_motion_policy = Some(motion);
         self.ui_reduce_motion = ui_reduce_motion;
+        self.shared_ui_scale = pawsh_config::UiSettings::clamp_ui_scale(ui_scale);
         self.shared_system_accent = system_accent;
         self.appearance_revision = self.appearance_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
@@ -1030,6 +1036,7 @@ mod tests {
             revision: 1,
             locale_revision: 1,
             appearance_revision: 1,
+            plugin_config_revision: 0,
             config_watch_revision: 0,
             last_config_watch_event: None,
             tab_transfer_revision: 0,
@@ -1038,6 +1045,7 @@ mod tests {
             external_plugins_revision: 0,
             shared_motion_policy: None,
             ui_reduce_motion: None,
+            shared_ui_scale: 1.0,
             shared_system_accent: None,
             shared_plugin_configs: HashMap::new(),
             runtime,
@@ -1056,7 +1064,7 @@ mod tests {
         };
 
         let accent = RgbColor::from_u32(0xA3671E);
-        shared.bump_appearance_revision(MotionPolicy::instant(), Some(false), Some(accent));
+        shared.bump_appearance_revision(MotionPolicy::instant(), Some(false), 1.0, Some(accent));
         assert_eq!(shared.appearance_revision, 2);
         assert_eq!(shared.revision, 2);
         assert_eq!(shared.shared_system_accent, Some(accent));

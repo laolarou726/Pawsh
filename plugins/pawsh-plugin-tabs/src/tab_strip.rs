@@ -26,6 +26,7 @@ use pawsh_ui::components::{IconSource, TabPill, TooltipView};
 use pawsh_ui::motion::{
     MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, IconName, ResolvedTheme, TabSummary, WorkspaceRenderView,
     render_icon, render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color,
@@ -74,7 +75,7 @@ impl Render for TabDragPreview {
                 div()
                     .max_w(px(180.0))
                     .min_w(px(0.0))
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(if self.is_group {
                         FontWeight::SEMIBOLD
                     } else {
@@ -93,7 +94,7 @@ impl Render for TabDragPreview {
                     .py(px(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.22))
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .child(count.to_string()),
@@ -115,7 +116,7 @@ impl Render for TabDragPreview {
                     .py(px(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.26))
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .whitespace_nowrap()
@@ -470,7 +471,7 @@ fn render_group_chip(
             let mut el = div()
                 .id(ElementId::from(("tabs-group-chip", group_id)))
                 .relative()
-                .h(px(chip_h))
+                .h(ui_rem(chip_h))
                 .px(px(8.0))
                 .rounded(px(radius_sm))
                 .bg(lerp_hsla(chip_bg, chip_hover_bg, hover_t))
@@ -593,7 +594,7 @@ fn render_group_chip(
                     div()
                         .max_w(px(96.0))
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(chip_label_fg)
                         .whitespace_nowrap()
@@ -607,7 +608,7 @@ fn render_group_chip(
                         .px(px(4.0))
                         .rounded_full()
                         .bg(group_color.alpha(0.28))
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(chip_text)
                         .child(chip_count_text),
@@ -1037,7 +1038,7 @@ fn render_compact_pinned_pill(
             let mut el = div()
                 .id(ElementId::from(("tabs-pinned-pill", tab_num)))
                 .relative()
-                .h(px(pill_h))
+                .h(ui_rem(pill_h))
                 .w(px(36.0))
                 .rounded(px(radius_sm))
                 .bg(lerp_hsla(bg, hover_bg, hover_t))
@@ -1124,7 +1125,7 @@ fn render_unread_hint(
                 .bg(theme.accent.alpha(0.22))
                 .border_1()
                 .border_color(theme.accent.alpha(0.45))
-                .text_size(px(9.5))
+                .text_size(ui_rem(9.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.accent)
                 .child(view.msg(TabsKey::SidebarUnreadBadge))

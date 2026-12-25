@@ -27,6 +27,7 @@ use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
     lerp_hsla, with_hover_motion, with_motion_value,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
     PANE_HEADER_HEIGHT, ResolvedTheme, TabSummary, WorkspaceRenderView, status_dot_color,
@@ -843,7 +844,7 @@ fn render_pane_header(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(title_fg)
                         .whitespace_nowrap()
@@ -861,7 +862,7 @@ fn render_pane_header(
 
             div().w_full().flex_shrink_0().child(
                 root.id(("pane-hdr", pane_key))
-                    .h(px(PANE_HEADER_HEIGHT))
+                    .h(ui_rem(PANE_HEADER_HEIGHT))
                     .w_full()
                     .flex_shrink_0()
                     .overflow_hidden()

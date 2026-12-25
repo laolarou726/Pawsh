@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, TextEditState, TextInput,
     Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -362,7 +363,7 @@ pub fn render_rdp_connect_modal(
     if config.profiles.is_empty() {
         saved_col = saved_col.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .child(view.msg(RdpKey::DialogNoSaved)),
         );
@@ -893,7 +894,7 @@ fn labeled_block(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
                 .child(label),
@@ -929,7 +930,7 @@ pub fn render_text_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .child(label.into()),
@@ -996,7 +997,7 @@ pub fn render_secret_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .child(label.into()),

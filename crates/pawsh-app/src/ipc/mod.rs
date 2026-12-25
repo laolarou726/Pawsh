@@ -363,6 +363,9 @@ mod tests {
                 cwd: Some("/workspace".to_string()),
                 profile: Some("PowerShell".to_string()),
                 command: Some("git status".to_string()),
+                exec: Some(vec!["htop".to_string(), "-d".to_string(), "10".to_string()]),
+                title: Some("Monitor".to_string()),
+                hold: true,
             }))
             .expect("new-tab");
         assert!(matches!(r2, IpcResponseData::TabOpened { .. }));

@@ -27,6 +27,7 @@ use pawsh_ui::icons::{ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon}
 use pawsh_ui::theme_runtime::{
     GlassTokens, ResolvedTheme, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
+use pawsh_ui::ui_rem;
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
@@ -173,7 +174,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
 
     let mut bar = div()
         .id("pawsh-titlebar")
-        .h(px(bar_h))
+        .h(ui_rem(bar_h))
         .w_full()
         .overflow_hidden()
         .flex()
@@ -381,13 +382,13 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     bar = bar.child(
         div()
             .id("titlebar-new-tab-group")
-            .ml(px(3.0))
-            .h(px(ctrl_h))
+            .ml(ui_rem(3.0))
+            .h(ui_rem(ctrl_h))
             .flex_shrink_0()
             .flex()
             .flex_row()
             .items_stretch()
-            .rounded(px(6.0))
+            .rounded(ui_rem(6.0))
             .border_1()
             .border_color(glass.subtle_border)
             .bg(glass.control_bg)
@@ -401,7 +402,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
                     let icon_fg = lerp_hsla(tab_inactive_text, icon_hover_fg, hover_t);
                     div()
                         .id("titlebar-new-tab")
-                        .w(px(26.0))
+                        .w(ui_rem(26.0))
                         .h_full()
                         .bg(bg)
                         .flex()
@@ -443,7 +444,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
                     let bg = lerp_hsla(menu_active_bg, plus_hover_bg, hover_t);
                     div()
                         .id("titlebar-profile-menu")
-                        .w(px(20.0))
+                        .w(ui_rem(20.0))
                         .h_full()
                         .flex()
                         .items_center()
@@ -594,8 +595,9 @@ pub fn render_local_profiles_popover(
 
     let vp_w: f32 = view.viewport_size.width.into();
     let vp_h: f32 = view.viewport_size.height.into();
-    let popover_w = (vp_w - 24.0).clamp(240.0, 352.0);
-    let popover_max_h = (vp_h - TITLEBAR_HEIGHT - 20.0).max(200.0);
+    let scale = view.ui_scale();
+    let popover_w = (vp_w - 24.0).clamp(240.0, 352.0 * scale);
+    let popover_max_h = (vp_h - TITLEBAR_HEIGHT * scale - 20.0).max(200.0);
     let lists_budget = (popover_max_h - 180.0).max(112.0);
     let (list_max_h, workspaces_max_h) = if recent_workspaces.is_empty() {
         ((lists_budget - 34.0).clamp(80.0, 280.0), 44.0)
@@ -625,7 +627,7 @@ pub fn render_local_profiles_popover(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
@@ -686,7 +688,7 @@ pub fn render_local_profiles_popover(
             div()
                 .px(px(8.0))
                 .py(px(10.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text_muted)
                 .child(view.msg(AppSettingsKey::ProfilesEmpty)),
         );
@@ -814,7 +816,7 @@ pub fn render_local_profiles_popover(
                         trailing = trailing.child(
                             div()
                                 .whitespace_nowrap()
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(text_muted)
                                 .child(hint),
                         );
@@ -841,7 +843,7 @@ pub fn render_local_profiles_popover(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.0))
-                                        .text_size(px(12.0))
+                                        .text_size(ui_rem(12.0))
                                         .font_weight(if is_default {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -881,7 +883,7 @@ pub fn render_local_profiles_popover(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
@@ -943,7 +945,7 @@ pub fn render_local_profiles_popover(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(11.5))
+                            .text_size(ui_rem(11.5))
                             .text_color(text_muted)
                             .whitespace_nowrap()
                             .truncate()
@@ -952,7 +954,7 @@ pub fn render_local_profiles_popover(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(accent)
                             .whitespace_nowrap()
@@ -1131,7 +1133,7 @@ pub fn render_local_profiles_popover(
                             div()
                                 .w_full()
                                 .min_w(px(0.0))
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(if is_pinned {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1148,7 +1150,7 @@ pub fn render_local_profiles_popover(
                             div()
                                 .w_full()
                                 .min_w(px(0.0))
-                                .text_size(px(10.0))
+                                .text_size(ui_rem(10.0))
                                 .text_color(text_muted)
                                 .whitespace_nowrap()
                                 .truncate()
@@ -1210,7 +1212,7 @@ pub fn render_local_profiles_popover(
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(new_win_text)
                 .child(
@@ -1236,7 +1238,7 @@ pub fn render_local_profiles_popover(
                 .child(
                     div()
                         .whitespace_nowrap()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(new_win_icon_fg)
                         .child(if cfg!(target_os = "macos") {
                             "⌘N"
@@ -1273,7 +1275,7 @@ pub fn render_local_profiles_popover(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(manage_accent)
                 .child(render_icon(IconName::Settings, ICON_INLINE, manage_accent))
@@ -1446,7 +1448,7 @@ impl Render for CoreTabDragPreview {
                 div()
                     .max_w(px(180.0))
                     .min_w(px(0.0))
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.fg)
                     .whitespace_nowrap()
@@ -1466,7 +1468,7 @@ impl Render for CoreTabDragPreview {
                     .py(px(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.24))
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .whitespace_nowrap()
@@ -1845,11 +1847,11 @@ fn render_right_toolbar(
         row = row.child(
             div()
                 .id("titlebar-env-badge")
-                .h(px(20.0))
-                .max_w(px(badge_max_w))
-                .px(px(7.0))
-                .mr(px(4.0))
-                .rounded(px(5.0))
+                .h(ui_rem(20.0))
+                .max_w(ui_rem(badge_max_w))
+                .px(ui_rem(7.0))
+                .mr(ui_rem(4.0))
+                .rounded(ui_rem(5.0))
                 .bg(rgb_to_hsla(badge_rgb, 0.22))
                 .border_1()
                 .border_color(rgb_to_hsla(badge_rgb, 0.65))
@@ -1870,7 +1872,7 @@ fn render_right_toolbar(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -1927,13 +1929,13 @@ fn render_right_toolbar(
                 let cur_bg = lerp_hsla(badge_bg, badge_hover, hover_t);
                 div()
                     .id("titlebar-update-badge")
-                    .h(px(24.0))
-                    .max_w(px(badge_max_w))
-                    .px(px(7.0))
-                    .mr(px(3.0))
+                    .h(ui_rem(24.0))
+                    .max_w(ui_rem(badge_max_w))
+                    .px(ui_rem(7.0))
+                    .mr(ui_rem(3.0))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .rounded(px(6.0))
+                    .rounded(ui_rem(6.0))
                     .bg(cur_bg)
                     .border_1()
                     .border_color(badge_border)
@@ -1963,7 +1965,7 @@ fn render_right_toolbar(
                     .child(
                         div()
                             .min_w(px(0.0))
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(badge_fg)
                             .whitespace_nowrap()

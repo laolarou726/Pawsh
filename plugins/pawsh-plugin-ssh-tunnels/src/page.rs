@@ -23,6 +23,7 @@ use pawsh_ui::motion::{
     MotionChannel, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset, lerp_hsla,
     with_hover_motion, with_motion_value,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
     TextEditState, Tone, WorkspaceRenderView, render_icon,
@@ -254,7 +255,7 @@ pub fn render_status_segment(
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if has_active { text_fg } else { muted_fg })
                         .whitespace_nowrap()
@@ -265,7 +266,7 @@ pub fn render_status_segment(
                 seg = seg.child(
                     div()
                         .font_family(platform_mono_font())
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(muted_fg)
                         .whitespace_nowrap()
                         .child(format!("· {rates}")),
@@ -403,7 +404,7 @@ pub fn render_tunnels_page(
                         .child(
                             div()
                                 .min_w_0()
-                                .text_size(px(16.0))
+                                .text_size(ui_rem(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .truncate()
@@ -728,7 +729,7 @@ fn kpi_card(
         .child(
             div()
                 .min_w_0()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .truncate()
@@ -738,7 +739,7 @@ fn kpi_card(
             div()
                 .min_w_0()
                 .font_family(platform_mono_font())
-                .text_size(px(16.5))
+                .text_size(ui_rem(16.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(value_color)
                 .truncate()
@@ -749,7 +750,7 @@ fn kpi_card(
             div()
                 .min_w_0()
                 .font_family(platform_mono_font())
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(cap_color)
                 .truncate()
                 .child(cap),
@@ -846,7 +847,7 @@ fn render_tunnel_card(
             div()
                 .min_w_0()
                 .max_w_full()
-                .text_size(px(13.5))
+                .text_size(ui_rem(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .truncate()
@@ -976,7 +977,7 @@ fn render_tunnel_card(
                 .border_1()
                 .border_color(ct.border_subtle)
                 .font_family(platform_mono_font())
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .truncate()
@@ -989,7 +990,7 @@ fn render_tunnel_card(
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(render_icon(IconName::Server, ICON_SM, theme.text_muted).flex_shrink_0())
                 .child(div().min_w_0().truncate().child(host_label)),
@@ -1004,7 +1005,7 @@ fn render_tunnel_card(
         .flex_wrap()
         .gap(px(14.0))
         .font_family(platform_mono_font())
-        .text_size(px(10.5))
+        .text_size(ui_rem(10.5))
         .text_color(theme.text_muted)
         .child(
             div()
@@ -1097,7 +1098,7 @@ fn render_tunnel_card(
     {
         inner = inner.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(notes.clone()),
         );
@@ -1422,7 +1423,7 @@ fn render_editor_drawer(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.0))
+                .text_size(ui_rem(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .truncate()
@@ -1553,7 +1554,7 @@ fn render_text_input(
         .child(
             div()
                 .min_w_0()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(label_color)
                 .whitespace_nowrap()

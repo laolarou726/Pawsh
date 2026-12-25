@@ -22,6 +22,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{
     MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WhenExt,
     WorkspaceRenderView, render_icon,
@@ -125,7 +126,7 @@ pub fn render_shortcuts_hud_overlay(
         )
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(ui_rem(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .whitespace_nowrap()
@@ -159,7 +160,7 @@ pub fn render_shortcuts_hud_overlay(
         }
         header_left = header_left.child(trigger_pills).child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
                 .child(view.msg(ShortcutsHudKey::HudReleaseToDismiss)),
@@ -575,7 +576,7 @@ fn render_category_card(
                 .child(render_icon(category.icon(), 13.0, ct.accent))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .child(view.msg(category.key())),
@@ -583,7 +584,7 @@ fn render_category_card(
         )
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(ct.text_muted)
                 .child(entries.len().to_string()),
         );
@@ -649,7 +650,7 @@ fn render_shortcut_row(
                 .px(px(5.0))
                 .py(px(1.5))
                 .rounded(px(4.0))
-                .text_size(px(10.0))
+                .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
                 .child(view.msg(ShortcutsHudKey::HudUnboundDash)),
         );
@@ -680,7 +681,7 @@ fn render_shortcut_row(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .text_color(ct.text)
                 .whitespace_nowrap()
                 .truncate()
@@ -743,7 +744,7 @@ fn render_keycap(label: &str, ct: &ComponentTheme, accented: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(10.5))
+        .text_size(ui_rem(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .whitespace_nowrap()

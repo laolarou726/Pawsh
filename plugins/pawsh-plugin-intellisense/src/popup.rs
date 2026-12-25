@@ -23,6 +23,7 @@ use pawsh_ui::components::Badge;
 use pawsh_ui::motion::{
     MotionPolicy, PopoverEdge, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, GlassTokens, HostActionSink, IconName,
     PaneOverlayContext, ResolvedTheme, Tone, WhenExt, WorkspaceRenderView, render_icon,
@@ -971,7 +972,7 @@ fn render_signature_pill_v2(
                     .rounded(px(ct.radius_xs))
                     .bg(ct.pill_bg)
                     .font_family(mono)
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .whitespace_nowrap()
                     .child(flag_label.to_string()),
@@ -983,7 +984,7 @@ fn render_signature_pill_v2(
             div()
                 .flex_shrink_0()
                 .font_family(mono)
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.accent)
                 .whitespace_nowrap()
@@ -995,7 +996,7 @@ fn render_signature_pill_v2(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .whitespace_nowrap()
                     .truncate()
@@ -1028,7 +1029,7 @@ fn render_signature_pill_v2(
                     .flex_1()
                     .min_w(px(0.0))
                     .font_family(mono)
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text)
                     .whitespace_nowrap()
                     .truncate()
@@ -1101,7 +1102,7 @@ fn render_signature_header_strip(
         .items_center()
         .gap(px(0.0))
         .font_family(mono)
-        .text_size(px(11.0));
+        .text_size(ui_rem(11.0));
 
     for (slice, is_active) in runs {
         let mut span = div()
@@ -1137,7 +1138,7 @@ fn render_signature_header_strip(
                 .flex_row()
                 .items_center()
                 .gap(px(3.0))
-                .text_size(px(10.0))
+                .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
                 .child(render_icon(IconName::RefreshCw, 10.0, ct.text_muted))
                 .when(popup_width >= 360.0, |d| d.child(loading_label)),
@@ -1250,7 +1251,7 @@ fn render_selected_docs_strip(
                 .flex_1()
                 .min_w(px(0.0))
                 .font_family(mono)
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .whitespace_nowrap()
@@ -1292,7 +1293,7 @@ fn render_selected_docs_strip(
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .line_height(px(14.5))
                 .text_color(ct.text_muted)
                 .child(item.description.clone()),
@@ -1382,7 +1383,7 @@ fn render_footer_strip_v2(
         div()
             .flex_shrink_0()
             .whitespace_nowrap()
-            .text_size(px(10.0))
+            .text_size(ui_rem(10.0))
             .text_color(theme.text_muted)
             .child(counter),
     );
@@ -1401,7 +1402,7 @@ fn render_footer_strip_v2(
         .items_center()
         .justify_between()
         .gap(px(6.0))
-        .text_size(px(10.5))
+        .text_size(ui_rem(10.5))
         .text_color(theme.text_muted)
         .child(hints_row)
         .child(right_meta)
@@ -1435,7 +1436,7 @@ fn render_completion_row_v2(
         .flex_row()
         .items_center()
         .overflow_hidden()
-        .text_size(px(12.0));
+        .text_size(ui_rem(12.0));
 
     let runs = split_highlight_runs(&item.label, &item.match_indices);
     for (slice, matched) in runs {
@@ -1541,7 +1542,7 @@ fn render_completion_row_v2(
                     div()
                         .min_w(px(0.0))
                         .max_w(px(desc_max_w))
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()
                         .truncate()

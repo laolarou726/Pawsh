@@ -14,6 +14,7 @@ use gpui_kit::{
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{Banner, Button, ButtonVariant, Card, ControlSize, Modal, Tone};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -173,14 +174,14 @@ fn render_tls_cert_modal(
         .gap(px(6.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .child(view.msg(RdpKey::PromptTlsFingerprint)),
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(info.fingerprint_display.clone()),
@@ -190,14 +191,14 @@ fn render_tls_cert_modal(
         card_col = card_col
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.danger)
                     .child(view.msg(RdpKey::PromptTlsExpectedFingerprint)),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(prev.clone()),
             );
@@ -206,14 +207,14 @@ fn render_tls_cert_modal(
     card_col = card_col
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .child(view.msg(RdpKey::PromptTlsReason)),
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(info.validation_error.clone()),
         );

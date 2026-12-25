@@ -19,6 +19,7 @@ use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{HostAction, PluginDescriptor, PluginState};
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, I18nUiExt};
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
@@ -560,7 +561,7 @@ fn render_plugin_card(
         .child(
             div()
                 .min_w(px(0.0))
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if desc.enabled || is_faulted {
                     theme.text
@@ -575,7 +576,7 @@ fn render_plugin_card(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(10.0))
+                .text_size(ui_rem(10.0))
                 .text_color(theme.text_muted.alpha(0.75))
                 .child(format!("v{}", manifest.version)),
         );
@@ -643,7 +644,7 @@ fn render_plugin_card(
                         div()
                             .w_full()
                             .min_w(px(0.0))
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(if desc.enabled || is_faulted {
                                 theme.text_muted
                             } else {

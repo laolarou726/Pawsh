@@ -154,6 +154,23 @@ impl ResolvedTheme {
         }
     }
 
+    /// Returns a cloned [`ResolvedTheme`] carrying the requested overall `ui_scale` factor
+    /// (`0.75..=2.0`) and a fresh `theme_gen` so `sync_gpui_kit_theme` updates `KitTheme` sizing.
+    #[must_use]
+    pub fn with_ui_scale(&self, ui_scale: f32) -> Self {
+        let clamped = if ui_scale.is_finite() && ui_scale > 0.0 {
+            ui_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        };
+        let mut next = self.clone();
+        if (next.components.ui_scale - clamped).abs() > 0.0005 {
+            next.components.ui_scale = clamped;
+            next.theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
+        }
+        next
+    }
+
     /// Computes all Z0–Z5 surface tokens, quiet native chrome tokens, and the `[Hsla; 256]` LUT.
     pub fn resolve(palette: &ThemePalette, surface_style: &SurfaceStyle) -> Self {
         let surface_style = surface_style.clamped();
@@ -303,6 +320,7 @@ impl ResolvedTheme {
             } else {
                 0.0
             },
+            ui_scale: 1.0,
         };
 
         Self {

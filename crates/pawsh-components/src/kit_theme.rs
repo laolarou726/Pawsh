@@ -66,8 +66,11 @@ pub fn apply_component_theme_to_kit(
     ct: &ComponentTheme,
     policy: Option<MotionPolicy>,
 ) {
-    theme.radius = px(ct.radius_sm);
-    theme.radius_lg = px(ct.radius_md);
+    let scale = ct.ui_scale_clamped();
+    theme.font_size = px(16.0 * scale);
+    theme.mono_font_size = px(13.0 * scale);
+    theme.radius = px(ct.radius_sm * scale);
+    theme.radius_lg = px(ct.radius_md * scale);
     theme.window_radius = px(0.0);
     theme.shadow = ct.shadow_alpha > 0.0;
     theme.focus_ring = true;

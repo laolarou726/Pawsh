@@ -170,6 +170,30 @@ pawsh_core::define_catalog! {
             en: "Reset terminal font size to default",
             zh_cn: "恢复默认终端字体大小",
         },
+        CoreUiScaleInTitle => "core.ui_scale_in.title" {
+            en: "Increase UI Scale",
+            zh_cn: "放大界面缩放",
+        },
+        CoreUiScaleInDesc => "core.ui_scale_in.desc" {
+            en: "Scale the overall interface up (status bar, settings, tooltips, and command block pills)",
+            zh_cn: "放大整体界面（状态栏、设置、提示框与命令块操作按钮）",
+        },
+        CoreUiScaleOutTitle => "core.ui_scale_out.title" {
+            en: "Decrease UI Scale",
+            zh_cn: "缩小界面缩放",
+        },
+        CoreUiScaleOutDesc => "core.ui_scale_out.desc" {
+            en: "Scale the overall interface down (status bar, settings, tooltips, and command block pills)",
+            zh_cn: "缩小整体界面（状态栏、设置、提示框与命令块操作按钮）",
+        },
+        CoreUiScaleResetTitle => "core.ui_scale_reset.title" {
+            en: "Reset UI Scale (100%)",
+            zh_cn: "重置界面缩放 (100%)",
+        },
+        CoreUiScaleResetDesc => "core.ui_scale_reset.desc" {
+            en: "Reset overall interface scaling back to 100%",
+            zh_cn: "将整体界面缩放重置为 100%",
+        },
         CoreNextTabTitle => "core.next_tab.title" {
             en: "Next Tab",
             zh_cn: "下一个标签页",

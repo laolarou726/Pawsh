@@ -20,6 +20,7 @@ use pawsh_core::TabId;
 use pawsh_plugin_api::{HostAction, WorkspaceHub};
 use pawsh_ui::components::{ButtonVariant, IconButton, SectionHeader, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme,
     TabSummary, WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag,
@@ -148,7 +149,7 @@ pub fn render_tabs_sidebar(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -495,7 +496,7 @@ fn render_sidebar_group_header(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_col)
                         .whitespace_nowrap()
@@ -504,7 +505,7 @@ fn render_sidebar_group_header(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(text_muted)
                         .child(count.to_string()),
                 );
@@ -818,7 +819,7 @@ fn render_sidebar_tab_node(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(if tab_is_active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -851,7 +852,7 @@ fn render_sidebar_tab_node(
                         .px(px(4.0))
                         .rounded(px(4.0))
                         .bg(pill_bg)
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .text_color(text_muted)
                         .child(format!("{pane_count}×")),
                 );
@@ -955,7 +956,7 @@ fn render_sidebar_tab_node(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(pane_title_fg)
                             .whitespace_nowrap()
                             .truncate()

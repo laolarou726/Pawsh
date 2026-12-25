@@ -12,6 +12,7 @@
 //! - `--theme <id>` startup CLI flag
 //! - `provide_theme_palette()` (falls back to `ThemePalette::core_default()` when disabled)
 
+use pawsh_ui::ui_rem;
 pub mod builtins;
 pub mod color_math;
 pub mod colors_tab;
@@ -656,7 +657,7 @@ impl UiPlugin for ThemesUiPlugin {
                         .flex_row()
                         .items_center()
                         .gap(px(5.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(pawsh_ui::motion::lerp_hsla(fg, hover_fg, hover_t))
                         .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
                         .on_click(move |_ev, window, cx| {

@@ -11,6 +11,7 @@
 //!   status bar recording indicator, Play/Pause, deterministic Seek Bar, Speed Control
 //!   (`0.5x`, `1x`, `1.5x`, `2x`, `4x`), elapsed/total duration, and recent recordings browser.
 
+use pawsh_ui::ui_rem;
 pub mod config;
 pub mod i18n;
 pub mod logger;
@@ -1037,7 +1038,7 @@ impl UiPlugin for RecorderUiPlugin {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .text_color(fg)
                             .whitespace_nowrap()
                             .child(label),
@@ -1068,7 +1069,7 @@ impl UiPlugin for RecorderUiPlugin {
                     })
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(ui_rem(10.0))
                             .text_color(fg)
                             .whitespace_nowrap()
                             .child(view.msg(RecorderKey::StatusAutolog)),

@@ -33,6 +33,7 @@ use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset,
     TransitionPreset, lerp_hsla, with_hover_motion, with_hover_motion_cx, with_motion_value,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
     render_icon,
@@ -162,7 +163,7 @@ pub fn render_drawer(
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .truncate()
@@ -474,7 +475,7 @@ pub fn render_workspace_view(
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(14.0))
+                        .text_size(ui_rem(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .truncate()
@@ -697,7 +698,7 @@ fn render_connection_strip(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text)
                         .truncate()
                         .child(status_text),
@@ -1500,7 +1501,7 @@ fn render_local_nav_bar(
                 .overflow_hidden()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
@@ -1530,7 +1531,7 @@ fn render_local_nav_bar(
                                 .flex()
                                 .items_center()
                                 .font_family(platform_mono_font())
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(lerp_hsla(rest_fg, hover_fg, hover_t))
                                 .cursor_pointer()
@@ -1671,7 +1672,7 @@ fn render_remote_nav_bar(
     if !compact {
         left_group = left_group.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.accent)
                 .whitespace_nowrap()
@@ -2000,7 +2001,7 @@ fn render_local_row(
         div()
             .w(px(COL_SIZE_WIDTH))
             .font_family(platform_mono_font())
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .text_color(theme.text_muted)
             .text_right()
             .whitespace_nowrap()
@@ -2013,7 +2014,7 @@ fn render_local_row(
             div()
                 .w(px(COL_MODIFIED_WIDTH))
                 .font_family(platform_mono_font())
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -2259,7 +2260,7 @@ fn render_remote_row(
         div()
             .w(px(COL_SIZE_WIDTH))
             .font_family(platform_mono_font())
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .text_color(theme.text_muted)
             .text_right()
             .whitespace_nowrap()
@@ -2273,7 +2274,7 @@ fn render_remote_row(
             div()
                 .w(px(COL_PERMS_WIDTH))
                 .font_family(platform_mono_font())
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -2286,7 +2287,7 @@ fn render_remote_row(
             div()
                 .w(px(COL_MODIFIED_WIDTH))
                 .font_family(platform_mono_font())
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -2564,7 +2565,7 @@ fn render_transfer_queue(
                         .child(
                             div()
                                 .min_w_0()
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text_fg)
                                 .truncate()
@@ -2699,7 +2700,7 @@ fn render_transfer_queue(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(11.0))
+                                            .text_size(ui_rem(11.0))
                                             .text_color(theme.text)
                                             .truncate()
                                             .child(SharedString::from(item.label.clone())),
@@ -2715,7 +2716,7 @@ fn render_transfer_queue(
                                         div()
                                             .max_w(px(if compact { 130.0 } else { 220.0 }))
                                             .font_family(platform_mono_font())
-                                            .text_size(px(10.5))
+                                            .text_size(ui_rem(10.5))
                                             .text_color(status_color)
                                             .truncate()
                                             .child(detail),
@@ -2811,7 +2812,7 @@ fn sort_header_cell(
         let mut el = div()
             .id("sftp-sort-body")
             .cursor_pointer()
-            .text_size(px(10.5))
+            .text_size(ui_rem(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(lerp_hsla(rest_fg, hover_fg, hover_t))
             .whitespace_nowrap()

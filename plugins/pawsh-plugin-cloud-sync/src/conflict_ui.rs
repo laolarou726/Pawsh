@@ -17,6 +17,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, CardRow, ControlSize, EmptyState, Modal, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -226,7 +227,7 @@ pub fn render_conflict_diff_modal(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .truncate()
@@ -302,14 +303,14 @@ fn render_field_conflict_row(
         .child(Badge::new(cat_label, comp).tone(Tone::Accent))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(conflict.item_label.clone()),
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(format!("· {}", conflict.field_path)),
         );
@@ -371,7 +372,7 @@ fn render_field_conflict_row(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if local_chosen {
                             theme.accent
@@ -405,7 +406,7 @@ fn render_field_conflict_row(
         .child(
             div()
                 .min_w(px(0.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text)
                 .child(conflict.display_local()),
         );
@@ -426,7 +427,7 @@ fn render_field_conflict_row(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if remote_chosen {
                             theme.accent
@@ -460,7 +461,7 @@ fn render_field_conflict_row(
         .child(
             div()
                 .min_w(px(0.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text)
                 .child(conflict.display_remote()),
         );

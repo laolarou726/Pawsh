@@ -14,6 +14,7 @@
 //! When disabled, Core automatically restores `WindowBackgroundAppearance::Opaque` (`1.0` opacity)
 //! and purges the visual effects descriptor service.
 
+use pawsh_ui::ui_rem;
 pub mod acrylic_tab;
 pub mod i18n;
 pub mod popover;
@@ -494,7 +495,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(cur_fg)
                         .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
                         .on_click(move |_ev, window, cx| {

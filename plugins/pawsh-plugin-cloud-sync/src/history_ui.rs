@@ -14,6 +14,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, Modal, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -230,7 +231,7 @@ fn render_inspected_preview(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .child(format!(
@@ -241,14 +242,14 @@ fn render_inspected_preview(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(theme.text_muted)
                         .child(info.timestamp.clone()),
                 ),
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(counts),
         );
@@ -256,7 +257,7 @@ fn render_inspected_preview(
     if !info.ssh_host_labels.is_empty() {
         card = card.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text)
                 .child(format!("SSH: {}", info.ssh_host_labels.join(", "))),
         );
@@ -264,7 +265,7 @@ fn render_inspected_preview(
     if !info.credential_labels.is_empty() {
         card = card.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text)
                 .child(view.fmt(CloudSyncKey::history_inspected_creds(
                     info.credential_labels.join(", ").as_str(),
@@ -274,7 +275,7 @@ fn render_inspected_preview(
     if !info.contributor_scopes.is_empty() {
         card = card.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text)
                 .child(view.fmt(CloudSyncKey::history_inspected_scopes(
                     info.contributor_scopes.join(", ").as_str(),
@@ -343,7 +344,7 @@ fn render_history_row(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(format!("rev #{}", entry.revision)),
@@ -354,7 +355,7 @@ fn render_history_row(
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .text_color(theme.text_muted)
                                 .child(format!("{} · {}", entry.author_label, entry.timestamp)),
                         ),
@@ -408,13 +409,13 @@ fn render_history_row(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(counts),
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(theme.text_muted)
                         .child(hash_line),
                 ),

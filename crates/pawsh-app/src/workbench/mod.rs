@@ -114,7 +114,7 @@ use pawsh_ui::{
 use plugin_window::PluginWindowView;
 use rustc_hash::FxHasher;
 use state::{ActiveSessionNotice, CoreSessionMeta, CoreState, WorkspaceTab, layout_leaves};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -827,6 +827,8 @@ pub struct PawshWorkbench {
     pub(super) core_tab_drag_indicator: Option<TabDropIndicator>,
     pub(super) active_tab_drag: Option<window_drag::ActiveTabDragSession>,
     force_closing: bool,
+    ephemeral_exec_window: bool,
+    pub(super) auto_close_sessions: HashSet<SessionId>,
     popover_slot: PresenceSlot<OverlayId>,
     overlay_slot: PresenceSlot<OverlayId>,
     notice_slot: PresenceSlot<NoticeToastItem>,
@@ -868,6 +870,7 @@ pub struct PawshWorkbench {
     pub(super) last_seen_shared_rev: u64,
     pub(super) last_seen_locale_rev: u64,
     last_seen_appearance_rev: u64,
+    last_seen_plugin_config_rev: u64,
     last_seen_config_watch_rev: u64,
     last_seen_tab_transfer_rev: u64,
     last_seen_recent_workspaces_rev: u64,
@@ -969,6 +972,7 @@ impl PawshWorkbench {
             initial_shared_rev,
             initial_locale_rev,
             initial_appearance_rev,
+            initial_plugin_config_rev,
             initial_config_watch_rev,
             initial_tab_transfer_rev,
             initial_recent_workspaces_rev,
@@ -987,6 +991,7 @@ impl PawshWorkbench {
                 shared.revision,
                 shared.locale_revision,
                 shared.appearance_revision,
+                shared.plugin_config_revision,
                 shared.config_watch_revision,
                 shared.tab_transfer_revision,
                 shared.recent_workspaces_revision,
@@ -1007,6 +1012,7 @@ impl PawshWorkbench {
                 Arc::new(WorkspaceHubState::new()),
                 LogRuntime::noop(log_dir, config.logging.enabled),
                 fallback_updater,
+                0,
                 0,
                 0,
                 0,
@@ -1143,7 +1149,13 @@ impl PawshWorkbench {
         startup_actions.extend(plugin_host.dispatch_host_event(&initial_accent_ev));
         startup_actions.extend(ui_extensions.handle_event(&initial_accent_ev, window, cx));
 
-        let theme = ui_extensions.resolve_appearance_for(system_tone, system_accent);
+        let initial_ui_scale = config.ui.resolved_ui_scale();
+        window.set_rem_size(px(pawsh_ui::BASE_UI_REM_PX * initial_ui_scale));
+        let theme = Arc::new(
+            ui_extensions
+                .resolve_appearance_for(system_tone, system_accent)
+                .with_ui_scale(initial_ui_scale),
+        );
         let os_reduce_motion = detect_os_reduce_motion_cached();
         let motion = resolve_workbench_motion_policy(
             &ui_extensions,
@@ -1164,6 +1176,15 @@ impl PawshWorkbench {
         ui_extensions.apply_window_surface(window, theme.palette.is_light);
 
         let resolved_cli_cwd = resolve_cli_initial_cwd(cli_opts.initial_cwd.as_ref());
+        let cli_exec_target = cli_opts.exec_command.as_deref().and_then(|argv| {
+            crate::cli::build_exec_session_target(
+                argv,
+                resolved_cli_cwd.as_deref(),
+                cli_opts.initial_title.as_deref(),
+            )
+        });
+        let ephemeral_exec_window = cli_exec_target.is_some();
+        let mut initial_auto_close_sessions: HashSet<SessionId> = HashSet::new();
 
         let (mut state, prepared_startup) = match startup_mode {
             WorkbenchStartupMode::AdoptedTab(transfer) => {
@@ -1284,27 +1305,28 @@ impl PawshWorkbench {
                 )
             }
             _ => {
-                // If a plugin CLI flag (e.g. `--open-history <id>`) requested an immediate tab on
-                // a fresh launch with no explicit `--cwd`/`--cmd`, launch directly into that target
-                // instead of spawning an unused throwaway default shell tab alongside it.
-                let startup_target =
-                    if resolved_cli_cwd.is_none() && cli_opts.initial_command.is_none() {
-                        startup_actions
-                            .iter()
-                            .position(|act| {
-                                matches!(
-                                    act,
-                                    HostAction::OpenTab(_) | HostAction::OpenNewWindowWithTarget(_)
-                                )
-                            })
-                            .and_then(|idx| match startup_actions.remove(idx) {
-                                HostAction::OpenTab(target)
-                                | HostAction::OpenNewWindowWithTarget(target) => Some(target),
-                                _ => None,
-                            })
-                    } else {
-                        None
-                    };
+                // Direct `-e` / `--execute` launch takes highest precedence over plugin CLI flags
+                // and default shell tabs so `.desktop` `Terminal=true` launches run the requested
+                // program directly.
+                let startup_target = if let Some(exec_target) = cli_exec_target {
+                    Some(exec_target)
+                } else if resolved_cli_cwd.is_none() && cli_opts.initial_command.is_none() {
+                    startup_actions
+                        .iter()
+                        .position(|act| {
+                            matches!(
+                                act,
+                                HostAction::OpenTab(_) | HostAction::OpenNewWindowWithTarget(_)
+                            )
+                        })
+                        .and_then(|idx| match startup_actions.remove(idx) {
+                            HostAction::OpenTab(target)
+                            | HostAction::OpenNewWindowWithTarget(target) => Some(target),
+                            _ => None,
+                        })
+                } else {
+                    None
+                };
 
                 let (state, pane_id, session_id) = if let Some(target) = startup_target {
                     CoreState::new_with_target(
@@ -1323,6 +1345,9 @@ impl PawshWorkbench {
                         resolved_cli_cwd.as_deref(),
                     )
                 };
+                if ephemeral_exec_window && !cli_opts.hold_on_exit {
+                    initial_auto_close_sessions.insert(session_id);
+                }
                 (
                     state,
                     PreparedStartup::Fresh {
@@ -1514,19 +1539,23 @@ impl PawshWorkbench {
                     shared_rev,
                     locale_rev,
                     appearance_rev,
+                    plugin_config_rev,
                     config_watch_rev,
                     config_watch_event,
                     tab_transfer_rev,
                     recent_workspaces_rev,
                     shared_motion,
                     shared_ui_reduce,
+                    shared_ui_scale,
                     shared_system_accent,
                     shared_configs,
                 ) = {
                     let shared = cx.global::<AppSharedContext>();
                     let appearance_changed =
                         shared.appearance_revision != this.last_seen_appearance_rev;
-                    let configs = if appearance_changed {
+                    let plugin_cfg_changed =
+                        shared.plugin_config_revision != this.last_seen_plugin_config_rev;
+                    let configs = if appearance_changed || plugin_cfg_changed {
                         shared
                             .shared_plugin_configs
                             .iter()
@@ -1543,12 +1572,14 @@ impl PawshWorkbench {
                         shared.revision,
                         shared.locale_revision,
                         shared.appearance_revision,
+                        shared.plugin_config_revision,
                         shared.config_watch_revision,
                         watch_ev,
                         shared.tab_transfer_revision,
                         shared.recent_workspaces_revision,
                         shared.shared_motion_policy,
                         shared.ui_reduce_motion,
+                        shared.shared_ui_scale,
                         shared.shared_system_accent,
                         configs,
                     )
@@ -1572,13 +1603,23 @@ impl PawshWorkbench {
                 }
                 if appearance_rev != this.last_seen_appearance_rev {
                     this.last_seen_appearance_rev = appearance_rev;
+                    this.last_seen_plugin_config_rev = plugin_config_rev;
                     this.apply_cross_window_appearance_sync(
                         shared_motion,
                         shared_ui_reduce,
+                        shared_ui_scale,
                         shared_system_accent,
                         shared_configs,
                         cx,
                     );
+                    should_notify = true;
+                } else if plugin_config_rev != this.last_seen_plugin_config_rev {
+                    this.last_seen_plugin_config_rev = plugin_config_rev;
+                    for (pid, cfg) in shared_configs {
+                        this.state.config.plugins.set_raw(&pid, cfg.clone());
+                        this.plugin_host
+                            .notify_config_changed(&PluginId::new(pid), &cfg);
+                    }
                     should_notify = true;
                 }
                 if config_watch_rev != this.last_seen_config_watch_rev {
@@ -1969,6 +2010,8 @@ impl PawshWorkbench {
             core_tab_drag_indicator: None,
             active_tab_drag: None,
             force_closing: false,
+            ephemeral_exec_window,
+            auto_close_sessions: initial_auto_close_sessions,
             popover_slot,
             overlay_slot,
             notice_slot,
@@ -2010,6 +2053,7 @@ impl PawshWorkbench {
             last_seen_shared_rev: initial_shared_rev,
             last_seen_locale_rev: initial_locale_rev,
             last_seen_appearance_rev: initial_appearance_rev,
+            last_seen_plugin_config_rev: initial_plugin_config_rev,
             last_seen_config_watch_rev: initial_config_watch_rev,
             last_seen_tab_transfer_rev: initial_tab_transfer_rev,
             last_seen_recent_workspaces_rev: initial_recent_workspaces_rev,
@@ -2103,7 +2147,7 @@ impl PawshWorkbench {
                 primary_session_id,
             } => {
                 let active_tab_id = wb.state.active_tab;
-                let mut announced_tabs = std::collections::HashSet::new();
+                let mut announced_tabs = HashSet::new();
                 let mut follow = VecDeque::new();
                 for (tab_id, spec) in panes {
                     let is_active_tab = tab_id == active_tab_id;
@@ -2231,8 +2275,9 @@ impl PawshWorkbench {
             wb.apply_quake_layout(window, true, cx);
         }
 
-        // Optional `--cmd` startup shell command.
-        if let Some(cmd) = cli_opts.initial_command
+        // Optional `--cmd` startup shell command (skip when `-e`/`--execute` ran directly).
+        if !wb.ephemeral_exec_window
+            && let Some(cmd) = cli_opts.initial_command
             && let Some(target_sid) = primary_cmd_session
         {
             let cmd_bytes = format!("{cmd}\r").into_bytes();
@@ -3093,9 +3138,13 @@ impl PawshWorkbench {
     /// `TerminalPaneView`.
     pub fn refresh_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.os_reduce_motion = detect_os_reduce_motion_cached();
-        self.theme = self
-            .ui_extensions
-            .resolve_appearance_for(self.system_tone, self.system_accent);
+        let ui_scale = self.state.config.ui.resolved_ui_scale();
+        window.set_rem_size(px(pawsh_ui::BASE_UI_REM_PX * ui_scale));
+        self.theme = Arc::new(
+            self.ui_extensions
+                .resolve_appearance_for(self.system_tone, self.system_accent)
+                .with_ui_scale(ui_scale),
+        );
         self.motion = resolve_workbench_motion_policy(
             &self.ui_extensions,
             self.os_reduce_motion,
@@ -3188,11 +3237,14 @@ impl PawshWorkbench {
         &mut self,
         shared_motion: Option<MotionPolicy>,
         shared_ui_reduce: Option<bool>,
+        shared_ui_scale: f32,
         shared_system_accent: Option<RgbColor>,
         shared_configs: Vec<(String, toml::Value)>,
         cx: &mut Context<Self>,
     ) {
         self.state.config.ui.reduce_motion = shared_ui_reduce;
+        let ui_scale = pawsh_config::UiSettings::clamp_ui_scale(shared_ui_scale);
+        self.state.config.ui.ui_scale = ui_scale;
         for (pid, cfg) in shared_configs {
             self.state.config.plugins.set_raw(&pid, cfg.clone());
             self.plugin_host
@@ -3207,9 +3259,11 @@ impl PawshWorkbench {
                 });
         }
         self.os_reduce_motion = detect_os_reduce_motion_cached();
-        self.theme = self
-            .ui_extensions
-            .resolve_appearance_for(self.system_tone, self.system_accent);
+        self.theme = Arc::new(
+            self.ui_extensions
+                .resolve_appearance_for(self.system_tone, self.system_accent)
+                .with_ui_scale(ui_scale),
+        );
         let resolved_motion = resolve_workbench_motion_policy(
             &self.ui_extensions,
             self.os_reduce_motion,
@@ -3218,6 +3272,7 @@ impl PawshWorkbench {
         self.motion = shared_motion.unwrap_or(resolved_motion);
         cx.set_global(self.motion);
         cx.set_reduce_motion(self.motion.effective_reduced_motion);
+        pawsh_ui::sync_gpui_kit_theme(&self.theme, Some(self.motion), cx);
         self.settings_motion.sync_overlay_policy(&self.motion);
         self.close_confirm_motion.sync_overlay_policy(&self.motion);
         self.visual_effects = resolve_visual_effects_from_host(&self.plugin_host);
@@ -3997,6 +4052,21 @@ impl PawshWorkbench {
             self.push_appearance_to_all_panes(cx);
             cx.notify();
         }
+    }
+
+    pub fn set_ui_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let next = pawsh_config::UiSettings::clamp_ui_scale(scale);
+        if (self.state.config.ui.resolved_ui_scale() - next).abs() > 0.001 {
+            self.state.config.ui.ui_scale = next;
+            self.refresh_appearance(window, cx);
+            self.bump_shared_appearance_revision(cx);
+            self.schedule_debounced_save(cx);
+        }
+    }
+
+    pub fn adjust_ui_scale(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.state.config.ui.resolved_ui_scale() + delta;
+        self.set_ui_scale(next, window, cx);
     }
 
     pub fn schedule_debounced_save(&mut self, cx: &mut Context<Self>) {
@@ -6108,7 +6178,7 @@ impl PawshWorkbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.config.workspace.restore_workspace {
+        if !self.state.config.workspace.restore_workspace || self.ephemeral_exec_window {
             return;
         }
         let bounds = self.state.config.workspace.restore_window_bounds.then(|| {
@@ -8055,6 +8125,49 @@ impl PawshWorkbench {
                     }
                 }
                 SessionControlEvent::Exited { code } => {
+                    let should_auto_close =
+                        self.auto_close_sessions.remove(&session_id) && code == Some(0);
+                    if should_auto_close {
+                        let target_pane = self.state.tabs.iter().find_map(|tab| {
+                            tab.terminal_leaves()
+                                .into_iter()
+                                .find_map(|(pid, sid)| (sid == session_id).then_some((tab.id, pid)))
+                        });
+                        if let Some((tab_id, pane_id)) = target_pane {
+                            let is_sole_pane_in_window =
+                                self.state.tabs.len() == 1
+                                    && self.state.tabs.first().is_some_and(|t| {
+                                        t.id == tab_id && t.layout.pane_count() <= 1
+                                    });
+                            if is_sole_pane_in_window {
+                                self.observer_bridge.cleanup_session(session_id);
+                                self.session_workers_map.write().remove(&session_id);
+                                self.search_overlay_store.remove(session_id);
+                                self.command_line_tracker.remove_session(session_id);
+                                self.sessions.close_session(session_id);
+                                self.state.sessions.remove(&session_id);
+                                self.force_closing = true;
+                                self.system_tray.remove_tray_icon();
+                                self.window_alive.store(false, Ordering::Release);
+                                self.workspace_hub.unregister_window(self.state.window_id);
+                                self.workspace_hub
+                                    .remove_window_snapshot(self.state.window_id);
+                                if !self.ephemeral_exec_window {
+                                    self.flush_workspace_state_sync_excluding(
+                                        self.state.window_id,
+                                        window,
+                                    );
+                                }
+                                self.bump_shared_ui_revision(cx);
+                                backdrop_blur::remove_window_backdrop_blur(window, cx);
+                                window.remove_window();
+                                return;
+                            }
+                            self.close_pane_by_id(pane_id, window, cx);
+                            continue;
+                        }
+                    }
+
                     let reason = code.filter(|&c| c != 0).map(|c| format!("exit {c}"));
                     let next = ConnectionState::Disconnected { reason };
                     if let Some(meta) = self.state.sessions.get_mut(&session_id) {
@@ -8136,6 +8249,10 @@ impl Focusable for PawshWorkbench {
 
 impl Render for PawshWorkbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target_rem = px(pawsh_ui::BASE_UI_REM_PX * self.state.config.ui.resolved_ui_scale());
+        if window.rem_size() != target_rem {
+            window.set_rem_size(target_rem);
+        }
         if !self.a11y_window_attached {
             self.a11y.attach_gpui_window(window);
             self.a11y_window_attached = true;
@@ -10082,6 +10199,8 @@ mod motion_policy_tests {
                 core_tab_drag_indicator: None,
                 active_tab_drag: None,
                 force_closing: false,
+                ephemeral_exec_window: false,
+                auto_close_sessions: HashSet::new(),
                 popover_slot,
                 overlay_slot,
                 notice_slot,
@@ -10128,6 +10247,7 @@ mod motion_policy_tests {
                 last_seen_shared_rev: 0,
                 last_seen_locale_rev: 0,
                 last_seen_appearance_rev: 0,
+                last_seen_plugin_config_rev: 0,
                 last_seen_config_watch_rev: 0,
                 last_seen_tab_transfer_rev: 0,
                 last_seen_recent_workspaces_rev: 0,
@@ -10727,6 +10847,7 @@ mod motion_policy_tests {
                     revision: 0,
                     locale_revision: 0,
                     appearance_revision: 0,
+                    plugin_config_revision: 0,
                     config_watch_revision: 0,
                     last_config_watch_event: None,
                     tab_transfer_revision: 0,
@@ -10735,6 +10856,7 @@ mod motion_policy_tests {
                     external_plugins_revision: 0,
                     shared_motion_policy: None,
                     ui_reduce_motion: Some(true),
+                    shared_ui_scale: 1.0,
                     shared_system_accent: None,
                     shared_plugin_configs: HashMap::new(),
                     runtime: Arc::clone(runtime),
@@ -10839,6 +10961,8 @@ mod motion_policy_tests {
                 core_tab_drag_indicator: None,
                 active_tab_drag: None,
                 force_closing: false,
+                ephemeral_exec_window: false,
+                auto_close_sessions: HashSet::new(),
                 popover_slot,
                 overlay_slot,
                 notice_slot,
@@ -10885,6 +11009,7 @@ mod motion_policy_tests {
                 last_seen_shared_rev: 0,
                 last_seen_locale_rev: 0,
                 last_seen_appearance_rev: 0,
+                last_seen_plugin_config_rev: 0,
                 last_seen_config_watch_rev: 0,
                 last_seen_tab_transfer_rev: 0,
                 last_seen_recent_workspaces_rev: 0,

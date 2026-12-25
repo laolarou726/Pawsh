@@ -24,6 +24,7 @@ use pawsh_ui::components::{
     SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -260,7 +261,7 @@ pub fn render_param_prompt_modal(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
                                 .child(spec.display_label().to_string()),
@@ -316,7 +317,7 @@ pub fn render_param_prompt_modal(
                 .border_1()
                 .border_color(ct.border_subtle)
                 .font_family(platform_mono_font())
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .text_color(ct.text)
                 .child(prompt.rendered_preview()),
         );
@@ -447,7 +448,7 @@ pub fn render_editor_modal(
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ct.text)
                     .child(view.msg(label_key)),
@@ -541,7 +542,7 @@ pub fn render_editor_modal(
         ))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.msg(SnippetsKey::EditorVarsHelp)),
         )

@@ -7,7 +7,7 @@ use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
-    hsla_relative_luminance, resolve_motion,
+    hsla_relative_luminance, resolve_motion, ui_rem,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::empty::{
@@ -17,7 +17,7 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, relative, rgba,
+    StatefulInteractiveElement, Styled, Window, div, relative, rgba,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
@@ -70,17 +70,17 @@ impl RenderOnce for CardRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let mut row = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_row()
             .items_stretch()
-            .gap(px(self.gap));
+            .gap(ui_rem(self.gap));
 
         for child in self.children {
             row = row.child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .flex_row()
                     .items_stretch()
@@ -212,13 +212,13 @@ impl RenderOnce for Card {
 
         div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .when(self.fill_height, Styled::h_full)
             .flex()
             .flex_col()
-            .when_some(self.gap, |d, g| d.gap(px(g)))
-            .p(px(self.padding))
-            .rounded(px(self.radius))
+            .when_some(self.gap, |d, g| d.gap(ui_rem(g)))
+            .p(ui_rem(self.padding))
+            .rounded(ui_rem(self.radius))
             .when(self.theme.acrylic_blur, |d| d.relative().overflow_hidden())
             .when(!use_backdrop_fill, |d| d.bg(bg))
             .when(self.bordered, |d| d.border_1().border_color(border))
@@ -387,13 +387,13 @@ impl RenderOnce for SelectableCard {
                             .id("selectable-card-body")
                             .relative()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .when(fill_height, Styled::h_full)
-                            .when_some(min_height, |d, h| d.min_h(px(h)))
+                            .when_some(min_height, |d, h| d.min_h(ui_rem(h)))
                             .flex()
                             .flex_col()
-                            .p(px(padding))
-                            .rounded(px(radius))
+                            .p(ui_rem(padding))
+                            .rounded(ui_rem(radius))
                             .bg(bg)
                             .border_1()
                             .border_color(border)
@@ -410,10 +410,10 @@ impl RenderOnce for SelectableCard {
                             card = card.child(
                                 div()
                                     .absolute()
-                                    .top(px(8.0))
-                                    .right(px(8.0))
-                                    .w(px(check_box_px))
-                                    .h(px(check_box_px))
+                                    .top(ui_rem(8.0))
+                                    .right(ui_rem(8.0))
+                                    .w(ui_rem(check_box_px))
+                                    .h(ui_rem(check_box_px))
                                     .rounded_full()
                                     .bg(sel_fg.alpha(clamped))
                                     .flex()
@@ -432,7 +432,7 @@ impl RenderOnce for SelectableCard {
                                 .cursor_pointer()
                                 .active(move |s| {
                                     if allow_detent {
-                                        s.relative().top(px(0.5))
+                                        s.relative().top(ui_rem(0.5))
                                     } else {
                                         s
                                     }
@@ -447,7 +447,7 @@ impl RenderOnce for SelectableCard {
 
                 div()
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .when(fill_height, Styled::h_full)
                     .flex()
                     .flex_row()
@@ -514,9 +514,9 @@ impl RenderOnce for SettingsGroup {
 
         let mut container = div()
             .w_full()
-            .min_w(px(0.0))
-            .when(self.padding_x > 0.0, |d| d.px(px(self.padding_x)))
-            .rounded(px(self.theme.radius_md))
+            .min_w(ui_rem(0.0))
+            .when(self.padding_x > 0.0, |d| d.px(ui_rem(self.padding_x)))
+            .rounded(ui_rem(self.theme.radius_md))
             .bg(bg)
             .border_1()
             .border_color(self.theme.border_subtle)
@@ -535,7 +535,7 @@ impl RenderOnce for SettingsGroup {
             container = container.child(child);
             if idx + 1 < child_count {
                 container = container.child(
-                    div().w_full().px(px(divider_inset)).child(
+                    div().w_full().px(ui_rem(divider_inset)).child(
                         Separator::horizontal()
                             .color(self.theme.border_divider)
                             .flex_shrink_0(),
@@ -651,14 +651,14 @@ impl RenderOnce for SettingRow {
 
         let mut title_row = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
-                    .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(title_color)
                     .child(self.title),
@@ -669,11 +669,11 @@ impl RenderOnce for SettingRow {
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(px(self.theme.radius_xs))
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.0))
+                    .rounded(ui_rem(self.theme.radius_xs))
                     .bg(badge_bg)
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(badge_fg)
                     .child(badge),
@@ -681,10 +681,10 @@ impl RenderOnce for SettingRow {
         }
 
         let mut text_col = div()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .when(!self.stacked, Styled::flex_1)
             .when(self.stacked, Styled::w_full)
             .child(title_row);
@@ -692,8 +692,8 @@ impl RenderOnce for SettingRow {
         if let Some(sub) = self.subtitle {
             text_col = text_col.child(
                 div()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(subtitle_color)
                     .child(sub),
             );
@@ -702,10 +702,10 @@ impl RenderOnce for SettingRow {
         let rail = self.indent.then(|| {
             div()
                 .absolute()
-                .left(px(12.0))
-                .top(px(8.0))
-                .bottom(px(8.0))
-                .w(px(2.0))
+                .left(ui_rem(12.0))
+                .top(ui_rem(8.0))
+                .bottom(ui_rem(8.0))
+                .w(ui_rem(2.0))
                 .rounded_full()
                 .bg(self.theme.border_divider)
         });
@@ -715,31 +715,31 @@ impl RenderOnce for SettingRow {
                 .id(self.id)
                 .relative()
                 .w_full()
-                .min_w(px(0.0))
-                .px(px(12.0))
-                .when(self.indent, |d| d.pl(px(26.0)))
-                .py(px(9.0))
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(12.0))
+                .when(self.indent, |d| d.pl(ui_rem(26.0)))
+                .py(ui_rem(9.0))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .when_some(rail, ParentElement::child)
                 .child(text_col)
                 .when_some(self.control, |d, ctrl| {
-                    d.child(div().w_full().min_w(px(0.0)).child(ctrl))
+                    d.child(div().w_full().min_w(ui_rem(0.0)).child(ctrl))
                 })
         } else {
             div()
                 .id(self.id)
                 .relative()
                 .w_full()
-                .min_w(px(0.0))
-                .px(px(12.0))
-                .when(self.indent, |d| d.pl(px(26.0)))
-                .py(px(9.0))
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(12.0))
+                .when(self.indent, |d| d.pl(ui_rem(26.0)))
+                .py(ui_rem(9.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(14.0))
+                .gap(ui_rem(14.0))
                 .when_some(rail, ParentElement::child)
                 .child(text_col)
                 .when_some(self.control, |d, ctrl| {
@@ -800,10 +800,10 @@ impl RenderOnce for SectionHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let mut left = div()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .items_center()
-            .gap(px(6.0));
+            .gap(ui_rem(6.0));
 
         if let Some(ic) = self.icon {
             left = left.child(
@@ -818,8 +818,8 @@ impl RenderOnce for SectionHeader {
 
         left = left.child(
             div()
-                .min_w(px(0.0))
-                .text_size(px(11.0))
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(self.theme.text_muted)
                 .whitespace_nowrap()
@@ -833,22 +833,22 @@ impl RenderOnce for SectionHeader {
 
         let mut row = div()
             .w_full()
-            .min_w(px(0.0))
-            .pt(px(4.0))
+            .min_w(ui_rem(0.0))
+            .pt(ui_rem(4.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(left);
 
         if self.trailing.is_some() || self.trailing_element.is_some() {
-            let mut right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+            let mut right = div().flex_shrink_0().flex().items_center().gap(ui_rem(6.0));
             if let Some(right_text) = self.trailing {
                 right = right.child(
                     div()
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.text_muted)
                         .child(right_text),
@@ -906,12 +906,12 @@ impl RenderOnce for Divider {
             Separator::vertical()
                 .color(self.color)
                 .flex_shrink_0()
-                .mx(px(self.margin))
+                .mx(ui_rem(self.margin))
         } else {
             Separator::horizontal()
                 .color(self.color)
                 .flex_shrink_0()
-                .my(px(self.margin))
+                .my(ui_rem(self.margin))
         }
     }
 }
@@ -1022,26 +1022,26 @@ impl RenderOnce for Badge {
         gpui_kit::component::tag::Tag::custom(bg, fg, if self.bordered { border } else { bg })
             .with_size(kit_size)
             .flex_shrink_0()
-            .min_h(px(min_h))
-            .px(px(px_pad))
-            .py(px(py_pad))
-            .rounded(px(self.theme.radius_xs))
+            .min_h(ui_rem(min_h))
+            .px(ui_rem(px_pad))
+            .py(ui_rem(py_pad))
+            .rounded(ui_rem(self.theme.radius_xs))
             .when(!self.bordered, Styled::border_0)
             .flex()
             .items_center()
-            .gap(px(3.5))
-            .text_size(px(font_px))
+            .gap(ui_rem(3.5))
+            .text_size(ui_rem(font_px))
             .line_height(relative(1.1))
             .font_weight(FontWeight::SEMIBOLD)
             .when(self.monospace, |d| d.font_family(mono_family))
-            .when_some(self.max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+            .when_some(self.max_width, |d, w| d.max_w(ui_rem(w)).overflow_hidden())
             .when_some(self.icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
             .child(
                 div()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .whitespace_nowrap()
                     .when(has_max_w, Styled::truncate)
-                    .text_size(px(font_px))
+                    .text_size(ui_rem(font_px))
                     .line_height(relative(1.1))
                     .child(self.label),
             )
@@ -1102,8 +1102,8 @@ impl StatusDot {
 impl RenderOnce for StatusDot {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dot = div()
-            .w(px(self.size_px))
-            .h(px(self.size_px))
+            .w(ui_rem(self.size_px))
+            .h(ui_rem(self.size_px))
             .flex_shrink_0()
             .rounded_full()
             .bg(self.color);
@@ -1222,11 +1222,16 @@ impl RenderOnce for Banner {
         crate::kit_theme::sync_kit_motion(policy, cx);
         let (bg, fg, border) = self.theme.tone_colors(self.tone);
 
-        let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
+        let mut text_col = div()
+            .flex_1()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(2.0));
         if let Some(title) = self.title {
             text_col = text_col.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
                     .child(title),
@@ -1234,7 +1239,7 @@ impl RenderOnce for Banner {
         }
         text_col = text_col.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(if matches!(self.tone, Tone::Neutral) {
                     self.theme.text_muted
                 } else {
@@ -1247,16 +1252,16 @@ impl RenderOnce for Banner {
             .id(self.id.clone())
             .role(gpui_kit::Role::Alert)
             .w_full()
-            .min_w(px(0.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(self.theme.radius_md))
+            .min_w(ui_rem(0.0))
+            .px(ui_rem(10.0))
+            .py(ui_rem(8.0))
+            .rounded(ui_rem(self.theme.radius_md))
             .bg(bg)
             .border_1()
             .border_color(border)
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .when_some(self.icon, |d, ic| d.child(render_svg_icon(ic, 15.0, fg)))
             .child(text_col);
 
@@ -1338,9 +1343,9 @@ impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
-        let mut header = EmptyHeader::new().gap(px(4.0)).title(
+        let mut header = EmptyHeader::new().gap(ui_rem(4.0)).title(
             EmptyTitle::new()
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .line_height(relative(1.3))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(self.theme.text)
@@ -1350,7 +1355,7 @@ impl RenderOnce for EmptyState {
             header = header.media(
                 EmptyMedia::new()
                     .with_variant(EmptyMediaVariant::Icon)
-                    .mb(px(4.0))
+                    .mb(ui_rem(4.0))
                     .bg(self.theme.control_bg)
                     .border_1()
                     .border_color(self.theme.border_subtle)
@@ -1360,8 +1365,8 @@ impl RenderOnce for EmptyState {
         if let Some(desc) = self.description {
             header = header.description(
                 EmptyDescription::new()
-                    .max_w(px(280.0))
-                    .text_size(px(11.5))
+                    .max_w(ui_rem(280.0))
+                    .text_size(ui_rem(11.5))
                     .line_height(relative(1.45))
                     .text_color(self.theme.text_muted)
                     .child(desc),
@@ -1369,10 +1374,10 @@ impl RenderOnce for EmptyState {
         }
         let mut empty = Empty::new()
             .w_full()
-            .min_w(px(0.0))
-            .gap(px(10.0))
-            .py(px(20.0))
-            .px(px(16.0))
+            .min_w(ui_rem(0.0))
+            .gap(ui_rem(10.0))
+            .py(ui_rem(20.0))
+            .px(ui_rem(16.0))
             .header(header);
         if let Some((label, handler)) = self.action {
             empty = empty.content(
@@ -1546,8 +1551,8 @@ impl RenderOnce for SwatchPill {
                         let pill_border = lerp_hsla(base_border, hover_border_target, hover_t);
 
                         let mut swatch = div()
-                            .w(px(dot_px))
-                            .h(px(dot_px))
+                            .w(ui_rem(dot_px))
+                            .h(ui_rem(dot_px))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(color)
@@ -1569,31 +1574,33 @@ impl RenderOnce for SwatchPill {
 
                         let mut el = root
                             .id("swatch-pill-body")
-                            .h(px(height_px))
-                            .when(full_width, |d| d.w_full().min_w(px(0.0)).justify_center())
+                            .h(ui_rem(height_px))
+                            .when(full_width, |d| {
+                                d.w_full().min_w(ui_rem(0.0)).justify_center()
+                            })
                             .when(!full_width, Styled::flex_shrink_0)
-                            .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
-                            .px(px(if label.is_some() {
+                            .when_some(max_width, |d, w| d.max_w(ui_rem(w)).overflow_hidden())
+                            .px(ui_rem(if label.is_some() {
                                 px_with_label
                             } else {
                                 px_no_label
                             }))
-                            .rounded(px(radius_px))
+                            .rounded(ui_rem(radius_px))
                             .bg(pill_bg)
                             .border_1()
                             .border_color(pill_border)
                             .when(disabled, |d| d.opacity(0.55))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(swatch)
                             .when_some(label, |d, text| {
                                 d.child(
                                     div()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .whitespace_nowrap()
                                         .when(full_width || max_width.is_some(), Styled::truncate)
-                                        .text_size(px(font_px))
+                                        .text_size(ui_rem(font_px))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -1617,7 +1624,7 @@ impl RenderOnce for SwatchPill {
                                 .cursor_pointer()
                                 .active(move |s| {
                                     if allow_detent {
-                                        s.relative().top(px(0.5))
+                                        s.relative().top(ui_rem(0.5))
                                     } else {
                                         s
                                     }
@@ -1630,7 +1637,7 @@ impl RenderOnce for SwatchPill {
                     });
 
                 if full_width {
-                    div().w_full().min_w(px(0.0)).child(el)
+                    div().w_full().min_w(ui_rem(0.0)).child(el)
                 } else {
                     div().flex_shrink_0().child(el)
                 }
@@ -1705,12 +1712,12 @@ impl RenderOnce for ProgressBar {
             MotionTokens::DEFAULT.normal,
             move |root, t| {
                 let pct = (t.clamp(0.0, 1.0)) * 100.0;
-                root.w_full().min_w(px(0.0)).child(
+                root.w_full().min_w(ui_rem(0.0)).child(
                     gpui_kit::component::progress::Progress::new(prog_id.clone())
                         .value(pct)
                         .color(fill_color)
                         .bg(track_bg)
-                        .h(px(height_px)),
+                        .h(ui_rem(height_px)),
                 )
             },
         )
@@ -1721,7 +1728,7 @@ impl RenderOnce for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Bounds, Context, Pixels, Render, TestAppContext, canvas, size};
+    use gpui_kit::{Bounds, Context, Pixels, Render, TestAppContext, canvas, px, size};
     use std::cell::RefCell;
 
     #[derive(Clone, Default)]
@@ -1746,7 +1753,7 @@ mod tests {
                 .flex()
                 .flex_row()
                 .items_stretch()
-                .gap(px(14.0));
+                .gap(ui_rem(14.0));
 
             for (idx, desc_h) in desc_heights.into_iter().enumerate() {
                 let p_card = Rc::clone(&self.probes);
@@ -1758,17 +1765,17 @@ mod tests {
                     .flex_grow_1()
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
-                    .child(div().h(px(40.0)).w(px(40.0)))
+                    .gap(ui_rem(14.0))
+                    .child(div().h(ui_rem(40.0)).w(ui_rem(40.0)))
                     .child(
                         div()
                             .w_full()
                             .flex_grow_1()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(ui_rem(4.0))
                             .child(
-                                div().relative().w_full().h(px(20.0)).child(
+                                div().relative().w_full().h(ui_rem(20.0)).child(
                                     canvas(
                                         move |bounds, _, _| {
                                             p_title.borrow_mut()[idx].title = bounds;
@@ -1779,10 +1786,10 @@ mod tests {
                                     .inset_0(),
                                 ),
                             )
-                            .child(div().w_full().h(px(desc_h))),
+                            .child(div().w_full().h(ui_rem(desc_h))),
                     )
                     .child(
-                        div().relative().w_full().h(px(24.0)).child(
+                        div().relative().w_full().h(ui_rem(24.0)).child(
                             canvas(
                                 move |bounds, _, _| {
                                     p_pill.borrow_mut()[idx].pill = bounds;
@@ -1803,7 +1810,7 @@ mod tests {
                 let slot = div()
                     .relative()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .flex_row()
                     .items_stretch()
@@ -1822,7 +1829,7 @@ mod tests {
                 row = row.child(slot);
             }
 
-            div().w_full().p(px(20.0)).child(row)
+            div().w_full().p(ui_rem(20.0)).child(row)
         }
     }
 
@@ -1912,7 +1919,7 @@ mod tests {
                                     .relative()
                                     .w_full()
                                     .flex_1()
-                                    .child(div().h(px(h)).w_full())
+                                    .child(div().h(ui_rem(h)).w_full())
                                     .child(
                                         canvas(
                                             move |bounds, _, _| probe.borrow_mut()[idx] = bounds,
@@ -1931,11 +1938,11 @@ mod tests {
                     .flex()
                     .flex_row()
                     .items_stretch()
-                    .gap(px(8.0));
+                    .gap(ui_rem(8.0));
                 for (idx, h) in heights.into_iter().enumerate() {
                     let probe = Rc::clone(&self.block_slot_fill);
                     row2 = row2.child(
-                        div().flex_1().min_w(px(0.0)).child(
+                        div().flex_1().min_w(ui_rem(0.0)).child(
                             SelectableCard::new(("blk-sel", idx), idx == 1, &theme)
                                 .padding(10.0)
                                 .fill_height(true)
@@ -1945,7 +1952,7 @@ mod tests {
                                         .relative()
                                         .w_full()
                                         .flex_1()
-                                        .child(div().h(px(h)).w_full())
+                                        .child(div().h(ui_rem(h)).w_full())
                                         .child(
                                             canvas(
                                                 move |bounds, _, _| {
@@ -1971,7 +1978,7 @@ mod tests {
                                 .relative()
                                 .w_full()
                                 .flex_1()
-                                .child(div().h(px(h)).w_full())
+                                .child(div().h(ui_rem(h)).w_full())
                                 .child(
                                     canvas(
                                         move |bounds, _, _| probe.borrow_mut()[idx] = bounds,
@@ -1986,10 +1993,10 @@ mod tests {
 
                 div()
                     .w_full()
-                    .p(px(16.0))
+                    .p(ui_rem(16.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(ui_rem(12.0))
                     .child(row1)
                     .child(row2)
                     .child(row3)

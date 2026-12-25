@@ -27,6 +27,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, EmptyState, IconButton, Modal,
 };
 use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
     render_icon,
@@ -125,7 +126,7 @@ impl Render for RemoteDragPreviewView {
             .child(
                 div()
                     .max_w(px(220.0))
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .truncate()
@@ -134,7 +135,7 @@ impl Render for RemoteDragPreviewView {
             .child(
                 div()
                     .font_family(platform_mono_font())
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .text_color(self.accent)
                     .child(SharedString::from(self.size_label.clone())),
             )
@@ -243,7 +244,7 @@ pub fn render_bookmarks_bar(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_muted)
                     .child(view.msg(SftpKey::BookmarksTitle)),
@@ -411,7 +412,7 @@ fn render_single_edit_row(
                         .flex_1()
                         .min_w_0()
                         .font_family(platform_mono_font())
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(SharedString::from(edit.remote_path.clone())),
@@ -567,7 +568,7 @@ pub fn render_remote_search_panel(
     if rs.searching {
         panel = panel.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.accent)
                 .child(view.msg(SftpKey::RsearchScanning)),
         );
@@ -581,7 +582,7 @@ pub fn render_remote_search_panel(
     } else if let Some(ref report) = rs.report {
         let mut stats_row = div().flex().items_center().gap(px(6.0)).child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .child(view.fmt(SftpKey::rsearch_stats(
                     report.matches.len(),
@@ -608,7 +609,7 @@ pub fn render_remote_search_panel(
         if report.matches.is_empty() {
             panel = panel.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
                     .child(view.msg(SftpKey::RsearchEmpty)),
             );
@@ -677,7 +678,7 @@ pub fn render_remote_search_panel(
                                             .flex_1()
                                             .min_w_0()
                                             .font_family(platform_mono_font())
-                                            .text_size(px(11.0))
+                                            .text_size(ui_rem(11.0))
                                             .text_color(theme.text)
                                             .truncate()
                                             .child(SharedString::from(m.path.clone())),
@@ -722,7 +723,7 @@ pub fn render_remote_search_panel(
                         div()
                             .pl(px(17.0))
                             .font_family(platform_mono_font())
-                            .text_size(px(10.0))
+                            .text_size(ui_rem(10.0))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(SharedString::from(snippet)),
@@ -800,7 +801,7 @@ pub fn render_drawer_drag_drop_zone(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(view.fmt(SftpKey::drag_hint(&dir_str))),
@@ -840,7 +841,7 @@ pub fn render_conflict_modal(
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.accent)
                     .child(header),
@@ -848,21 +849,21 @@ pub fn render_conflict_modal(
             .child(
                 div()
                     .font_family(platform_mono_font())
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text)
                     .child(SharedString::from(format_bytes(size))),
             )
             .child(
                 div()
                     .font_family(platform_mono_font())
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(theme.text_muted)
                     .child(SharedString::from(format_mtime(mtime))),
             )
             .child(
                 div()
                     .font_family(platform_mono_font())
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(SharedString::from(path)),
@@ -982,7 +983,7 @@ pub fn render_conflict_modal(
         .footer(footer)
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .truncate()
@@ -1093,7 +1094,7 @@ pub fn render_preview_modal(
     left_meta = left_meta.child(
         div()
             .font_family(platform_mono_font())
-            .text_size(px(10.5))
+            .text_size(ui_rem(10.5))
             .text_color(theme.text_muted)
             .child(SharedString::from(format!(
                 "{} · {}",
@@ -1259,7 +1260,7 @@ pub fn render_preview_modal(
                                 .flex_shrink_0()
                                 .text_right()
                                 .font_family(platform_mono_font())
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from((idx + 1).to_string())),
                         )
@@ -1268,7 +1269,7 @@ pub fn render_preview_modal(
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(platform_mono_font())
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .text_color(theme.text)
                                 .child(SharedString::from(if line.is_empty() {
                                     " ".to_string()

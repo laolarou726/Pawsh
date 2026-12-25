@@ -32,6 +32,7 @@ use pawsh_ui::components::{
     ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
     TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::rc::Rc;
@@ -503,7 +504,7 @@ impl SerialUiPlugin {
         if discovered.is_empty() {
             ports_wrap = ports_wrap.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(ct.text_muted)
                     .child(view.msg(SerialKey::PanelNoPorts)),
             );
@@ -686,7 +687,7 @@ impl SerialUiPlugin {
         if saved.is_empty() {
             saved_col = saved_col.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(ct.text_muted)
                     .child(view.msg(SerialKey::PanelNoSaved)),
             );
@@ -1543,14 +1544,14 @@ impl UiPlugin for SerialUiPlugin {
         if let Some(ref err) = self.hex_send_error {
             bar = bar.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.danger)
                     .child(view.msg(err.message_key())),
             );
         } else if let Some(count) = self.hex_last_sent {
             bar = bar.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .child(view.fmt(SerialKey::bar_hex_sent(count))),
             );
@@ -1995,7 +1996,7 @@ fn labeled_box(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
                 .child(label.into()),

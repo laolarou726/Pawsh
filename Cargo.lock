@@ -6724,6 +6724,7 @@ name = "pawsh-plugin-command-palette"
 version = "1.7.9"
 dependencies = [
  "gpui-kit",
+ "parking_lot 0.13.0",
  "pawsh-core",
  "pawsh-plugin-api",
  "pawsh-ui",

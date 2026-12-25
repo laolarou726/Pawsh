@@ -33,6 +33,7 @@ use pawsh_ui::components::{
     SegmentedItem, TextInput, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, MotionPolicy,
     WorkspaceRenderView, render_icon,
@@ -199,7 +200,7 @@ pub fn render_ai_drawer(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -468,14 +469,14 @@ fn render_ai_panel_body(
                         .motion(motion)
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ct.text)
                                 .child(view.msg(AiKey::PreviewDiagnosis)),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .text_color(ct.text_muted)
                                 .child(diag.diagnosis.clone()),
                         ),
@@ -614,14 +615,14 @@ fn render_generate_onboarding(
         .motion(motion)
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .child(view.msg(AiKey::GuideGenerate)),
         )
         .child(Divider::horizontal(ct))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .child(view.msg(AiKey::QuickExamplesHeading)),
@@ -658,7 +659,7 @@ fn render_explain_failed_section(
                         div()
                             .w_full()
                             .min_w(px(0.0))
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_family("monospace")
                             .text_color(ct.text)
                             .truncate()
@@ -788,7 +789,7 @@ fn render_summarize_onboarding(
         .motion(motion)
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .child(view.msg(AiKey::GuideSummarize)),
         )
@@ -856,7 +857,7 @@ fn render_command_preview_card(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .child(view.msg(AiKey::PreviewHeading)),
@@ -883,7 +884,7 @@ fn render_command_preview_card(
                 .border_color(ct.border_subtle)
                 .overflow_x_scroll()
                 .font_family("monospace")
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .text_color(view.theme.term_fg)
                 .child(div().whitespace_nowrap().child(proposal.command.clone()))
                 .smooth_scroll(),
@@ -897,14 +898,14 @@ fn render_command_preview_card(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text_muted)
                         .child(view.msg(AiKey::PreviewExplanation)),
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .text_color(ct.text)
                         .child(proposal.explanation.clone()),
                 ),
@@ -1029,14 +1030,14 @@ fn render_summary_card(
         .motion(motion)
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .child(view.msg(AiKey::SummaryHeading)),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .text_color(ct.text)
                 .child(summary.summary.clone()),
         );
@@ -1082,7 +1083,7 @@ fn render_bullet_section(
     let (_, fg, _) = ct.tone_colors(tone);
     let mut col = div().w_full().flex().flex_col().gap(px(3.0)).child(
         div()
-            .text_size(px(11.5))
+            .text_size(ui_rem(11.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
             .child(heading.into()),
@@ -1093,7 +1094,7 @@ fn render_bullet_section(
                 .id(SharedString::from(format!(
                     "ai-sum-item-{section_id}-{idx}"
                 )))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text)
                 .child(format!("• {item}")),
         );

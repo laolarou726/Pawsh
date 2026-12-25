@@ -10,15 +10,17 @@ use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
     Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, SettingRow, SettingsGroup, TextEditState, TextInput, ToggleRow,
+    SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput, ToggleRow,
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
-    QuakeStatusBarMode, QuakeTabBarMode, WindowSettings, WindowStartupSizeMode, WorkspaceSettings,
+    QuakeStatusBarMode, QuakeTabBarMode, UiSettings, WindowSettings, WindowStartupSizeMode,
+    WorkspaceSettings,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_ui::icons::IconName;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{I18nUiExt, ResolvedTheme};
 use std::rc::Rc;
 
@@ -114,12 +116,14 @@ const QUAKE_WIDTH_PRESETS: [u8; 4] = [60, 75, 90, 100];
 const QUAKE_MARGIN_PRESETS: [u8; 4] = [0, 8, 16, 24];
 
 /// Actions emitted by Core's `Workspace & Window` preferences tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(
     clippy::enum_variant_names,
     reason = "all workspace preference actions share the Set* imperative naming convention"
 )]
 pub enum CoreWorkspaceAction {
+    SetUiScale(f32),
+    ResetUiScale,
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
     SetMaxClosedTabHistory(usize),
@@ -195,6 +199,7 @@ pub fn render_workspace_tab(
     window_cfg: &WindowSettings,
     current_window_size: (u16, u16),
     active_sessions_display: ActiveSessionsDisplay,
+    ui_scale: f32,
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -202,6 +207,125 @@ pub fn render_workspace_tab(
     on_action: &CoreWorkspaceCallback,
 ) -> AnyElement {
     let ct = &theme.components;
+
+    // 0. Overall UI Scaling section
+    let resolved_ui_scale = UiSettings::clamp_ui_scale(ui_scale);
+    let ui_scale_pct = {
+        let pct = (resolved_ui_scale * 100.0).round().clamp(75.0, 200.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped finite percentage in 75.0..=200.0 fits cleanly in u16"
+        )]
+        {
+            pct as u16
+        }
+    };
+    let scale_span = UiSettings::MAX_UI_SCALE - UiSettings::MIN_UI_SCALE;
+    let normalized_scale =
+        ((resolved_ui_scale - UiSettings::MIN_UI_SCALE) / scale_span).clamp(0.0, 1.0);
+    let ui_scale_slider_cb = Rc::clone(on_action);
+    let ui_scale_reset_cb = Rc::clone(on_action);
+    let is_default_scale = (resolved_ui_scale - UiSettings::DEFAULT_UI_SCALE).abs() < 0.005;
+    let ui_scale_slider = div().w(ui_rem(160.0)).flex_shrink_0().child(
+        Slider::new(
+            "ws-ui-scale-slider",
+            normalized_scale,
+            ct,
+            Rc::new(move |t, window, cx| {
+                let raw = UiSettings::MIN_UI_SCALE + t.clamp(0.0, 1.0) * scale_span;
+                let snapped = (raw / UiSettings::UI_SCALE_STEP).round() * UiSettings::UI_SCALE_STEP;
+                ui_scale_slider_cb(
+                    CoreWorkspaceAction::SetUiScale(UiSettings::clamp_ui_scale(snapped)),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .motion(*motion),
+    );
+    let ui_scale_presets = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .children(
+            UiSettings::UI_SCALE_PRESETS
+                .into_iter()
+                .enumerate()
+                .map(|(idx, preset)| {
+                    let cb = Rc::clone(on_action);
+                    let pct = {
+                        let v = (preset * 100.0).round().clamp(75.0, 200.0);
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "preset percentage in 75.0..=200.0 fits cleanly in u16"
+                        )]
+                        {
+                            v as u16
+                        }
+                    };
+                    let active = (resolved_ui_scale - preset).abs() < 0.005;
+                    Chip::new(("ws-ui-scale-preset", idx), format!("{pct}%"), ct)
+                        .size(ControlSize::Xs)
+                        .bordered(true)
+                        .active(active)
+                        .motion(*motion)
+                        .on_click(move |window, cx| {
+                            cb(CoreWorkspaceAction::SetUiScale(preset), window, cx);
+                        })
+                }),
+        );
+    let mut ui_scale_controls = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(ui_rem(8.0))
+        .child(ui_scale_slider)
+        .child(
+            div()
+                .min_w(ui_rem(38.0))
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text)
+                .whitespace_nowrap()
+                .child(format!("{ui_scale_pct}%")),
+        );
+    if !is_default_scale {
+        ui_scale_controls = ui_scale_controls.child(
+            Button::new(
+                "ws-ui-scale-reset-btn",
+                i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleReset),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Xs)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                ui_scale_reset_cb(CoreWorkspaceAction::ResetUiScale, window, cx);
+            }),
+        );
+    }
+    let ui_scale_group = SettingsGroup::new(ct).motion(*motion).child(
+        SettingRow::new(
+            "ws-ui-scale-row",
+            i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleTitle),
+            ct,
+        )
+        .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleDesc))
+        .stacked(true)
+        .control(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(ui_scale_controls)
+                .child(ui_scale_presets),
+        )
+        .motion(*motion),
+    );
 
     // 1. Workspace Restoration section
     let restore_ws = workspace.restore_workspace;
@@ -457,7 +581,7 @@ pub fn render_workspace_tab(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.text_muted)
                         .child("×"),
                 )
@@ -1106,7 +1230,22 @@ pub fn render_workspace_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(ui_rem(14.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionUiScale),
+                        ct,
+                    )
+                    .icon(IconName::ZoomIn),
+                )
+                .child(ui_scale_group),
+        )
         .child(
             div()
                 .w_full()

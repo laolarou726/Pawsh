@@ -42,6 +42,7 @@ use pawsh_ui::components::{
     ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
     SettingsGroup, Switch, TextEditOutcome, TextEditState, TextInput, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
@@ -790,7 +791,7 @@ impl VncUiPlugin {
         if saved_hosts.is_empty() {
             saved_col = saved_col.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(ct.text_muted)
                     .child(view.msg(VncKey::DialogNoSaved)),
             );
@@ -1235,7 +1236,7 @@ impl VncUiPlugin {
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .text_color(ct.text_muted)
                     .child(view.fmt(VncKey::auth_subtitle(&req.endpoint, &req.scheme_label))),
             );
@@ -1419,7 +1420,7 @@ impl VncUiPlugin {
                         .p(px(8.0))
                         .rounded(px(6.0))
                         .bg(ct.surface)
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
                         .child(prev_fp.clone())
                         .into_any_element(),
@@ -1429,7 +1430,7 @@ impl VncUiPlugin {
         } else {
             modal = modal.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .text_color(ct.text_muted)
                     .child(view.fmt(VncKey::cert_new_desc(&req.endpoint))),
             );
@@ -1441,7 +1442,7 @@ impl VncUiPlugin {
                 .p(px(8.0))
                 .rounded(px(6.0))
                 .bg(ct.surface)
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text)
                 .child(req.fingerprint.clone())
                 .into_any_element(),
@@ -1893,7 +1894,7 @@ impl UiPlugin for VncUiPlugin {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(ui_rem(11.5))
                             .text_color(ct.text)
                             .child(view.msg(VncKey::LiveTightJpeg)),
                     )
@@ -1926,7 +1927,7 @@ impl UiPlugin for VncUiPlugin {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(ui_rem(11.5))
                             .text_color(ct.text)
                             .child(view.msg(VncKey::LiveContinuous)),
                     )
@@ -2139,7 +2140,7 @@ impl UiPlugin for VncUiPlugin {
         if cfg.known_certs.is_empty() {
             certs_col = certs_col.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(ct.text_muted)
                     .child(view.msg(VncKey::SettingsNoCerts)),
             );
@@ -2626,7 +2627,7 @@ fn labeled_box(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
                 .child(label.into()),

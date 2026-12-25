@@ -1019,6 +1019,23 @@ pawsh_core::define_catalog! {
         },
 
         // Workspace & Window settings tab
+        // Workspace & Window tab
+        WorkspaceSectionUiScale => "workspace.section.ui_scale" {
+            en: "INTERFACE SCALING",
+            zh_cn: "界面缩放",
+        },
+        WorkspaceUiScaleTitle => "workspace.ui_scale.title" {
+            en: "Overall UI Scale",
+            zh_cn: "整体界面缩放",
+        },
+        WorkspaceUiScaleDesc => "workspace.ui_scale.desc" {
+            en: "Scales chrome, status bar, settings, tooltips, and command block action pills independently of terminal font size",
+            zh_cn: "独立于终端字体大小，整体缩放顶栏、状态栏、设置面板、提示框与命令块操作按钮",
+        },
+        WorkspaceUiScaleReset => "workspace.ui_scale.reset" {
+            en: "Reset (100%)",
+            zh_cn: "重置 (100%)",
+        },
         WorkspaceSectionSession => "workspace.section.session" {
             en: "WORKSPACE RESTORATION",
             zh_cn: "工作区会话恢复",

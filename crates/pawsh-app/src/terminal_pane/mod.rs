@@ -2,6 +2,7 @@
 //! rendering, PTY dirty wakeups, cursor blink, mouse selection, and scrolling from root
 //! workbench chrome.
 
+use pawsh_ui::ui_rem;
 pub mod canvas;
 pub mod effects;
 pub mod font_plan;
@@ -3908,7 +3909,7 @@ impl TerminalPaneView {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .truncate()
@@ -3917,7 +3918,7 @@ impl TerminalPaneView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if hovered.modifier_active {
                         theme.accent
@@ -3980,7 +3981,7 @@ impl TerminalPaneView {
             .child(render_icon(IconName::ShieldAlert, 13.0, ct.warning))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(i18n.msg_shared(WorkbenchKey::PaneOsc52Title)),
@@ -4158,7 +4159,7 @@ impl TerminalPaneView {
             } else {
                 theme.subtle_border
             })
-            .text_size(px(11.5))
+            .text_size(ui_rem(11.5))
             .text_color(theme.text)
             .child(preview_display)
             .smooth_scroll();
@@ -4177,7 +4178,7 @@ impl TerminalPaneView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
                     .child(i18n.msg_shared(WorkbenchKey::PanePasteGuardSingleLineLabel)),
@@ -4186,7 +4187,7 @@ impl TerminalPaneView {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .truncate()
@@ -4230,7 +4231,7 @@ impl TerminalPaneView {
                             .child(render_icon(IconName::ShieldAlert, 15.0, header_color))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(ui_rem(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
                                     .child(i18n.msg_shared(WorkbenchKey::PanePasteGuardTitle)),
@@ -4241,7 +4242,7 @@ impl TerminalPaneView {
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
                     .child(i18n.msg_shared(if prompt.protected_env {
                         WorkbenchKey::PanePasteGuardSubtitleProtected
@@ -4340,7 +4341,7 @@ impl TerminalPaneView {
                     .bg(theme.control_bg)
                     .border_1()
                     .border_color(theme.accent)
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .truncate()
@@ -4365,7 +4366,7 @@ impl TerminalPaneView {
                 };
                 left = left.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(if found { theme.accent } else { ct.danger })
                         .whitespace_nowrap()
                         .child(status_str),
@@ -4375,7 +4376,7 @@ impl TerminalPaneView {
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
                         .truncate()
@@ -4388,7 +4389,7 @@ impl TerminalPaneView {
         bar = bar.child(left).child(
             div()
                 .flex_shrink_0()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .child(coords),
@@ -4465,7 +4466,7 @@ impl TerminalPaneView {
                 .border_color(badge_fg.alpha(0.35))
                 .flex()
                 .items_center()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::BOLD)
                 .cursor_pointer()
                 .on_mouse_down(
@@ -4527,7 +4528,7 @@ impl TerminalPaneView {
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(theme.text_muted)
                                 .whitespace_nowrap()
                                 .truncate()
@@ -4557,7 +4558,7 @@ impl TerminalPaneView {
             .shadow(ct.popover_shadow(&self.motion))
             .occlude()
             .cursor_default()
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .text_color(theme.text)
             .whitespace_nowrap()
             .truncate()
@@ -5286,7 +5287,7 @@ fn context_menu_item(
                     .child(render_icon(icon, 13.0, icon_color))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
                             .child(label),
@@ -5294,7 +5295,12 @@ fn context_menu_item(
             );
 
         if let Some(hint) = shortcut {
-            row = row.child(div().text_size(px(10.5)).text_color(text_muted).child(hint));
+            row = row.child(
+                div()
+                    .text_size(ui_rem(10.5))
+                    .text_color(text_muted)
+                    .child(hint),
+            );
         }
 
         if enabled && interactive {

@@ -11,6 +11,7 @@ use pawsh_core::SessionId;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{ButtonVariant, ControlSize, IconButton, SearchInput, TooltipView};
 use pawsh_ui::motion::{lerp_hsla, with_hover_motion_cx};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, WhenExt, WorkspaceRenderView,
 };
@@ -244,7 +245,7 @@ pub fn render_search_bar(
         bar = bar.child(
             div()
                 .px(px(5.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(status_color)
                 .whitespace_nowrap()
@@ -314,7 +315,7 @@ fn render_option_toggle(
     with_hover_motion_cx(id, true, move |hover_t| {
         div()
             .id("search-chip-body")
-            .h(px(22.0))
+            .h(ui_rem(22.0))
             .min_w(px(24.0))
             .px(px(5.0))
             .rounded(px(4.0))
@@ -324,7 +325,7 @@ fn render_option_toggle(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(10.5))
+            .text_size(ui_rem(10.5))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {

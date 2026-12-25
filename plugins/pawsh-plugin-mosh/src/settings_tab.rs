@@ -11,6 +11,7 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -83,7 +84,7 @@ pub fn render_mosh_settings_tab(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(13.0))
+                                    .text_size(ui_rem(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
                                     .truncate()
@@ -99,7 +100,7 @@ pub fn render_mosh_settings_tab(
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(detail),
@@ -116,7 +117,7 @@ pub fn render_mosh_settings_tab(
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(view.fmt(MoshKey::settings_saved_count(config.profiles.len()))),

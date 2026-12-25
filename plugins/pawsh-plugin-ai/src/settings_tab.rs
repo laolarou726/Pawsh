@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, SecretInput,
     SectionHeader, SettingsGroup, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ pub fn render_settings_tab(
                             div()
                                 .flex_1()
                                 .min_w(px(120.0))
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .text_color(ct.text_muted)
                                 .child(view.fmt(AiKey::settings_quick_tip(shortcut))),
                         ),
@@ -230,7 +231,7 @@ pub fn render_settings_tab(
     if provider == AiProviderKind::OpenAiCompatible {
         provider_card = provider_card.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .child(view.msg(AiKey::HintOpenAiCompatUrl)),
         );
@@ -434,7 +435,7 @@ fn labeled_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
                 .child(label.into()),

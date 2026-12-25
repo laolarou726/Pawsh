@@ -14,12 +14,14 @@ use crate::a11y::{
 };
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
-use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion, ui_rem,
+};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, relative, transparent_black,
+    Window, div, relative, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
@@ -258,18 +260,18 @@ impl RenderOnce for TabPill {
                     let mut el = root
                         .id("tab-pill-body")
                         .relative()
-                        .h(px(height))
-                        .when_some(min_width, |d, w| d.min_w(px(w)))
-                        .max_w(px(max_width))
-                        .px(px(9.0))
-                        .rounded(px(theme.radius_sm))
+                        .h(ui_rem(height))
+                        .when_some(min_width, |d, w| d.min_w(ui_rem(w)))
+                        .max_w(ui_rem(max_width))
+                        .px(ui_rem(9.0))
+                        .rounded(ui_rem(theme.radius_sm))
                         .bg(bg)
                         .text_color(fg)
                         .border_1()
                         .border_color(border)
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .cursor_pointer()
                         .when(show_focus_ring, |d| {
                             let mut shadows = if active {
@@ -305,7 +307,7 @@ impl RenderOnce for TabPill {
                         })
                         .active(move |s| {
                             if allow_detent {
-                                s.relative().top(px(0.5))
+                                s.relative().top(ui_rem(0.5))
                             } else {
                                 s
                             }
@@ -320,9 +322,9 @@ impl RenderOnce for TabPill {
                             div()
                                 .absolute()
                                 .top_0()
-                                .left(px(6.0))
-                                .right(px(6.0))
-                                .h(px(1.0))
+                                .left(ui_rem(6.0))
+                                .right(ui_rem(6.0))
+                                .h(ui_rem(1.0))
                                 .bg(theme.specular_rim.alpha(theme.specular_rim.a * clamped)),
                         );
                     }
@@ -333,9 +335,9 @@ impl RenderOnce for TabPill {
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .left(px(8.0))
-                                .right(px(8.0))
-                                .h(px(2.0))
+                                .left(ui_rem(8.0))
+                                .right(ui_rem(8.0))
+                                .h(ui_rem(2.0))
                                 .flex()
                                 .justify_center()
                                 .child(
@@ -351,8 +353,8 @@ impl RenderOnce for TabPill {
                     if let Some(dot_color) = status_color {
                         el = el.child(
                             div()
-                                .w(px(6.0))
-                                .h(px(6.0))
+                                .w(ui_rem(6.0))
+                                .h(ui_rem(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .bg(dot_color),
@@ -366,10 +368,10 @@ impl RenderOnce for TabPill {
                     el = el.child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(ui_rem(11.5))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -445,12 +447,12 @@ impl RenderOnce for NavGroupHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex_shrink_0()
-            .px(px(10.0))
-            .pt(px(8.0))
-            .pb(px(3.0))
-            .text_size(px(10.5))
+            .px(ui_rem(10.0))
+            .pt(ui_rem(8.0))
+            .pb(ui_rem(3.0))
+            .text_size(ui_rem(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.theme.text_muted.alpha(0.85))
             .whitespace_nowrap()
@@ -638,17 +640,17 @@ impl RenderOnce for NavRailItem {
                             .id("nav-rail-body")
                             .relative()
                             .w_full()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .flex_shrink_0()
-                            .h(px(30.0))
-                            .pl(px(11.0))
-                            .pr(px(8.0))
-                            .rounded(px(theme.radius_sm))
+                            .h(ui_rem(30.0))
+                            .pl(ui_rem(11.0))
+                            .pr(ui_rem(8.0))
+                            .rounded(ui_rem(theme.radius_sm))
                             .bg(bg)
                             .text_color(fg)
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
 
                         // Animated left active accent bar
@@ -656,10 +658,10 @@ impl RenderOnce for NavRailItem {
                             el = el.child(
                                 div()
                                     .absolute()
-                                    .left(px(2.0))
-                                    .top(px((30.0 - bar_h) * 0.5))
-                                    .w(px(3.0))
-                                    .h(px(bar_h))
+                                    .left(ui_rem(2.0))
+                                    .top(ui_rem((30.0 - bar_h) * 0.5))
+                                    .w(ui_rem(3.0))
+                                    .h(ui_rem(bar_h))
                                     .rounded_full()
                                     .bg(theme.accent.alpha(clamped)),
                             );
@@ -672,10 +674,10 @@ impl RenderOnce for NavRailItem {
                         el = el.child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(if active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -689,11 +691,11 @@ impl RenderOnce for NavRailItem {
                                 div()
                                     .flex_shrink_0()
                                     .whitespace_nowrap()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(theme.radius_xs))
+                                    .px(ui_rem(5.0))
+                                    .py(ui_rem(1.0))
+                                    .rounded(ui_rem(theme.radius_xs))
                                     .bg(theme.pill_bg)
-                                    .text_size(px(10.0))
+                                    .text_size(ui_rem(10.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text_muted)
                                     .child(b),
@@ -726,7 +728,7 @@ impl RenderOnce for NavRailItem {
                                 })
                                 .active(move |s| {
                                     if allow_detent {
-                                        s.relative().top(px(0.5))
+                                        s.relative().top(ui_rem(0.5))
                                     } else {
                                         s
                                     }
@@ -739,7 +741,11 @@ impl RenderOnce for NavRailItem {
                         el
                     });
 
-                div().w_full().min_w(px(0.0)).flex_shrink_0().child(nav_el)
+                div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .flex_shrink_0()
+                    .child(nav_el)
             },
         )
         .channel(MotionChannel::Control)
@@ -837,7 +843,7 @@ impl RenderOnce for Stepper {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(6.0));
+            .gap(ui_rem(6.0));
 
         for (idx, step) in self.steps.into_iter().enumerate() {
             let is_active = idx == active_idx;
@@ -885,7 +891,7 @@ impl RenderOnce for Stepper {
                             .into_any_element()
                     } else {
                         div()
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if is_active {
                                 theme.accent
@@ -896,8 +902,8 @@ impl RenderOnce for Stepper {
                             .into_any_element()
                     };
 
-                    wrap.w(px(20.0))
-                        .h(px(20.0))
+                    wrap.w(ui_rem(20.0))
+                        .h(ui_rem(20.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(bg)
@@ -936,18 +942,18 @@ impl RenderOnce for Stepper {
                         .aria_position_in_set(idx + 1)
                         .aria_size_of_set(count)
                         .flex_shrink_0()
-                        .px(px(4.0))
-                        .py(px(2.0))
-                        .rounded(px(theme.radius_sm))
+                        .px(ui_rem(4.0))
+                        .py(ui_rem(2.0))
+                        .rounded(ui_rem(theme.radius_sm))
                         .bg(bg)
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(circle)
                         .child(
                             div()
                                 .whitespace_nowrap()
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .font_weight(if is_active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -981,8 +987,8 @@ impl RenderOnce for Stepper {
                     MotionTokens::DEFAULT.normal,
                     move |bar, fill_t| {
                         bar.flex_1()
-                            .min_w(px(12.0))
-                            .h(px(2.0))
+                            .min_w(ui_rem(12.0))
+                            .h(ui_rem(2.0))
                             .rounded_full()
                             .overflow_hidden()
                             .bg(theme.border_divider)
@@ -1053,7 +1059,7 @@ impl RenderOnce for StepDots {
         let active_idx = self.active_index.min(self.count - 1);
         let on_select = self.on_select;
 
-        let mut row = div().id(self.id).flex().items_center().gap(px(2.0));
+        let mut row = div().id(self.id).flex().items_center().gap(ui_rem(2.0));
         for idx in 0..self.count {
             let target = if idx == active_idx { 1.0 } else { 0.0 };
             let on_click = on_select.clone();
@@ -1068,11 +1074,11 @@ impl RenderOnce for StepDots {
                     let clamped = t.clamp(0.0, 1.0);
                     let width = lerp_f32(6.0, 20.0, clamped);
                     let bg = lerp_hsla(theme.border_overlay, theme.accent, clamped);
-                    let pill = div().w(px(width)).h(px(6.0)).rounded_full().bg(bg);
+                    let pill = div().w(ui_rem(width)).h(ui_rem(6.0)).rounded_full().bg(bg);
                     let mut hit = wrap
                         .id("dot-pill")
-                        .h(px(18.0))
-                        .px(px(2.0))
+                        .h(ui_rem(18.0))
+                        .px(ui_rem(2.0))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1159,10 +1165,10 @@ impl RenderOnce for BreadcrumbBar {
         let on_click = self.on_click;
         let mut bar = Breadcrumb::new()
             .id(self.id)
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .items_center()
-            .gap(px(3.0))
-            .text_size(px(11.5))
+            .gap(ui_rem(3.0))
+            .text_size(ui_rem(11.5))
             .text_color(theme.text_muted)
             .when(self.clip, Styled::overflow_hidden);
 
@@ -1171,10 +1177,10 @@ impl RenderOnce for BreadcrumbBar {
             let mut crumb = BreadcrumbItem::new(item)
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .px(px(4.0))
-                .py(px(2.0))
-                .rounded(px(theme.radius_xs))
-                .text_size(px(11.5))
+                .px(ui_rem(4.0))
+                .py(ui_rem(2.0))
+                .rounded(ui_rem(theme.radius_xs))
+                .text_size(ui_rem(11.5))
                 .font_weight(if is_last {
                     FontWeight::SEMIBOLD
                 } else {
@@ -1186,7 +1192,7 @@ impl RenderOnce for BreadcrumbBar {
                     theme.text_muted
                 })
                 .when_some(seg_max_w, |d, w| {
-                    d.max_w(px(w)).overflow_hidden().truncate()
+                    d.max_w(ui_rem(w)).overflow_hidden().truncate()
                 });
             if !is_last && let Some(ref handler) = on_click {
                 let cb = Rc::clone(handler);

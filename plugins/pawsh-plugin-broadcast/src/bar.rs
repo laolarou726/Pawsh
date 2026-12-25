@@ -21,6 +21,7 @@ use pawsh_ui::motion::{
     PresenceController, PresencePhase, SmoothScrollExt, SpringPreset, TransitionPreset, lerp_hsla,
     with_hover_motion, with_motion_value,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_TOOLBAR, IconName,
     PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla,
@@ -307,7 +308,7 @@ fn build_broadcast_bar_div(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
                 .child(count_label),
@@ -430,7 +431,7 @@ fn build_broadcast_bar_div(
     if targets.is_empty() {
         target_row = target_row.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .child(view.msg(BroadcastKey::BarNoTargets)),
         );
@@ -731,7 +732,7 @@ fn render_target_chip(
                     let label_fg = lerp_hsla(base_label_fg, hover_fg, hover_t);
                     let mut chip = root
                         .id(("broadcast-target", session_key))
-                        .h(px(22.0))
+                        .h(ui_rem(22.0))
                         .max_w(px(220.0))
                         .flex_shrink_0()
                         .overflow_hidden()
@@ -743,7 +744,7 @@ fn render_target_chip(
                         .flex()
                         .items_center()
                         .gap(px(5.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
                         } else {

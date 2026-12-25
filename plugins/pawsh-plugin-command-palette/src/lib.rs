@@ -10,6 +10,7 @@ pub mod modal;
 pub mod search;
 
 use gpui_kit::{AnyElement, App, Keystroke, ScrollHandle, Window};
+use parking_lot::RwLock;
 use pawsh_core::{I18nSnapshot, PluginId, SessionTarget, SplitDirection};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
@@ -23,6 +24,7 @@ use search::{
     CMD_SNIPPET_LAUNCH_PREFIX, PaletteItem, build_palette_items_with_snippets,
     resolve_snippet_provider, snippet_launch_command_id,
 };
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -30,13 +32,120 @@ use std::sync::Arc;
 pub const PLUGIN_ID: &str = "pawsh.command_palette";
 pub const OVERLAY_ID: &str = "pawsh.command_palette";
 pub const CMD_TOGGLE_PALETTE: &str = "palette.toggle";
+pub const CMD_CLEAR_PINNED: &str = "palette.clear_pinned";
 pub const CLI_FLAG_OPEN_QUICK_CONNECT: &str = "--open-quick-connect";
+pub const MAX_PINNED_COMMANDS: usize = 16;
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
     .union(PluginCapabilities::KEYBINDINGS)
     .union(PluginCapabilities::TITLEBAR_UI)
     .union(PluginCapabilities::OVERLAY_UI)
+    .union(PluginCapabilities::CONFIG_STORAGE)
     .union(PluginCapabilities::CLI_FLAGS);
+
+/// Returns `true` if `cmd_id` can be pinned to the top titlebar.
+#[inline]
+#[must_use]
+pub fn is_command_pinnable(cmd_id: &str) -> bool {
+    let trimmed = cmd_id.trim();
+    !trimmed.is_empty() && trimmed != CMD_TOGGLE_PALETTE && trimmed != CMD_CLEAR_PINNED
+}
+
+/// Persisted configuration under `[plugins.settings."pawsh.command_palette"]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommandPaletteConfig {
+    /// Ordered command IDs pinned directly onto the top titlebar right toolbar.
+    pub pinned_commands: Vec<String>,
+}
+
+impl CommandPaletteConfig {
+    /// Parses `[plugins.settings."pawsh.command_palette"]` defensively, returning defaults on error.
+    #[must_use]
+    pub fn from_raw_config(raw: Option<&toml::Value>) -> Self {
+        let Some(value) = raw else {
+            return Self::default();
+        };
+        value
+            .clone()
+            .try_into::<Self>()
+            .map_or_default(|cfg| cfg.sanitized())
+    }
+
+    /// Serializes this config into a TOML table value suitable for `HostAction::SavePluginConfig`.
+    #[must_use]
+    pub fn to_toml_value(&self) -> toml::Value {
+        toml::Value::try_from(self.sanitized())
+            .unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+    }
+
+    /// Trims, filters non-pinnable IDs, deduplicates preserving order, and caps at [`MAX_PINNED_COMMANDS`].
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let mut out = Vec::with_capacity(self.pinned_commands.len().min(MAX_PINNED_COMMANDS));
+        for raw in &self.pinned_commands {
+            let id = raw.trim();
+            if !is_command_pinnable(id) {
+                continue;
+            }
+            if out.iter().any(|existing: &String| existing == id) {
+                continue;
+            }
+            out.push(id.to_string());
+            if out.len() >= MAX_PINNED_COMMANDS {
+                break;
+            }
+        }
+        Self {
+            pinned_commands: out,
+        }
+    }
+
+    /// Returns `true` when `cmd_id` is currently pinned to the top bar.
+    #[inline]
+    #[must_use]
+    pub fn is_pinned(&self, cmd_id: &str) -> bool {
+        self.pinned_commands.iter().any(|id| id == cmd_id)
+    }
+
+    /// Toggles pin state for `cmd_id`.
+    ///
+    /// Returns `Some(true)` if newly pinned, `Some(false)` if unpinned, or `None` when
+    /// `cmd_id` is non-pinnable or the [`MAX_PINNED_COMMANDS`] cap is already full.
+    pub fn toggle_pin(&mut self, cmd_id: &str) -> Option<bool> {
+        let trimmed = cmd_id.trim();
+        if !is_command_pinnable(trimmed) {
+            return None;
+        }
+        if let Some(pos) = self.pinned_commands.iter().position(|id| id == trimmed) {
+            self.pinned_commands.remove(pos);
+            return Some(false);
+        }
+        if self.pinned_commands.len() >= MAX_PINNED_COMMANDS {
+            return None;
+        }
+        self.pinned_commands.push(trimmed.to_string());
+        Some(true)
+    }
+
+    /// Removes `cmd_id` from the pinned list, returning `true` if it was present.
+    pub fn unpin(&mut self, cmd_id: &str) -> bool {
+        let trimmed = cmd_id.trim();
+        let before = self.pinned_commands.len();
+        self.pinned_commands.retain(|id| id != trimmed);
+        self.pinned_commands.len() != before
+    }
+
+    /// Clears all pinned commands, returning `true` if any were removed.
+    pub fn clear_pinned(&mut self) -> bool {
+        if self.pinned_commands.is_empty() {
+            false
+        } else {
+            self.pinned_commands.clear();
+            true
+        }
+    }
+}
 
 /// Plugin-private UI messages routed through [`HostAction::PluginMessage`].
 #[derive(Debug)]
@@ -48,6 +157,8 @@ pub(crate) enum PaletteMsg {
     },
     ClearQuery,
     Close,
+    TogglePinCommand(CommandId),
+    UnpinCommand(CommandId),
     ExecuteOpenTab(SessionTarget),
     ExecuteSplit(SessionTarget),
     ExecuteCommand(CommandId),
@@ -63,19 +174,25 @@ pub(crate) enum PaletteMsg {
 /// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
 /// `pawsh.command_palette`.
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    let config = Arc::new(RwLock::new(CommandPaletteConfig::default()));
     (
-        Box::new(CommandPalettePlugin::new()),
-        Box::new(CommandPaletteUiPlugin::new()),
+        Box::new(CommandPalettePlugin {
+            config: Arc::clone(&config),
+        }),
+        Box::new(CommandPaletteUiPlugin::with_shared_config(config)),
     )
 }
 
-/// Zero-UI lifecycle plugin declaring `--open-quick-connect` and `palette.toggle`.
+/// Zero-UI lifecycle plugin declaring `--open-quick-connect`, `palette.toggle`,
+/// `palette.clear_pinned`, and persisted top-bar pinned command configuration.
 #[derive(Debug, Default)]
-pub struct CommandPalettePlugin;
+pub struct CommandPalettePlugin {
+    config: Arc<RwLock<CommandPaletteConfig>>,
+}
 
 impl CommandPalettePlugin {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -105,6 +222,7 @@ impl PawshPlugin for CommandPalettePlugin {
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        *self.config.write() = CommandPaletteConfig::from_raw_config(ctx.raw_config());
         let mut cmd = CommandSpec::new(
             CMD_TOGGLE_PALETTE,
             PLUGIN_ID,
@@ -118,14 +236,26 @@ impl PawshPlugin for CommandPalettePlugin {
         .with_shortcut_hints("⌘K", "^⇧K");
         cmd.show_in_palette = false;
         ctx.register_command(cmd)?;
+        ctx.register_command(
+            CommandSpec::new(CMD_CLEAR_PINNED, PLUGIN_ID, "Unpin All Top-Bar Commands")
+                .with_description("Remove all pinned command buttons from the top titlebar")
+                .with_category("Navigation")
+                .with_icon(IconName::PinOff.asset_path()),
+        )?;
         Ok(())
+    }
+
+    fn on_config_changed(&mut self, config: &toml::Value) {
+        *self.config.write() = CommandPaletteConfig::from_raw_config(Some(config));
     }
 }
 
 /// GPUI 0.3 UI plugin managing the 560px Command Palette modal state, keyboard navigation,
-/// clipboard paste, titlebar search trigger, and `--open-quick-connect` startup flag.
+/// clipboard paste, pinned top-bar command buttons, titlebar search trigger, and
+/// `--open-quick-connect` startup flag.
 #[derive(Debug, Default)]
 pub struct CommandPaletteUiPlugin {
+    config: Arc<RwLock<CommandPaletteConfig>>,
     query: TextEditState,
     selected: usize,
     input_focused: bool,
@@ -136,6 +266,27 @@ pub struct CommandPaletteUiPlugin {
 impl CommandPaletteUiPlugin {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_shared_config(config: Arc<RwLock<CommandPaletteConfig>>) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    pub fn pinned_commands(&self) -> Vec<String> {
+        self.config.read().pinned_commands.clone()
+    }
+
+    fn save_config_actions(cfg: &CommandPaletteConfig) -> Vec<HostAction> {
+        vec![
+            HostAction::SavePluginConfig {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                config: cfg.to_toml_value(),
+            },
+            HostAction::NotifyPluginUi,
+        ]
     }
 
     pub fn query(&self) -> &str {
@@ -639,6 +790,20 @@ impl UiPlugin for CommandPaletteUiPlugin {
                 self.reset_closed();
                 vec![HostAction::CloseOverlay]
             }
+            PaletteMsg::TogglePinCommand(cmd_id) => {
+                let updated = {
+                    let mut cfg = self.config.write();
+                    cfg.toggle_pin(cmd_id.as_str()).map(|_| cfg.clone())
+                };
+                updated.map_or_else(Vec::new, |cfg| Self::save_config_actions(&cfg))
+            }
+            PaletteMsg::UnpinCommand(cmd_id) => {
+                let updated = {
+                    let mut cfg = self.config.write();
+                    cfg.unpin(cmd_id.as_str()).then(|| cfg.clone())
+                };
+                updated.map_or_else(Vec::new, |cfg| Self::save_config_actions(&cfg))
+            }
             PaletteMsg::ExecuteOpenTab(target) => {
                 self.reset_closed();
                 vec![HostAction::CloseOverlay, HostAction::OpenTab(target)]
@@ -698,10 +863,16 @@ impl UiPlugin for CommandPaletteUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        if command_id.as_str() == CMD_TOGGLE_PALETTE {
-            self.dispatch_toggle(view.active_overlay)
-        } else {
-            Vec::new()
+        match command_id.as_str() {
+            CMD_TOGGLE_PALETTE => self.dispatch_toggle(view.active_overlay),
+            CMD_CLEAR_PINNED => {
+                let updated = {
+                    let mut cfg = self.config.write();
+                    cfg.clear_pinned().then(|| cfg.clone())
+                };
+                updated.map_or_else(Vec::new, |cfg| Self::save_config_actions(&cfg))
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -776,7 +947,12 @@ impl UiPlugin for CommandPaletteUiPlugin {
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         match slot {
-            TitlebarSlot::Right => vec![modal::render_titlebar_search_button(view, sink)],
+            TitlebarSlot::Right => {
+                let pinned = self.config.read().pinned_commands.clone();
+                let mut items = modal::render_titlebar_pinned_commands(&pinned, view, sink);
+                items.push(modal::render_titlebar_search_button(view, sink));
+                items
+            }
             TitlebarSlot::Left => Vec::new(),
         }
     }
@@ -790,10 +966,12 @@ impl UiPlugin for CommandPaletteUiPlugin {
         if overlay_id.as_str() != OVERLAY_ID {
             return None;
         }
-        Some(modal::render_command_palette_modal_with_scroll(
+        let pinned = self.config.read().pinned_commands.clone();
+        Some(modal::render_command_palette_modal_with_pinned(
             &self.query,
             self.selected,
             self.input_focused,
+            &pinned,
             Some((&self.scroll_handle, &self.scroll_pending)),
             view,
             sink,
@@ -1231,5 +1409,157 @@ mod tests {
             [HostAction::CloseOverlay, HostAction::OpenTab(target)]
                 if target.transport_id == "ssh" && target.label == "admin@prod.internal"
         ));
+    }
+
+    #[test]
+    fn command_palette_config_sanitizes_dedups_and_enforces_limit() {
+        let mut cfg = CommandPaletteConfig {
+            pinned_commands: vec![
+                "  split.right  ".to_string(),
+                String::new(),
+                CMD_TOGGLE_PALETTE.to_string(),
+                CMD_CLEAR_PINNED.to_string(),
+                "split.right".to_string(),
+                "core.new_tab".to_string(),
+            ],
+        };
+        cfg = cfg.sanitized();
+        assert_eq!(cfg.pinned_commands, vec!["split.right", "core.new_tab"]);
+        assert!(cfg.is_pinned("split.right"));
+        assert!(!cfg.is_pinned(CMD_TOGGLE_PALETTE));
+
+        let raw = cfg.to_toml_value();
+        let parsed = CommandPaletteConfig::from_raw_config(Some(&raw));
+        assert_eq!(parsed, cfg);
+
+        assert_eq!(cfg.toggle_pin(CMD_TOGGLE_PALETTE), None);
+        assert_eq!(cfg.toggle_pin("core.new_tab"), Some(false));
+        assert_eq!(cfg.pinned_commands, vec!["split.right"]);
+
+        for idx in 1..MAX_PINNED_COMMANDS {
+            assert_eq!(cfg.toggle_pin(&format!("cmd.{idx}")), Some(true));
+        }
+        assert_eq!(cfg.pinned_commands.len(), MAX_PINNED_COMMANDS);
+        assert_eq!(cfg.toggle_pin("cmd.overflow"), None);
+        assert!(cfg.unpin("split.right"));
+        assert_eq!(cfg.toggle_pin("cmd.overflow"), Some(true));
+        assert!(cfg.clear_pinned());
+        assert!(!cfg.clear_pinned());
+    }
+
+    #[gpui_kit::test]
+    fn pin_and_unpin_messages_persist_without_closing_palette_and_skip_disabled_commands(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        struct EmptyView;
+        impl gpui_kit::Render for EmptyView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+        let (mut domain, mut ui) = create_plugin();
+        let host = PluginHost::new();
+        let mut cmds = CommandRegistry::new();
+        cmds.register(CommandSpec::new(
+            "split.right",
+            "pawsh.split_panes",
+            "Split Right",
+        ));
+
+        let raw_toml: toml::Value =
+            toml::from_str(r#"pinned_commands = ["split.right", "disabled.plugin.cmd"]"#).unwrap();
+        domain.on_config_changed(&raw_toml);
+
+        let win = cx.add_window(|_, _| EmptyView);
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n = host.i18n().snapshot();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink: HostActionSink = std::rc::Rc::new(|_, _, _| {});
+        let active_overlay = OverlayId::new(OVERLAY_ID);
+
+        gpui_kit::AppContext::update_window(cx, win.into(), |_, window, cx| {
+            let view = WorkspaceRenderView {
+                window_id: pawsh_core::WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: pawsh_core::ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &pawsh_ui::TerminalSettings::default(),
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::TopTab,
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                tabs: &[],
+                active_tab: pawsh_core::TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: gpui_kit::size(gpui_kit::px(1200.0), gpui_kit::px(800.0)),
+                active_overlay: Some(&active_overlay),
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: true,
+                commands: &cmds,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+
+            // Only active `split.right` + divider + search button render; disabled command stays in config.
+            let slot_items = ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink);
+            assert_eq!(slot_items.len(), 3);
+
+            // Toggling pin emits SavePluginConfig + NotifyPluginUi WITHOUT CloseOverlay.
+            let actions = ui.handle_message(
+                Box::new(PaletteMsg::TogglePinCommand(CommandId::new("split.right"))),
+                window,
+                cx,
+            );
+            assert!(matches!(
+                actions.as_slice(),
+                [
+                    HostAction::SavePluginConfig { .. },
+                    HostAction::NotifyPluginUi
+                ]
+            ));
+
+            // Re-pinning adds it back; disabled command was never erased.
+            let actions_repin = ui.handle_message(
+                Box::new(PaletteMsg::TogglePinCommand(CommandId::new("split.right"))),
+                window,
+                cx,
+            );
+            assert!(matches!(
+                actions_repin.as_slice(),
+                [
+                    HostAction::SavePluginConfig { .. },
+                    HostAction::NotifyPluginUi
+                ]
+            ));
+
+            // Clearing all pinned commands via command ID emits SavePluginConfig.
+            let clear_actions =
+                ui.handle_command(&CommandId::new(CMD_CLEAR_PINNED), &view, window, cx);
+            assert!(matches!(
+                clear_actions.as_slice(),
+                [
+                    HostAction::SavePluginConfig { .. },
+                    HostAction::NotifyPluginUi
+                ]
+            ));
+            let after_clear = ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink);
+            assert_eq!(after_clear.len(), 1);
+        })
+        .unwrap();
     }
 }

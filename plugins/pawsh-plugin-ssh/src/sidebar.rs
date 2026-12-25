@@ -35,6 +35,7 @@ use pawsh_ui::motion::{
     MotionExt, MotionPolicy, PopoverEdge, SmoothScrollExt, TransitionPreset, lerp_hsla,
     with_hover_motion,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, I18nUiExt, ICON_SM, IconName, ResolvedTheme,
     TITLEBAR_HEIGHT, TabSummary, WorkspaceRenderView, hsla_relative_luminance, looks_like_i18n_key,
@@ -130,7 +131,7 @@ impl Render for SidebarTabDragPreview {
                 div()
                     .max_w(px(180.0))
                     .min_w(px(0.0))
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(if self.is_group {
                         FontWeight::SEMIBOLD
                     } else {
@@ -149,7 +150,7 @@ impl Render for SidebarTabDragPreview {
                     .py(px(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.22))
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .child(count.to_string()),
@@ -171,7 +172,7 @@ impl Render for SidebarTabDragPreview {
                     .py(px(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.26))
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg)
                     .whitespace_nowrap()
@@ -461,7 +462,7 @@ pub fn render_new_connection_menu_popover(
                 .child(render_icon(IconName::Plus, 13.0, theme.accent))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .truncate()
@@ -633,7 +634,7 @@ pub fn render_type_filter_popover(
                 .child(render_icon(IconName::Filter, 12.5, theme.accent))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .truncate()
@@ -766,7 +767,7 @@ fn render_filter_popover_trailing(
         .gap(px(5.0))
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(count_color)
                 .child(count.to_string()),
@@ -1085,7 +1086,7 @@ pub fn render_ssh_sidebar(
                     .child(
                         div()
                             .min_w(px(0.0))
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.accent)
                             .whitespace_nowrap()
@@ -1459,7 +1460,7 @@ pub fn render_ssh_sidebar(
         let sync_badge = sync_enabled.then(|| {
             div()
                 .flex_shrink_0()
-                .text_size(px(10.0))
+                .text_size(ui_rem(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent.alpha(0.82))
                 .whitespace_nowrap()
@@ -1831,7 +1832,7 @@ fn render_footer_text_action(
             .child(
                 div()
                     .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .whitespace_nowrap()
@@ -1857,7 +1858,7 @@ fn render_quiet_meta_label(
     let mut el = div()
         .flex_shrink_0()
         .max_w(px(74.0))
-        .text_size(px(10.0))
+        .text_size(ui_rem(10.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ct.text_muted.alpha(0.62))
         .whitespace_nowrap()
@@ -2045,7 +2046,7 @@ fn render_collapsible_section_header(
             .child(
                 div()
                     .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(text_muted.alpha(0.84))
                     .whitespace_nowrap()
@@ -2055,7 +2056,7 @@ fn render_collapsible_section_header(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(text_muted.alpha(0.46))
                     .child(count.to_string()),
@@ -2297,7 +2298,7 @@ fn render_active_sessions_tree(
                 .child(render_icon(IconName::Pin, 11.0, theme.accent))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text_muted)
                         .child(view.tr("tabs.sidebar.pinned")),
@@ -2626,7 +2627,7 @@ fn render_ssh_tree_group_header(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_color)
                         .truncate()
@@ -2634,7 +2635,7 @@ fn render_ssh_tree_group_header(
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(text_muted)
                         .child(count.to_string()),
                 );
@@ -2890,7 +2891,7 @@ fn render_tree_tab_branch(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(if is_active_tab {
                             FontWeight::SEMIBOLD
                         } else {
@@ -2905,7 +2906,7 @@ fn render_tree_tab_branch(
             }
             row = row.child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .text_color(text_muted)
                     .child(count_text),
             );
@@ -3655,7 +3656,7 @@ fn render_profile_row(
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(env_bg)
-                .text_size(px(9.5))
+                .text_size(ui_rem(9.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(env_fg)
                 .whitespace_nowrap()

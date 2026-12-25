@@ -72,8 +72,9 @@ pub use surface::{
 };
 pub use toggle::{Checkbox, Switch, ToggleRow};
 pub use tokens::{
-    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
-    hsla_relative_luminance, overlay_shadow, thumb_shadow,
+    BASE_UI_REM_PX, ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt,
+    contrast_fg_for, hsla_relative_luminance, overlay_shadow, thumb_shadow, ui_rem,
+    window_ui_scale,
 };
 
 #[cfg(test)]

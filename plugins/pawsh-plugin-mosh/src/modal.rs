@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, Divider, IconButton, Modal,
     SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{GlassTokens, HostActionSink, ICON_SM, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -64,7 +65,7 @@ pub fn render_mosh_connect_modal(
     if config.profiles.is_empty() {
         saved_section = saved_section.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(view.msg(MoshKey::ModalNoSaved)),
         );
@@ -201,7 +202,7 @@ pub fn render_mosh_connect_modal(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(view.msg(MoshKey::ModalFieldPredict)),
@@ -438,7 +439,7 @@ fn render_saved_profile_row(
                         .child(
                             div()
                                 .min_w_0()
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .truncate()
@@ -452,7 +453,7 @@ fn render_saved_profile_row(
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .truncate()
                         .child(format!(
@@ -562,7 +563,7 @@ fn render_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .child(label.into()),

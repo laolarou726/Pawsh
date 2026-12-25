@@ -99,7 +99,11 @@ pub fn default_desktop_entry_template(exe_path: &str) -> String {
          Categories=System;TerminalEmulator;Utility;Development;\n\
          Keywords=shell;prompt;command;commandline;cmd;ssh;terminal;\n\
          StartupNotify=true\n\
-         StartupWMClass=pawsh\n"
+         StartupWMClass=pawsh\n\
+         X-TerminalArgExec=-e\n\
+         X-TerminalArgTitle=-T\n\
+         X-TerminalArgDir=--working-directory=\n\
+         X-TerminalArgHold=--hold\n"
     )
 }
 

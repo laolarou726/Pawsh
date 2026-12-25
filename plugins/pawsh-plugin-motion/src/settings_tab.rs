@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, Slider,
     SliderPickHandler, Switch, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{ControlSize, HostActionSink, I18nUiExt, IconName, ResolvedTheme};
 use std::rc::Rc;
 
@@ -215,7 +216,7 @@ fn render_presets_section(
                             .child(
                                 div()
                                     .min_w(px(0.0))
-                                    .text_size(px(12.5))
+                                    .text_size(ui_rem(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ct.text)
                                     .whitespace_nowrap()
@@ -232,7 +233,7 @@ fn render_presets_section(
                         div()
                             .w_full()
                             .min_w(px(0.0))
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .line_height(px(15.5))
                             .text_color(ct.text_muted)
                             .child(i18n.msg_shared(desc_key)),
@@ -317,7 +318,7 @@ fn render_preview_sandbox(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()
                         .child(i18n.msg_shared(MotionKey::SandboxSwitchLabel)),
@@ -401,7 +402,7 @@ fn render_preview_sandbox(
         .gap(px(6.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .child(i18n.msg_shared(MotionKey::SandboxCardTitle)),
@@ -584,7 +585,7 @@ fn render_system_and_pacing_section(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -710,7 +711,7 @@ fn render_system_and_pacing_section(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .child(i18n.msg_shared(MotionKey::ReducedLabel)),
@@ -731,7 +732,7 @@ fn render_system_and_pacing_section(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .child(i18n.msg_shared(MotionKey::FpsLabel)),

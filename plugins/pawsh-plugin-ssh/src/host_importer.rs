@@ -26,6 +26,7 @@ use pawsh_ui::components::{
     Modal, SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -906,7 +907,7 @@ fn render_path_input(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent
@@ -1011,7 +1012,7 @@ fn render_paste_input(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if is_focused {
                             theme.accent
@@ -1028,7 +1029,7 @@ fn render_paste_input(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(theme.text_muted)
                                 .child(stats_text),
                         )
@@ -1094,7 +1095,7 @@ fn render_paste_input(
                 .border_color(border_color)
                 .cursor_text()
                 .font_family(platform_mono_font())
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(if text.is_empty() {
                     theme.text_muted
                 } else {
@@ -1206,7 +1207,7 @@ fn render_preview_section(
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(summary_text),
         );
@@ -1214,7 +1215,7 @@ fn render_preview_section(
     if !imp.warnings.is_empty() {
         let mut warn_box = div().w_full().flex().flex_col().gap(px(3.0)).child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.warning)
                 .child(view.fmt(SshKey::warnings_heading(imp.warnings.len()))),
@@ -1228,7 +1229,7 @@ fn render_preview_section(
             warn_box = warn_box.child(
                 div()
                     .id(("ssh-import-warn-line", idx))
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(theme.text_muted)
                     .child(line),
             );
@@ -1337,7 +1338,7 @@ fn render_preview_section(
                                 .gap(px(1.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(ui_rem(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
                                         .truncate()
@@ -1346,7 +1347,7 @@ fn render_preview_section(
                                 .child(
                                     div()
                                         .font_family(platform_mono_font())
-                                        .text_size(px(10.5))
+                                        .text_size(ui_rem(10.5))
                                         .text_color(theme.text_muted)
                                         .truncate()
                                         .child(addr),

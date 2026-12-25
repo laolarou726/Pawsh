@@ -213,6 +213,9 @@ pub fn subcommand_to_request(subcommand: &CliSubcommand) -> IpcRequest {
             cwd: cwd.as_ref().map(|p| p.to_string_lossy().into_owned()),
             profile: profile.clone(),
             command: cmd.clone(),
+            exec: None,
+            title: None,
+            hold: false,
         },
         CliSubcommand::SplitPane {
             direction,
@@ -439,6 +442,7 @@ pub fn try_forward_single_instance_launch(config_root: &Path, cli_opts: &CliLaun
 
     let req = if cli_opts.initial_cwd.is_none()
         && cli_opts.initial_command.is_none()
+        && cli_opts.exec_command.is_none()
         && !cli_opts.plugin_flags.is_empty()
     {
         IpcRequest::DispatchCliFlags {
@@ -449,11 +453,20 @@ pub fn try_forward_single_instance_launch(config_root: &Path, cli_opts: &CliLaun
             .initial_cwd
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned());
+        if cli_opts.exec_command.is_some() && cwd.is_none() {
+            cwd = std::env::current_dir()
+                .ok()
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_string_lossy().into_owned());
+        }
         absolutize_ipc_cwd(&mut cwd);
         IpcRequest::NewTab {
             cwd,
             profile: None,
             command: cli_opts.initial_command.clone(),
+            exec: cli_opts.exec_command.clone(),
+            title: cli_opts.initial_title.clone(),
+            hold: cli_opts.hold_on_exit,
         }
     };
     rt.block_on(client.request(req)).is_ok()

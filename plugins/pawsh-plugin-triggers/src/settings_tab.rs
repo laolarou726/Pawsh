@@ -27,6 +27,7 @@ use pawsh_ui::components::{
     IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
     SettingsGroup, SwatchPill, Switch, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView, rgb_to_hsla};
 use std::rc::Rc;
 
@@ -283,7 +284,7 @@ fn render_tester_section(
                             .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(ui_rem(11.5))
                                     .text_color(ct.text)
                                     .child(view.msg(TriggersKey::TesterLineLabel)),
                             )
@@ -318,7 +319,7 @@ fn render_tester_section(
                             .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(ui_rem(11.5))
                                     .text_color(ct.text)
                                     .child(view.msg(TriggersKey::TesterHostLabel)),
                             )
@@ -352,7 +353,7 @@ fn render_tester_section(
             card = card.child(
                 div()
                     .pt(px(6.0))
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(view.msg(TriggersKey::TesterNoMatch)),
             );
@@ -396,14 +397,14 @@ fn render_tester_section(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
                                 .child(format!("{}{cap_str}", res.rule_name)),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .text_color(theme.text_muted)
                                 .child(res.preview_action.clone()),
                         ),
@@ -570,7 +571,7 @@ fn render_rule_card(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ct.text)
                                 .truncate()
@@ -578,7 +579,7 @@ fn render_rule_card(
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .text_color(theme.text_muted)
                                 .truncate()
                                 .child(rule.pattern.clone()),
@@ -848,7 +849,7 @@ fn render_inline_editor(
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ct.text)
                     .child(view.msg(label_key)),
@@ -953,7 +954,7 @@ fn render_inline_editor(
                 ))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(view.fmt(TriggersKey::hint_send_escapes("${name}"))),
                 )
@@ -1331,7 +1332,7 @@ fn render_audit_section(
     if guard.audit_log.is_empty() {
         box_el = box_el.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(view.msg(TriggersKey::AuditEmpty)),
         );
@@ -1398,7 +1399,7 @@ fn render_audit_row(entry: &TriggerAuditEntry, view: &WorkspaceRenderView<'_>) -
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -1415,14 +1416,14 @@ fn render_audit_row(entry: &TriggerAuditEntry, view: &WorkspaceRenderView<'_>) -
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text)
                 .truncate()
                 .child(detail),
         )
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .truncate()
                 .child(entry.matched_excerpt.clone()),

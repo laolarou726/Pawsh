@@ -364,6 +364,9 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             cwd,
             profile,
             command,
+            exec,
+            title,
+            hold,
         } => {
             let validated_cwd = match validate_optional_cwd(cwd.as_deref()) {
                 Ok(dir) => dir,
@@ -377,29 +380,48 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
             cx.activate(true);
             let update_res = target_handle.update(cx, |_, window, cx| {
                 target_wb.update(cx, |wb, cx| {
-                    let mut target = if let Some(ref prof_name) = profile {
-                        match wb.resolve_local_profile_target(prof_name) {
-                            Some(t) => t,
-                            None => {
-                                return Err(IpcError::not_found(format!(
-                                    "local terminal profile '{prof_name}' not found"
-                                )));
-                            }
-                        }
+                    let exec_target = exec.as_deref().and_then(|argv| {
+                        crate::cli::build_exec_session_target(
+                            argv,
+                            validated_cwd.as_deref(),
+                            title.as_deref(),
+                        )
+                    });
+                    let is_exec = exec_target.is_some();
+                    let target = if let Some(exec_t) = exec_target {
+                        exec_t
                     } else {
-                        wb.state.default_local_target()
+                        let mut t = if let Some(ref prof_name) = profile {
+                            match wb.resolve_local_profile_target(prof_name) {
+                                Some(t) => t,
+                                None => {
+                                    return Err(IpcError::not_found(format!(
+                                        "local terminal profile '{prof_name}' not found"
+                                    )));
+                                }
+                            }
+                        } else {
+                            wb.state.default_local_target()
+                        };
+                        if let Some(ref dir) = validated_cwd {
+                            t = apply_cwd_to_local_target(&t, dir, true);
+                            wb.record_recent_workspace_folder(dir, cx);
+                        }
+                        t
                     };
-                    if let Some(ref dir) = validated_cwd {
-                        target = apply_cwd_to_local_target(&target, dir, true);
-                        wb.record_recent_workspace_folder(dir, cx);
-                    }
 
                     let (tab_id, pane_id, session_id) =
                         wb.open_new_tab_returning_ids(&target, window, cx);
+                    if is_exec && !hold {
+                        wb.auto_close_sessions.insert(session_id);
+                    }
                     wb.ensure_quake_visible(window, cx);
                     window.activate_window();
 
-                    if let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !is_exec
+                        && let Some(cmd) =
+                            command.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
                         let bytes = format_send_text_bytes(cmd, true);
                         cx.spawn(async move |this, cx| {
                             cx.background_executor()

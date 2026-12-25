@@ -23,6 +23,7 @@ use pawsh_ui::motion::{
     MotionExt, MotionPolicy, PrepaintMotionElement, PresenceController, PresencePhase,
     TransitionPreset, lerp_hsla, with_hover_motion,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_SM, IconName,
     ResolvedTheme, WorkspaceRenderView,
@@ -332,7 +333,7 @@ fn build_telemetry_bar_div(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
                         .truncate()
                         .whitespace_nowrap()
@@ -346,7 +347,7 @@ fn build_telemetry_bar_div(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
                         .truncate()
                         .whitespace_nowrap()
@@ -360,7 +361,7 @@ fn build_telemetry_bar_div(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.warning)
                         .truncate()
                         .whitespace_nowrap()
@@ -426,7 +427,7 @@ fn build_telemetry_bar_div(
             TerminalBarDock::Bottom => "pawsh-telemetry-bottom-bar",
         })
         .relative()
-        .h(px(TELEMETRY_BAR_HEIGHT))
+        .h(ui_rem(TELEMETRY_BAR_HEIGHT))
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
@@ -550,7 +551,7 @@ pub fn render_status_bar_segments(
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(cpu_color)
                             .child(format!("{cpu_label} {:.0}%", snapshot.cpu_usage_pct))
@@ -587,7 +588,7 @@ pub fn render_status_bar_segments(
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(ct.text_muted)
                             .child(text)
                             .into_any_element(),
@@ -643,7 +644,7 @@ pub fn render_status_bar_segments(
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(ct.text_muted)
                     .child(view.msg(TelemetryKey::StatusCollecting))
                     .into_any_element(),
@@ -654,7 +655,7 @@ pub fn render_status_bar_segments(
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(ct.text_muted)
                     .child("—")
                     .into_any_element(),
@@ -670,7 +671,7 @@ pub fn render_status_bar_segments(
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(ct.warning)
                     .child(view.msg(TelemetryKey::StatusUnavailable))
                     .into_any_element(),
@@ -681,7 +682,7 @@ pub fn render_status_bar_segments(
     let cluster = with_hover_motion("telemetry-status-hover", true, &motion, move |hover_t| {
         div()
             .id("telemetry-status-segment")
-            .h(px(20.0))
+            .h(ui_rem(20.0))
             .px(px(6.0))
             .rounded(px(4.0))
             .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
@@ -776,7 +777,7 @@ fn append_compact_metrics(
     if config.show_net {
         row = row.child(
             div()
-                .h(px(17.0))
+                .h(ui_rem(17.0))
                 .px(px(6.0))
                 .rounded(px(ct.radius_xs))
                 .bg(ct.pill_bg)
@@ -800,7 +801,7 @@ fn append_compact_metrics(
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .max_w(px(260.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .whitespace_nowrap()
                     .truncate()
@@ -878,7 +879,7 @@ fn append_bars_metrics(
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .max_w(px(280.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .whitespace_nowrap()
                     .truncate()
@@ -890,7 +891,7 @@ fn append_bars_metrics(
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .child(format!("·  {cores_tag}")),
             );
@@ -947,7 +948,7 @@ fn append_minimal_metrics(
         div()
             .flex_1()
             .min_w(px(0.0))
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .text_color(theme.components.text_muted)
             .whitespace_nowrap()
             .truncate()
@@ -976,7 +977,7 @@ fn append_load_uptime(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(ct.text_muted)
                 .child(parts.join("  ·  ")),
         );
@@ -1007,7 +1008,7 @@ fn render_mini_bar_metric(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text_muted)
                 .child(label),
@@ -1024,7 +1025,7 @@ fn render_mini_bar_metric(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
                 .child(value_text),
@@ -1052,7 +1053,7 @@ fn render_net_compact(rx_bps: u64, tx_bps: u64, theme: &ResolvedTheme) -> AnyEle
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rx_color)
                 .child(format!("↓{}", format_rate_compact(rx_bps))),
@@ -1061,7 +1062,7 @@ fn render_net_compact(rx_bps: u64, tx_bps: u64, theme: &ResolvedTheme) -> AnyEle
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(tx_color)
                 .child(format!("↑{}", format_rate_compact(tx_bps))),

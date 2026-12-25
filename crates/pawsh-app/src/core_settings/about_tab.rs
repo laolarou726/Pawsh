@@ -23,6 +23,7 @@ use pawsh_motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_EMPTY, ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
+use pawsh_ui::ui_rem;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -175,7 +176,7 @@ fn render_hero_card(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(16.0))
+                        .text_size(ui_rem(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -184,7 +185,7 @@ fn render_hero_card(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text_muted)
                         .child(i18n.msg_shared(AppSettingsKey::AboutTagline)),
                 ),
@@ -207,7 +208,7 @@ fn render_hero_card(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .truncate()
@@ -358,7 +359,7 @@ fn render_hero_card(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
                     .child(i18n.msg_shared(AppSettingsKey::UpdatesChecking))
@@ -399,7 +400,7 @@ fn render_hero_card(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text)
                     .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
                     .child(i18n.fmt_shared(AppSettingsKey::updates_installing(version)))
@@ -426,7 +427,7 @@ fn render_hero_card(
                             div()
                                 .w_full()
                                 .min_w(px(0.0))
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .text_color(err_fg)
                                 .child(
                                     i18n.fmt_shared(AppSettingsKey::updates_error_prefix(message)),
@@ -537,7 +538,7 @@ fn render_idle_or_up_to_date(
                 ))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(status_text),
@@ -548,7 +549,7 @@ fn render_idle_or_up_to_date(
         let formatted = format_epoch_utc(ts);
         row = row.child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .child(i18n.fmt_shared(AppSettingsKey::updates_last_checked(&formatted))),
@@ -583,7 +584,7 @@ fn render_available_body(
         .gap(px(6.0))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(i18n.fmt_shared(AppSettingsKey::updates_available_title(
@@ -621,7 +622,7 @@ fn render_available_body(
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(meta_line),
         );
@@ -747,7 +748,7 @@ fn render_downloading_body(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -758,7 +759,7 @@ fn render_downloading_body(
                     div()
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(progress_label),
                 ),
@@ -822,7 +823,7 @@ fn render_ready_body(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .child(i18n.fmt_shared(AppSettingsKey::updates_ready_title(
@@ -834,7 +835,7 @@ fn render_ready_body(
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .truncate()
@@ -863,7 +864,7 @@ fn render_ready_body(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text)
                         .child(notice.message.clone()),
                 ),
@@ -882,7 +883,7 @@ fn render_ready_body(
                     .border_1()
                     .border_color(theme.subtle_border)
                     .font_family(mono_family)
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(theme.text)
                     .child(cmd.clone()),
             );
@@ -994,7 +995,7 @@ fn render_current_release_notes_section(
 
     let body = if notes.trim().is_empty() {
         div()
-            .text_size(px(11.5))
+            .text_size(ui_rem(11.5))
             .text_color(theme.text_muted)
             .child(i18n.msg_shared(AppSettingsKey::AboutReleaseNotesEmpty))
             .into_any_element()
@@ -1035,7 +1036,7 @@ fn render_release_notes_markdown(
                 let mut el = div()
                     .w_full()
                     .min_w(px(0.0))
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(title);
@@ -1065,7 +1066,7 @@ fn render_release_notes_markdown(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .text_color(theme.text_muted)
                                 .child(build_styled_inline_text(&spans, theme)),
                         ),
@@ -1076,7 +1077,7 @@ fn render_release_notes_markdown(
                     div()
                         .w_full()
                         .min_w(px(0.0))
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(theme.text_muted)
                         .child(build_styled_inline_text(&spans, theme)),
                 );
@@ -1249,7 +1250,7 @@ fn render_skipped_version_banner(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(i18n.fmt_shared(AppSettingsKey::updates_skipped_hint(skipped))),
                 )
@@ -1357,14 +1358,14 @@ fn render_build_info_section(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(label),
             )
             .child(
                 div()
                     .min_w(px(0.0))
-                    .text_size(px(11.5))
+                    .text_size(ui_rem(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .whitespace_nowrap()

@@ -3,9 +3,10 @@
 //! `pawsh-components` has no hardcoded application icon catalog — host apps pass any asset path
 //! via [`IconSource`] (e.g., `pawsh_ui::IconName` implements `Into<IconSource>`).
 
+use crate::tokens::ui_rem;
 use gpui_kit::{
     App, Hsla, InteractiveElement, IntoElement, RenderOnce, SharedString, Styled, Svg,
-    Transformation, Window, px, radians, size, svg,
+    Transformation, Window, radians, size, svg,
 };
 
 /// Asset path identifying an SVG icon loaded through the host's [`gpui_kit::AssetSource`].
@@ -66,8 +67,8 @@ pub fn render_svg_icon(source: impl Into<IconSource>, size_px: f32, color: Hsla)
     let source = source.into();
     svg()
         .path(source.0)
-        .w(px(size_px))
-        .h(px(size_px))
+        .w(ui_rem(size_px))
+        .h(ui_rem(size_px))
         .flex_shrink_0()
         .text_color(color)
 }
@@ -84,7 +85,7 @@ pub fn kit_icon(
     let source = source.into();
     gpui_kit::component::Icon::empty()
         .path(source.0)
-        .size(px(size_px))
+        .size(ui_rem(size_px))
         .text_color(color)
 }
 

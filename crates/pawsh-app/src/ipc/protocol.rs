@@ -93,7 +93,8 @@ pub enum IpcRequest {
         #[serde(default)]
         cwd: Option<String>,
     },
-    /// Open a new tab in the active Pawsh window with optional `cwd`, profile, and startup command.
+    /// Open a new tab in the active Pawsh window with optional `cwd`, profile, startup command,
+    /// or direct `-e`/`--execute` command argv.
     NewTab {
         #[serde(default)]
         cwd: Option<String>,
@@ -101,6 +102,12 @@ pub enum IpcRequest {
         profile: Option<String>,
         #[serde(default)]
         command: Option<String>,
+        #[serde(default)]
+        exec: Option<Vec<String>>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        hold: bool,
     },
     /// Split the target (or currently focused) pane in the specified direction.
     SplitPane {

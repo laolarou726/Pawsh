@@ -22,6 +22,7 @@ use pawsh_ui::components::{
     EmptyState, IconButton, SearchInput, SectionHeader, TextInput, Tone, TooltipView,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
     WorkspaceRenderView, render_icon,
@@ -225,7 +226,7 @@ pub fn render_snippets_drawer(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -393,7 +394,7 @@ pub fn render_snippets_drawer(
             .py(px(6.0))
             .border_t_1()
             .border_color(glass.divider)
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .text_color(theme.text_muted)
             .truncate()
             .child(msg.clone())
@@ -707,7 +708,7 @@ fn render_root_folder_pill(
                     .child(render_icon(IconName::Code, 13.0, fg))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(if selected {
                                 FontWeight::MEDIUM
                             } else {
@@ -720,7 +721,7 @@ fn render_root_folder_pill(
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(count_fg)
                     .child(count.to_string()),
             )
@@ -869,7 +870,7 @@ fn render_folder_tree_row(
 
             left = left.child(render_icon(IconName::Folder, 13.0, fg)).child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(if selected {
                         FontWeight::MEDIUM
                     } else {
@@ -902,7 +903,7 @@ fn render_folder_tree_row(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(muted)
                         .child(total_count.to_string()),
                 )
@@ -1001,7 +1002,7 @@ pub fn render_snippet_card(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .line_height(relative(1.3))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
@@ -1058,7 +1059,7 @@ pub fn render_snippet_card(
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .line_height(relative(1.35))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
@@ -1095,7 +1096,7 @@ pub fn render_snippet_card(
             div()
                 .flex_shrink_0()
                 .font_family(platform_mono_font())
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.accent.alpha(0.8))
                 .child("$"),
@@ -1108,7 +1109,7 @@ pub fn render_snippet_card(
                 .whitespace_nowrap()
                 .truncate()
                 .font_family(platform_mono_font())
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .line_height(relative(1.3))
                 .text_color(if ct.is_light { ct.text } else { theme.term_fg })
                 .child(build_command_preview_text(&snippet.command, theme)),
@@ -1138,7 +1139,7 @@ pub fn render_snippet_card(
                     .child(
                         div()
                             .max_w(px(130.0))
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
@@ -1159,7 +1160,7 @@ pub fn render_snippet_card(
         for tag in snippet.tags.iter().take(3) {
             row = row.child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(theme.text_muted.alpha(0.82))
                     .whitespace_nowrap()
                     .child(format!("#{tag}")),
@@ -1170,7 +1171,7 @@ pub fn render_snippet_card(
             let extra = snippet.tags.len() - 3;
             row = row.child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(theme.text_muted.alpha(0.65))
                     .whitespace_nowrap()
                     .child(format!("+{extra}")),

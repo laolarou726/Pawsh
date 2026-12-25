@@ -255,6 +255,13 @@ impl WorkspaceRenderView<'_> {
         self.i18n.t_args(key, args)
     }
 
+    /// Returns the active overall UI scale factor (`0.75..=2.0`, default `1.0`).
+    #[inline]
+    #[must_use]
+    pub fn ui_scale(&self) -> f32 {
+        self.theme.components.ui_scale_clamped()
+    }
+
     /// Returns the effective [`MotionPolicy`] respecting OS/app `reduce_motion` overrides.
     #[inline]
     #[must_use]

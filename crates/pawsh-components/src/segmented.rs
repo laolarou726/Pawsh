@@ -12,7 +12,7 @@ use crate::a11y::{
 };
 use crate::icon::{IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
+use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion, ui_rem};
 use gpui_kit::{
     AnyElement, App, AppContext, BorderStyle, Bounds, BoxShadow, Corners, Edges, Element,
     ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
@@ -445,7 +445,7 @@ impl RenderOnce for SegmentedControl {
                 let mut inner = div()
                     .relative()
                     .h_full()
-                    .when(full_width, |d| d.w_full().min_w(px(0.0)))
+                    .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
                     .flex()
                     .items_center();
 
@@ -505,16 +505,18 @@ impl RenderOnce for SegmentedControl {
                                 .id(("seg-item", idx))
                                 .relative()
                                 .h_full()
-                                .when(full_width, |d| d.flex_1().min_w(px(0.0)).overflow_hidden())
+                                .when(full_width, |d| {
+                                    d.flex_1().min_w(ui_rem(0.0)).overflow_hidden()
+                                })
                                 .when(!full_width, Styled::flex_shrink_0)
-                                .px(px(seg_pad_x))
-                                .rounded(px(inner_radius))
+                                .px(ui_rem(seg_pad_x))
+                                .rounded(ui_rem(inner_radius))
                                 .bg(bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(5.0))
-                                .text_size(px(font_px))
+                                .gap(ui_rem(5.0))
+                                .text_size(ui_rem(font_px))
                                 .font_weight(if is_active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -530,7 +532,7 @@ impl RenderOnce for SegmentedControl {
                                 })
                                 .child(
                                     div()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .whitespace_nowrap()
                                         .when(full_width, Styled::truncate)
                                         .child(label),
@@ -576,13 +578,13 @@ impl RenderOnce for SegmentedControl {
                 };
 
                 track_root
-                    .h(px(outer_h))
-                    .p(px(2.0))
-                    .rounded(px(outer_radius))
+                    .h(ui_rem(outer_h))
+                    .p(ui_rem(2.0))
+                    .rounded(ui_rem(outer_radius))
                     .bg(theme.control_bg)
                     .border_1()
                     .border_color(theme.border_subtle)
-                    .when(full_width, |d| d.w_full().min_w(px(0.0)))
+                    .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
                     .when(!full_width, Styled::flex_shrink_0)
                     .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                     .when_some(focus_handle, |d, fh| {
@@ -800,17 +802,17 @@ impl RenderOnce for SegmentedOption {
                         let mut el = root
                             .id("seg-opt-body")
                             .flex_1()
-                            .min_w(px(0.0))
-                            .h(px(height_px))
-                            .px(px(6.0))
-                            .rounded(px(radius_px))
+                            .min_w(ui_rem(0.0))
+                            .h(ui_rem(height_px))
+                            .px(ui_rem(6.0))
+                            .rounded(ui_rem(radius_px))
                             .overflow_hidden()
                             .bg(bg)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(5.0))
-                            .text_size(px(font_px))
+                            .gap(ui_rem(5.0))
+                            .text_size(ui_rem(font_px))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -821,7 +823,7 @@ impl RenderOnce for SegmentedOption {
                             .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, icon_fg)))
                             .child(
                                 div()
-                                    .min_w(px(0.0))
+                                    .min_w(ui_rem(0.0))
                                     .whitespace_nowrap()
                                     .truncate()
                                     .child(label),
@@ -858,7 +860,7 @@ impl RenderOnce for SegmentedOption {
                         el
                     });
 
-                div().flex_1().min_w(px(0.0)).child(opt_el)
+                div().flex_1().min_w(ui_rem(0.0)).child(opt_el)
             },
         )
         .channel(MotionChannel::Control)

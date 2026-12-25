@@ -36,6 +36,7 @@ use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, render_icon};
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 use pawsh_ui::theme_runtime::rgb_to_hsla;
 use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme};
+use pawsh_ui::ui_rem;
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
@@ -301,6 +302,13 @@ impl Render for PluginWindowView {
         if !self.focus_handle.is_focused(window) {
             self.focus_handle.focus(window, cx);
         }
+        let ui_scale = cx.try_global::<AppSharedContext>().map_or(1.0, |s| {
+            pawsh_config::UiSettings::clamp_ui_scale(s.shared_ui_scale)
+        });
+        let target_rem = px(pawsh_ui::BASE_UI_REM_PX * ui_scale);
+        if window.rem_size() != target_rem {
+            window.set_rem_size(target_rem);
+        }
         let owner_weak = self.owner.clone();
         let plugin_id = self.plugin_id.clone();
         let view_id = self.view_id.clone();
@@ -536,7 +544,7 @@ fn render_standalone_titlebar(
                 div()
                     .w_full()
                     .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .text_size(ui_rem(12.5))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .text_color(title_fg)
                     .whitespace_nowrap()

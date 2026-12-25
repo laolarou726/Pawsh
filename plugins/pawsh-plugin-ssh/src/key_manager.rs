@@ -28,6 +28,7 @@ use pawsh_ui::components::{
     StatusDot, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
 };
@@ -821,7 +822,7 @@ fn render_keys_tab(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(view.msg(SshKey::KeymgrDirLabel)),
                 )
@@ -830,7 +831,7 @@ fn render_keys_tab(
                         .flex_1()
                         .min_w_0()
                         .font_family(platform_mono_font())
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(theme.text)
                         .truncate()
                         .child(ssh_dir.display().to_string()),
@@ -969,7 +970,7 @@ fn render_keys_tab(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .truncate()
@@ -978,7 +979,7 @@ fn render_keys_tab(
                         .child(
                             div()
                                 .font_family(platform_mono_font())
-                                .text_size(px(10.0))
+                                .text_size(ui_rem(10.0))
                                 .text_color(theme.text_muted)
                                 .truncate()
                                 .child(info.path.display().to_string()),
@@ -990,7 +991,7 @@ fn render_keys_tab(
         if !info.public_key.comment.trim().is_empty() {
             card_body = card_body.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(info.public_key.comment.clone()),
@@ -1010,7 +1011,7 @@ fn render_keys_tab(
             .child(
                 div()
                     .font_family(platform_mono_font())
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .text_color(theme.text)
                     .truncate()
                     .child(info.public_key.fingerprint_sha256.clone()),
@@ -1020,7 +1021,7 @@ fn render_keys_tab(
             fp_box = fp_box.child(
                 div()
                     .font_family(platform_mono_font())
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(info.public_key.fingerprint_md5.clone()),
@@ -1175,7 +1176,7 @@ fn render_generate_tab(
         form = form.child(
             div()
                 .font_family(platform_mono_font())
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .truncate()
                 .child(view.fmt(SshKey::gen_target_path(p_str.as_str()))),
@@ -1372,7 +1373,7 @@ fn render_copy_id_tab(
                     .child(
                         div()
                             .font_family(platform_mono_font())
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .text_color(theme.text)
                             .truncate()
                             .child(info.public_key.fingerprint_sha256.clone()),
@@ -1380,7 +1381,7 @@ fn render_copy_id_tab(
                     .child(
                         div()
                             .font_family(platform_mono_font())
-                            .text_size(px(10.0))
+                            .text_size(ui_rem(10.0))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(info.public_key.openssh_public_key.clone()),
@@ -1413,7 +1414,7 @@ fn render_copy_id_tab(
     if !connected_sessions.is_empty() {
         col = col.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .child(view.msg(SshKey::KeymgrCopyidLiveSessions)),
@@ -1470,7 +1471,7 @@ fn render_copy_id_tab(
                                             .gap(px(1.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(ui_rem(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.text)
                                                     .truncate()
@@ -1479,7 +1480,7 @@ fn render_copy_id_tab(
                                             .child(
                                                 div()
                                                     .font_family(platform_mono_font())
-                                                    .text_size(px(10.5))
+                                                    .text_size(ui_rem(10.5))
                                                     .text_color(theme.text_muted)
                                                     .truncate()
                                                     .child(session.profile().display_address()),
@@ -1498,7 +1499,7 @@ fn render_copy_id_tab(
     if !saved_profiles.is_empty() || !imported_profiles.is_empty() {
         col = col.child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .child(view.msg(SshKey::KeymgrCopyidSavedHosts)),
@@ -1558,7 +1559,7 @@ fn render_copy_id_tab(
                                     .gap(px(1.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(ui_rem(12.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text)
                                             .truncate()
@@ -1567,7 +1568,7 @@ fn render_copy_id_tab(
                                     .child(
                                         div()
                                             .font_family(platform_mono_font())
-                                            .text_size(px(10.5))
+                                            .text_size(ui_rem(10.5))
                                             .text_color(theme.text_muted)
                                             .truncate()
                                             .child(profile.display_address()),
@@ -1612,7 +1613,7 @@ fn render_km_text_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent
@@ -1688,7 +1689,7 @@ fn render_km_secret_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent

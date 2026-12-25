@@ -385,20 +385,22 @@ fn spawn_main_workbench_window(
         resolve_initial_window_background(&config, &cli_opts, has_window_effects);
 
     // Load persisted workspace state if opt-in restoration is enabled (P0.6).
-    let mut restored_windows: Vec<PersistedWindowState> = if config.workspace.restore_workspace {
-        config_store
-            .load_workspace_state()
-            .ok()
-            .flatten()
-            .map_or_default(|ws| {
-                ws.windows
-                    .into_iter()
-                    .filter(|w| !w.tabs.is_empty())
-                    .collect()
-            })
-    } else {
-        Vec::new()
-    };
+    // Skip restoring unrelated saved workspace tabs for direct `-e` / `--execute` launches.
+    let mut restored_windows: Vec<PersistedWindowState> =
+        if config.workspace.restore_workspace && cli_opts.exec_command.is_none() {
+            config_store
+                .load_workspace_state()
+                .ok()
+                .flatten()
+                .map_or_default(|ws| {
+                    ws.windows
+                        .into_iter()
+                        .filter(|w| !w.tabs.is_empty())
+                        .collect()
+                })
+        } else {
+            Vec::new()
+        };
 
     let primary_restored = if restored_windows.is_empty() {
         None
@@ -607,6 +609,7 @@ fn main() {
         && pre_cli_opts.cli_command.is_none()
         && pre_cli_opts.initial_cwd.is_none()
         && pre_cli_opts.initial_command.is_none()
+        && pre_cli_opts.exec_command.is_none()
         && !pre_cli_opts.open_settings
         && !pre_cli_opts.force_oobe
         && pre_cli_opts.plugin_flags.is_empty();
@@ -812,6 +815,7 @@ fn main() {
             revision: 1,
             locale_revision: 1,
             appearance_revision: 1,
+            plugin_config_revision: 0,
             config_watch_revision: 0,
             last_config_watch_event: None,
             tab_transfer_revision: 0,
@@ -820,6 +824,7 @@ fn main() {
             external_plugins_revision: 0,
             shared_motion_policy: None,
             ui_reduce_motion: config.ui.reduce_motion,
+            shared_ui_scale: config.ui.resolved_ui_scale(),
             shared_system_accent: None,
             shared_plugin_configs: HashMap::new(),
             runtime: shared_runtime,

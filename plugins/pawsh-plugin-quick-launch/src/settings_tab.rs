@@ -20,6 +20,7 @@ use pawsh_ui::components::{
     SettingsGroup, ToggleRow, Tone, TooltipView,
 };
 use pawsh_ui::icons::render_icon;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::path::Path;
 use std::rc::Rc;
@@ -138,7 +139,7 @@ fn render_history_row(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
                 .whitespace_nowrap()
@@ -152,7 +153,7 @@ fn render_history_row(
         text_col = text_col.child(
             div()
                 .w_full()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
                 .truncate()

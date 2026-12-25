@@ -15,6 +15,7 @@ use pawsh_ui::components::{
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, StatusDot,
     SwatchPill, TextInput, ToggleRow,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, IconName, MotionPolicy, ResolvedTheme, Tone,
     WorkspaceRenderView, rgb_to_hsla,
@@ -91,7 +92,7 @@ pub(crate) fn render_system_accent_card(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
                             .truncate()
@@ -118,7 +119,7 @@ pub(crate) fn render_system_accent_card(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
                     .truncate()
@@ -511,10 +512,14 @@ fn render_community_import_section(
         );
 
         if fb.adjusted_slots_count > 0 {
-            card =
-                card.child(div().text_size(px(10.5)).text_color(ct.text_muted).child(
-                    i18n.fmt_shared(ThemesKey::import_adjusted_slots(fb.adjusted_slots_count)),
-                ));
+            card = card.child(
+                div()
+                    .text_size(ui_rem(10.5))
+                    .text_color(ct.text_muted)
+                    .child(
+                        i18n.fmt_shared(ThemesKey::import_adjusted_slots(fb.adjusted_slots_count)),
+                    ),
+            );
         }
 
         for (w_idx, warn) in fb.warnings.iter().enumerate() {
@@ -787,7 +792,7 @@ fn render_theme_card(
                         .child(
                             div()
                                 .min_w(px(0.0))
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(if is_active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -801,7 +806,7 @@ fn render_theme_card(
                         .child(
                             div()
                                 .min_w(px(0.0))
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(app_theme.text_muted)
                                 .whitespace_nowrap()
                                 .truncate()

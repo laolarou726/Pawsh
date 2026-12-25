@@ -21,6 +21,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{
     PopoverEdge, SmoothScrollExt, lerp_hsla, with_hover_motion, with_hover_motion_cx,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, render_icon,
     render_icon_path, resolve_color_tag, rgb_to_hsla,
@@ -358,7 +359,7 @@ pub fn render_context_menu_popover(
                                     div()
                                         .max_w(px(84.0))
                                         .min_w(px(0.0))
-                                        .text_size(px(10.5))
+                                        .text_size(ui_rem(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(text_col)
                                         .whitespace_nowrap()
@@ -659,7 +660,7 @@ pub fn render_rename_modal(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .text_color(ct.text_muted)
                         .child(parsed.map_or_else(|| "#RRGGBB".to_string(), format_hex_color)),
                 ),
@@ -869,7 +870,7 @@ pub fn render_watermark_modal(
         .justify_center()
         .child(
             div()
-                .text_size(px((20.0 * wm_preview.font_scale).clamp(14.0, 36.0)))
+                .text_size(ui_rem((20.0 * wm_preview.font_scale).clamp(14.0, 36.0)))
                 .font_weight(FontWeight::BOLD)
                 .text_color(preview_fg)
                 .truncate()
@@ -1046,7 +1047,7 @@ fn menu_row(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .truncate()
@@ -1191,7 +1192,7 @@ fn render_color_picker_row(
                     })
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(ui_rem(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_fg)
                             .child("#"),
@@ -1208,7 +1209,7 @@ fn render_color_picker_row(
         .gap(px(5.0))
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text_muted)
                 .child(title),

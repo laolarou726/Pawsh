@@ -286,6 +286,7 @@ mod tests {
                         &win_cfg,
                         (1240, 780),
                         pawsh_config::ActiveSessionsDisplay::default(),
+                        1.0,
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &self.theme,
@@ -396,7 +397,7 @@ mod tests {
                         f32::from(tab_b.size.width)
                     );
                     assert!(
-                        f32::from(tab_b.size.height) <= 1500.0,
+                        f32::from(tab_b.size.height) <= 1720.0,
                         "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
                         f32::from(tab_b.size.height)
                     );
@@ -1635,6 +1636,93 @@ mod tests {
             last_bottom - first_top > viewport_h,
             "expected nav list to overflow scroll viewport naturally without compressing items (span={})",
             last_bottom - first_top
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ui_scaling_renders_workspace_settings_and_scales_rem_size(cx: &mut TestAppContext) {
+        struct ScaleHarness {
+            ui_scale: f32,
+            measured_bar_h: Rc<RefCell<f32>>,
+        }
+
+        impl Render for ScaleHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let target_rem = px(pawsh_ui::BASE_UI_REM_PX * self.ui_scale);
+                if window.rem_size() != target_rem {
+                    window.set_rem_size(target_rem);
+                }
+                let theme = Arc::new(make_dark_acrylic_theme().with_ui_scale(self.ui_scale));
+                let i18n = make_i18n(Locale::ZhCn);
+                let motion = MotionPolicy::instant();
+                let ws = WorkspaceSettings::default();
+                let win_cfg = WindowSettings::default();
+                let ws_ui = pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&win_cfg);
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+                let probe = Rc::clone(&self.measured_bar_h);
+
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .h(pawsh_ui::ui_rem(pawsh_ui::STATUSBAR_HEIGHT))
+                            .w_full()
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        *probe.borrow_mut() = f32::from(bounds.size.height);
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(render_workspace_tab(
+                        &ws_ui,
+                        &ws,
+                        &win_cfg,
+                        (1240, 780),
+                        pawsh_config::ActiveSessionsDisplay::default(),
+                        self.ui_scale,
+                        &pawsh_config::AudioBellMode::Off,
+                        &i18n,
+                        &theme,
+                        &motion,
+                        &on_ws,
+                    ))
+            }
+        }
+
+        let measured_bar_h = Rc::new(RefCell::new(0.0f32));
+        let mut heights = Vec::new();
+        for scale in [1.0f32, 1.25f32, 1.5f32] {
+            let h_probe = Rc::clone(&measured_bar_h);
+            let win = cx.add_window(|_, _| ScaleHarness {
+                ui_scale: scale,
+                measured_bar_h: h_probe,
+            });
+            cx.run_until_parked();
+            let rem_px = cx
+                .update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    f32::from(window.rem_size())
+                })
+                .unwrap();
+            assert!(
+                (rem_px - pawsh_ui::BASE_UI_REM_PX * scale).abs() < 0.01,
+                "expected rem_size {} for scale {scale}, got {rem_px}",
+                pawsh_ui::BASE_UI_REM_PX * scale
+            );
+            heights.push(*measured_bar_h.borrow());
+        }
+        assert!(
+            heights[1] > heights[0] + 4.0 && heights[2] > heights[1] + 4.0,
+            "expected scaled status bar height to grow monotonically: {heights:?}"
         );
     }
 }

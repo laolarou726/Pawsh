@@ -29,6 +29,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{
     MotionExt, SmoothScrollExt, TransitionPreset, lerp_hsla, with_hover_motion,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, rgb_to_hsla,
 };
@@ -322,7 +323,7 @@ fn render_live_preview(
         .border_color(ct.border_subtle)
         .overflow_x_scroll()
         .font_family(mono_font)
-        .text_size(px(11.0))
+        .text_size(ui_rem(11.0))
         .flex()
         .flex_col()
         .gap(px(3.0));
@@ -453,7 +454,7 @@ fn render_rule_card(
         .bg(bg)
         .border_1()
         .border_color(ct.border_subtle)
-        .text_size(px(11.0))
+        .text_size(ui_rem(11.0))
         .text_color(fg)
         .whitespace_nowrap()
         .truncate()
@@ -595,7 +596,7 @@ fn render_rule_card(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(10.5))
+                                        .text_size(ui_rem(10.5))
                                         .text_color(text_muted)
                                         .whitespace_nowrap()
                                         .truncate()
@@ -1023,7 +1024,7 @@ fn render_rule_editor(
 
 fn field_label(label: SharedString, focused: bool, theme: &ResolvedTheme) -> AnyElement {
     div()
-        .text_size(px(10.5))
+        .text_size(ui_rem(10.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if focused {
             theme.components.accent

@@ -8,7 +8,7 @@
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::IconSource;
 use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion, ui_rem,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontWeight,
@@ -364,7 +364,7 @@ impl Element for SliderTrackElement {
                     .child(
                         div()
                             .w_full()
-                            .h(px(6.0))
+                            .h(ui_rem(6.0))
                             .rounded_full()
                             .overflow_hidden()
                             .bg(track_bg)
@@ -380,9 +380,9 @@ impl Element for SliderTrackElement {
                         div()
                             .absolute()
                             .left(relative(visual_frac))
-                            .ml(px(-half_thumb))
-                            .w(px(thumb_d))
-                            .h(px(thumb_d))
+                            .ml(ui_rem(-half_thumb))
+                            .w(ui_rem(thumb_d))
+                            .h(ui_rem(thumb_d))
                             .rounded_full()
                             .bg(thumb_bg)
                             .border_1()
@@ -393,7 +393,7 @@ impl Element for SliderTrackElement {
             SliderVisualMode::Gradient { stops, thumb_color } => {
                 let mut spectrum = div()
                     .w_full()
-                    .h(px(6.0))
+                    .h(ui_rem(6.0))
                     .rounded_full()
                     .overflow_hidden()
                     .flex();
@@ -420,10 +420,10 @@ impl Element for SliderTrackElement {
                         div()
                             .absolute()
                             .left(relative(visual_frac))
-                            .ml(px(-half_thumb))
-                            .w(px(thumb_d))
-                            .h(px(thumb_d))
-                            .p(px(1.5))
+                            .ml(ui_rem(-half_thumb))
+                            .w(ui_rem(thumb_d))
+                            .h(ui_rem(thumb_d))
+                            .p(ui_rem(1.5))
                             .rounded_full()
                             .bg(thumb_frame_bg)
                             .border_1()
@@ -615,11 +615,11 @@ impl RenderOnce for Slider {
         div()
             .w_full()
             .flex_1()
-            .min_w(px(48.0))
-            .h(px(22.0))
-            .min_h(px(22.0))
-            .max_h(px(22.0))
-            .px(px(8.0))
+            .min_w(ui_rem(48.0))
+            .h(ui_rem(22.0))
+            .min_h(ui_rem(22.0))
+            .max_h(ui_rem(22.0))
+            .px(ui_rem(8.0))
             .flex()
             .items_center()
             .child(SliderTrackElement {
@@ -707,11 +707,11 @@ impl RenderOnce for GradientSlider {
         div()
             .w_full()
             .flex_1()
-            .min_w(px(48.0))
-            .h(px(22.0))
-            .min_h(px(22.0))
-            .max_h(px(22.0))
-            .px(px(8.0))
+            .min_w(ui_rem(48.0))
+            .h(ui_rem(22.0))
+            .min_h(ui_rem(22.0))
+            .max_h(ui_rem(22.0))
+            .px(ui_rem(8.0))
             .flex()
             .items_center()
             .child(SliderTrackElement {
@@ -865,26 +865,26 @@ impl RenderOnce for NumericStepper {
 
         div()
             .id(self.id)
-            .h(px(outer_h))
+            .h(ui_rem(outer_h))
             .flex_shrink_0()
-            .p(px(2.0))
-            .rounded(px(self.size.radius_px()))
+            .p(ui_rem(2.0))
+            .rounded(ui_rem(self.size.radius_px()))
             .bg(self.theme.control_bg)
             .border_1()
             .border_color(self.theme.border_subtle)
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .child(dec)
             .child(
                 div()
-                    .min_w(px(self.min_value_width))
-                    .px(px(6.0))
+                    .min_w(ui_rem(self.min_value_width))
+                    .px(ui_rem(6.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .whitespace_nowrap()
-                    .text_size(px(self.size.font_size_px()))
+                    .text_size(ui_rem(self.size.font_size_px()))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if self.disabled {
                         self.theme.disabled_text()
@@ -954,28 +954,28 @@ mod tests {
                 let pick: SliderPickHandler = Rc::new(|_, _, _| {});
 
                 div()
-                    .w(px(320.0))
-                    .h(px(240.0))
+                    .w(ui_rem(320.0))
+                    .h(ui_rem(240.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(ui_rem(12.0))
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
-                            .child(div().w(px(22.0)).h(px(22.0)).flex_shrink_0())
+                            .gap(ui_rem(6.0))
+                            .child(div().w(ui_rem(22.0)).h(ui_rem(22.0)).flex_shrink_0())
                             .child(
                                 Slider::new("sl-row", 0.5, &theme, Rc::clone(&pick))
                                     .motion(policy)
                                     .with_bounds_probe(Rc::clone(&self.row_bounds)),
                             )
-                            .child(div().w(px(22.0)).h(px(22.0)).flex_shrink_0()),
+                            .child(div().w(ui_rem(22.0)).h(ui_rem(22.0)).flex_shrink_0()),
                     )
                     .child(
-                        div().w_full().flex().flex_col().gap(px(6.0)).child(
+                        div().w_full().flex().flex_col().gap(ui_rem(6.0)).child(
                             Slider::new("sl-col", 0.5, &theme, pick)
                                 .motion(policy)
                                 .with_bounds_probe(Rc::clone(&self.col_bounds)),

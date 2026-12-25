@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
     ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -300,12 +301,15 @@ pub fn render_settings_tab(
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                                view.fmt(RecorderKey::hint_template_vars(
-                                    "{host}, {user}, {session}, {date}, {time}, {timestamp}",
-                                )),
-                            ))
-                            .child(div().text_size(px(11.0)).text_color(ct.accent).child(
+                            .child(
+                                div()
+                                    .text_size(ui_rem(11.0))
+                                    .text_color(ct.text_muted)
+                                    .child(view.fmt(RecorderKey::hint_template_vars(
+                                        "{host}, {user}, {session}, {date}, {time}, {timestamp}",
+                                    ))),
+                            )
+                            .child(div().text_size(ui_rem(11.0)).text_color(ct.accent).child(
                                 view.fmt(RecorderKey::hint_template_preview(&export_preview)),
                             )),
                     )
@@ -359,7 +363,7 @@ pub fn render_settings_tab(
     if cfg.per_host_policies.is_empty() {
         policies_list = policies_list.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .child(view.msg(RecorderKey::PolicyEmpty)),
         );
@@ -385,7 +389,7 @@ pub fn render_settings_tab(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_family("monospace")
                             .text_color(ct.text)
                             .whitespace_nowrap()
@@ -499,7 +503,7 @@ pub fn render_settings_tab(
                 .motion(motion)
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .child(view.msg(RecorderKey::SectionHostPolicies)),
@@ -540,7 +544,7 @@ pub fn render_settings_tab(
     if cfg.custom_redaction_patterns.is_empty() {
         custom_list = custom_list.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .child(view.msg(RecorderKey::RedactionCustomEmpty)),
         );
@@ -561,7 +565,7 @@ pub fn render_settings_tab(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(11.5))
+                            .text_size(ui_rem(11.5))
                             .font_family("monospace")
                             .text_color(ct.text)
                             .whitespace_nowrap()
@@ -719,7 +723,7 @@ fn labeled_field(label: SharedString, input: AnyElement, ct: &ComponentTheme) ->
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text_muted)
                 .child(label),

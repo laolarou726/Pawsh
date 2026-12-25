@@ -5,6 +5,7 @@ use crate::rules::EnvIsolationState;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_ui::components::{Icon, StatusDot};
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla};
 
 /// Renders per-pane environment isolation borders and corner environment badge via
@@ -133,7 +134,7 @@ pub fn render_env_pane_overlay(
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .text_size(px(10.0))
+            .text_size(ui_rem(10.0))
             .font_weight(FontWeight::BOLD)
             .text_color(badge_fg);
 

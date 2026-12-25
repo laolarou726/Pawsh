@@ -26,6 +26,7 @@ use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
+use pawsh_ui::ui_rem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -930,7 +931,7 @@ fn render_paste_safety_section(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if threshold_disabled {
                                     comp.disabled_text()
@@ -1419,7 +1420,7 @@ fn render_default_profile_section(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .font_weight(if is_auto {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1451,7 +1452,7 @@ fn render_default_profile_section(
                 .py(px(8.0))
                 .border_t_1()
                 .border_color(theme.divider_hairline)
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(i18n.msg_shared(AppSettingsKey::ProfilesEmpty)),
         );
@@ -1535,7 +1536,7 @@ fn render_default_profile_section(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.0))
-                                        .text_size(px(11.5))
+                                        .text_size(ui_rem(11.5))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -1681,7 +1682,7 @@ fn render_font_fallback_section(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(10.5))
+                                    .text_size(ui_rem(10.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if is_primary { row_accent } else { row_muted })
                                     .child(format!("{}", idx + 1)),
@@ -1697,7 +1698,7 @@ fn render_font_fallback_section(
                                     .child(
                                         div()
                                             .min_w(px(0.0))
-                                            .text_size(px(12.0))
+                                            .text_size(ui_rem(12.0))
                                             .font_weight(if is_primary {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -1947,7 +1948,7 @@ fn render_preset_group(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .child(title),
@@ -2002,7 +2003,7 @@ fn render_multi_script_specimen(
                     div()
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb_to_hsla(c.term_fg, 0.62))
                         .child(i18n.msg_shared(AppSettingsKey::FontSpecimenTitle)),
@@ -2010,7 +2011,7 @@ fn render_multi_script_specimen(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .text_color(rgb_to_hsla(c.term_fg, 0.52))
                         .whitespace_nowrap()
                         .truncate()
@@ -2022,7 +2023,7 @@ fn render_multi_script_specimen(
                 .w_full()
                 .overflow_hidden()
                 .font(preview_font.clone())
-                .text_size(px(preview_px))
+                .text_size(ui_rem(preview_px))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
@@ -2054,7 +2055,7 @@ fn render_multi_script_specimen(
                 .w_full()
                 .overflow_hidden()
                 .font(preview_font)
-                .text_size(px(preview_px))
+                .text_size(ui_rem(preview_px))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -2190,7 +2191,7 @@ fn render_font_size_section(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(i18n.msg_shared(AppSettingsKey::FontSizeSection)),
@@ -2273,7 +2274,7 @@ fn render_line_height_section(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(i18n.msg_shared(AppSettingsKey::FontLineHeightSection)),
@@ -2741,7 +2742,7 @@ fn render_logging_section(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(fg)
                         .child(err_msg.clone()),
                 ),
@@ -2764,7 +2765,7 @@ fn render_logging_section(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(fg)
                         .child(status_msg.clone()),
                 ),

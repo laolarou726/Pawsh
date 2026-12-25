@@ -24,6 +24,7 @@ use pawsh_core::{TabId, WindowId};
 use pawsh_plugin_api::{TabDragPayload, TabSlotRect};
 use pawsh_ui::WorkspaceRenderView;
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
+use pawsh_ui::ui_rem;
 use pawsh_ui::window_chrome::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
 
 /// Default logical dimensions for newly opened or torn-off Pawsh windows.
@@ -879,7 +880,7 @@ pub fn render_cross_window_drop_overlay(
                     .child(
                         div()
                             .max_w(px(320.0))
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .whitespace_nowrap()

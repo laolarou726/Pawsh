@@ -24,6 +24,7 @@ use pawsh_motion::{MotionPolicy, PresencePhase, SmoothScrollExt};
 use pawsh_plugin_api::GuardSeverity;
 use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::IconName;
+use pawsh_ui::ui_rem;
 use pawsh_ui::{I18nUiExt, ResolvedTheme, rgb_to_hsla};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -213,7 +214,7 @@ pub fn render_command_guard_modal(
                 .bg(env_bg)
                 .border_1()
                 .border_color(env_border)
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::BOLD)
                 .text_color(env_fg)
                 .child(pending.env_label.clone()),
@@ -255,7 +256,7 @@ pub fn render_command_guard_modal(
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ct.text_muted)
                     .child(i18n.msg_shared(WorkbenchKey::CmdGuardCommandLabel)),
@@ -275,7 +276,7 @@ pub fn render_command_guard_modal(
                     .border_1()
                     .border_color(ct.danger.alpha(0.55))
                     .font_family(mono_family)
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.term_fg)
                     .child(pending.command.clone())
@@ -294,7 +295,7 @@ pub fn render_command_guard_modal(
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .text_color(ct.text)
                 .child(pending.reason.clone()),
         )
@@ -315,7 +316,7 @@ pub fn render_command_guard_modal(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
                         .child(confirm_prompt.clone()),
                 )

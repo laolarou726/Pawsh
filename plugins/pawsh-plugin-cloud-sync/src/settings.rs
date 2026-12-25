@@ -17,6 +17,7 @@ use pawsh_ui::components::{
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
     ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -259,7 +260,7 @@ pub fn render_settings_tab(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(theme.text_muted)
                                 .child(last_sync_line),
                         ),
@@ -473,14 +474,14 @@ pub fn render_settings_tab(
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(view.msg(CloudSyncKey::StatusReady)),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(ui_rem(11.0))
                             .text_color(theme.text_muted)
                             .child(summary_text),
                     ),
@@ -903,7 +904,7 @@ pub fn render_settings_tab(
     {
         let mut contrib_row = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.fmt(CloudSyncKey::vault_contributors_active(
                     snap.discovered_contributors.len(),
@@ -950,7 +951,7 @@ pub fn render_settings_tab(
         ))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(view.fmt(CloudSyncKey::history_summary(
                     snap.personal_history_count,
@@ -1524,7 +1525,7 @@ fn render_text_field(
                 .min_h(px(18.0))
                 .flex()
                 .items_center()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent
@@ -1608,7 +1609,7 @@ fn render_secret_field(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent

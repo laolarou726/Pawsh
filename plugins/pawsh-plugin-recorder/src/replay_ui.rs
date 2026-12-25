@@ -20,6 +20,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, EmptyState,
     IconButton, ListRow, Modal, Slider, TextInput, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, IconName, MotionPolicy, ResolvedTheme, SliderPickHandler, WhenExt,
     WorkspaceRenderView, rgb_to_hsla,
@@ -384,7 +385,7 @@ fn render_recent_recordings_rail(
         .justify_between()
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text_muted)
                 .child(view.msg(RecorderKey::ReplayRecent)),
@@ -497,7 +498,7 @@ fn render_replay_stage(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -521,7 +522,7 @@ fn render_replay_stage(
         .child(
             div()
                 .max_w(px(180.0))
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
                 .truncate()
@@ -542,7 +543,7 @@ fn render_replay_stage(
             .gap(px(5.0))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(ct.text_muted)
                     .child(view.msg(RecorderKey::ReplayMarkers)),
             );
@@ -659,7 +660,7 @@ fn render_replay_stage(
                 ))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .whitespace_nowrap()
@@ -680,7 +681,7 @@ fn render_replay_stage(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .text_color(ct.text_muted)
                                 .child(view.msg(RecorderKey::ReplaySpeed)),
                         )
@@ -722,7 +723,7 @@ fn render_terminal_snapshot_preview(
         .flex()
         .flex_col()
         .font_family("monospace")
-        .text_size(px(12.0))
+        .text_size(ui_rem(12.0))
         .line_height(px(16.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 

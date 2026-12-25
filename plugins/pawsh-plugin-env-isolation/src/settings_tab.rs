@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, rgb_to_hsla,
 };
@@ -481,7 +482,7 @@ fn render_command_guard_section(
             div()
                 .px(px(10.0))
                 .py(px(8.0))
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(ct.text_muted)
                 .child(view.msg(EnvIsolationKey::SettingsGuardRulesEmpty)),
         );
@@ -511,7 +512,7 @@ fn render_command_guard_section(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text_muted)
                                 .child(view.msg(EnvIsolationKey::SettingsGuardEnvsLabel)),
@@ -616,7 +617,7 @@ fn render_guard_rule_row(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if rule.enabled && !parent_disabled {
                             ct.text
@@ -630,7 +631,7 @@ fn render_guard_rule_row(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(10.0))
+                        .text_size(ui_rem(10.0))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()
                         .truncate()
@@ -679,7 +680,7 @@ fn render_rule_card(
             div()
                 .min_w(px(48.0))
                 .max_w(px(220.0))
-                .text_size(px(12.5))
+                .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if rule.enabled {
                     ct.text
@@ -705,7 +706,7 @@ fn render_rule_card(
                 .bg(badge_bg)
                 .border_1()
                 .border_color(badge_border)
-                .text_size(px(10.0))
+                .text_size(ui_rem(10.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(badge_fg)
                 .child(rule.style.label.clone()),
@@ -817,7 +818,7 @@ fn render_rule_card(
                 .w_full()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(if rule.enabled {
                     ct.text_muted
                 } else {
@@ -936,7 +937,7 @@ fn render_inline_editor(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text_muted)
                         .child(view.msg(EnvIsolationKey::SettingsRuleFieldColor)),
@@ -985,7 +986,7 @@ fn render_text_field(
                 .min_w(px(0.0))
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if focused { ct.accent } else { ct.text_muted })
                 .child(label),

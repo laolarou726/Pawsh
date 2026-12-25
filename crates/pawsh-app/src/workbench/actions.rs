@@ -316,6 +316,22 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_category("View")
             .with_icon(IconName::RotateCcw.asset_path())
             .with_shortcut_hints("⌘0", "Ctrl+0"),
+        CommandSpec::new("core.ui_scale_in", owner.clone(), "Increase UI Scale")
+            .with_description(
+                "Scale the overall interface up (status bar, settings, tooltips, and command block pills)",
+            )
+            .with_category("View")
+            .with_icon(IconName::ZoomIn.asset_path()),
+        CommandSpec::new("core.ui_scale_out", owner.clone(), "Decrease UI Scale")
+            .with_description(
+                "Scale the overall interface down (status bar, settings, tooltips, and command block pills)",
+            )
+            .with_category("View")
+            .with_icon(IconName::ZoomOut.asset_path()),
+        CommandSpec::new("core.ui_scale_reset", owner.clone(), "Reset UI Scale (100%)")
+            .with_description("Reset overall interface scaling back to 100%")
+            .with_category("View")
+            .with_icon(IconName::RotateCcw.asset_path()),
     ];
 
     for spec in specs {
@@ -1740,12 +1756,13 @@ impl PawshWorkbench {
     pub(crate) fn bump_shared_appearance_revision(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion;
         let ui_reduce = self.state.config.ui.reduce_motion;
+        let ui_scale = self.state.config.ui.resolved_ui_scale();
         let system_accent = self.system_accent;
         if cx.has_global::<AppSharedContext>() {
             let mut next_rev = self.last_seen_appearance_rev;
             let mut next_shared_rev = self.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
-                shared.bump_appearance_revision(motion, ui_reduce, system_accent);
+                shared.bump_appearance_revision(motion, ui_reduce, ui_scale, system_accent);
                 next_rev = shared.appearance_revision;
                 next_shared_rev = shared.revision;
             });
@@ -2257,6 +2274,18 @@ impl PawshWorkbench {
             }
             "core.font_zoom_reset" => {
                 self.reset_font_zoom(cx);
+                return;
+            }
+            "core.ui_scale_in" => {
+                self.adjust_ui_scale(pawsh_config::UiSettings::UI_SCALE_STEP, window, cx);
+                return;
+            }
+            "core.ui_scale_out" => {
+                self.adjust_ui_scale(-pawsh_config::UiSettings::UI_SCALE_STEP, window, cx);
+                return;
+            }
+            "core.ui_scale_reset" => {
+                self.set_ui_scale(pawsh_config::UiSettings::DEFAULT_UI_SCALE, window, cx);
                 return;
             }
             // Wave 3b Recorder export bridge -> live `SessionWorkerHandle` / `TerminalEngine` scrollback
@@ -3122,6 +3151,14 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         match action {
+            CoreWorkspaceAction::SetUiScale(scale) => {
+                self.set_ui_scale(scale, window, cx);
+                return;
+            }
+            CoreWorkspaceAction::ResetUiScale => {
+                self.set_ui_scale(pawsh_config::UiSettings::DEFAULT_UI_SCALE, window, cx);
+                return;
+            }
             CoreWorkspaceAction::SetRestoreWorkspace(enabled) => {
                 self.state.config.workspace.restore_workspace = enabled;
                 if enabled {

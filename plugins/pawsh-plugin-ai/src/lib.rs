@@ -13,6 +13,7 @@
 //!   preview card with Insert (no Enter), Copy, or two-step explicitly confirmed Run, plus
 //!   prominent red/amber Elevated Warning banners and mandatory confirmation on `PROD`/`STAGING`.
 
+use pawsh_ui::ui_rem;
 pub mod config;
 pub mod credentials;
 pub mod i18n;
@@ -1027,7 +1028,7 @@ impl UiPlugin for AiUiPlugin {
                 })
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(fg)
                         .whitespace_nowrap()
                         .child(view.fmt(i18n::AiKey::failed_badge(code))),

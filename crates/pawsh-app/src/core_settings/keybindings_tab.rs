@@ -24,6 +24,7 @@ use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{CommandRegistry, CommandSpec};
 use pawsh_ui::icons::{ICON_SM, IconName};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{I18nUiExt, LocalizedTextExt, ResolvedTheme};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -582,7 +583,7 @@ fn render_keybinding_row(
         .child(
             div()
                 .min_w(px(0.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .whitespace_nowrap()
@@ -639,7 +640,7 @@ fn render_keybinding_row(
         .child(
             div()
                 .min_w(px(0.0))
-                .text_size(px(10.0))
+                .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
                 .truncate()
@@ -667,7 +668,7 @@ fn render_keybinding_row(
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(ct.text_muted)
                 .child(i18n.msg_shared(AppSettingsKey::KeybindingsUnboundLabel)),
         );

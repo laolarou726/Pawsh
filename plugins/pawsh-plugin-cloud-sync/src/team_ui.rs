@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
     ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -335,14 +336,14 @@ fn render_team_vault_card(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(ui_rem(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(team.name.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(ui_rem(10.5))
                                 .text_color(theme.text_muted)
                                 .child(team.namespace()),
                         ),
@@ -364,7 +365,7 @@ fn render_team_vault_card(
     {
         card = card.child(
             div()
-                .text_size(px(10.5))
+                .text_size(ui_rem(10.5))
                 .text_color(theme.accent)
                 .child(status.to_string()),
         );
@@ -759,7 +760,7 @@ fn render_modal_text_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent
@@ -836,7 +837,7 @@ fn render_modal_secret_field(
         .gap(px(4.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_focused {
                     theme.accent

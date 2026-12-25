@@ -13,6 +13,7 @@ use pawsh_ui::components::{
     StatusDot, Tone, TooltipView,
 };
 use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, GlassTokens, HostActionSink, I18nUiExt,
     ICON_SM, IconName, STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color,
@@ -131,9 +132,9 @@ pub fn render_progress_pill(
 
     let mut pill = div()
         .id("statusbar-osc-progress-pill")
-        .h(px(18.0))
-        .px(px(6.0))
-        .rounded(px(components.radius_xs))
+        .h(ui_rem(18.0))
+        .px(ui_rem(6.0))
+        .rounded(ui_rem(components.radius_xs))
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -141,7 +142,7 @@ pub fn render_progress_pill(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .gap(ui_rem(5.0))
         .tooltip(TooltipView::for_text(
             spec.tooltip.clone(),
             components,
@@ -169,19 +170,19 @@ pub fn render_progress_pill(
     if spec.is_indeterminate {
         pill = pill.child(
             div()
-                .w(px(34.0))
-                .h(px(4.0))
+                .w(ui_rem(34.0))
+                .h(ui_rem(4.0))
                 .rounded_full()
                 .bg(components.border_divider)
                 .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().w(px(16.0)).h_full().rounded_full().bg(fg)),
+                .child(div().w(ui_rem(16.0)).h_full().rounded_full().bg(fg)),
         );
     } else {
         pill = pill.child(
-            div().w(px(42.0)).flex_shrink_0().child(
+            div().w(ui_rem(42.0)).flex_shrink_0().child(
                 ProgressBar::new("statusbar-osc-progress-bar", spec.fill_fraction, components)
                     .height(4.0)
                     .tone(spec.tone)
@@ -193,7 +194,7 @@ pub fn render_progress_pill(
     pill.child(
         div()
             .whitespace_nowrap()
-            .text_size(px(10.5))
+            .text_size(ui_rem(10.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .child(spec.label.clone()),
@@ -308,7 +309,7 @@ pub fn render_status_bar_with_progress(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(7.0))
+        .gap(ui_rem(7.0))
         .child(
             StatusDot::new(dot_color)
                 .size(6.0)
@@ -320,8 +321,8 @@ pub fn render_status_bar_with_progress(
             div()
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .max_w(px(240.0))
-                .text_size(px(11.0))
+                .max_w(ui_rem(240.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .whitespace_nowrap()
@@ -334,7 +335,7 @@ pub fn render_status_bar_with_progress(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(format_dimensions(dimensions)),
         );
@@ -364,8 +365,8 @@ pub fn render_status_bar_with_progress(
             div()
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .max_w(px(320.0))
-                .text_size(px(11.0))
+                .max_w(ui_rem(320.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .truncate()
@@ -376,7 +377,7 @@ pub fn render_status_bar_with_progress(
     if !chrome.hide_status_plugins && !left_segments.is_empty() {
         left = left.child(
             div()
-                .h(px(12.0))
+                .h(ui_rem(12.0))
                 .flex_shrink_0()
                 .child(Divider::vertical(components).margin(1.0)),
         );
@@ -411,7 +412,7 @@ pub fn render_status_bar_with_progress(
             .gap(px(4.0))
             .overflow_hidden();
         if vw > 1.0 {
-            right_items = right_items.max_w(px((vw - 156.0).max(120.0)));
+            right_items = right_items.max_w(px((vw - 156.0 * view.ui_scale()).max(120.0)));
         }
 
         if let Some(ref spec) = progress_spec {
@@ -446,7 +447,7 @@ pub fn render_status_bar_with_progress(
 
         right = right.child(right_items).child(
             div()
-                .h(px(12.0))
+                .h(ui_rem(12.0))
                 .flex_shrink_0()
                 .child(Divider::vertical(components).margin(1.0)),
         );
@@ -472,7 +473,7 @@ pub fn render_status_bar_with_progress(
     let mut bar = div()
         .id("pawsh-status-bar")
         .relative()
-        .h(px(bar_h))
+        .h(ui_rem(bar_h))
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
@@ -480,21 +481,22 @@ pub fn render_status_bar_with_progress(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .bg(glass.status_bar_bg)
         .border_color(components.border_divider);
 
     #[cfg(target_os = "macos")]
     {
         bar = if status_at_top {
-            bar.pl(px(pawsh_ui::MACOS_TRAFFIC_LIGHT_INSET)).pr(px(10.0))
+            bar.pl(px(pawsh_ui::MACOS_TRAFFIC_LIGHT_INSET))
+                .pr(ui_rem(10.0))
         } else {
-            bar.px(px(10.0))
+            bar.px(ui_rem(10.0))
         };
     }
     #[cfg(not(target_os = "macos"))]
     {
-        bar = bar.px(px(10.0));
+        bar = bar.px(ui_rem(10.0));
     }
 
     bar = if status_at_top {

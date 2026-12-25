@@ -73,6 +73,22 @@ pawsh_core::define_catalog! {
             en: "Clear",
             zh_cn: "清空",
         },
+        TooltipPinToTopBar => "tooltip.pin_to_top_bar" {
+            en: "Pin to Top Bar",
+            zh_cn: "固定到顶栏",
+        },
+        TooltipUnpinFromTopBar => "tooltip.unpin_from_top_bar" {
+            en: "Unpin from Top Bar",
+            zh_cn: "取消固定到顶栏",
+        },
+        TooltipPinnedLimitReached => "tooltip.pinned_limit_reached" {
+            en: "Top bar pin limit reached (16)",
+            zh_cn: "顶栏固定命令已达上限 (16)",
+        },
+        TooltipPinnedCommandHint => "tooltip.pinned_command_hint" (fn tooltip_pinned_command_hint(title)) {
+            en: "{title} · Right-click to unpin",
+            zh_cn: "{title} · 右键取消固定",
+        },
     }
 }
 
@@ -88,6 +104,14 @@ pawsh_core::define_catalog! {
         ToggleDesc => "palette.toggle.desc" {
             en: "Search commands and quick-connect targets",
             zh_cn: "搜索命令与快速连接目标",
+        },
+        ClearPinnedTitle => "palette.clear_pinned.title" {
+            en: "Unpin All Top-Bar Commands",
+            zh_cn: "取消固定所有顶栏命令",
+        },
+        ClearPinnedDesc => "palette.clear_pinned.desc" {
+            en: "Remove all pinned command buttons from the top titlebar",
+            zh_cn: "移除顶栏中所有已固定的命令按钮",
         },
         CategoryAppearance => "category.appearance" {
             en: "Appearance",

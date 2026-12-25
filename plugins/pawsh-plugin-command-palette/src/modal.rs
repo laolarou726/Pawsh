@@ -10,7 +10,9 @@ use crate::search::{
     PaletteItem, PaletteSection, build_palette_items_with_snippets, has_direct_target,
     lookup_command_category, lookup_command_title, resolve_snippet_provider,
 };
-use crate::{CMD_TOGGLE_PALETTE, OVERLAY_ID, PLUGIN_ID, PaletteMsg};
+use crate::{
+    CMD_TOGGLE_PALETTE, MAX_PINNED_COMMANDS, OVERLAY_ID, PLUGIN_ID, PaletteMsg, is_command_pinnable,
+};
 use gpui_kit::{
     AnimationExt, AnyElement, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div, point, px,
@@ -18,15 +20,133 @@ use gpui_kit::{
 use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, QuickConnectEntry, SnippetSummary};
 use pawsh_ui::components::{
-    Badge, ButtonVariant, ControlSize, EmptyState, Icon, IconButton, IconSource, ListRow,
+    Badge, ButtonVariant, ControlSize, Divider, EmptyState, Icon, IconButton, IconSource, ListRow,
     SearchInput, SectionHeader, TextEditState, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, ICON_SM, ICON_TOOLBAR,
     IconName, LocalizedTextExt, ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
 };
 use std::cell::Cell;
+
+fn resolve_command_icon(spec: &CommandSpec) -> IconSource {
+    if let Some(ref p) = spec.icon_path {
+        return IconSource::from(p.clone());
+    }
+    if let Some(plugin_icon) = IconName::for_plugin(spec.owner.as_str()) {
+        return IconSource::from(plugin_icon);
+    }
+    IconSource::from(IconName::Command)
+}
+
+/// Renders pinned Command Palette command buttons for `TitlebarSlot::Right`, skipping any
+/// command whose owning plugin is currently disabled (without removing it from persisted config).
+///
+/// When at least one button renders, appends a subtle vertical divider to separate pinned actions
+/// from the Command Palette search trigger.
+pub fn render_titlebar_pinned_commands(
+    pinned_commands: &[String],
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Vec<AnyElement> {
+    if pinned_commands.is_empty() {
+        return Vec::new();
+    }
+
+    let vp_w: f32 = view.viewport_size.width.into();
+    let max_visible = if vp_w > 1.0 && vp_w < 840.0 * view.ui_scale() {
+        4
+    } else {
+        pinned_commands.len()
+    };
+
+    let policy = view.effective_motion();
+    let btn_box = if view.chrome_layout.compact_bars {
+        22.0
+    } else {
+        26.0
+    };
+    let i18n = view.i18n.as_ref();
+    let mut elements = Vec::new();
+
+    for (idx, raw_id) in pinned_commands.iter().enumerate() {
+        let Some(spec) = view.commands.get(&CommandId::from(raw_id.as_str())) else {
+            continue;
+        };
+        if elements.len() >= max_visible {
+            break;
+        }
+        let icon_source = resolve_command_icon(spec);
+        let title_text = lookup_command_title(spec, i18n).map_or_else(
+            || SharedString::new(spec.title.as_str()),
+            LocalizedTextExt::into_shared,
+        );
+        let tooltip_label =
+            i18n.fmt_shared(PaletteKey::tooltip_pinned_command_hint(title_text.as_ref()));
+        let cmd_id_run = spec.id.clone();
+        let cmd_id_unpin = spec.id.clone();
+        let run_sink = sink.clone();
+        let unpin_sink = sink.clone();
+
+        let mut btn = IconButton::new(
+            ("titlebar-pinned-cmd", idx),
+            icon_source,
+            &view.theme.components,
+        )
+        .variant(ButtonVariant::Ghost)
+        .box_size(btn_box)
+        .icon_size(ICON_TOOLBAR)
+        .radius(6.0)
+        .motion(policy)
+        .on_click(move |window, cx| {
+            run_sink(HostAction::InvokeCommand(cmd_id_run.clone()), window, cx);
+        });
+
+        btn = if let Some(hint) = spec.shortcut_hint() {
+            btn.tooltip_with_shortcut(tooltip_label, SharedString::new(hint))
+        } else {
+            btn.tooltip(tooltip_label)
+        };
+
+        elements.push(
+            div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    cx.stop_propagation();
+                    unpin_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            PaletteMsg::UnpinCommand(cmd_id_unpin.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .child(btn)
+                .into_any_element(),
+        );
+    }
+
+    if !elements.is_empty() {
+        elements.push(
+            div()
+                .h(ui_rem(14.0))
+                .px(ui_rem(2.0))
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .child(Divider::vertical(&view.theme.components).margin(0.0))
+                .into_any_element(),
+        );
+    }
+
+    elements
+}
 
 /// Renders the quiet Search button in `TitlebarSlot::Right` toggling the Command Palette.
 pub fn render_titlebar_search_button(
@@ -108,6 +228,28 @@ pub fn render_command_palette_modal_with_scroll(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    render_command_palette_modal_with_pinned(
+        query_state,
+        selected,
+        input_focused,
+        &[],
+        scroll,
+        view,
+        sink,
+    )
+}
+
+/// Renders the full-window scrim and motion-aware responsive Command Palette modal with
+/// pinned top-bar command state and keyboard selection scroll tracking.
+pub fn render_command_palette_modal_with_pinned(
+    query_state: &TextEditState,
+    selected: usize,
+    input_focused: bool,
+    pinned_commands: &[String],
+    scroll: Option<(&ScrollHandle, &Cell<bool>)>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
     let theme = view.theme;
     let components = &theme.components;
     let policy = view.effective_motion();
@@ -130,12 +272,13 @@ pub fn render_command_palette_modal_with_scroll(
         selected.min(items.len() - 1)
     };
 
+    let scale = view.ui_scale();
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
     let card_w = if vw > 1.0 {
-        (vw - 32.0).clamp(300.0, 560.0)
+        (560.0 * scale).min((vw - 32.0).max(300.0))
     } else {
-        560.0
+        560.0 * scale
     };
     let top_pad = if vh > 1.0 {
         (vh * 0.12).clamp(24.0, 84.0)
@@ -266,6 +409,7 @@ pub fn render_command_palette_modal_with_scroll(
                 item,
                 idx == selected_idx,
                 split_enabled,
+                pinned_commands,
                 i18n,
                 theme,
                 policy,
@@ -299,11 +443,11 @@ pub fn render_command_palette_modal_with_scroll(
     };
 
     let mut footer = div()
-        .h(px(30.0))
+        .h(ui_rem(30.0))
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
-        .px(px(14.0))
+        .px(ui_rem(14.0))
         .bg(components.control_bg)
         .border_t_1()
         .border_color(components.border_divider)
@@ -312,7 +456,7 @@ pub fn render_command_palette_modal_with_scroll(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .text_size(px(11.0))
+        .text_size(ui_rem(11.0))
         .text_color(components.text_muted)
         .child(
             div()
@@ -506,6 +650,7 @@ fn render_palette_item(
     item: &PaletteItem,
     is_selected: bool,
     split_enabled: bool,
+    pinned_commands: &[String],
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
@@ -527,9 +672,17 @@ fn render_palette_item(
             render_snippet_row(idx, snippet, is_selected, i18n, theme, policy, sink)
                 .into_any_element()
         }
-        PaletteItem::Command(spec) => {
-            render_command_row(idx, spec, is_selected, i18n, theme, policy, sink).into_any_element()
-        }
+        PaletteItem::Command(spec) => render_command_row(
+            idx,
+            spec,
+            is_selected,
+            pinned_commands,
+            i18n,
+            theme,
+            policy,
+            sink,
+        )
+        .into_any_element(),
         PaletteItem::OpenLocalTab => {
             render_local_tab_row(idx, is_selected, split_enabled, i18n, theme, policy, sink)
                 .into_any_element()
@@ -629,10 +782,15 @@ fn render_snippet_row(
     div().w_full().flex_shrink_0().px(px(8.0)).child(row)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "command row renderer threads index, spec, selection, pinned list, i18n, theme, policy, and sink"
+)]
 fn render_command_row(
     idx: usize,
     spec: &CommandSpec,
     is_selected: bool,
+    pinned_commands: &[String],
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
@@ -640,10 +798,7 @@ fn render_command_row(
 ) -> Div {
     let act = sink.clone();
     let cmd_id = spec.id.clone();
-    let icon_source = spec.icon_path.as_ref().map_or_else(
-        || IconSource::from(IconName::Command),
-        |p| IconSource::from(p.clone()),
-    );
+    let icon_source = resolve_command_icon(spec);
 
     let title_text = lookup_command_title(spec, i18n).map_or_else(
         || SharedString::new(spec.title.as_str()),
@@ -672,8 +827,15 @@ fn render_command_row(
             );
         });
 
+    let mut trailing = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(ui_rem(6.0))
+        .flex_shrink_0();
+
     if let Some((hint, is_shortcut)) = badge {
-        row = row.trailing(
+        trailing = trailing.child(
             Badge::new(hint, &theme.components)
                 .tone(Tone::Neutral)
                 .bordered(is_shortcut)
@@ -682,6 +844,50 @@ fn render_command_row(
                 .size(ControlSize::Xs),
         );
     }
+
+    if is_command_pinnable(spec.id.as_str()) {
+        let is_pinned = pinned_commands.iter().any(|id| id == spec.id.as_str());
+        let at_limit = !is_pinned && pinned_commands.len() >= MAX_PINNED_COMMANDS;
+        let pin_tooltip = if is_pinned {
+            i18n.msg_shared(PaletteKey::TooltipUnpinFromTopBar)
+        } else if at_limit {
+            i18n.msg_shared(PaletteKey::TooltipPinnedLimitReached)
+        } else {
+            i18n.msg_shared(PaletteKey::TooltipPinToTopBar)
+        };
+        let pin_sink = sink.clone();
+        let pin_cmd_id = spec.id.clone();
+        let mut pin_btn = IconButton::new(("cp-item-pin", idx), IconName::Pin, &theme.components)
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM)
+            .radius(5.0)
+            .active(is_pinned)
+            .disabled(at_limit)
+            .tooltip(pin_tooltip)
+            .motion(policy);
+        if !at_limit {
+            pin_btn = pin_btn.on_click(move |window, cx| {
+                cx.stop_propagation();
+                pin_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        PaletteMsg::TogglePinCommand(pin_cmd_id.clone()),
+                    ),
+                    window,
+                    cx,
+                );
+            });
+        }
+        trailing = trailing.child(
+            div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(pin_btn),
+        );
+    }
+
+    row = row.trailing(trailing);
 
     div().w_full().flex_shrink_0().px(px(8.0)).child(row)
 }
@@ -877,7 +1083,7 @@ mod tests {
 
         let spec = CommandSpec::new("test.cmd", "pawsh.test", "Test");
         assert_eq!(
-            render_command_row(0, &spec, false, &i18n, &theme, policy, &sink)
+            render_command_row(0, &spec, false, &[], &i18n, &theme, policy, &sink)
                 .style()
                 .flex_shrink,
             Some(0.0)

@@ -20,6 +20,7 @@ use pawsh_ui::components::{
     SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
 use std::path::Path;
 use std::rc::Rc;
@@ -704,7 +705,7 @@ pub fn render_host_editor_modal(
                             .w_full()
                             .min_w_0()
                             .pl(px(24.0))
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .text_color(theme.text_muted)
                             .child(sync_desc),
                     ),
@@ -887,7 +888,7 @@ fn render_text_field(
                 .min_w_0()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_invalid {
                     theme.danger
@@ -978,7 +979,7 @@ fn render_secret_field(
                 .min_w_0()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_invalid {
                     theme.danger
@@ -1292,7 +1293,7 @@ fn render_color_tag_picker(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(label.into()),
         );

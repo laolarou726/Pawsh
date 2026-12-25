@@ -22,6 +22,7 @@ use pawsh_ui::components::{
     TooltipView,
 };
 use pawsh_ui::motion::{lerp_f32, with_hover_motion};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionExt, MotionPolicy,
     ResolvedTheme, SliderPickHandler, TextEditState, Tone, TransitionPreset, WhenExt,
@@ -134,7 +135,7 @@ fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> 
         .border_1()
         .border_color(ct.border_overlay)
         .font_family(mono_family)
-        .text_size(px(11.5))
+        .text_size(ui_rem(11.5))
         .line_height(px(17.0))
         .flex()
         .flex_col()
@@ -189,7 +190,7 @@ fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> 
                 .gap(px(10.0))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .child(
                     div()
                         .text_color(rgb_to_hsla(a.green, 1.0))
@@ -453,7 +454,7 @@ fn render_inline_color_editor(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .whitespace_nowrap()
@@ -754,7 +755,7 @@ fn render_channel_row(
                 .flex_shrink_0()
                 .text_center()
                 .whitespace_nowrap()
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
                 .child(label),
@@ -864,7 +865,7 @@ fn render_token_card(
                         .child(
                             div()
                                 .min_w(px(0.0))
-                                .text_size(px(11.5))
+                                .text_size(ui_rem(11.5))
                                 .font_weight(if is_selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -882,7 +883,7 @@ fn render_token_card(
                         .child(
                             div()
                                 .min_w(px(0.0))
-                                .text_size(px(10.0))
+                                .text_size(ui_rem(10.0))
                                 .text_color(theme.text_muted)
                                 .whitespace_nowrap()
                                 .truncate()
@@ -987,7 +988,7 @@ fn render_ansi_row(
                     .items_center()
                     .justify_center()
                     .whitespace_nowrap()
-                    .text_size(px(10.5))
+                    .text_size(ui_rem(10.5))
                     .font_weight(if is_selected {
                         FontWeight::BOLD
                     } else {

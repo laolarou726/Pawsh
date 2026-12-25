@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     Badge, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
     SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionPolicy, ResolvedTheme,
     SliderPickHandler, Tone, WorkspaceRenderView, rgb_to_hsla,
@@ -441,7 +442,7 @@ fn render_wallpaper_section(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.0))
+                .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
                 .whitespace_nowrap()
@@ -479,7 +480,7 @@ fn render_wallpaper_section(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
                                 .child(i18n.msg_shared(WindowEffectsKey::WallpaperPathTitle)),
@@ -494,7 +495,7 @@ fn render_wallpaper_section(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ct.text)
                                 .child(i18n.msg_shared(WindowEffectsKey::WallpaperFitTitle)),

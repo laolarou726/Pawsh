@@ -6,7 +6,8 @@
 //! Plugins can also render dynamic SVG paths registered via [`crate::PawshAssets`] using
 //! [`render_icon_path`].
 
-use gpui_kit::{Hsla, SharedString, Styled, Svg, px, svg};
+use gpui_kit::{Hsla, SharedString, Styled, Svg, svg};
+use pawsh_components::ui_rem;
 
 /// Small auxiliary badge / micro-button icon size (`14px`).
 pub const ICON_SM: f32 = 14.0;
@@ -760,8 +761,8 @@ pub fn render_icon(name: IconName, size_px: f32, color: Hsla) -> Svg {
 pub fn render_icon_path(path: impl Into<SharedString>, size_px: f32, color: Hsla) -> Svg {
     svg()
         .path(path.into())
-        .w(px(size_px))
-        .h(px(size_px))
+        .w(ui_rem(size_px))
+        .h(ui_rem(size_px))
         .flex_shrink_0()
         .text_color(color)
 }

@@ -141,16 +141,16 @@ pub use motion::{
     TransitionPreset,
 };
 pub use pawsh_components::{
-    A11yProps, AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentA11yRole,
-    ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl, IconSource, KitInput,
-    KitInputEvent, KitInputState, KitSlider, KitSliderEvent, KitSliderState, KitTab, KitTabBar,
-    MIN_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler, RovingOrientation, SettingRow,
-    SettingsGroup, TextEditOutcome, TextEditState, TextSelectionHandler, Tone,
-    WindowBackdropBlurMap, acrylic_noise_image, apply_focus_ring, apply_focus_ring_on_surface,
-    build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
+    A11yProps, AcrylicBackdrop, AcrylicSurfaceKind, BASE_UI_REM_PX, BackdropBlurLayer, CardRow,
+    ComponentA11yRole, ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl,
+    IconSource, KitInput, KitInputEvent, KitInputState, KitSlider, KitSliderEvent, KitSliderState,
+    KitTab, KitTabBar, MIN_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler,
+    RovingOrientation, SettingRow, SettingsGroup, TextEditOutcome, TextEditState,
+    TextSelectionHandler, Tone, WindowBackdropBlurMap, acrylic_noise_image, apply_focus_ring,
+    apply_focus_ring_on_surface, build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
     build_vibrant_backdrop_image_padded, contrast_fg_for, focus_ring_style, hsla_contrast_ratio,
     hsla_relative_luminance, is_activation_key, is_escape_key, resolve_focus_ring_color,
-    roving_direction_for_key, step_roving_index,
+    roving_direction_for_key, step_roving_index, ui_rem, window_ui_scale,
 };
 pub use pawsh_config::{
     ActiveSessionsDisplay, QuakeLayoutPreset, QuakeLayoutSettings, QuakeStatusBarMode,

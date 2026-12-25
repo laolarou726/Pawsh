@@ -2025,6 +2025,7 @@ mod tests {
                 reduce_motion: None,
                 window_close_behavior: pawsh_config::WindowCloseBehavior::default(),
                 active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                ui_scale: 1.0,
             },
             ..AppConfig::default()
         };

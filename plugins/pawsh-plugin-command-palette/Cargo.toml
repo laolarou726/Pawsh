@@ -8,12 +8,16 @@ description = "Toggleable Command Palette & Quick Connect omni-search modal plug
 
 [dependencies]
 gpui-kit.workspace = true
+parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
 pawsh-ui.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

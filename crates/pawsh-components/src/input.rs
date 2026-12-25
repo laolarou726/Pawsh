@@ -15,7 +15,7 @@ use crate::a11y::{A11yProps, ComponentA11yRole, FocusableControl, focus_ring_sty
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{IconSource, render_svg_icon};
 use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion, ui_rem,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, ContentMask, Corners, CursorStyle, DispatchPhase,
@@ -1662,7 +1662,7 @@ impl RenderOnce for TextInput {
 
                 let text_viewport = div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .h_full()
                     .overflow_hidden()
                     .child(TextInputDisplayElement {
@@ -1691,16 +1691,16 @@ impl RenderOnce for TextInput {
                         let mut field = root
                             .id("text-input-box")
                             .w_full()
-                            .min_w(px(0.0))
-                            .h(px(height))
-                            .px(px(9.0))
-                            .rounded(px(radius))
+                            .min_w(ui_rem(0.0))
+                            .h(ui_rem(height))
+                            .px(ui_rem(9.0))
+                            .rounded(ui_rem(radius))
                             .bg(bg)
                             .border_1()
                             .border_color(cur_border)
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
+                            .gap(ui_rem(7.0))
                             .when(show_high_contrast_ring, |d| {
                                 d.shadow(focus_ring_style(&theme, theme.surface).shadows)
                             })
@@ -1771,7 +1771,7 @@ impl RenderOnce for TextInput {
                         field
                     });
 
-                div().w_full().min_w(px(0.0)).child(field)
+                div().w_full().min_w(ui_rem(0.0)).child(field)
             },
         )
         .channel(MotionChannel::Control)
@@ -1972,11 +1972,11 @@ impl RenderOnce for SearchInput {
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .px(px(5.0))
-                    .py(px(1.5))
-                    .rounded(px(self.theme.radius_xs))
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.5))
+                    .rounded(ui_rem(self.theme.radius_xs))
                     .bg(self.theme.pill_bg)
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.text_muted)
                     .child(count),
@@ -2427,7 +2427,7 @@ mod tests {
             let edit_ref = Rc::clone(&self.edit);
             let focused_ref = Rc::clone(&self.focused);
             let state_snapshot = self.edit.borrow().clone();
-            div().w(px(320.0)).p(px(12.0)).child(
+            div().w(ui_rem(320.0)).p(ui_rem(12.0)).child(
                 TextInput::from_state("test-drag-input", &state_snapshot, &theme)
                     .focused(self.focused.get())
                     .motion(MotionPolicy::instant())

@@ -15,6 +15,7 @@ use pawsh_ui::components::{
     Button, ButtonVariant, Card, ControlSize, ListRow, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -43,14 +44,14 @@ pub fn render_rdp_settings_tab(
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(ui_rem(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(view.msg(RdpKey::SidebarSectionTitle)),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(ui_rem(11.5))
                             .text_color(theme.text_muted)
                             .child(view.fmt(RdpKey::settings_saved_count(config.profiles.len()))),
                     ),
@@ -316,7 +317,7 @@ pub fn render_rdp_settings_tab(
     if config.known_hosts.is_empty() {
         certs_col = certs_col.child(
             div()
-                .text_size(px(11.5))
+                .text_size(ui_rem(11.5))
                 .text_color(theme.text_muted)
                 .child(view.msg(RdpKey::SettingsNoTrustedCerts)),
         );

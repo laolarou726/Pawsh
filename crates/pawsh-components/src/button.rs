@@ -9,7 +9,9 @@ use crate::a11y::{
 };
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion, ui_rem,
+};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
@@ -378,6 +380,7 @@ impl RenderOnce for Button {
             ControlSize::Md => gpui_kit::component::Size::Medium,
             ControlSize::Lg => gpui_kit::component::Size::Large,
         };
+        let ui_scale = crate::tokens::window_ui_scale(window);
         let base_custom = gpui_kit::component::button::ButtonCustomVariant::new(cx);
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
@@ -397,24 +400,24 @@ impl RenderOnce for Button {
 
             let font_px = size.font_size_px();
             let content = div()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .when(full_width, |d| d.w_full().overflow_hidden())
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(gap_px))
-                .text_size(px(font_px))
+                .gap(ui_rem(gap_px))
+                .text_size(ui_rem(font_px))
                 .line_height(relative(1.15))
                 .font_weight(font_weight)
                 .text_color(fg)
                 .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
                 .child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .whitespace_nowrap()
                         .when(full_width, Styled::truncate)
-                        .text_size(px(font_px))
+                        .text_size(ui_rem(font_px))
                         .line_height(relative(1.15))
                         .font_weight(font_weight)
                         .text_color(fg)
@@ -430,15 +433,17 @@ impl RenderOnce for Button {
                 ))
                 .with_size(kit_size)
                 .accessibility_label(a11y_label)
-                .h(px(size.height_px()))
-                .px(px(size.padding_x_px()))
-                .rounded(px(size.radius_px()))
+                .h(ui_rem(size.height_px()))
+                .px(ui_rem(size.padding_x_px()))
+                .rounded(px(size.radius_px() * ui_scale))
                 .bg(bg)
                 .text_color(fg)
-                .text_size(px(font_px))
+                .text_size(ui_rem(font_px))
                 .font_weight(font_weight)
                 .disabled(disabled)
-                .when(full_width, |b| b.w_full().min_w(px(0.0)).overflow_hidden())
+                .when(full_width, |b| {
+                    b.w_full().min_w(ui_rem(0.0)).overflow_hidden()
+                })
                 .when(!full_width, Styled::flex_shrink_0)
                 .when(palette.has_border, |b| b.border_1().border_color(border))
                 .when(show_focus_ring, |b| apply_focus_ring(b, true, &theme))
@@ -470,7 +475,7 @@ impl RenderOnce for Button {
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
-                            styled.relative().top(px(0.5))
+                            styled.relative().top(ui_rem(0.5))
                         } else {
                             styled
                         }
@@ -483,7 +488,7 @@ impl RenderOnce for Button {
             if let Some((tip_text, tip_shortcut)) = tooltip {
                 div()
                     .id("btn-tip-wrap")
-                    .when(full_width, |d| d.w_full().min_w(px(0.0)))
+                    .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
                     .when(!full_width, Styled::flex_shrink_0)
                     .tooltip(move |_window, cx| {
                         let p = resolve_motion(motion_override, cx);
@@ -729,6 +734,7 @@ impl RenderOnce for IconButton {
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
 
+        let ui_scale = crate::tokens::window_ui_scale(window);
         let base_custom = gpui_kit::component::button::ButtonCustomVariant::new(cx);
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
@@ -750,11 +756,11 @@ impl RenderOnce for IconButton {
                 .with_variant(gpui_kit::component::button::ButtonVariant::Custom(
                     variant_style,
                 ))
-                .w(px(box_size))
-                .h(px(box_size))
+                .w(ui_rem(box_size))
+                .h(ui_rem(box_size))
                 .p_0()
                 .flex_shrink_0()
-                .rounded(px(radius))
+                .rounded(px(radius * ui_scale))
                 .bg(bg)
                 .text_color(cur_fg)
                 .disabled(disabled)
@@ -809,7 +815,7 @@ impl RenderOnce for IconButton {
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
-                            styled.relative().top(px(0.5))
+                            styled.relative().top(ui_rem(0.5))
                         } else {
                             styled
                         }
@@ -969,22 +975,22 @@ impl RenderOnce for SplitButton {
                     .hover_foreground(fg)
                     .active(palette.active_bg);
                 let content = div()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap(px(5.0))
-                    .text_size(px(font_size))
+                    .gap(ui_rem(5.0))
+                    .text_size(ui_rem(font_size))
                     .line_height(relative(1.15))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
                     .child(
                         div()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .whitespace_nowrap()
-                            .text_size(px(font_size))
+                            .text_size(ui_rem(font_size))
                             .line_height(relative(1.15))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
@@ -996,10 +1002,10 @@ impl RenderOnce for SplitButton {
                     ))
                     .with_size(kit_size)
                     .h_full()
-                    .px(px(padding_x))
+                    .px(ui_rem(padding_x))
                     .rounded_none()
                     .bg(bg)
-                    .text_size(px(font_size))
+                    .text_size(ui_rem(font_size))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .disabled(disabled)
@@ -1014,7 +1020,7 @@ impl RenderOnce for SplitButton {
                         .active(move |s| {
                             let styled = s.bg(active_bg);
                             if allow_detent {
-                                styled.relative().top(px(0.5))
+                                styled.relative().top(ui_rem(0.5))
                             } else {
                                 styled
                             }
@@ -1041,7 +1047,7 @@ impl RenderOnce for SplitButton {
                 ))
                 .with_size(kit_size)
                 .h_full()
-                .px(px(7.0))
+                .px(ui_rem(7.0))
                 .rounded_none()
                 .bg(bg)
                 .text_color(fg)
@@ -1070,7 +1076,7 @@ impl RenderOnce for SplitButton {
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
-                            styled.relative().top(px(0.5))
+                            styled.relative().top(ui_rem(0.5))
                         } else {
                             styled
                         }
@@ -1084,9 +1090,9 @@ impl RenderOnce for SplitButton {
 
         div()
             .id(self.id)
-            .h(px(height))
+            .h(ui_rem(height))
             .flex_shrink_0()
-            .rounded(px(self.size.radius_px()))
+            .rounded(ui_rem(self.size.radius_px()))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -1097,11 +1103,16 @@ impl RenderOnce for SplitButton {
             .child(
                 div()
                     .h_full()
-                    .w(px(1.0))
+                    .w(ui_rem(1.0))
                     .bg(palette.bg)
                     .flex()
                     .items_center()
-                    .child(div().w(px(1.0)).h(px(height * 0.56)).bg(divider_color)),
+                    .child(
+                        div()
+                            .w(ui_rem(1.0))
+                            .h(ui_rem(height * 0.56))
+                            .bg(divider_color),
+                    ),
             )
             .child(menu_btn)
     }
@@ -1260,6 +1271,7 @@ impl FocusableControl for Chip {
 impl RenderOnce for Chip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
+        let ui_scale = crate::tokens::window_ui_scale(window);
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let active = self.active;
@@ -1356,14 +1368,14 @@ impl RenderOnce for Chip {
                             .active(pressed_bg);
 
                         let content = div()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .when(has_max_w, Styled::overflow_hidden)
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_center()
-                            .gap(px(gap_px))
-                            .text_size(px(font_px))
+                            .gap(ui_rem(gap_px))
+                            .text_size(ui_rem(font_px))
                             .line_height(relative(1.1))
                             .font_weight(label_weight)
                             .text_color(final_fg)
@@ -1372,10 +1384,10 @@ impl RenderOnce for Chip {
                             })
                             .child(
                                 div()
-                                    .min_w(px(0.0))
+                                    .min_w(ui_rem(0.0))
                                     .whitespace_nowrap()
                                     .when(has_max_w, Styled::truncate)
-                                    .text_size(px(font_px))
+                                    .text_size(ui_rem(font_px))
                                     .line_height(relative(1.1))
                                     .font_weight(label_weight)
                                     .text_color(final_fg)
@@ -1385,18 +1397,18 @@ impl RenderOnce for Chip {
                         let el = if !interactive && !disabled {
                             let passive_el = div()
                                 .id("chip-body")
-                                .h(px(height_px))
+                                .h(ui_rem(height_px))
                                 .flex_shrink_0()
-                                .px(px(px_pad))
-                                .rounded(px(radius_px))
+                                .px(ui_rem(px_pad))
+                                .rounded(px(radius_px * ui_scale))
                                 .bg(final_bg)
                                 .text_color(final_fg)
-                                .text_size(px(font_px))
+                                .text_size(ui_rem(font_px))
                                 .font_weight(label_weight)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                                .when_some(max_width, |d, w| d.max_w(ui_rem(w)).overflow_hidden())
                                 .when(bordered, |d| d.border_1().border_color(final_border))
                                 .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                                 .child(content);
@@ -1407,16 +1419,16 @@ impl RenderOnce for Chip {
                                     variant_style,
                                 ))
                                 .with_size(kit_size)
-                                .h(px(height_px))
+                                .h(ui_rem(height_px))
                                 .flex_shrink_0()
-                                .px(px(px_pad))
-                                .rounded(px(radius_px))
+                                .px(ui_rem(px_pad))
+                                .rounded(px(radius_px * ui_scale))
                                 .bg(final_bg)
                                 .text_color(final_fg)
-                                .text_size(px(font_px))
+                                .text_size(ui_rem(font_px))
                                 .font_weight(label_weight)
                                 .disabled(disabled)
-                                .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                                .when_some(max_width, |d, w| d.max_w(ui_rem(w)).overflow_hidden())
                                 .when(bordered, |d| d.border_1().border_color(final_border))
                                 .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                                 .when(active, |d| d.aria_selected(true))
@@ -1447,7 +1459,7 @@ impl RenderOnce for Chip {
                                     .active(move |s| {
                                         let styled = s.bg(pressed_bg);
                                         if allow_detent {
-                                            styled.relative().top(px(0.5))
+                                            styled.relative().top(ui_rem(0.5))
                                         } else {
                                             styled
                                         }

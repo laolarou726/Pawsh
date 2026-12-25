@@ -13,6 +13,7 @@ use pawsh_ui::components::{
     Badge, Banner, Card, ControlSize, Divider, ProgressBar, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -308,7 +309,7 @@ pub fn render_settings_tab(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .child(
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
@@ -347,7 +348,7 @@ pub fn render_settings_tab(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .child(
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
@@ -380,7 +381,7 @@ pub fn render_settings_tab(
                     div()
                         .w_full()
                         .min_w(px(0.0))
-                        .text_size(px(11.0))
+                        .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()
                         .truncate()
@@ -422,7 +423,7 @@ pub fn render_settings_tab(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .text_size(px(11.5))
+                                    .text_size(ui_rem(11.5))
                                     .text_color(ct.text_muted)
                                     .whitespace_nowrap()
                                     .truncate()

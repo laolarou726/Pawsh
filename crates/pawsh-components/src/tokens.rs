@@ -4,9 +4,32 @@
 //! Zero coupling to `pawsh-core`, `pawsh-config`, or `pawsh-plugin-api` — depends strictly
 //! on GPUI color/geometry primitives and [`pawsh_motion::MotionPolicy`].
 
-use gpui_kit::{BoxShadow, Global, Hsla, Rgba, point, px, rgba};
+use gpui_kit::{BoxShadow, Global, Hsla, Rems, Rgba, Window, point, px, rems, rgba};
 use pawsh_motion::MotionPolicy;
 use std::rc::Rc;
+
+/// Base CSS/GPUI root `rem` size in logical pixels at `100%` UI scale.
+pub const BASE_UI_REM_PX: f32 = 16.0;
+
+/// Converts a logical pixel measurement authored at `100%` UI scale into a [`Rems`] length
+/// that scales automatically with `window.set_rem_size(px(BASE_UI_REM_PX * ui_scale))`.
+#[inline]
+#[must_use]
+pub const fn ui_rem(px_at_100: f32) -> Rems {
+    rems(px_at_100 / BASE_UI_REM_PX)
+}
+
+/// Reads the effective overall UI scale factor (`0.75..=2.0`) currently active on `window`.
+#[inline]
+#[must_use]
+pub fn window_ui_scale(window: &Window) -> f32 {
+    let raw = f32::from(window.rem_size()) / BASE_UI_REM_PX;
+    if raw.is_finite() && raw > 0.0 {
+        raw.clamp(0.75, 2.0)
+    } else {
+        1.0
+    }
+}
 
 /// Computes WCAG 2.1 relative luminance (`0.0..=1.0`) for an [`Hsla`] color by converting to sRGB.
 #[inline]
@@ -37,7 +60,7 @@ pub fn contrast_fg_for(bg: Hsla) -> Hsla {
 }
 
 /// Shared click callback type used by interactive components.
-pub type ClickHandler = Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)>;
+pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
 
 /// Fluent `.when(cond, f)` and `.when_some(opt, f)` helper for GPUI builder chains.
 pub trait WhenExt: Sized {
@@ -212,6 +235,9 @@ pub struct ComponentTheme {
     // In-app frosted acrylic backdrop blur tokens
     pub acrylic_blur: bool,
     pub blur_radius: f32,
+
+    /// Overall UI scale factor (`0.75..=2.0`, default `1.0`) synchronized with `window.rem_size()`.
+    pub ui_scale: f32,
 }
 
 impl Global for ComponentTheme {}
@@ -260,6 +286,7 @@ impl ComponentTheme {
             radius_lg: 12.0,
             acrylic_blur: false,
             blur_radius: 0.0,
+            ui_scale: 1.0,
         }
     }
 
@@ -300,6 +327,18 @@ impl ComponentTheme {
             radius_lg: 12.0,
             acrylic_blur: false,
             blur_radius: 0.0,
+            ui_scale: 1.0,
+        }
+    }
+
+    /// Returns the sanitized overall UI scale factor (`0.75..=2.0`).
+    #[inline]
+    #[must_use]
+    pub fn ui_scale_clamped(&self) -> f32 {
+        if self.ui_scale.is_finite() && self.ui_scale > 0.0 {
+            self.ui_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
         }
     }
 

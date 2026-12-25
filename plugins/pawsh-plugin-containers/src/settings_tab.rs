@@ -13,6 +13,7 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -89,7 +90,7 @@ pub fn render_containers_settings_tab(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .text_size(px(12.5))
+                                        .text_size(ui_rem(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
                                         .truncate()
@@ -98,7 +99,7 @@ pub fn render_containers_settings_tab(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .text_size(px(11.0))
+                                        .text_size(ui_rem(11.0))
                                         .text_color(theme.text_muted)
                                         .truncate()
                                         .child(binary.to_string()),

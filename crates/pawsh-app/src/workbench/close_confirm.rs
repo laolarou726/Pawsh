@@ -14,6 +14,7 @@ use pawsh_ui::I18nUiExt;
 use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
+use pawsh_ui::ui_rem;
 use std::rc::Rc;
 
 /// Maximum number of active session rows rendered inline inside the confirmation modal
@@ -123,7 +124,7 @@ pub fn render_close_confirm_modal(
                     .flex_1()
                     .min_w(px(0.0))
                     .whitespace_nowrap()
-                    .text_size(px(12.0))
+                    .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .truncate()
@@ -163,7 +164,7 @@ pub fn render_close_confirm_modal(
                 .py(px(6.0))
                 .border_t_1()
                 .border_color(theme.subtle_border)
-                .text_size(px(11.0))
+                .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(i18n.fmt_shared(WorkbenchKey::close_confirm_more_sessions(overflow))),
         );

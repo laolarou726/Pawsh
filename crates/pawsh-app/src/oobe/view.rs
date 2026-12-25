@@ -47,6 +47,7 @@ use pawsh_ui::motion::{
 #[cfg(not(test))]
 use pawsh_ui::spawn_system_accent_watcher;
 use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme, rgb_to_hsla};
+use pawsh_ui::ui_rem;
 use pawsh_ui::widgets::WhenExt;
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
@@ -1038,7 +1039,7 @@ impl OobeWindowView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.5))
+                        .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -1174,7 +1175,7 @@ impl OobeWindowView {
                 div()
                     .w_full()
                     .min_w(px(0.0))
-                    .text_size(px(20.0))
+                    .text_size(ui_rem(20.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(i18n.msg_shared(step.title_msg())),
@@ -1234,7 +1235,7 @@ impl OobeWindowView {
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
                         .whitespace_nowrap()
@@ -1406,13 +1407,13 @@ impl OobeWindowView {
                                     None => render_icon(IconName::Globe, 17.0, glyph_fg)
                                         .into_any_element(),
                                     Some(Locale::En) => div()
-                                        .text_size(px(12.0))
+                                        .text_size(ui_rem(12.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(glyph_fg)
                                         .child("EN")
                                         .into_any_element(),
                                     Some(Locale::ZhCn) => div()
-                                        .text_size(px(14.0))
+                                        .text_size(ui_rem(14.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(glyph_fg)
                                         .child("中")
@@ -1430,7 +1431,7 @@ impl OobeWindowView {
                                     div()
                                         .w_full()
                                         .min_w(px(0.0))
-                                        .text_size(px(13.5))
+                                        .text_size(ui_rem(13.5))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -1487,7 +1488,7 @@ impl OobeWindowView {
             .child(
                 div().w_full().flex().flex_col().items_center().child(
                     div()
-                        .text_size(px(22.0))
+                        .text_size(ui_rem(22.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .child(i18n.msg_shared(OobeKey::Step1Title)),
@@ -1727,7 +1728,7 @@ impl OobeWindowView {
             .when_some(self.probe_layer("s2-preview"), ParentElement::child)
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
                     .child(i18n.msg_shared(OobeKey::ThemeTerminalPreviewTitle)),
@@ -1784,7 +1785,7 @@ impl OobeWindowView {
             .bg(bg)
             .border_1()
             .border_color(border)
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .font_weight(if active {
                 FontWeight::MEDIUM
             } else {
@@ -1968,7 +1969,7 @@ impl OobeWindowView {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .text_size(px(11.5))
+                                    .text_size(ui_rem(11.5))
                                     .font_weight(if is_selected {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -2480,7 +2481,7 @@ impl OobeWindowView {
                                     div()
                                         .w_full()
                                         .min_w(px(0.0))
-                                        .text_size(px(13.0))
+                                        .text_size(ui_rem(13.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(title_color)
                                         .whitespace_nowrap()
@@ -2491,14 +2492,14 @@ impl OobeWindowView {
                                     div()
                                         .w_full()
                                         .min_w(px(0.0))
-                                        .text_size(px(11.5))
+                                        .text_size(ui_rem(11.5))
                                         .text_color(muted_color)
                                         .child(desc.clone()),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(ui_rem(11.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if is_active { icon_color } else { muted_color })
                                 .child(count_text.clone()),
@@ -2677,7 +2678,7 @@ impl OobeWindowView {
             .child(
                 div()
                     .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .child(plugin_name),
@@ -2733,7 +2734,7 @@ impl OobeWindowView {
                                 div()
                                     .w_full()
                                     .min_w(px(0.0))
-                                    .text_size(px(11.0))
+                                    .text_size(ui_rem(11.0))
                                     .text_color(theme.text_muted)
                                     .child(plugin_desc),
                             ),
@@ -2820,7 +2821,7 @@ impl OobeWindowView {
                     .child(
                         div()
                             .min_w(px(0.0))
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
@@ -2912,7 +2913,7 @@ impl OobeWindowView {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .whitespace_nowrap()
@@ -2950,7 +2951,7 @@ impl OobeWindowView {
                         icon: IconName::Globe,
                         label: i18n.msg_shared(OobeKey::SummaryLanguageTitle),
                         value: div()
-                            .text_size(px(12.5))
+                            .text_size(ui_rem(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .whitespace_nowrap()
@@ -2987,7 +2988,7 @@ impl OobeWindowView {
                         icon: IconName::Puzzle,
                         label: i18n.msg_shared(OobeKey::SummaryPluginsTitle),
                         value: div()
-                            .text_size(px(12.5))
+                            .text_size(ui_rem(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .whitespace_nowrap()
@@ -3015,7 +3016,7 @@ impl OobeWindowView {
                         icon: IconName::Spline,
                         label: i18n.msg_shared(OobeKey::SummaryMotionTitle),
                         value: div()
-                            .text_size(px(12.5))
+                            .text_size(ui_rem(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .whitespace_nowrap()
@@ -3034,7 +3035,7 @@ impl OobeWindowView {
 
         let header = div().w_full().flex().flex_col().gap(px(4.0)).child(
             div()
-                .text_size(px(22.0))
+                .text_size(ui_rem(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(i18n.msg_shared(OobeKey::Step4Title)),
@@ -3173,6 +3174,13 @@ impl Focusable for OobeWindowView {
 
 impl Render for OobeWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui_scale = cx.try_global::<AppSharedContext>().map_or(1.0, |s| {
+            pawsh_config::UiSettings::clamp_ui_scale(s.shared_ui_scale)
+        });
+        let target_rem = px(pawsh_ui::BASE_UI_REM_PX * ui_scale);
+        if window.rem_size() != target_rem {
+            window.set_rem_size(target_rem);
+        }
         let policy = self.motion;
         let i18n = global_i18n().snapshot();
         let glass = GlassTokens::from_theme(&self.theme);
@@ -3408,7 +3416,7 @@ fn render_mini_terminal_box(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(ui_rem(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(colors.text_muted)
                                         .whitespace_nowrap()
@@ -3419,7 +3427,7 @@ fn render_mini_terminal_box(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(10.0))
+                                .text_size(ui_rem(10.0))
                                 .text_color(colors.text_muted)
                                 .whitespace_nowrap()
                                 .child(palette.name.clone()),
@@ -3432,7 +3440,7 @@ fn render_mini_terminal_box(
                         .px(px(12.0))
                         .py(px(12.0))
                         .font(mono)
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .flex()
                         .flex_col()
                         .gap(px(5.0))

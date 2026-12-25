@@ -25,6 +25,7 @@ use pawsh_ui::motion::{
     MotionExt, MotionPolicy, MotionTokens, PrepaintMotionElement, PresenceController,
     PresencePhase, TransitionPreset,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, ResolvedTheme, WorkspaceRenderView};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -543,7 +544,7 @@ fn render_drop_zone_view(
                     div()
                         .min_w_0()
                         .max_w_full()
-                        .text_size(px(13.5))
+                        .text_size(ui_rem(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
                         .truncate()
@@ -811,7 +812,7 @@ fn render_single_toast(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(11.5))
+                                            .text_size(ui_rem(11.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ct.text)
                                             .truncate()
@@ -824,7 +825,7 @@ fn render_single_toast(
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .text_color(ct.text_muted)
                             .truncate()
                             .child(SharedString::from(copy.subtitle)),

@@ -37,7 +37,7 @@ impl AppConfig {
     pub fn clamped(&self) -> Self {
         Self {
             terminal: self.terminal.clamped(),
-            ui: self.ui.clone(),
+            ui: self.ui.clamped(),
             window: self.window.clamped(),
             workspace: self.workspace.clamped(),
             logging: self.logging.clamped(),

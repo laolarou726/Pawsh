@@ -40,6 +40,7 @@ use pawsh_plugin_api::{
     StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::sync::Arc;
@@ -1229,7 +1230,7 @@ impl UiPlugin for RdpUiPlugin {
             .items_center()
             .gap(px(5.0))
             .whitespace_nowrap()
-            .text_size(px(11.0))
+            .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text)
             .child(StatusDot::from_tone(Tone::Success, ct).size(6.0))

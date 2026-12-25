@@ -16,6 +16,7 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ControlSize, Divider, IconButton, StatusDot, Tone,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, PaneOverlayContext, ResolvedTheme, WorkspaceRenderView,
     rgb_to_hsla,
@@ -189,9 +190,24 @@ pub fn block_accent_color(state: CommandBlockState, theme: &ResolvedTheme) -> Hs
 
 /// Computes a single-row-safe floating pill height (`16..=22px`) that fits inside one
 /// terminal row without spilling onto the next row or colliding with adjacent 1-line blocks.
+#[cfg(test)]
 #[inline]
 pub(crate) fn compute_pill_height(line_height: f32) -> f32 {
-    (line_height - 2.0).clamp(16.0, 22.0)
+    compute_pill_height_scaled(line_height, 1.0)
+}
+
+/// Computes a floating pill height scaled by `ui_scale` (`0.75..=2.0`) while preferring to stay
+/// readable when the user zooms the overall UI independently of the terminal font size.
+#[inline]
+pub(crate) fn compute_pill_height_scaled(line_height: f32, ui_scale: f32) -> f32 {
+    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
+    let min_h = 16.0 * s;
+    let max_h = 22.0 * s;
+    (line_height - 2.0).clamp(min_h, max_h)
 }
 
 /// Computes the right-edge offset in logical pixels for a floating command block action pill,
@@ -218,6 +234,7 @@ pub(crate) fn resolve_pill_right_px(padding: f32, scrollbar_inset_px: f32) -> f3
 
 /// Computes `(pill_right, max_pill_w, show_action_labels, show_timestamp_compact)` for a
 /// floating command block pill, accounting for any active minimap/scrollbar inset.
+#[cfg(test)]
 #[inline]
 pub(crate) fn resolve_pill_horizontal_budget(
     pane_w: f32,
@@ -226,6 +243,30 @@ pub(crate) fn resolve_pill_horizontal_budget(
     pill_h: f32,
     show_timestamp: bool,
 ) -> (f32, f32, bool, bool) {
+    resolve_pill_horizontal_budget_scaled(
+        pane_w,
+        padding,
+        scrollbar_inset_px,
+        pill_h,
+        show_timestamp,
+        1.0,
+    )
+}
+
+#[inline]
+pub(crate) fn resolve_pill_horizontal_budget_scaled(
+    pane_w: f32,
+    padding: f32,
+    scrollbar_inset_px: f32,
+    pill_h: f32,
+    show_timestamp: bool,
+    ui_scale: f32,
+) -> (f32, f32, bool, bool) {
+    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
     let sb = if scrollbar_inset_px.is_finite() {
         scrollbar_inset_px.max(0.0)
     } else {
@@ -237,13 +278,14 @@ pub(crate) fn resolve_pill_horizontal_budget(
     } else {
         0.0
     };
-    let show_action_labels = pill_h >= 21.0 && (pane_w <= 1.0 || effective_pane_w >= 620.0);
-    let show_timestamp_compact = show_timestamp && (pane_w <= 1.0 || effective_pane_w >= 460.0);
+    let show_action_labels =
+        (pill_h / s) >= 21.0 && (pane_w <= 1.0 || effective_pane_w >= 620.0 * s);
+    let show_timestamp_compact = show_timestamp && (pane_w <= 1.0 || effective_pane_w >= 460.0 * s);
     let max_pill_w = if pane_w > 1.0 {
-        let preferred = (pane_w - pill_right - 22.0).max(96.0);
+        let preferred = (pane_w - pill_right - 22.0).max(96.0 * s);
         preferred.min((pane_w - pill_right - 12.0).max(32.0))
     } else {
-        420.0
+        420.0 * s
     };
     (
         pill_right,
@@ -351,7 +393,8 @@ pub fn render_command_blocks_overlay(
     let padding = ctx.padding.max(0.0);
     let pane_h = f32::from(ctx.pane_bounds.size.height);
     let grid_h = (pane_h > padding * 2.0 + 1.0).then_some(pane_h - padding * 2.0);
-    let pill_h = compute_pill_height(line_height);
+    let ui_scale = view.ui_scale();
+    let pill_h = compute_pill_height_scaled(line_height, ui_scale);
     let local_tz = config.show_timestamp.then(jiff::tz::TimeZone::system);
 
     let mut layer = div()
@@ -471,18 +514,21 @@ fn render_block_action_pill(
     };
     let muted_color = ct.text_muted;
 
+    let ui_scale = view.ui_scale();
     let pane_w = f32::from(ctx.pane_bounds.size.width);
     let (pill_right, max_pill_w, show_action_labels, show_timestamp_compact) =
-        resolve_pill_horizontal_budget(
+        resolve_pill_horizontal_budget_scaled(
             pane_w,
             padding,
             ctx.scrollbar_inset_px,
             pill_h,
             config.show_timestamp,
+            ui_scale,
         );
-    let icon_btn_box = (pill_h - 2.0).clamp(14.0, 18.0);
+    let unscaled_pill_h = pill_h / ui_scale;
+    let icon_btn_box = (unscaled_pill_h - 2.0).clamp(14.0, 18.0);
     let icon_glyph_sz = (icon_btn_box - 5.0).clamp(10.0, ICON_SM - 2.0);
-    let pill_font_px = if pill_h < 19.0 { 10.0 } else { 10.5 };
+    let pill_font_px = if unscaled_pill_h < 19.0 { 10.0 } else { 10.5 };
 
     let mut pill = div()
         .id(SharedString::from(format!(
@@ -491,8 +537,8 @@ fn render_block_action_pill(
         )))
         .max_w(px(max_pill_w))
         .h(px(pill_h))
-        .px(px(5.0))
-        .rounded(px(ct.radius_sm))
+        .px(ui_rem(5.0))
+        .rounded(ui_rem(ct.radius_sm))
         .overflow_hidden()
         .whitespace_nowrap()
         .bg(pill_bg)
@@ -501,8 +547,8 @@ fn render_block_action_pill(
         .shadow(ct.control_shadow())
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .text_size(px(pill_font_px))
+        .gap(ui_rem(4.0))
+        .text_size(ui_rem(pill_font_px))
         .occlude()
         .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -614,7 +660,7 @@ fn render_block_action_pill(
     // Subtle divider before interactive buttons
     pill = pill.child(
         div()
-            .h(px((pill_h - 6.0).clamp(8.0, 12.0)))
+            .h(ui_rem((unscaled_pill_h - 6.0).clamp(8.0, 12.0)))
             .flex_shrink_0()
             .child(Divider::vertical(ct).margin(0.0)),
     );
@@ -1176,5 +1222,24 @@ mod tests {
             after_finish,
             "finished command must schedule zero idle wakeups"
         );
+    }
+
+    #[test]
+    fn scaled_pill_height_and_horizontal_budget_scale_cleanly() {
+        assert_eq!(compute_pill_height_scaled(18.0, 1.0), 16.0);
+        assert_eq!(compute_pill_height_scaled(30.0, 1.0), 22.0);
+        assert_eq!(compute_pill_height_scaled(18.0, 1.5), 24.0);
+        assert_eq!(compute_pill_height_scaled(40.0, 1.5), 33.0);
+
+        let (_, _, labels_at_100, ts_at_100) =
+            resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 22.0, true, 1.0);
+        assert!(labels_at_100);
+        assert!(ts_at_100);
+
+        // At 150% UI scale inside a 700px pane, text labels collapse cleanly to icons.
+        let (_, _, labels_at_150, ts_at_150) =
+            resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 33.0, true, 1.5);
+        assert!(!labels_at_150);
+        assert!(ts_at_150);
     }
 }

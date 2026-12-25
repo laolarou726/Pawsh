@@ -2177,6 +2177,9 @@ max_fuel = 1000
                 cwd: Some(expected_cwd.to_string()),
                 profile: None,
                 command: None,
+                exec: None,
+                title: None,
+                hold: false,
             }
         );
 

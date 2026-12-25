@@ -11,6 +11,7 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, ProgressBar,
     SectionHeader, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, TextEditState, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -59,14 +60,14 @@ pub fn render_settings_tab(
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ct.text)
                             .child(view.msg(ScpKey::SettingsFallbackDirTitle)),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(ui_rem(10.5))
                             .text_color(ct.text_muted)
                             .child(view.msg(ScpKey::SettingsFallbackDirSubtitle)),
                     ),
@@ -217,7 +218,7 @@ pub fn render_settings_tab(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(11.5))
+                        .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
                         .truncate()
@@ -230,7 +231,7 @@ pub fn render_settings_tab(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(ct.text_muted)
                         .truncate()
                         .child(SharedString::from(format!(
@@ -255,7 +256,7 @@ pub fn render_settings_tab(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(10.5))
+                        .text_size(ui_rem(10.5))
                         .text_color(ct.danger)
                         .truncate()
                         .child(SharedString::from(err.clone())),

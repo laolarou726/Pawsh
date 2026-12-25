@@ -10,7 +10,7 @@ use crate::a11y::{
     is_activation_key, resolve_focus_ring_color,
 };
 use crate::icon::{Icon, IconSource};
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
+use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion, ui_rem};
 use gpui_kit::base::{A11yDisabledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -222,17 +222,17 @@ impl RenderOnce for Switch {
                 if passive {
                     let knob = div()
                         .absolute()
-                        .top(px(top_offset))
-                        .left(px(knob_left))
-                        .w(px(knob_w))
-                        .h(px(knob_d))
+                        .top(ui_rem(top_offset))
+                        .left(ui_rem(knob_left))
+                        .w(ui_rem(knob_w))
+                        .h(ui_rem(knob_d))
                         .rounded_full()
                         .bg(knob_bg)
                         .shadow(knob_shadow);
                     let visual_track = div()
                         .relative()
-                        .w(px(track_w))
-                        .h(px(track_h))
+                        .w(ui_rem(track_w))
+                        .h(ui_rem(track_h))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(track_bg)
@@ -248,10 +248,10 @@ impl RenderOnce for Switch {
                             let knob = SwitchThumb::new(checked)
                                 .disabled(disabled)
                                 .absolute()
-                                .top(px(top_offset))
-                                .left(px(knob_left))
-                                .w(px(knob_w))
-                                .h(px(knob_d))
+                                .top(ui_rem(top_offset))
+                                .left(ui_rem(knob_left))
+                                .w(ui_rem(knob_w))
+                                .h(ui_rem(knob_d))
                                 .rounded_full()
                                 .bg(knob_bg)
                                 .shadow(knob_shadow);
@@ -260,8 +260,8 @@ impl RenderOnce for Switch {
                                     .checked(checked)
                                     .disabled(disabled)
                                     .relative()
-                                    .w(px(track_w))
-                                    .h(px(track_h))
+                                    .w(ui_rem(track_w))
+                                    .h(ui_rem(track_h))
                                     .flex_shrink_0()
                                     .rounded_full()
                                     .bg(cur_bg)
@@ -462,14 +462,14 @@ impl RenderOnce for ToggleRow {
         let a11y_label = self.a11y.label.unwrap_or_else(|| self.title.clone());
         let mut title_row = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
-                    .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(title_color)
                     .child(self.title),
@@ -486,11 +486,11 @@ impl RenderOnce for ToggleRow {
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(px(self.theme.radius_xs))
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.0))
+                    .rounded(ui_rem(self.theme.radius_xs))
                     .bg(badge_bg)
-                    .text_size(px(10.0))
+                    .text_size(ui_rem(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(badge_fg)
                     .child(badge),
@@ -499,16 +499,16 @@ impl RenderOnce for ToggleRow {
 
         let mut text_col = div()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .child(title_row);
 
         if let Some(sub) = self.subtitle {
             text_col = text_col.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(ui_rem(11.0))
                     .text_color(subtitle_color)
                     .child(sub),
             );
@@ -533,26 +533,26 @@ impl RenderOnce for ToggleRow {
                 .aria_label(a11y_label)
                 .relative()
                 .w_full()
-                .min_w(px(0.0))
-                .px(px(12.0))
-                .when(indent, |d| d.pl(px(26.0)))
-                .py(px(9.0))
-                .rounded(px(radius_sm))
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(12.0))
+                .when(indent, |d| d.pl(ui_rem(26.0)))
+                .py(ui_rem(9.0))
+                .rounded(ui_rem(radius_sm))
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(14.0))
+                .gap(ui_rem(14.0))
                 .when(disabled, Styled::cursor_default)
                 .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                 .when(indent, |d| {
                     d.child(
                         div()
                             .absolute()
-                            .left(px(12.0))
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(2.0))
+                            .left(ui_rem(12.0))
+                            .top(ui_rem(8.0))
+                            .bottom(ui_rem(8.0))
+                            .w(ui_rem(2.0))
                             .rounded_full()
                             .bg(theme.border_divider),
                     )
@@ -753,7 +753,7 @@ impl RenderOnce for Checkbox {
         let target = if checked { 1.0 } else { 0.0 };
 
         let wrapper = if has_label {
-            div().min_w(px(0.0)).flex().items_center()
+            div().min_w(ui_rem(0.0)).flex().items_center()
         } else {
             div().flex_shrink_0()
         };
@@ -823,7 +823,7 @@ impl RenderOnce for Checkbox {
                             .id("checkbox-box")
                             .size_full()
                             .relative()
-                            .rounded(px(box_radius))
+                            .rounded(ui_rem(box_radius))
                             .bg(cur_fill)
                             .border_1()
                             .border_color(cur_border)
@@ -845,10 +845,10 @@ impl RenderOnce for Checkbox {
                             box_inner = box_inner.child(
                                 div()
                                     .absolute()
-                                    .top(px(0.0))
-                                    .left(px(1.5))
-                                    .right(px(1.5))
-                                    .h(px(1.0))
+                                    .top(ui_rem(0.0))
+                                    .left(ui_rem(1.5))
+                                    .right(ui_rem(1.5))
+                                    .h(ui_rem(1.0))
                                     .rounded_full()
                                     .bg(white_ink.alpha(sheen_alpha)),
                             );
@@ -866,8 +866,8 @@ impl RenderOnce for Checkbox {
                             .checked(checked)
                             .disabled(disabled)
                             .relative()
-                            .w(px(16.0))
-                            .h(px(16.0))
+                            .w(ui_rem(16.0))
+                            .h(ui_rem(16.0))
                             .flex_shrink_0()
                             .child(box_inner);
 
@@ -877,11 +877,11 @@ impl RenderOnce for Checkbox {
                             indicator = indicator.child(
                                 div()
                                     .absolute()
-                                    .top(px(-2.0))
-                                    .left(px(-2.0))
-                                    .right(px(-2.0))
-                                    .bottom(px(-2.0))
-                                    .rounded(px(box_radius + 2.0))
+                                    .top(ui_rem(-2.0))
+                                    .left(ui_rem(-2.0))
+                                    .right(ui_rem(-2.0))
+                                    .bottom(ui_rem(-2.0))
+                                    .rounded(ui_rem(box_radius + 2.0))
                                     .border_2()
                                     .border_color(theme.accent.alpha(aura_alpha)),
                             );
@@ -915,11 +915,11 @@ impl RenderOnce for Checkbox {
                             .flex()
                             .flex_row()
                             .when(has_label, |d| {
-                                d.min_w(px(0.0))
+                                d.min_w(ui_rem(0.0))
                                     .max_w_full()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .py(px(1.0))
+                                    .gap(ui_rem(8.0))
+                                    .py(ui_rem(1.0))
                             })
                             .when(!has_label, |d| {
                                 d.flex_shrink_0().items_center().justify_center()
@@ -928,8 +928,8 @@ impl RenderOnce for Checkbox {
                             .when_some(label, |d, text| {
                                 d.child(
                                     div()
-                                        .min_w(px(0.0))
-                                        .text_size(px(12.0))
+                                        .min_w(ui_rem(0.0))
+                                        .text_size(ui_rem(12.0))
                                         .line_height(relative(1.25))
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(label_fg)
@@ -942,7 +942,7 @@ impl RenderOnce for Checkbox {
                                 .cursor_pointer()
                                 .active(move |s| {
                                     if allow_detent {
-                                        s.relative().top(px(0.5))
+                                        s.relative().top(ui_rem(0.5))
                                     } else {
                                         s
                                     }

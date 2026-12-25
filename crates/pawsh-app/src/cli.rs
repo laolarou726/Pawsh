@@ -2,8 +2,10 @@
 //! single-instance launch controls (`--reuse-instance` / `--new-instance`), and the headless
 //! `pawsh cli <subcommand>` remote-control interface (`P2.2`).
 
+use pawsh_core::{LocalShellConfig, SessionTarget};
 use pawsh_plugin_api::CliFlagSpec;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// Cardinal split direction accepted by `pawsh cli split-pane --direction <dir>`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,8 +73,15 @@ pub enum CliSubcommand {
 pub struct CliLaunchOptions {
     /// Optional command sent to the startup local shell immediately after launch (`--cmd`).
     pub initial_command: Option<String>,
+    /// Optional command argv to execute directly as the session process instead of spawning an
+    /// interactive shell (`-e`, `-x`, `--execute`, `--command`, or multi-arg `-- <prog> [args...]`).
+    pub exec_command: Option<Vec<String>>,
+    /// Optional initial window/tab title supplied by terminal launchers (`-T`, `--title`).
+    pub initial_title: Option<String>,
+    /// Keep the terminal tab/window open after an `-e` / `--execute` process exits cleanly (`-H`, `--hold`).
+    pub hold_on_exit: bool,
     /// Optional initial working directory for the startup local shell
-    /// (`--cwd <dir>`, `--working-directory <dir>`, or positional `[DIR]`).
+    /// (`--cwd <dir>`, `--working-directory <dir>`, `--workdir <dir>`, or positional `[DIR]`).
     pub initial_cwd: Option<PathBuf>,
     /// Start in pure Core-only mode with all plugins disabled (`--no-plugins` / `--safe-mode`).
     pub no_plugins: bool,
@@ -115,13 +124,13 @@ pub type CliArgs = CliLaunchOptions;
 impl CliLaunchOptions {
     /// Resolves whether the OOBE setup window should open before the main workbench.
     ///
-    /// `--oobe` always forces the setup wizard open; `--skip-oobe` suppresses it;
-    /// otherwise it opens when `is_first_run` is `true`.
+    /// `--oobe` always forces the setup wizard open; `--skip-oobe` or direct `-e` execution
+    /// suppresses it; otherwise it opens when `is_first_run` is `true`.
     #[inline]
     pub const fn should_show_oobe(&self, is_first_run: bool) -> bool {
         if self.force_oobe {
             true
-        } else if self.skip_oobe {
+        } else if self.skip_oobe || self.exec_command.is_some() {
             false
         } else {
             is_first_run
@@ -134,6 +143,9 @@ impl CliLaunchOptions {
     pub fn for_secondary_window(&self) -> Self {
         let mut opts = self.clone();
         opts.initial_command = None;
+        opts.exec_command = None;
+        opts.initial_title = None;
+        opts.hold_on_exit = false;
         opts.initial_cwd = None;
         opts.open_settings = false;
         opts.settings_tab = None;
@@ -221,6 +233,82 @@ pub fn sanitize_cli_cwd_arg(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(s))
 }
 
+/// Returns `true` when a single-element `-e` / `--execute` string should be invoked via a shell
+/// (`sh -c` on Unix, `cmd.exe /C` on Windows) instead of being executed directly as a binary path.
+#[must_use]
+pub fn should_run_single_exec_via_shell(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || Path::new(trimmed).is_file() {
+        return false;
+    }
+    trimmed.chars().any(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '|' | '&' | ';' | '<' | '>' | '$' | '`' | '\'' | '"' | '*' | '?' | '~' | '(' | ')'
+            )
+    })
+}
+
+/// Builds a local [`SessionTarget`] that executes `argv` directly (or via shell when a single
+/// shell command string is passed) while preserving `explicit_cwd` or the inherited process cwd.
+#[must_use]
+pub fn build_exec_session_target(
+    argv: &[String],
+    explicit_cwd: Option<&Path>,
+    title: Option<&str>,
+) -> Option<SessionTarget> {
+    let first = argv.first()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+
+    let (program, args) = if argv.len() > 1 {
+        (argv[0].clone(), argv[1..].to_vec())
+    } else if should_run_single_exec_via_shell(first) {
+        #[cfg(target_os = "windows")]
+        {
+            (
+                "cmd.exe".to_string(),
+                vec!["/C".to_string(), first.to_string()],
+            )
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            (
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), first.to_string()],
+            )
+        }
+    } else {
+        (first.to_string(), Vec::new())
+    };
+
+    let working_dir = explicit_cwd
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok().filter(|p| p.is_dir()));
+
+    let mut target = SessionTarget::local(&LocalShellConfig {
+        program: Some(program),
+        args,
+        working_dir,
+        env: BTreeMap::new(),
+    });
+    if let Some(custom_title) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        target.label = custom_title.to_string();
+    }
+    let joined = argv.join(" ");
+    let subtitle = if joined.chars().count() > 160 {
+        let mut s: String = joined.chars().take(159).collect();
+        s.push('…');
+        s
+    } else {
+        joined
+    };
+    target.subtitle = Some(subtitle);
+    Some(target)
+}
+
 /// Parses raw process arguments (excluding `argv[0]`) using Core switches, `pawsh cli`
 /// subcommands, and any plugin-declared [`CliFlagSpec`]s.
 pub fn parse_cli_args<I, S>(args: I, plugin_flag_specs: &[CliFlagSpec]) -> CliLaunchOptions
@@ -230,7 +318,6 @@ where
 {
     let mut opts = CliLaunchOptions::default();
     let mut explicit_cwd = false;
-    let mut positional_only = false;
     let mut iter = args.into_iter().peekable();
 
     // Fast path: `pawsh cli <subcommand> ...` runs as a headless IPC client.
@@ -245,19 +332,20 @@ where
     while let Some(raw_arg) = iter.next() {
         let arg = raw_arg.as_ref();
 
-        if positional_only {
-            if !explicit_cwd
-                && opts.initial_cwd.is_none()
-                && let Some(dir) = sanitize_cli_cwd_arg(arg)
-            {
-                opts.initial_cwd = Some(dir);
-            }
-            continue;
-        }
-
         if arg == "--" {
-            positional_only = true;
-            continue;
+            let remaining: Vec<String> = iter.map(|s| s.as_ref().to_string()).collect();
+            if remaining.len() == 1
+                && !explicit_cwd
+                && opts.initial_cwd.is_none()
+                && opts.exec_command.is_none()
+            {
+                if let Some(dir) = sanitize_cli_cwd_arg(&remaining[0]) {
+                    opts.initial_cwd = Some(dir);
+                }
+            } else if !remaining.is_empty() && opts.exec_command.is_none() {
+                opts.exec_command = Some(remaining);
+            }
+            break;
         }
 
         match arg {
@@ -266,6 +354,35 @@ where
             }
             "-V" | "--version" => {
                 opts.show_version = true;
+            }
+            "-H" | "--hold" => {
+                opts.hold_on_exit = true;
+            }
+            "-T" | "--title" => {
+                if let Some(val) = iter.next() {
+                    let trimmed = val.as_ref().trim();
+                    if !trimmed.is_empty() {
+                        opts.initial_title = Some(trimmed.to_string());
+                    }
+                }
+            }
+            "-e" | "-x" | "--execute" => {
+                let remaining: Vec<String> = iter.map(|s| s.as_ref().to_string()).collect();
+                if remaining.first().is_some_and(|s| !s.trim().is_empty()) {
+                    opts.exec_command = Some(remaining);
+                }
+                break;
+            }
+            "--command" => {
+                if let Some(val) = iter.next() {
+                    let cmd = val.as_ref();
+                    if !cmd.trim().is_empty() {
+                        opts.exec_command = Some(vec![cmd.to_string()]);
+                    }
+                }
+            }
+            "--class" | "--app-id" => {
+                let _ = iter.next();
             }
             "--no-update-check" => {
                 opts.no_update_check = true;
@@ -318,7 +435,7 @@ where
                     opts.initial_command = Some(val.as_ref().to_string());
                 }
             }
-            "--cwd" | "--working-directory" => {
+            "--cwd" | "--working-directory" | "--workdir" => {
                 if let Some(val) = iter.next()
                     && let Some(dir) = sanitize_cli_cwd_arg(val.as_ref())
                 {
@@ -349,7 +466,22 @@ where
                             opts.initial_command = Some(value.to_string());
                             continue;
                         }
-                        "--cwd" | "--working-directory" => {
+                        "--execute" | "--command" => {
+                            if !value.trim().is_empty() {
+                                opts.exec_command = Some(vec![value.to_string()]);
+                            }
+                            continue;
+                        }
+                        "--title" => {
+                            if !value.trim().is_empty() {
+                                opts.initial_title = Some(value.trim().to_string());
+                            }
+                            continue;
+                        }
+                        "--class" | "--app-id" => {
+                            continue;
+                        }
+                        "--cwd" | "--working-directory" | "--workdir" => {
                             if let Some(dir) = sanitize_cli_cwd_arg(value) {
                                 opts.initial_cwd = Some(dir);
                                 explicit_cwd = true;
@@ -941,8 +1073,13 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
            pawsh [OPTIONS] [DIR]\n  \
            pawsh cli <SUBCOMMAND> [OPTIONS]\n\n\
          CORE OPTIONS:\n  \
-           --cwd <dir>, --working-directory <dir>\n                            \
-           Start the initial local shell in <dir>\n  \
+           -e, -x, --execute <command> [args...]\n                            \
+           Execute <command> directly instead of starting an interactive shell\n  \
+           --command <command>       Execute a command string instead of starting a shell\n  \
+           -T, --title <title>       Set the initial tab/window title\n  \
+           -H, --hold                Keep the tab open after an executed command exits\n  \
+           --cwd <dir>, --working-directory <dir>, --workdir <dir>\n                            \
+           Start the initial local shell or command in <dir>\n  \
            --cmd <command>           Run an initial command in the startup local shell\n  \
            --reuse-instance          Forward launch to a running Pawsh instance over IPC if available\n  \
            --new-instance            Always launch a new Pawsh process (bypass single-instance reuse)\n  \
@@ -1406,5 +1543,127 @@ mod tests {
                 cmd: None,
             })
         );
+    }
+
+    #[test]
+    fn parses_desktop_terminal_exec_flags_and_preserves_trailing_args_verbatim() {
+        for flag in ["-e", "-x", "--execute"] {
+            let parsed = parse_cli_args([flag, "nvim", "-u", "NONE", "--clean", "notes.md"], &[]);
+            assert_eq!(
+                parsed.exec_command,
+                Some(vec![
+                    "nvim".to_string(),
+                    "-u".to_string(),
+                    "NONE".to_string(),
+                    "--clean".to_string(),
+                    "notes.md".to_string(),
+                ])
+            );
+            assert_eq!(parsed.initial_cwd, None);
+            assert!(!parsed.show_help);
+            assert!(!parsed.should_show_oobe(true));
+        }
+
+        let with_opts = parse_cli_args(
+            [
+                "--title",
+                "System Monitor",
+                "--workdir",
+                "/var/log",
+                "--hold",
+                "--class",
+                "htop.desktop",
+                "-e",
+                "htop",
+                "-d",
+                "10",
+            ],
+            &[],
+        );
+        assert_eq!(with_opts.initial_title.as_deref(), Some("System Monitor"));
+        assert_eq!(with_opts.initial_cwd, Some(PathBuf::from("/var/log")));
+        assert!(with_opts.hold_on_exit);
+        assert_eq!(
+            with_opts.exec_command,
+            Some(vec!["htop".to_string(), "-d".to_string(), "10".to_string()])
+        );
+
+        let cmd_flag = parse_cli_args(["--command", "htop -d 10", "-T", "HTop"], &[]);
+        assert_eq!(cmd_flag.exec_command, Some(vec!["htop -d 10".to_string()]));
+        assert_eq!(cmd_flag.initial_title.as_deref(), Some("HTop"));
+
+        let eq_flag = parse_cli_args(
+            [
+                "--execute=vim file.txt",
+                "--title=Editor",
+                "--workdir=/tmp",
+                "--app-id=vim",
+            ],
+            &[],
+        );
+        assert_eq!(eq_flag.exec_command, Some(vec!["vim file.txt".to_string()]));
+        assert_eq!(eq_flag.initial_title.as_deref(), Some("Editor"));
+        assert_eq!(eq_flag.initial_cwd, Some(PathBuf::from("/tmp")));
+
+        let double_dash = parse_cli_args(["--", "top", "-b", "-n", "1"], &[]);
+        assert_eq!(
+            double_dash.exec_command,
+            Some(vec![
+                "top".to_string(),
+                "-b".to_string(),
+                "-n".to_string(),
+                "1".to_string(),
+            ])
+        );
+
+        let secondary = with_opts.for_secondary_window();
+        assert!(secondary.exec_command.is_none());
+        assert!(secondary.initial_title.is_none());
+        assert!(!secondary.hold_on_exit);
+    }
+
+    #[test]
+    fn build_exec_session_target_handles_direct_argv_and_shell_strings() {
+        let explicit_dir = PathBuf::from("/srv/work");
+        let direct = build_exec_session_target(
+            &["htop".to_string(), "-d".to_string(), "10".to_string()],
+            Some(&explicit_dir),
+            Some("Monitor"),
+        )
+        .expect("direct target");
+        let cfg = direct.as_local_config().expect("local config");
+        assert_eq!(cfg.program.as_deref(), Some("htop"));
+        assert_eq!(cfg.args, vec!["-d", "10"]);
+        assert_eq!(cfg.working_dir, Some(explicit_dir.clone()));
+        assert_eq!(direct.label, "Monitor");
+        assert_eq!(direct.subtitle.as_deref(), Some("htop -d 10"));
+
+        let shell_str = build_exec_session_target(
+            &["echo hello && sleep 1".to_string()],
+            Some(&explicit_dir),
+            None,
+        )
+        .expect("shell target");
+        let shell_cfg = shell_str.as_local_config().expect("local config");
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(shell_cfg.program.as_deref(), Some("cmd.exe"));
+            assert_eq!(shell_cfg.args, vec!["/C", "echo hello && sleep 1"]);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(shell_cfg.program.as_deref(), Some("/bin/sh"));
+            assert_eq!(shell_cfg.args, vec!["-c", "echo hello && sleep 1"]);
+        }
+
+        let single_bin = build_exec_session_target(&["btop".to_string()], None, None)
+            .expect("single bin target");
+        let bin_cfg = single_bin.as_local_config().expect("local config");
+        assert_eq!(bin_cfg.program.as_deref(), Some("btop"));
+        assert_eq!(bin_cfg.args, Vec::<String>::new());
+        assert!(bin_cfg.working_dir.is_some());
+
+        assert!(build_exec_session_target(&[], None, None).is_none());
+        assert!(build_exec_session_target(&["   ".to_string()], None, None).is_none());
     }
 }
