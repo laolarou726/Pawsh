@@ -7,7 +7,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, Divider, IconButton, SectionHeader,
+    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, IconButton, SectionHeader,
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, Switch, Tone,
 };
 use pawsh_core::{
@@ -29,7 +29,7 @@ use std::rc::Rc;
 pub const DESKTOP_TOOLBAR_HEIGHT: f32 = 32.0;
 
 /// Logical width of the right-docked in-pane live settings drawer.
-pub const DESKTOP_DRAWER_WIDTH: f32 = 304.0;
+pub const DESKTOP_DRAWER_WIDTH: f32 = 320.0;
 
 /// Local UI actions emitted by toolbar and live settings drawer controls back to `DesktopPaneView`.
 #[derive(Clone, Debug)]
@@ -163,17 +163,25 @@ pub fn render_desktop_toolbar(
 
     let mut left = div()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
+        .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+        .gap(ui_rem(6.0))
+        .child(
+            div()
+                .w(ui_rem(7.0))
+                .h(ui_rem(7.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(dot_color),
+        )
         .child(icon_el)
         .child(
             div()
-                .min_w(px(0.0))
-                .max_w(px(220.0))
+                .min_w(ui_rem(0.0))
+                .max_w(ui_rem(220.0))
                 .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
@@ -351,7 +359,7 @@ pub fn render_desktop_toolbar(
 
     div()
         .w_full()
-        .h(px(DESKTOP_TOOLBAR_HEIGHT))
+        .h(ui_rem(DESKTOP_TOOLBAR_HEIGHT))
         .flex_shrink_0()
         .px(px(10.0))
         .bg(theme.elevated)
@@ -387,8 +395,9 @@ pub fn render_special_keys_bar(
     ];
     let mut row = div()
         .absolute()
-        .top(px(DESKTOP_TOOLBAR_HEIGHT + 4.0))
-        .right(px(10.0))
+        .top(ui_rem(DESKTOP_TOOLBAR_HEIGHT + 4.0))
+        .left(ui_rem(10.0))
+        .right(ui_rem(10.0))
         .px(px(8.0))
         .py(px(6.0))
         .rounded(px(8.0))
@@ -399,6 +408,7 @@ pub fn render_special_keys_bar(
         .flex()
         .flex_row()
         .flex_wrap()
+        .justify_end()
         .gap(px(4.0))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -493,6 +503,11 @@ pub fn render_connection_overlay(
     if !detail.is_empty() {
         card_body = card_body.child(
             div()
+                .id(("desktop-ov-detail", session_id.as_u64()))
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .max_h(ui_rem(160.0))
+                .overflow_y_scroll()
                 .text_size(ui_rem(12.0))
                 .text_color(theme.text_muted)
                 .child(detail),
@@ -520,6 +535,7 @@ pub fn render_connection_overlay(
     let overlay = div()
         .absolute()
         .inset_0()
+        .p(ui_rem(16.0))
         .bg(theme.modal_scrim.alpha(0.35))
         .flex()
         .items_center()
@@ -527,7 +543,7 @@ pub fn render_connection_overlay(
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            div().w(px(340.0)).max_w(px(380.0)).child(
+            div().w_full().max_w(ui_rem(360.0)).child(
                 Card::new(comp)
                     .padding(18.0)
                     .motion(motion)
@@ -673,18 +689,13 @@ pub fn render_live_settings_drawer(
     };
     let mut display_group = SettingsGroup::new(comp)
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(DesktopKey::LabelScalingMode)),
-                )
-                .child(scaling_seg),
+            SettingRow::new(
+                ("desktop-row-scale", sid_u64),
+                i18n.msg_shared(DesktopKey::LabelScalingMode),
+                comp,
+            )
+            .stacked(true)
+            .control(scaling_seg),
         )
         .child(
             SettingRow::new(
@@ -701,18 +712,13 @@ pub fn render_live_settings_drawer(
             ),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(DesktopKey::LabelCursorMode)),
-                )
-                .child(cursor_seg),
+            SettingRow::new(
+                ("desktop-row-cursor", sid_u64),
+                i18n.msg_shared(DesktopKey::LabelCursorMode),
+                comp,
+            )
+            .stacked(true)
+            .control(cursor_seg),
         );
 
     // 2. Performance & Quality section
@@ -749,24 +755,26 @@ pub fn render_live_settings_drawer(
         (DesktopQualityPreset::Balanced, DesktopKey::QualityBalanced),
         (DesktopQualityPreset::LowBandwidth, DesktopKey::QualityLow),
     ];
-    let qual_idx = qual_options
-        .iter()
-        .position(|(p, _)| *p == live.quality_preset)
-        .unwrap_or(0);
-    let qual_items = qual_options
-        .into_iter()
-        .map(|(preset, key)| {
-            let next = DesktopLiveSettings {
-                quality_preset: preset,
-                ..live.clone()
-            };
-            SegmentedItem::new(i18n.msg_shared(key)).on_select(emit_live(next, sink))
-        })
-        .collect();
-    let qual_seg = SegmentedControl::new(("desktop-qual-seg", sid_u64), qual_items, qual_idx, comp)
-        .size(ControlSize::Xs)
-        .full_width(true)
-        .motion(motion);
+    let mut qual_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, (preset, key)) in qual_options.into_iter().enumerate() {
+        let next = DesktopLiveSettings {
+            quality_preset: preset,
+            ..live.clone()
+        };
+        let selected = preset == live.quality_preset;
+        qual_chips = qual_chips.child(
+            Chip::new(
+                ("desktop-qual-chip", sid_u64 ^ (idx as u64)),
+                i18n.msg_shared(key),
+                comp,
+            )
+            .active(selected)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(emit_live(next, sink)),
+        );
+    }
 
     let live_hud = DesktopLiveSettings {
         show_telemetry_hud: !live.show_telemetry_hud,
@@ -774,32 +782,22 @@ pub fn render_live_settings_drawer(
     };
     let mut perf_group = SettingsGroup::new(comp)
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(DesktopKey::LabelTargetFps)),
-                )
-                .child(fps_seg),
+            SettingRow::new(
+                ("desktop-row-fps", sid_u64),
+                i18n.msg_shared(DesktopKey::LabelTargetFps),
+                comp,
+            )
+            .stacked(true)
+            .control(fps_seg),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(DesktopKey::LabelQualityPreset)),
-                )
-                .child(qual_seg),
+            SettingRow::new(
+                ("desktop-row-qual", sid_u64),
+                i18n.msg_shared(DesktopKey::LabelQualityPreset),
+                comp,
+            )
+            .stacked(true)
+            .control(qual_chips),
         );
 
     if props.caps.contains(DesktopCapabilities::LIVE_QUALITY) {
@@ -843,6 +841,7 @@ pub fn render_live_settings_drawer(
                     i18n.msg_shared(DesktopKey::LabelCompression),
                     comp,
                 )
+                .stacked(true)
                 .control(
                     SegmentedControl::new(
                         ("desktop-comp-seg", sid_u64),
@@ -851,6 +850,7 @@ pub fn render_live_settings_drawer(
                         comp,
                     )
                     .size(ControlSize::Xs)
+                    .full_width(true)
                     .motion(motion),
                 ),
             )
@@ -860,6 +860,7 @@ pub fn render_live_settings_drawer(
                     i18n.msg_shared(DesktopKey::LabelJpegQuality),
                     comp,
                 )
+                .stacked(true)
                 .control(
                     SegmentedControl::new(
                         ("desktop-jpeg-seg", sid_u64),
@@ -868,6 +869,7 @@ pub fn render_live_settings_drawer(
                         comp,
                     )
                     .size(ControlSize::Xs)
+                    .full_width(true)
                     .motion(motion),
                 ),
             );
@@ -903,24 +905,26 @@ pub fn render_live_settings_drawer(
         ),
         (DesktopClipboardMode::Disabled, DesktopKey::ClipOff),
     ];
-    let clip_idx = clip_options
-        .iter()
-        .position(|(m, _)| *m == live.clipboard_mode)
-        .unwrap_or(0);
-    let clip_items = clip_options
-        .into_iter()
-        .map(|(mode, key)| {
-            let next = DesktopLiveSettings {
-                clipboard_mode: mode,
-                ..live.clone()
-            };
-            SegmentedItem::new(i18n.msg_shared(key)).on_select(emit_live(next, sink))
-        })
-        .collect();
-    let clip_seg = SegmentedControl::new(("desktop-clip-seg", sid_u64), clip_items, clip_idx, comp)
-        .size(ControlSize::Xs)
-        .full_width(true)
-        .motion(motion);
+    let mut clip_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, (mode, key)) in clip_options.into_iter().enumerate() {
+        let next = DesktopLiveSettings {
+            clipboard_mode: mode,
+            ..live.clone()
+        };
+        let selected = mode == live.clipboard_mode;
+        clip_chips = clip_chips.child(
+            Chip::new(
+                ("desktop-clip-chip", sid_u64 ^ (idx as u64)),
+                i18n.msg_shared(key),
+                comp,
+            )
+            .active(selected)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(emit_live(next, sink)),
+        );
+    }
 
     let scroll_options: [u16; 4] = [50, 100, 150, 200];
     let scroll_idx = scroll_options
@@ -976,18 +980,13 @@ pub fn render_live_settings_drawer(
             ),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(DesktopKey::LabelClipboard)),
-                )
-                .child(clip_seg),
+            SettingRow::new(
+                ("desktop-row-clip", sid_u64),
+                i18n.msg_shared(DesktopKey::LabelClipboard),
+                comp,
+            )
+            .stacked(true)
+            .control(clip_chips),
         )
         .child(
             SettingRow::new(
@@ -995,9 +994,11 @@ pub fn render_live_settings_drawer(
                 i18n.msg_shared(DesktopKey::LabelScrollSpeed),
                 comp,
             )
+            .stacked(true)
             .control(
                 SegmentedControl::new(("desktop-scr-seg", sid_u64), scroll_items, scroll_idx, comp)
                     .size(ControlSize::Xs)
+                    .full_width(true)
                     .motion(motion),
             ),
         );
@@ -1017,7 +1018,8 @@ pub fn render_live_settings_drawer(
         )
     };
     if let Some(badge) = sec_badge {
-        display_group = display_group.child(badge);
+        display_group =
+            display_group.child(div().w_full().px(ui_rem(12.0)).py(ui_rem(8.0)).child(badge));
     }
 
     let mut body = div()
@@ -1058,15 +1060,18 @@ pub fn render_live_settings_drawer(
     }
 
     div()
+        .id(("desktop-live-settings-drawer", sid_u64))
+        .debug_selector(|| "desktop-live-settings-drawer".to_string())
         .absolute()
-        .top(px(if props.toolbar_collapsed {
+        .top(ui_rem(if props.toolbar_collapsed {
             0.0
         } else {
             DESKTOP_TOOLBAR_HEIGHT
         }))
         .right_0()
         .bottom_0()
-        .w(px(DESKTOP_DRAWER_WIDTH))
+        .w(ui_rem(DESKTOP_DRAWER_WIDTH))
+        .max_w_full()
         .border_l_1()
         .border_color(theme.overlay_border)
         .when(!comp.acrylic_blur, |d| d.bg(theme.modal_bg))

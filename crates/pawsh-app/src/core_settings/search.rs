@@ -2358,8 +2358,8 @@ pub fn render_settings_search_pane(
                     })
                     .child(
                         div()
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .w(ui_rem(26.0))
+                            .h(ui_rem(26.0))
                             .flex_shrink_0()
                             .rounded(px(6.0))
                             .bg(icon_bg)

@@ -1074,9 +1074,9 @@ impl OobeWindowView {
             };
             let close_hover_fg = rgb_to_hsla(RgbColor::WHITE, 0.98);
             let ctrl_w = if cfg!(target_os = "windows") {
-                px(46.0)
+                ui_rem(46.0)
             } else {
-                px(30.0)
+                ui_rem(30.0)
             };
             let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
             let comp_copy = *ct;
@@ -1090,7 +1090,7 @@ impl OobeWindowView {
                         .w(ctrl_w)
                         .when(cfg!(target_os = "windows"), Styled::h_full)
                         .when(!cfg!(target_os = "windows"), |d| {
-                            d.h(px(26.0)).mr(px(8.0)).rounded(px(6.0))
+                            d.h(ui_rem(26.0)).mr(ui_rem(8.0)).rounded(ui_rem(6.0))
                         })
                         .bg(bg)
                         .flex_shrink_0()
@@ -1157,7 +1157,7 @@ impl OobeWindowView {
             .bg(theme.window_bg)
             .border_b_1()
             .border_color(theme.divider_hairline)
-            .child(div().w_full().max_w(px(620.0)).mx_auto().child(stepper))
+            .child(div().w_full().max_w(ui_rem(620.0)).mx_auto().child(stepper))
             .when_some(self.probe_layer("stepper"), ParentElement::child)
             .into_any_element()
     }
@@ -1397,8 +1397,8 @@ impl OobeWindowView {
                         .gap(px(14.0))
                         .child(
                             div()
-                                .w(px(28.0))
-                                .h(px(28.0))
+                                .w(ui_rem(28.0))
+                                .h(ui_rem(28.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -1445,8 +1445,8 @@ impl OobeWindowView {
                         )
                         .child(
                             div()
-                                .w(px(18.0))
-                                .h(px(18.0))
+                                .w(ui_rem(18.0))
+                                .h(ui_rem(18.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -1605,7 +1605,7 @@ impl OobeWindowView {
 
             let mut container = div().w_full().overflow_hidden().opacity(follow_p);
             if follow_p < 0.999 {
-                container = container.max_h(px(lerp_f32(0.0, 44.0, follow_p)));
+                container = container.max_h(ui_rem(lerp_f32(0.0, 44.0, follow_p)));
             }
             Some(container.child(pair_row).into_any_element())
         } else {
@@ -2459,8 +2459,8 @@ impl OobeWindowView {
                                 .child(render_icon(icon, ICON_INLINE, icon_color))
                                 .child(
                                     div()
-                                        .w(px(16.0))
-                                        .h(px(16.0))
+                                        .w(ui_rem(16.0))
+                                        .h(ui_rem(16.0))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -3148,7 +3148,7 @@ impl OobeWindowView {
         div()
             .relative()
             .w_full()
-            .h(px(56.0))
+            .h(ui_rem(56.0))
             .flex_shrink_0()
             .px(px(24.0))
             .bg(theme.window_bg)
@@ -3368,7 +3368,7 @@ fn render_mini_terminal_box(
                 .child(
                     div()
                         .w_full()
-                        .h(px(28.0))
+                        .h(ui_rem(28.0))
                         .px(px(10.0))
                         .bg(colors.surface)
                         .border_b_1()

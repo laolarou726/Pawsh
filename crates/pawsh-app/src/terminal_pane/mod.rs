@@ -748,7 +748,7 @@ impl TerminalPaneView {
             .clamp(0.0, 1.0);
         let menu = self.pane_context_menu.rendered().cloned()?;
         let phase = self.pane_context_menu.phase();
-        Some(self.render_context_menu(&menu, phase, progress, cx))
+        Some(self.render_context_menu(&menu, phase, progress, window, cx))
     }
 
     fn open_context_menu(
@@ -3609,6 +3609,7 @@ impl TerminalPaneView {
         menu: &PaneContextMenuState,
         phase: PresencePhase,
         progress: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
@@ -3616,14 +3617,15 @@ impl TerminalPaneView {
         let bounds = self.bounds_cell.get();
         let pane_w = f32::from(bounds.size.width).max(220.0);
         let pane_h = f32::from(bounds.size.height).max(200.0);
+        let scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 2.0);
         let has_link = menu.link.is_some();
-        let menu_w = 212.0f32;
+        let menu_w = (264.0 * scale).min((pane_w - 12.0).max(180.0));
         let base_h = if self.search_available {
             232.0f32
         } else {
             204.0f32
         };
-        let menu_h = if has_link { base_h + 54.0f32 } else { base_h };
+        let menu_h = (if has_link { base_h + 54.0f32 } else { base_h }) * scale;
 
         let x = f32::from(menu.local_pos.x).clamp(6.0, (pane_w - menu_w - 6.0).max(6.0));
         let y = f32::from(menu.local_pos.y).clamp(6.0, (pane_h - menu_h - 6.0).max(6.0));
@@ -3890,10 +3892,11 @@ impl TerminalPaneView {
         let place_top = pane_h > 80.0 && link_y > pane_h - 56.0;
 
         let pill = div()
-            .max_w(px(460.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
+            .max_w(ui_rem(460.0))
+            .overflow_hidden()
+            .px(ui_rem(8.0))
+            .py(ui_rem(4.0))
+            .rounded(ui_rem(6.0))
             .bg(ct.popover_bg)
             .border_1()
             .border_color(if hovered.modifier_active {
@@ -4001,10 +4004,10 @@ impl TerminalPaneView {
                 div()
                     .id(("osc52-prompt-banner", self.pane_id.as_u64()))
                     .w_full()
-                    .max_w(px(520.0))
-                    .px(px(12.0))
-                    .py(px(9.0))
-                    .rounded(px(ct.radius_md))
+                    .max_w(ui_rem(520.0))
+                    .px(ui_rem(12.0))
+                    .py(ui_rem(9.0))
+                    .rounded(ui_rem(ct.radius_md))
                     .bg(ct.popover_bg)
                     .border_1()
                     .border_color(ct.warning)
@@ -4015,9 +4018,10 @@ impl TerminalPaneView {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_scroll(|_, _, cx| cx.stop_propagation())
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap(ui_rem(12.0))
                     .child(div().flex_1().min_w(px(0.0)).child(title_row))
                     .child(
                         div()
@@ -4148,8 +4152,10 @@ impl TerminalPaneView {
         let preview_box = div()
             .id(("paste-guard-preview", self.pane_id.as_u64()))
             .w_full()
-            .max_h(px(180.0))
+            .min_w(ui_rem(0.0))
+            .max_h(ui_rem(180.0))
             .overflow_y_scroll()
+            .overflow_x_scroll()
             .p(px(9.0))
             .rounded(px(6.0))
             .bg(rgb_to_hsla(theme.palette.colors.term_bg, 0.96))
@@ -4197,9 +4203,11 @@ impl TerminalPaneView {
         let card = div()
             .id(("paste-guard-modal", self.pane_id.as_u64()))
             .w_full()
-            .max_w(px(520.0))
-            .p(px(14.0))
-            .rounded(px(10.0))
+            .max_w(ui_rem(540.0))
+            .max_h_full()
+            .overflow_y_scroll()
+            .p(ui_rem(14.0))
+            .rounded(ui_rem(10.0))
             .bg(theme.modal_bg)
             .border_1()
             .border_color(if prompt.protected_env {
@@ -4220,14 +4228,18 @@ impl TerminalPaneView {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(7.0))
+                            .gap(ui_rem(7.0))
                             .child(render_icon(IconName::ShieldAlert, 15.0, header_color))
                             .child(
                                 div()
@@ -4256,9 +4268,10 @@ impl TerminalPaneView {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(cancel_btn)
                     .child(single_btn)
                     .child(paste_btn),
@@ -4366,9 +4379,12 @@ impl TerminalPaneView {
                 };
                 left = left.child(
                     div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .text_color(if found { theme.accent } else { ct.danger })
                         .whitespace_nowrap()
+                        .truncate()
                         .child(status_str),
                 );
             } else {
@@ -4546,23 +4562,29 @@ impl TerminalPaneView {
         let ct = &theme.components;
         div()
             .absolute()
-            .top(px(10.0))
-            .right(px(12.0))
-            .max_w(px(360.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(6.0))
-            .bg(ct.popover_bg)
-            .border_1()
-            .border_color(theme.accent)
-            .shadow(ct.popover_shadow(&self.motion))
-            .occlude()
-            .cursor_default()
-            .text_size(ui_rem(11.0))
-            .text_color(theme.text)
-            .whitespace_nowrap()
-            .truncate()
-            .child(message)
+            .top(ui_rem(10.0))
+            .left(ui_rem(12.0))
+            .right(ui_rem(12.0))
+            .flex()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(ui_rem(360.0))
+                    .px(ui_rem(10.0))
+                    .py(ui_rem(5.0))
+                    .rounded(ui_rem(6.0))
+                    .bg(ct.popover_bg)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .shadow(ct.popover_shadow(&self.motion))
+                    .occlude()
+                    .cursor_default()
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(message),
+            )
             .into_any_element()
     }
 
@@ -5188,8 +5210,13 @@ impl Render for TerminalPaneView {
             }
             if let Some(menu) = self.pane_context_menu.rendered().cloned() {
                 let phase = self.pane_context_menu.phase();
-                root =
-                    root.child(self.render_context_menu(&menu, phase, context_menu_progress, cx));
+                root = root.child(self.render_context_menu(
+                    &menu,
+                    phase,
+                    context_menu_progress,
+                    window,
+                    cx,
+                ));
             }
         }
 
@@ -5281,15 +5308,21 @@ fn context_menu_item(
             .gap(px(10.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .items_center()
                     .gap(px(7.0))
                     .child(render_icon(icon, 13.0, icon_color))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
+                            .whitespace_nowrap()
+                            .truncate()
                             .child(label),
                     ),
             );
@@ -5297,6 +5330,8 @@ fn context_menu_item(
         if let Some(hint) = shortcut {
             row = row.child(
                 div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(ui_rem(10.5))
                     .text_color(text_muted)
                     .child(hint),

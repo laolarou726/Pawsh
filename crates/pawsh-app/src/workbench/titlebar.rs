@@ -651,23 +651,34 @@ pub fn render_local_profiles_popover(
         PopoverWorkingDirSelection::Default | PopoverWorkingDirSelection::CurrentTab => None,
     };
 
+    let chrome = view.chrome_layout;
+    let bar_bottom = chrome.titlebar_at_bottom();
+    let tb_h = if chrome.show_tab_bar {
+        chrome.titlebar_height()
+    } else {
+        TITLEBAR_HEIGHT
+    };
     let vp_w: f32 = view.viewport_size.width.into();
     let vp_h: f32 = view.viewport_size.height.into();
-    let scale = view.ui_scale();
-    let popover_w = (vp_w - 24.0).clamp(240.0, 352.0 * scale);
-    let popover_max_h = (vp_h - TITLEBAR_HEIGHT * scale - 20.0).max(200.0);
+    let scale = view.ui_scale().max(0.5);
+    let popover_w_rem = ((vp_w - 24.0) / scale).clamp(240.0, 352.0);
+    let popover_max_h_rem = ((vp_h - tb_h * scale - 20.0) / scale).max(200.0);
+    let popover_max_h_px = popover_max_h_rem * scale;
     let working_dir_overhead = if resolved_preview_path.is_some() {
         86.0 * scale
     } else {
         56.0 * scale
     };
-    let lists_budget = (popover_max_h - 184.0 - working_dir_overhead).max(88.0);
+    let lists_budget = (popover_max_h_px - 184.0 * scale - working_dir_overhead).max(88.0 * scale);
     let (list_max_h, workspaces_max_h) = if recent_workspaces.is_empty() {
-        ((lists_budget - 34.0).clamp(54.0, 260.0), 42.0)
+        (
+            (lists_budget - 34.0 * scale).clamp(54.0 * scale, 260.0 * scale),
+            42.0 * scale,
+        )
     } else {
         (
-            (lists_budget * 0.44).clamp(48.0, 210.0),
-            (lists_budget * 0.56).clamp(56.0, 248.0),
+            (lists_budget * 0.44).clamp(48.0 * scale, 210.0 * scale),
+            (lists_budget * 0.56).clamp(56.0 * scale, 248.0 * scale),
         )
     };
 
@@ -1037,8 +1048,8 @@ pub fn render_local_profiles_popover(
                             let ffg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
                             let mut btn = div()
                                 .id(("local-profile-folder", idx))
-                                .w(px(20.0))
-                                .h(px(20.0))
+                                .w(ui_rem(20.0))
+                                .h(ui_rem(20.0))
                                 .rounded(px(4.0))
                                 .bg(fbg)
                                 .flex()
@@ -1081,8 +1092,8 @@ pub fn render_local_profiles_popover(
                                 let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
                                 let mut btn = div()
                                     .id(("local-profile-split", idx))
-                                    .w(px(20.0))
-                                    .h(px(20.0))
+                                    .w(ui_rem(20.0))
+                                    .h(ui_rem(20.0))
                                     .rounded(px(4.0))
                                     .bg(sbg)
                                     .flex()
@@ -1383,8 +1394,8 @@ pub fn render_local_profiles_popover(
                             };
                             let mut btn = div()
                                 .id(("local-workspace-use-cwd", idx))
-                                .w(px(20.0))
-                                .h(px(20.0))
+                                .w(ui_rem(20.0))
+                                .h(ui_rem(20.0))
                                 .flex_shrink_0()
                                 .rounded(px(4.0))
                                 .bg(ubg)
@@ -1436,8 +1447,8 @@ pub fn render_local_profiles_popover(
                                 let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
                                 let mut btn = div()
                                     .id(("local-workspace-split", idx))
-                                    .w(px(20.0))
-                                    .h(px(20.0))
+                                    .w(ui_rem(20.0))
+                                    .h(ui_rem(20.0))
                                     .flex_shrink_0()
                                     .rounded(px(4.0))
                                     .bg(sbg)
@@ -1486,8 +1497,8 @@ pub fn render_local_profiles_popover(
                             };
                             let mut btn = div()
                                 .id(("local-workspace-pin", idx))
-                                .w(px(20.0))
-                                .h(px(20.0))
+                                .w(ui_rem(20.0))
+                                .h(ui_rem(20.0))
                                 .flex_shrink_0()
                                 .rounded(px(4.0))
                                 .bg(sbg)
@@ -1611,6 +1622,7 @@ pub fn render_local_profiles_popover(
                 .text_color(new_win_text)
                 .child(
                     div()
+                        .flex_1()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
@@ -1631,6 +1643,7 @@ pub fn render_local_profiles_popover(
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .whitespace_nowrap()
                         .text_size(ui_rem(10.5))
                         .text_color(new_win_icon_fg)
@@ -1695,21 +1708,14 @@ pub fn render_local_profiles_popover(
         },
     );
 
-    let chrome = view.chrome_layout;
-    let bar_bottom = chrome.titlebar_at_bottom();
-    let tb_h = if chrome.show_tab_bar {
-        chrome.titlebar_height()
-    } else {
-        TITLEBAR_HEIGHT
-    };
     let popover = Popover::new("local-profiles-popover", comp)
         .edge(if bar_bottom {
             PopoverEdge::Bottom
         } else {
             PopoverEdge::Top
         })
-        .width(popover_w)
-        .max_height(popover_max_h)
+        .width(popover_w_rem)
+        .max_height(popover_max_h_rem)
         .padding(10.0)
         .presence(phase, progress)
         .motion(motion)
@@ -1738,14 +1744,15 @@ pub fn render_local_profiles_popover(
     } else {
         56.0_f32
     };
-    let max_left = (vp_w - popover_w - 12.0).max(12.0);
-    let est_left = (base_left + tab_count * 144.0).clamp(12.0, max_left);
+    let popover_w_px = popover_w_rem * scale;
+    let max_left = (vp_w - popover_w_px - 12.0).max(12.0);
+    let est_left = (base_left * scale + tab_count * 144.0 * scale).clamp(12.0, max_left);
 
     let mut anchor = div().absolute().left(px(est_left));
     anchor = if bar_bottom {
-        anchor.bottom(px(tb_h + 4.0))
+        anchor.bottom(ui_rem(tb_h + 4.0))
     } else {
-        anchor.top(px(tb_h + 4.0))
+        anchor.top(ui_rem(tb_h + 4.0))
     };
     anchor = anchor.child(popover);
 
@@ -1842,7 +1849,7 @@ impl Render for CoreTabDragPreview {
             )
             .child(
                 div()
-                    .max_w(px(180.0))
+                    .max_w(ui_rem(180.0))
                     .min_w(px(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
@@ -2742,8 +2749,8 @@ fn render_right_platform_controls(
                     let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
                     div()
                         .id("linux-ctrl-min")
-                        .w(px(linux_btn))
-                        .h(px(linux_btn))
+                        .w(ui_rem(linux_btn))
+                        .h(ui_rem(linux_btn))
                         .rounded(px(6.0))
                         .bg(bg)
                         .flex()
@@ -2769,8 +2776,8 @@ fn render_right_platform_controls(
                     let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
                     div()
                         .id("linux-ctrl-max")
-                        .w(px(linux_btn))
-                        .h(px(linux_btn))
+                        .w(ui_rem(linux_btn))
+                        .h(ui_rem(linux_btn))
                         .rounded(px(6.0))
                         .bg(bg)
                         .flex()
@@ -2796,8 +2803,8 @@ fn render_right_platform_controls(
                     let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                     div()
                         .id("linux-ctrl-close")
-                        .w(px(linux_btn))
-                        .h(px(linux_btn))
+                        .w(ui_rem(linux_btn))
+                        .h(ui_rem(linux_btn))
                         .rounded(px(6.0))
                         .bg(bg)
                         .flex()

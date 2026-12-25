@@ -203,9 +203,10 @@ pub fn render_close_confirm_modal(
     let footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             Button::new("close-confirm-cancel", cancel_label.clone(), comp)
                 .variant(ButtonVariant::Secondary)

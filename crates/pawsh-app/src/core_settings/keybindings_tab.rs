@@ -632,7 +632,7 @@ fn render_keybinding_row(
 
     let left = div()
         .flex_1()
-        .min_w(px(140.0))
+        .min_w(ui_rem(140.0))
         .flex()
         .flex_col()
         .gap(px(1.5))
@@ -722,9 +722,10 @@ fn render_keybinding_row(
     });
 
     let mut controls = div()
-        .flex_shrink_0()
         .flex()
         .flex_row()
+        .flex_wrap()
+        .justify_end()
         .items_center()
         .gap(px(4.0))
         .child(chords_box)

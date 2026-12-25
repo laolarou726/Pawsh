@@ -552,8 +552,8 @@ fn render_plugin_card(
         .gap(px(6.0))
         .child(
             div()
-                .w(px(6.0))
-                .h(px(6.0))
+                .w(ui_rem(6.0))
+                .h(ui_rem(6.0))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(status_dot_color),
@@ -603,8 +603,8 @@ fn render_plugin_card(
         )
     };
     let icon_badge = div()
-        .w(px(26.0))
-        .h(px(26.0))
+        .w(ui_rem(26.0))
+        .h(ui_rem(26.0))
         .mt(px(1.0))
         .flex_shrink_0()
         .rounded(px(6.0))

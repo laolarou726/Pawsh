@@ -734,7 +734,11 @@ pub fn render_core_settings_modal(
         }
     };
 
-    let content_px = if modal_w < 640.0 { 16.0 } else { 22.0 };
+    let content_px = if modal_w < 640.0 * view.ui_scale() {
+        16.0
+    } else {
+        22.0
+    };
     let build_scroll_pane = |scroll_id: ElementId, slug: &str, primary: bool| {
         let (page_icon, page_title) = resolve_settings_page_header(slug, ui_extensions, i18n);
         let mut page_header = div()

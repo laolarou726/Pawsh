@@ -835,6 +835,11 @@ mod tests {
                         cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                             .unwrap();
 
+                        let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                        let card = vcx
+                            .debug_bounds("pawsh-modal-card")
+                            .expect("modal card debug bounds");
+                        let card_w = f32::from(card.size.width);
                         let b = bounds.borrow().expect("modal wrapper should prepaint");
                         let name = if mode_guard {
                             "command_guard"
@@ -843,10 +848,19 @@ mod tests {
                         };
                         assert!(
                             f32::from(b.size.width) <= vp_w + 1.0
-                                && f32::from(b.size.height) <= vp_h + 1.0,
-                            "[{name} {theme_name} {locale:?} {vp_w}x{vp_h}] modal overflowed viewport: {:?}",
-                            b.size
+                                && f32::from(b.size.height) <= vp_h + 1.0
+                                && card_w <= vp_w + 1.0,
+                            "[{name} {theme_name} {locale:?} {vp_w}x{vp_h}] modal overflowed viewport: wrapper={:?}, card={:?}",
+                            b.size,
+                            card.size
                         );
+                        if vp_w >= 1000.0 {
+                            let expected_min = if mode_guard { 495.0 } else { 435.0 };
+                            assert!(
+                                card_w >= expected_min,
+                                "[{name} {theme_name} {locale:?} {vp_w}x{vp_h}] modal collapsed: card_w={card_w}"
+                            );
+                        }
                     }
                 }
             }
@@ -1965,6 +1979,311 @@ mod tests {
                         .unwrap();
                         cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                             .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn plugin_dialogs_and_popovers_preserve_width_and_clamp_under_scale(cx: &mut TestAppContext) {
+        use pawsh_app::desktop_pane::toolbar::{
+            DesktopActionCallback, DesktopToolbarProps, render_live_settings_drawer,
+        };
+        use pawsh_app::workbench::state::PopoverWorkingDirSelection;
+        use pawsh_app::workbench::titlebar::render_local_profiles_popover;
+        use pawsh_config::RecentWorkspacesState;
+        use pawsh_core::{
+            ConnectionState, DesktopCapabilities, DesktopLiveSettings, DesktopTelemetry,
+            SessionTarget,
+        };
+        use pawsh_plugin_api::OverlayId;
+
+        struct PopoverDrawerHarness {
+            mode: u8,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            ui_scale: f32,
+            ui_ext: Rc<RefCell<UiExtensionRegistry>>,
+            term_cfg: TerminalSettings,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for PopoverDrawerHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let mut scaled_theme = (*self.theme).clone();
+                scaled_theme.components.ui_scale = self.ui_scale;
+                let theme_arc = Arc::new(scaled_theme);
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let overlay_id = OverlayId::from("pawsh.telnet.connect");
+                let active_overlay = (self.mode == 0).then_some(&overlay_id);
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &theme_arc,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if theme_arc.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &self.term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let el = match self.mode {
+                    0 => {
+                        let reg = self.ui_ext.borrow();
+                        reg.render_overlay(&overlay_id, &view, &sink)
+                            .unwrap_or_else(|| div().into_any_element())
+                    }
+                    1 => {
+                        let catalog = LocalProfileCatalog::default();
+                        let recent_ws = RecentWorkspacesState::default();
+                        let cwd = PopoverWorkingDirSelection::Default;
+                        render_local_profiles_popover(
+                            &catalog,
+                            None,
+                            &recent_ws,
+                            &cwd,
+                            None,
+                            (PresencePhase::Entered, 1.0),
+                            &view,
+                            &sink,
+                        )
+                    }
+                    _ => {
+                        let target =
+                            SessionTarget::custom("rdp", "prod-desktop.internal", &()).unwrap();
+                        let state = ConnectionState::Connected;
+                        let live = DesktopLiveSettings::default();
+                        let telemetry = DesktopTelemetry {
+                            security_label: "TLS 1.3 · NLA".to_string(),
+                            encrypted: true,
+                            ..DesktopTelemetry::default()
+                        };
+                        let props = DesktopToolbarProps {
+                            session_id: SessionId::new(),
+                            target: &target,
+                            state: &state,
+                            live: &live,
+                            caps: DesktopCapabilities::all(),
+                            telemetry: &telemetry,
+                            fb_dims: (1920, 1080),
+                            toolbar_collapsed: false,
+                            settings_open: true,
+                            special_keys_open: false,
+                            theme: theme_arc.as_ref(),
+                            motion,
+                            i18n: i18n.as_ref(),
+                        };
+                        let _noop: DesktopActionCallback = Rc::new(|_, _, _| {});
+                        render_live_settings_drawer(&props, Vec::new(), &sink, |_, _| {})
+                    }
+                };
+
+                let b = Rc::clone(&self.bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(el)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        let cfg_dir = temp_config_dir("dialogs-scale-audit");
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
+        let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+        let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+        for p in ui_plugins {
+            ui_ext.borrow_mut().register(p);
+        }
+
+        #[cfg(feature = "plugin-telnet")]
+        let telnet_modes = [
+            pawsh_plugin_telnet::TransportMode::Telnet,
+            pawsh_plugin_telnet::TransportMode::RawTcp,
+        ];
+
+        for (vp_w, vp_h, ui_scale) in [
+            (1100.0_f32, 760.0_f32, 1.0_f32),
+            (1100.0_f32, 760.0_f32, 1.5_f32),
+            (640.0_f32, 480.0_f32, 1.0_f32),
+        ] {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for (theme_name, theme) in make_all_themes() {
+                    let bounds = Rc::new(RefCell::new(None));
+                    let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                        let ui_ext = Rc::clone(&ui_ext);
+                        let theme = Arc::clone(&theme);
+                        let b = Rc::clone(&bounds);
+                        let plugin_ids = plugin_ids.clone();
+                        let cfg_dir = cfg_dir.clone();
+                        move |window, cx| {
+                            let mut reg = ui_ext.borrow_mut();
+                            for pid in &plugin_ids {
+                                let _ = reg.activate(pid, None, &cfg_dir, window, cx);
+                            }
+                            drop(reg);
+                            PopoverDrawerHarness {
+                                mode: 0,
+                                locale,
+                                theme,
+                                vp_w,
+                                vp_h,
+                                ui_scale,
+                                ui_ext,
+                                term_cfg: TerminalSettings::default(),
+                                commands: CommandRegistry::new(),
+                                services: ServiceRegistry::new(),
+                                bounds: b,
+                            }
+                        }
+                    });
+                    let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+
+                    // Mode 0: Telnet & Raw TCP connect modals (exact dialogs from user report).
+                    #[cfg(feature = "plugin-telnet")]
+                    {
+                        let mut telnet_card_widths: Vec<f32> = Vec::new();
+                        for tmode in telnet_modes {
+                            let ui_ext_ref = Rc::clone(&ui_ext);
+                            cx.update_window(win.into(), move |_, window, cx| {
+                                let mut reg = ui_ext_ref.borrow_mut();
+                                let _ = reg.handle_message(
+                                    &pawsh_core::PluginId::from(pawsh_plugin_telnet::PLUGIN_ID),
+                                    Box::new(pawsh_plugin_telnet::TelnetUiMsg::OpenDialog(tmode)),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .unwrap();
+                            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                                .unwrap();
+                            let card = vcx
+                                .debug_bounds("pawsh-modal-card")
+                                .expect("telnet modal card bounds");
+                            let card_w = f32::from(card.size.width);
+                            let card_h = f32::from(card.size.height);
+                            assert!(
+                                card_w <= vp_w + 1.0 && card_h <= vp_h + 1.0,
+                                "[telnet {tmode:?} {theme_name} {locale:?} {vp_w}x{vp_h} @{ui_scale}x] overflowed viewport: {:?}",
+                                card.size
+                            );
+                            if (vp_w - 1100.0).abs() < 1.0 && (ui_scale - 1.0).abs() < 0.01 {
+                                assert!(
+                                    (card_w - 560.0).abs() <= 2.5,
+                                    "[telnet {tmode:?} {theme_name} {locale:?} 1.0x] expected ~560px, got {card_w}"
+                                );
+                            } else if (vp_w - 1100.0).abs() < 1.0 && (ui_scale - 1.5).abs() < 0.01 {
+                                assert!(
+                                    (card_w - 840.0).abs() <= 3.0,
+                                    "[telnet {tmode:?} {theme_name} {locale:?} 1.5x] expected ~840px, got {card_w}"
+                                );
+                            } else if (vp_w - 640.0).abs() < 1.0 {
+                                assert!(
+                                    (555.0..=601.5).contains(&card_w) && card_h <= 441.5,
+                                    "[telnet {tmode:?} {theme_name} {locale:?} 640x480] bad clamp: {:?}",
+                                    card.size
+                                );
+                            }
+                            telnet_card_widths.push(card_w);
+                        }
+                        assert!(
+                            (telnet_card_widths[0] - telnet_card_widths[1]).abs() <= 1.0,
+                            "Telnet ({}) and RawTCP ({}) modal widths diverged!",
+                            telnet_card_widths[0],
+                            telnet_card_widths[1]
+                        );
+                    }
+
+                    // Mode 1: Local Profiles Popover (guards against double-scaling bug).
+                    win.update(cx, |h, _, _| h.mode = 1).unwrap();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+                    let pop = vcx
+                        .debug_bounds("pawsh-popover-card")
+                        .expect("profiles popover card bounds");
+                    let pop_w = f32::from(pop.size.width);
+                    let pop_h = f32::from(pop.size.height);
+                    assert!(
+                        pop_w <= vp_w + 1.0 && pop_h <= vp_h + 1.0,
+                        "[profiles_popover {theme_name} {locale:?} {vp_w}x{vp_h} @{ui_scale}x] overflowed viewport: {:?}",
+                        pop.size
+                    );
+                    if (vp_w - 1100.0).abs() < 1.0 && (ui_scale - 1.0).abs() < 0.01 {
+                        assert!(
+                            (pop_w - 352.0).abs() <= 2.5,
+                            "[profiles_popover {theme_name} {locale:?} 1.0x] expected ~352px, got {pop_w}"
+                        );
+                    } else if (vp_w - 1100.0).abs() < 1.0 && (ui_scale - 1.5).abs() < 0.01 {
+                        assert!(
+                            (pop_w - 528.0).abs() <= 3.0,
+                            "[profiles_popover {theme_name} {locale:?} 1.5x] double-scaled or wrong width: expected ~528px, got {pop_w}"
+                        );
+                    }
+
+                    // Mode 2: Desktop Pane Live Settings Drawer.
+                    win.update(cx, |h, _, _| h.mode = 2).unwrap();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+                    let drawer = vcx
+                        .debug_bounds("desktop-live-settings-drawer")
+                        .expect("desktop drawer bounds");
+                    let drawer_w = f32::from(drawer.size.width);
+                    let drawer_h = f32::from(drawer.size.height);
+                    assert!(
+                        drawer_w <= vp_w + 1.0 && drawer_h <= vp_h + 1.0,
+                        "[desktop_drawer {theme_name} {locale:?} {vp_w}x{vp_h} @{ui_scale}x] overflowed viewport: {:?}",
+                        drawer.size
+                    );
+                    if (vp_w - 1100.0).abs() < 1.0 && (ui_scale - 1.0).abs() < 0.01 {
+                        assert!(
+                            (drawer_w - 320.0).abs() <= 2.5,
+                            "[desktop_drawer {theme_name} {locale:?} 1.0x] expected ~320px, got {drawer_w}"
+                        );
+                    } else if (vp_w - 1100.0).abs() < 1.0 && (ui_scale - 1.5).abs() < 0.01 {
+                        assert!(
+                            (drawer_w - 480.0).abs() <= 3.0,
+                            "[desktop_drawer {theme_name} {locale:?} 1.5x] expected ~480px, got {drawer_w}"
+                        );
                     }
                 }
             }

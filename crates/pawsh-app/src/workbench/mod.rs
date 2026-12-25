@@ -102,6 +102,7 @@ use pawsh_plugin_api::{
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::a11y::{A11yBounds, A11yController, A11yNodeId};
 use pawsh_ui::icons::IconName;
+use pawsh_ui::ui_rem;
 use pawsh_ui::window_chrome::{
     gpui_background_appearance, pawsh_window_options, pawsh_window_options_on_display,
     render_client_resize_handles,
@@ -2299,6 +2300,14 @@ impl PawshWorkbench {
         if wb.should_poll_foreground_process() && wb.state.has_non_osc133_live_local_session() {
             wb.fg_cmd_poll_notify.notify_one();
         }
+        tracing::info!(
+            window_id = %wb.state.window_id,
+            tabs = wb.state.tabs.len(),
+            active_plugins = wb.plugin_host.active_count(),
+            locale = ?initial_locale,
+            theme = %wb.theme.palette.id,
+            "workbench window initialized"
+        );
         wb.sync_window_title(window);
         wb.sync_root_a11y_focus_scope();
         if wb.state.settings_open {
@@ -3917,6 +3926,12 @@ impl PawshWorkbench {
         source_window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
+        tracing::info!(
+            source_window_id = %self.state.window_id,
+            has_target = initial_target.is_some(),
+            has_cwd = initial_cwd.is_some(),
+            "opening new Pawsh workbench window"
+        );
         let config_store = self.state.config_store.clone();
         let config = self.state.config.clone();
         #[cfg(feature = "external-plugins")]
@@ -4029,6 +4044,17 @@ impl PawshWorkbench {
         notice: SessionNotice,
         cx: &mut Context<Self>,
     ) {
+        match notice.level {
+            NoticeLevel::Error => {
+                tracing::error!(%session_id, notice = %notice.message, "session error notice");
+            }
+            NoticeLevel::Warning => {
+                tracing::warn!(%session_id, notice = %notice.message, "session warning notice");
+            }
+            NoticeLevel::Info | NoticeLevel::Success => {
+                tracing::debug!(%session_id, level = ?notice.level, notice = %notice.message, "session notice");
+            }
+        }
         let ttl = match notice.level {
             NoticeLevel::Info | NoticeLevel::Success => Duration::from_millis(4500),
             NoticeLevel::Warning | NoticeLevel::Error => Duration::from_millis(6500),
@@ -4413,6 +4439,12 @@ impl PawshWorkbench {
                 }
             }
             Err(err) => {
+                tracing::error!(
+                    %session_id,
+                    transport = %target.transport_id,
+                    %err,
+                    "failed to start desktop session"
+                );
                 let failed = ConnectionState::Failed {
                     error: err.to_string(),
                 };
@@ -4483,6 +4515,12 @@ impl PawshWorkbench {
                 }
             }
             Err(err) => {
+                tracing::error!(
+                    %session_id,
+                    transport = %target.transport_id,
+                    %err,
+                    "failed to start terminal session worker"
+                );
                 if let Some(meta) = self.state.sessions.get_mut(&session_id) {
                     meta.connection_state = ConnectionState::Failed {
                         error: err.to_string(),
@@ -4669,6 +4707,14 @@ impl PawshWorkbench {
         let meta = CoreSessionMeta::new(session_id, target.clone(), initial_size);
         let tab = WorkspaceTab::single_pane(meta.title.clone(), pane_id, session_id);
         let tab_id = tab.id;
+        tracing::info!(
+            %tab_id,
+            %pane_id,
+            %session_id,
+            transport = %target.transport_id,
+            label = %target.label,
+            "opening new tab"
+        );
 
         self.state.sessions.insert(session_id, meta);
         self.state.tabs.push(tab);
@@ -4759,6 +4805,15 @@ impl PawshWorkbench {
             }
         }
         let tab_id = matched_tab_id?;
+        tracing::info!(
+            %tab_id,
+            %target_pane,
+            %new_pane,
+            %session_id,
+            ?direction,
+            transport = %target.transport_id,
+            "splitting pane"
+        );
 
         self.state.sessions.insert(session_id, meta);
         self.state.zoomed_pane = None;
@@ -4834,6 +4889,7 @@ impl PawshWorkbench {
             self.state.zoomed_pane = None;
         }
         if let Some(sid) = removed_session {
+            tracing::info!(%pane_id, session_id = %sid, "closing pane");
             self.observer_bridge.cleanup_session(sid);
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
@@ -4878,6 +4934,7 @@ impl PawshWorkbench {
         }
 
         let removed = self.state.tabs.remove(idx);
+        tracing::info!(%tab_id, title = %removed.title, "closing tab");
         self.state.tab_progress.remove(&tab_id);
         let mut closed_sessions = Vec::new();
         for (pid, sid) in removed.terminal_leaves() {
@@ -5073,6 +5130,12 @@ impl PawshWorkbench {
         let Some(pane_id) = pane_id else {
             return;
         };
+        tracing::info!(
+            %session_id,
+            %pane_id,
+            transport = %target.transport_id,
+            "reconnecting session"
+        );
 
         if let Some(meta) = self.state.sessions.get_mut(&session_id) {
             meta.connection_state = if target.is_local() {
@@ -6017,7 +6080,11 @@ impl PawshWorkbench {
         // If we handed away our last live tab to another existing window, close this shell cleanly.
         if self.state.tabs.is_empty() {
             self.force_closing = true;
-            self.window_alive.store(false, Ordering::Release);
+            tracing::info!(
+                window_id = %self.state.window_id,
+                open_tabs = self.state.tabs.len(),
+                "closing Pawsh window after transferring last tab"
+            );
             self.window_alive.store(false, Ordering::Release);
             self.system_tray.remove_tray_icon();
             self.workspace_hub.unregister_window(self.state.window_id);
@@ -7408,6 +7475,7 @@ impl PawshWorkbench {
                 self.log_runtime
                     .set_enabled(self.state.config.logging.enabled);
                 self.log_runtime.set_level(self.state.config.logging.level);
+                self.log_runtime.update_rotation(&self.state.config.logging);
                 match self.log_runtime.set_log_dir(
                     &self.state.config.logging,
                     self.state.config_store.root_dir(),
@@ -7542,9 +7610,14 @@ impl PawshWorkbench {
                     self.dispatch_host_actions(follow.into(), window, cx);
                 }
                 self.suppress_config_saved_event = false;
+                tracing::info!(
+                    revision = *revision,
+                    "applied external config.toml hot-reload"
+                );
                 cx.notify();
             }
             SharedConfigWatchEvent::ThemesChanged { paths } => {
+                tracing::info!(count = paths.len(), "applied external theme hot-reload");
                 let empty = toml::Value::Table(toml::Table::new());
                 let theme_cfg = self
                     .state
@@ -7571,7 +7644,7 @@ impl PawshWorkbench {
                 cx.notify();
             }
             SharedConfigWatchEvent::ReloadFailed { path, error } => {
-                tracing::warn!(
+                tracing::error!(
                     path = %path.display(),
                     %error,
                     "external configuration hot-reload failed; keeping active settings"
@@ -7734,6 +7807,12 @@ impl PawshWorkbench {
                 self.workspace_hub.unregister_window(self.state.window_id);
             }
             self.force_closing = true;
+            tracing::info!(
+                window_id = %self.state.window_id,
+                open_tabs = self.state.tabs.len(),
+                has_other_windows,
+                "closing Pawsh window"
+            );
             self.window_alive.store(false, Ordering::Release);
             self.system_tray.remove_tray_icon();
             self.bump_shared_ui_revision(cx);
@@ -7857,6 +7936,12 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        tracing::info!(
+            window_id = %self.state.window_id,
+            ?intent,
+            open_tabs = self.state.tabs.len(),
+            "performing window close"
+        );
         self.force_closing = true;
         self.system_tray.remove_tray_icon();
         backdrop_blur::remove_window_backdrop_blur(window, cx);
@@ -7945,6 +8030,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        tracing::info!(reload_custom_themes, "applying cloud-synced configuration");
         // Defense-in-depth: preserve local `logging`, `update`, and `pawsh.cloud_sync` settings.
         if let Ok(local_log) = toml::Value::try_from(self.state.config.logging.clone()) {
             config.insert("logging".to_string(), local_log);
@@ -8108,6 +8194,47 @@ impl PawshWorkbench {
                     if let Some(meta) = self.state.sessions.get_mut(&session_id)
                         && meta.connection_state != new_state
                     {
+                        match &new_state {
+                            ConnectionState::Failed { error } => {
+                                tracing::error!(
+                                    %session_id,
+                                    transport = %meta.target.transport_id,
+                                    %error,
+                                    "session entered failed state"
+                                );
+                            }
+                            ConnectionState::Reconnecting { attempt } => {
+                                tracing::warn!(
+                                    %session_id,
+                                    transport = %meta.target.transport_id,
+                                    attempt,
+                                    "session reconnecting"
+                                );
+                            }
+                            ConnectionState::Connected => {
+                                tracing::info!(
+                                    %session_id,
+                                    transport = %meta.target.transport_id,
+                                    "session connected"
+                                );
+                            }
+                            ConnectionState::Disconnected { reason } => {
+                                tracing::info!(
+                                    %session_id,
+                                    transport = %meta.target.transport_id,
+                                    reason = ?reason,
+                                    "session disconnected"
+                                );
+                            }
+                            ConnectionState::Connecting | ConnectionState::Authenticating => {
+                                tracing::debug!(
+                                    %session_id,
+                                    transport = %meta.target.transport_id,
+                                    state = ?new_state,
+                                    "session state changed"
+                                );
+                            }
+                        }
                         if matches!(
                             new_state,
                             ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. }
@@ -8513,6 +8640,11 @@ impl PawshWorkbench {
                 SessionControlEvent::Exited { code } => {
                     let should_auto_close =
                         self.auto_close_sessions.remove(&session_id) && code == Some(0);
+                    if code.is_some_and(|c| c != 0) {
+                        tracing::warn!(%session_id, exit_code = ?code, auto_closed = should_auto_close, "session exited with non-zero status");
+                    } else {
+                        tracing::info!(%session_id, exit_code = ?code, auto_closed = should_auto_close, "session exited");
+                    }
                     if should_auto_close {
                         let target_pane = self.state.tabs.iter().find_map(|tab| {
                             tab.terminal_leaves()
@@ -8581,6 +8713,7 @@ impl PawshWorkbench {
                     );
                 }
                 SessionControlEvent::Error(msg) => {
+                    tracing::error!(%session_id, error = %msg, "session reported error");
                     let next = ConnectionState::Failed { error: msg };
                     if let Some(meta) = self.state.sessions.get_mut(&session_id)
                         && !matches!(meta.connection_state, ConnectionState::Connected)
@@ -9008,7 +9141,7 @@ impl Render for PawshWorkbench {
                             .items_center()
                             .justify_center()
                             .child(
-                                div().w_full().max_w(px(360.0)).child(
+                                div().w_full().max_w(ui_rem(360.0)).child(
                                     Card::new(&self.theme.components)
                                         .padding(16.0)
                                         .motion(self.motion)
@@ -9339,8 +9472,9 @@ impl Render for PawshWorkbench {
         // Anchored top-right inside the workspace viewport (clear of Telemetry top bar,
         // Broadcast bottom bar, bottom-right Env/SCP badges, and right scrollbar).
         let center_budget_w = (vp_w - max_left_panel_w - max_right_panel_w).max(min_center_w);
-        let toast_max_w = (center_budget_w - 30.0).clamp(180.0, 360.0);
-        let toast_full_w = toast_max_w < 220.0;
+        let ui_scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 2.0);
+        let toast_max_w = (center_budget_w - 30.0).clamp(180.0, 360.0 * ui_scale);
+        let toast_full_w = true;
         if let Some(notice_item) = self.notice_slot.rendered().cloned() {
             let notice_phase = self.notice_slot.phase();
             let notice_exiting = self.notice_slot.is_exiting();
@@ -13329,5 +13463,325 @@ mod motion_policy_tests {
         cx.run_until_parked();
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[cfg(feature = "plugin-ssh")]
+    #[gpui_kit::test]
+    fn new_ssh_host_dialog_workbench_lifecycle_never_panics(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            InputEvent as _, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+            MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource,
+            TouchPhase,
+        };
+        use pawsh_core::BackdropMode;
+
+        let (rt, hub, dir) = test_runtime_and_hub();
+        std::fs::create_dir_all(&dir).unwrap();
+        let ssh_cfg = dir.join("ssh_config");
+        std::fs::write(
+            &ssh_cfg,
+            "Host existing\n    HostName 10.0.0.1\n    User alice\n\nHost *\n    ServerAliveInterval 30\n",
+        )
+        .unwrap();
+
+        let (ssh_domain, ssh_ui) = pawsh_plugin_ssh::create_plugin_pair();
+        let ssh_shared = Arc::clone(ssh_domain.shared_state());
+        ssh_shared.write().ssh_config_path_override = Some(ssh_cfg);
+
+        let ultra = MotionPolicy::ultra();
+        cx.update(|cx| {
+            cx.set_global(ultra);
+            cx.set_reduce_motion(false);
+        });
+
+        let win = cx.open_window(size(px(1100.0), px(740.0)), |window, cx| {
+            let (mut wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+            wb.motion = ultra;
+            wb.settings_motion = PresenceController::for_overlay(false, &wb.motion);
+            wb.close_confirm_motion = PresenceController::for_overlay(false, &wb.motion);
+            wb.popover_slot = PresenceSlot::new(&wb.motion);
+            wb.overlay_slot = PresenceSlot::new(&wb.motion);
+            wb.notice_slot = PresenceSlot::new(&wb.motion);
+            let theme_mut = Arc::make_mut(&mut wb.theme);
+            theme_mut.surface_style.backdrop_mode = BackdropMode::Acrylic;
+            theme_mut.surface_style.blur_radius = 16.0;
+            theme_mut.components.acrylic_blur = true;
+
+            let pid = wb.plugin_host.register(Box::new(ssh_domain)).unwrap();
+            wb.plugin_host
+                .activate_plugin(&pid, &wb.state.config.plugins, &dir)
+                .unwrap();
+            wb.ui_extensions.register(Box::new(ssh_ui));
+            let _ = wb.ui_extensions.activate(&pid, None, &dir, window, cx);
+            wb
+        });
+        cx.run_until_parked();
+
+        // 1. Open New Connection popover, then transition straight into New SSH Host modal
+        //    (popover exits while host editor enters simultaneously).
+        win.update(cx, |wb, window, cx| {
+            wb.dispatch_host_action(
+                HostAction::TogglePopover(OverlayId::new(
+                    pawsh_plugin_ssh::OVERLAY_NEW_CONNECTION_MENU,
+                )),
+                window,
+                cx,
+            );
+        })
+        .expect("open new connection menu popover");
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, window, cx| {
+            wb.dispatch_host_actions(
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::InvokeCommand(CommandId::new(pawsh_plugin_ssh::CMD_NEW_HOST)),
+                ],
+                window,
+                cx,
+            );
+        })
+        .expect("open new ssh host modal");
+        for _ in 0..8 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        // 2. Type into Name, Tab -> Hostname, type hostname, scroll, click checkboxes/buttons
+        let dispatch = |cx: &mut gpui_kit::TestAppContext, ev: PlatformInput| {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(ev, cx);
+            })
+            .unwrap();
+        };
+
+        // Type via EntityInputHandler (IME/text) + KeyDown (Tab)
+        win.update(cx, |wb, window, cx| {
+            use gpui_kit::EntityInputHandler as _;
+            wb.replace_and_mark_text_in_range(None, "ceshi", None, window, cx);
+            wb.replace_text_in_range(None, "生产服务器", window, cx);
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Tab to Hostname
+        dispatch(
+            cx,
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: "tab".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }),
+        );
+        win.update(cx, |wb, window, cx| {
+            use gpui_kit::EntityInputHandler as _;
+            wb.replace_text_in_range(None, "10.0.0.42", window, cx);
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Scroll modal body and move mouse around
+        for dy in [-3.0_f32, -3.0, 2.0] {
+            dispatch(
+                cx,
+                ScrollEvent {
+                    position: point(px(550.0), px(370.0)),
+                    delta: ScrollDelta::Lines(point(0.0, dy)),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::default(),
+                }
+                .to_platform_input(),
+            );
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        // 3. Submit via clicking Save Host (or pressing Enter)
+        // First press Enter -> saves host, closes overlay, persists config, starts exit animation!
+        dispatch(
+            cx,
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: "enter".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }),
+        );
+        for step in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            dispatch(
+                cx,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(120.0), px(100.0 + (step as f32) * 16.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+            );
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        assert_eq!(ssh_shared.read().saved_profiles.len(), 1);
+        assert!(
+            win.read_with(cx, |wb, _| wb.state.active_overlay.is_none())
+                .unwrap()
+        );
+
+        // 4. Reopen New SSH Host modal, switch to PrivateKey + non-ASCII Windows key path,
+        //    fill valid fields, and click Save Host via real mouse click!
+        win.update(cx, |wb, window, cx| {
+            wb.dispatch_host_actions(
+                vec![
+                    HostAction::InvokeCommand(CommandId::new(pawsh_plugin_ssh::CMD_NEW_HOST)),
+                    HostAction::plugin_message(
+                        pawsh_plugin_ssh::PLUGIN_ID,
+                        pawsh_plugin_ssh::SshUiMessage::SetHostDraftAuth(
+                            pawsh_plugin_ssh::HostAuthChoice::PrivateKey,
+                        ),
+                    ),
+                ],
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Tab through Name -> Hostname -> Port -> Username -> Group -> IdentityFile and type a
+        // non-ASCII Windows key path (reproducing the UTF-8 char-boundary sync crash).
+        win.update(cx, |wb, window, cx| {
+            use gpui_kit::EntityInputHandler as _;
+            wb.replace_text_in_range(None, "web-two", window, cx);
+        })
+        .unwrap();
+        let send_tab = |cx: &mut gpui_kit::TestAppContext| {
+            dispatch(
+                cx,
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "tab".to_string(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+            );
+        };
+        send_tab(cx); // -> Hostname
+        win.update(cx, |wb, window, cx| {
+            use gpui_kit::EntityInputHandler as _;
+            wb.replace_text_in_range(None, "10.0.0.43", window, cx);
+        })
+        .unwrap();
+        send_tab(cx); // -> Port
+        send_tab(cx); // -> Username
+        send_tab(cx); // -> Group
+        send_tab(cx); // -> IdentityFile
+        // Clear default `~/.ssh/id_ed25519` with Ctrl+U and type non-ASCII Windows path
+        dispatch(
+            cx,
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Modifiers::default()
+                    },
+                    key: "u".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }),
+        );
+        win.update(cx, |wb, window, cx| {
+            use gpui_kit::EntityInputHandler as _;
+            wb.replace_text_in_range(None, r"D:\工作\密钥\id_ed25519", window, cx);
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Click bottom-right of modal card (560px wide centered in 1100px => left=270, right=830)
+        // Footer is at bottom of 680px card centered in 740px => top=30, bottom=710; button ~ (780, 682)
+        let mut clicked = false;
+        for y_off in (16..96).step_by(8) {
+            let pt = point(px(776.0), px(710.0 - (y_off as f32)));
+            dispatch(
+                cx,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pt,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+            );
+            dispatch(
+                cx,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: pt,
+                    modifiers: Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+            );
+            dispatch(
+                cx,
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: pt,
+                    modifiers: Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                }),
+            );
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.run_until_parked();
+            if win
+                .read_with(cx, |wb, _| wb.state.active_overlay.is_none())
+                .unwrap()
+            {
+                clicked = true;
+                break;
+            }
+        }
+        assert!(
+            clicked,
+            "clicking Save Host button in PawshWorkbench should submit and close modal"
+        );
+        assert_eq!(ssh_shared.read().saved_profiles.len(), 2);
+
+        // Animate exit + debounced save timer
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, _, _| wb.sessions.close_all()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

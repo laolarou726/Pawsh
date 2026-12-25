@@ -336,6 +336,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
     let mut ui_scale_controls = div()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(ui_rem(8.0))
         .child(ui_scale_slider)
@@ -630,9 +631,10 @@ pub(crate) fn render_workspace_tab_with_highlight(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().flex_1().min_w(px(64.0)).child(width_input))
+                .child(div().flex_1().min_w(ui_rem(64.0)).child(width_input))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -640,7 +642,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                         .text_color(theme.text_muted)
                         .child("×"),
                 )
-                .child(div().flex_1().min_w(px(64.0)).child(height_input))
+                .child(div().flex_1().min_w(ui_rem(64.0)).child(height_input))
                 .child(div().flex_shrink_0().child(apply_dims_btn)),
         )
         .child(size_preset_chips)

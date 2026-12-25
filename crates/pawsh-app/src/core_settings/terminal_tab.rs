@@ -595,7 +595,7 @@ fn render_clipboard_section(
     let cb_rc = on_action.clone();
     let right_click_segmented =
         SegmentedControl::new("term-right-click-segmented", rc_items, rc_idx, comp)
-            .size(ControlSize::Sm)
+            .size(ControlSize::Xs)
             .motion(*motion)
             .on_change(move |idx, window, cx| {
                 if let Some(&choice) = rc_choices.get(idx) {
@@ -1185,6 +1185,7 @@ fn render_audio_bell_section(
             i18n.msg_shared(AppSettingsKey::AudioBellModeLabel),
             comp,
         )
+        .stacked(true)
         .control(bell_segmented)
         .motion(*motion),
     );
@@ -1456,7 +1457,7 @@ fn render_default_profile_section(
     let mut list = div()
         .id("default-profile-list")
         .w_full()
-        .max_h(px(220.0))
+        .max_h(ui_rem(220.0))
         .overflow_y_scroll()
         .rounded(px(comp.radius_md))
         .bg(theme.control_bg)
@@ -1490,7 +1491,7 @@ fn render_default_profile_section(
             div()
                 .id("profile-default-auto")
                 .w_full()
-                .min_h(px(34.0))
+                .min_h(ui_rem(34.0))
                 .px(px(9.0))
                 .py(px(6.0))
                 .flex()
@@ -1534,8 +1535,8 @@ fn render_default_profile_section(
                     render_icon(IconName::Check, ICON_SM, auto_accent).into_any_element()
                 } else {
                     div()
-                        .w(px(ICON_SM))
-                        .h(px(ICON_SM))
+                        .w(ui_rem(ICON_SM))
+                        .h(ui_rem(ICON_SM))
                         .flex_shrink_0()
                         .into_any_element()
                 })
@@ -1600,7 +1601,7 @@ fn render_default_profile_section(
                     div()
                         .id(("profile-default-row", idx))
                         .w_full()
-                        .min_h(px(34.0))
+                        .min_h(ui_rem(34.0))
                         .px(px(9.0))
                         .py(px(6.0))
                         .border_t_1()
@@ -1655,8 +1656,8 @@ fn render_default_profile_section(
                             render_icon(IconName::Check, ICON_SM, row_accent).into_any_element()
                         } else {
                             div()
-                                .w(px(ICON_SM))
-                                .h(px(ICON_SM))
+                                .w(ui_rem(ICON_SM))
+                                .h(ui_rem(ICON_SM))
                                 .flex_shrink_0()
                                 .into_any_element()
                         })
@@ -2030,8 +2031,8 @@ fn render_font_fallback_section(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
+                                    .w(ui_rem(18.0))
+                                    .h(ui_rem(18.0))
                                     .rounded(px(5.0))
                                     .flex_shrink_0()
                                     .bg(if is_primary {
@@ -2534,8 +2535,8 @@ fn render_font_size_section(
     div()
         .w_full()
         .min_w(px(0.0))
-        .px(px(12.0))
-        .py(px(9.0))
+        .px(ui_rem(12.0))
+        .py(ui_rem(9.0))
         .flex()
         .flex_col()
         .gap(px(7.0))
@@ -2617,8 +2618,8 @@ fn render_line_height_section(
     div()
         .w_full()
         .min_w(px(0.0))
-        .px(px(12.0))
-        .py(px(9.0))
+        .px(ui_rem(12.0))
+        .py(ui_rem(9.0))
         .flex()
         .flex_col()
         .gap(px(7.0))

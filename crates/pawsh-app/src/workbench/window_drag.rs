@@ -814,7 +814,7 @@ pub fn render_cross_window_drop_overlay(
         .absolute()
         .left_0()
         .right_0()
-        .h(px(tb_h))
+        .h(ui_rem(tb_h))
         .bg(accent.alpha(0.08));
     wash = if bar_bottom {
         wash.bottom_0()
@@ -859,9 +859,9 @@ pub fn render_cross_window_drop_overlay(
         };
         let mut pill_anchor = div().absolute().left_0().right_0().flex().justify_center();
         pill_anchor = if bar_bottom {
-            pill_anchor.bottom(px(tb_h + 16.0))
+            pill_anchor.bottom(ui_rem(tb_h + 16.0))
         } else {
-            pill_anchor.top(px(tb_h + 16.0))
+            pill_anchor.top(ui_rem(tb_h + 16.0))
         };
         overlay = overlay.child(
             pill_anchor.child(
@@ -879,7 +879,7 @@ pub fn render_cross_window_drop_overlay(
                     .child(render_icon(IconName::AppWindow, ICON_INLINE, accent))
                     .child(
                         div()
-                            .max_w(px(320.0))
+                            .max_w(ui_rem(320.0))
                             .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)

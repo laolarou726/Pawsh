@@ -396,7 +396,7 @@ impl Render for PluginWindowView {
                 .items_center()
                 .justify_center()
                 .child(
-                    div().w_full().max_w(px(360.0)).child(
+                    div().w_full().max_w(ui_rem(360.0)).child(
                         Card::new(&theme.components)
                             .padding(16.0)
                             .motion(policy)
@@ -484,7 +484,7 @@ fn render_standalone_titlebar(
     let mut bar = div()
         .id("plugin-win-titlebar")
         .relative()
-        .h(px(TITLEBAR_HEIGHT))
+        .h(ui_rem(TITLEBAR_HEIGHT))
         .w_full()
         .overflow_hidden()
         .flex()
@@ -717,8 +717,8 @@ fn render_standalone_titlebar(
                         let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
                         div()
                             .id("plugin-win-min")
-                            .w(px(28.0))
-                            .h(px(28.0))
+                            .w(ui_rem(28.0))
+                            .h(ui_rem(28.0))
                             .rounded(px(6.0))
                             .bg(bg)
                             .flex()
@@ -742,8 +742,8 @@ fn render_standalone_titlebar(
                         let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
                         div()
                             .id("plugin-win-max")
-                            .w(px(28.0))
-                            .h(px(28.0))
+                            .w(ui_rem(28.0))
+                            .h(ui_rem(28.0))
                             .rounded(px(6.0))
                             .bg(bg)
                             .flex()
@@ -767,8 +767,8 @@ fn render_standalone_titlebar(
                         let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
                         div()
                             .id("plugin-win-close")
-                            .w(px(28.0))
-                            .h(px(28.0))
+                            .w(ui_rem(28.0))
+                            .h(ui_rem(28.0))
                             .rounded(px(6.0))
                             .bg(bg)
                             .flex()

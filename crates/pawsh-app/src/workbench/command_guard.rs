@@ -266,9 +266,9 @@ pub fn render_command_guard_modal(
                     .id("cmd-guard-command-scroll")
                     .w_full()
                     .min_w(px(0.0))
-                    .max_h(px(160.0))
+                    .max_h(ui_rem(160.0))
                     .overflow_y_scroll()
-                    .overflow_x_hidden()
+                    .overflow_x_scroll()
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(ct.radius_sm))
@@ -417,7 +417,7 @@ pub fn render_command_guard_modal(
 
     let modal_title = i18n.msg_shared(title_key);
     let modal = Modal::new("pawsh-command-guard-modal", ct)
-        .width(480.0)
+        .width(500.0)
         .max_height(440.0)
         .scrollable(true)
         .title(modal_title.clone())
