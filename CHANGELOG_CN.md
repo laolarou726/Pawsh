@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [1.7.12] - 2026-12-25
+
+### 亮点
+
+新增零分配、无锁的原生系统崩溃捕获与独立 Rust Panic 崩溃报告，全面补齐传输层、插件与工作台生命周期的结构化运行日志；彻底修复非 ASCII UTF-8 字节切片、嵌套动效元素状态借用及 Windows 中文 SSH 密钥路径同步引发的崩溃，并完成全部弹窗、浮层、抽屉与设置页在整体界面缩放下的布局适配。
+
+### 新增
+
+- **原生系统崩溃捕获与独立 Panic 崩溃报告（`pawsh-core`、`pawsh-app`）**：新增 `crash_handler`，通过双缓冲静态预编码路径在崩溃处理路径中实现零堆分配、无锁写入（Windows 基于 `SetUnhandledExceptionFilter` + `RtlCaptureStackBackTrace`，Unix 基于异步信号安全的 `sigaction` 捕获 `SIGSEGV`/`SIGABRT`/`SIGBUS`/`SIGFPE`/`SIGILL`）；致命 Rust Panic 自动生成含完整堆栈与日志遥测的独立 `pawsh-crash-*.log` 报告并按 `DEFAULT_MAX_CRASH_FILES` 自动清理，在后台日志通道不可用或关闭时自动回退至紧急同步落盘，并在下次启动时提示历史崩溃报告。
+- **全链路运行日志诊断与日志轮转热更新（`pawsh-core`、`pawsh-config`、`pawsh-plugin-api`、`pawsh-plugin-runtime`、`pawsh-term`、`pawsh-ssh`、`pawsh-app` 及各插件）**：新增 `IsolatedPanicGuard` 隔离作用域，使被捕获的插件 Panic 记录完整负载消息（`extract_panic_payload`）且不误写致命崩溃报告；支持日志体积/保留份数热更新（`LogGuard::update_rotation`）、`PAWSH_LOG` 与 `stderr_enabled` 配置、线程 ID/文件行号输出与退出遥测摘要（`log_shutdown_summary`），并为 PTY/SSH/RDP/VNC/Mosh/Mux/串口/Telnet/容器传输、SFTP/SCP 传输、AI 请求、云同步、IPC、更新器与工作台会话补齐结构化生命周期与错误日志。
+
+### 修复
+
+- **UTF-8 切片、嵌套动效状态与 SSH 配置同步崩溃修复（`pawsh-core`、`pawsh-motion`、`pawsh-ssh`、`pawsh-plugin-ssh`、`pawsh-app`）**：修复 `RgbColor::from_hex` 与 `parse_ssh_command`（`-o ProxyJump`）在多字节 UTF-8 输入下切片越界 Panic 的问题；调整 `MotionValueElement::request_layout` 在渲染子元素前退出 `window.with_element_state` 以杜绝嵌套动效元素状态重入借用 Panic；修复 Windows 下 `format_ssh_path` 忽略大小写裁剪主目录前缀时在中文路径（如 `D:\工作\密钥\id_ed25519`）上触发字符边界 Panic 的问题，以及多别名 `Host` 块拆分删除前置重复项后索引偏移或仅余通配符时的越界问题，并补充完整生命周期的 SSH 主机编辑器 GPUI 回归测试。
+- **弹窗宽度塌陷修复与全应用界面缩放布局审计（`pawsh-components`、`pawsh-app` 及各内置插件）**：修复 `Modal` 在进退场动效与焦点陷阱包裹下宽度塌陷的问题，为 `Modal` 与 `Popover` 增加随 `ui_scale` 自适应视口的宽高钳制，修复顶栏本地配置弹窗双重缩放问题，全面将核心设置、OOBE、终端/桌面窗格及 RDP/VNC/SSH/SFTP/串口/Telnet/AI/云同步/代码片段/触发器/搜索等内置插件的弹窗、抽屉、浮层与设置项尺寸及换行布局适配 `ui_rem`，并扩展跨主题、双语与多缩放倍率（`1.0x`/`1.5x`）的 `ui_layout_audit` 自动化审计测试。
+
 ## [1.7.11] - 2026-12-25
 
 ### 亮点

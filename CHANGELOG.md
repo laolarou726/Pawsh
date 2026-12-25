@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.12] - 2026-12-25
+
+### Highlights
+
+Adds a zero-allocation native OS crash handler and standalone Rust panic crash reports with expanded operational logging across transports, plugins, and workbench lifecycles, fixes UTF-8 byte-slicing and nested motion-state panics (including non-ASCII Windows SSH key paths), and completes a comprehensive UI-scaling layout pass across all modals, popovers, drawers, and settings tabs.
+
+### Added
+
+- **Native OS Crash Handler & Standalone Panic Crash Reports (`pawsh-core`, `pawsh-app`)**: Added `crash_handler` with lock-free, allocation-free double-buffered native crash capture (`SetUnhandledExceptionFilter` + `RtlCaptureStackBackTrace` on Windows; async-signal-safe `sigaction` for `SIGSEGV`/`SIGABRT`/`SIGBUS`/`SIGFPE`/`SIGILL` on Unix), standalone `pawsh-crash-*.log` panic reports with captured backtraces and automatic retention pruning (`DEFAULT_MAX_CRASH_FILES`), an emergency synchronous write fallback when the background writer is unavailable or disabled, and startup detection of prior crash reports.
+- **Expanded Operational Diagnostics & Live Log Rotation (`pawsh-core`, `pawsh-config`, `pawsh-plugin-api`, `pawsh-plugin-runtime`, `pawsh-term`, `pawsh-ssh`, `pawsh-app`, plugins)**: Added `IsolatedPanicGuard` so caught plugin panics log their exact panic payload (`extract_panic_payload`) without emitting false fatal crash reports, wired live log-rotation size/retention updates (`LogGuard::update_rotation`) and `PAWSH_LOG` / `stderr_enabled` overrides, logged file/line/thread-ID metadata and shutdown telemetry summaries (`log_shutdown_summary`), and added structured lifecycle/error tracing across PTY/SSH/RDP/VNC/Mosh/Mux/Serial/Telnet/Container transports, SFTP/SCP transfers, AI requests, Cloud Sync, IPC, updater, and workbench sessions.
+
+### Fixed
+
+- **UTF-8 Slicing, Nested Motion State & SSH Config Sync Panics (`pawsh-core`, `pawsh-motion`, `pawsh-ssh`, `pawsh-plugin-ssh`, `pawsh-app`)**: Fixed `RgbColor::from_hex` and `parse_ssh_command` (`-o ProxyJump`) so multi-byte UTF-8 inputs never panic on byte slices, exited `window.with_element_state` before child rendering in `MotionValueElement::request_layout` to prevent re-entrant element-state borrow panics on nested animations, fixed Windows case-insensitive home-prefix stripping in `format_ssh_path` for non-ASCII paths (e.g. `D:\工作\密钥\id_ed25519`), fixed multi-alias `Host` block splitting when removing an earlier duplicate block shifts indices or leaves only wildcard patterns, and added full-lifecycle SSH host-editor GPUI regression tests.
+- **Modal Width Collapse & Cross-App UI Scaling Layout Audit (`pawsh-components`, `pawsh-app`, built-in plugins)**: Fixed `Modal` collapsing narrower than its requested width under presence/enter motion and focus traps by applying motion directly to the card, added viewport-aware UI-scale clamping to `Modal` and `Popover`, fixed local-profiles popover double-scaling, converted modal/drawer/popover/toolbar/settings dimensions and responsive wrap rows to `ui_rem` across Core and all built-in plugins (including RDP, VNC, SSH, SFTP, Serial, Telnet, AI, Cloud Sync, Snippets, Triggers, Search, and Desktop Pane), and expanded `ui_layout_audit` coverage across themes, locales, and UI scales (`1.0x`/`1.5x`).
+
 ## [1.7.11] - 2026-12-25
 
 ### Highlights
