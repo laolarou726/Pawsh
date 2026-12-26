@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-26
+
+### 亮点
+
+完成第一阶段全工作区安全性、可靠性、键盘输入与界面可读性加固：全面校验并替换 SSH X11 转发 Cookie 并强制执行 `ForwardX11Trusted` 与 `ForwardX11Timeout`，为 VNC 强制优先 TLS VeNCrypt 加密并拦截明文密码回退，通过共享 `SecretRedactor` 在发送 AI 请求前自动脱敏敏感凭据，引入 `config.toml` 原子备份与只读恢复模式防止配置静默丢失，新增 macOS Option 作为 Alt 与非美式键盘布局支持，解除 SFTP 并发锁瓶颈并补齐可配置请求超时与非阻塞文件 I/O，系统治理录制器、SSH、RDP、云同步与终端 Worker 的静默失败，完成动效感知视觉响铃接入与全部 80 项配置字段审计，并修复标签及分段控件在全部 14 套浅色、深色与 WCAG AAA 高对比度主题下的悬停文字可读性问题。
+
 ### 新增
 
 - **动效感知视觉响铃与无效配置项审计（`pawsh-config`、`pawsh-app`）**：完整接入 `terminal.visual_bell`，在对应终端窗格收到 `BEL` 时呈现无回流、窗格隔离的边缘高亮提示（常规模式采用受 `MotionPolicy` 驱动的单调缓出脉冲并在结束后彻底停止零空转重绘；减弱动态效果 / `Off` 预设下切换为固定时长静态无闪烁边框；在全部 4 套高对比度主题下采用无文本遮罩的 WCAG AAA 边框保持文字对比度；完整适配 `ui_rem`、`DensityMetrics` 与 `--no-default-features` 核心模式）；在「偏好设置 → 终端 → 终端响铃」新增中英双语开关与搜索索引，并完成全部 80 个 `AppConfig` 字段审计确认无遗留无效配置项。

@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-26
+
+### Highlights
+
+Delivers Phase 1 security, reliability, input, and UI readability hardening across the workspace: validates and substitutes SSH X11 forwarding cookies with `ForwardX11Trusted` and `ForwardX11Timeout` enforcement, guards VNC cleartext password fallbacks behind TLS VeNCrypt preference and a timed confirmation modal, automatically redacts secrets before outbound AI requests with a shared `SecretRedactor`, protects `config.toml` from silent loss via atomic backups and read-only recovery mode, adds macOS Option-as-Alt and non-US keyboard layout support, removes SFTP mutex contention with configurable per-request timeouts and non-blocking filesystem I/O, surfaces silent failures across Recorder, SSH, RDP, Cloud Sync, and the terminal worker, wires motion-aware `terminal.visual_bell` after auditing all 80 `AppConfig` keys, and fixes tab/segmented control hover text readability across all 14 built-in Light, Dark, and WCAG AAA High-Contrast themes.
+
 ### Added
 
 - **Motion-Aware Visual Bell & Dead Config Audit (`pawsh-config`, `pawsh-app`)**: Wired `terminal.visual_bell` end-to-end with a zero-reflow, pane-isolated visual bell perimeter highlight driven by `MotionPolicy` (smooth monotonic ease-out pulse with zero idle redraw churn once complete, non-flickering static border hold under Reduced Motion / `MotionPreset::Off`, WCAG AAA zero-wash high-contrast perimeter borders across all 4 High-Contrast themes, `ui_rem`/`DensityMetrics` scaling, and full `--no-default-features` Core support), added a bilingual (`en` + `zh-CN`) **Preferences → Terminal → Bell** toggle and search indexing, and audited all 80 `AppConfig` fields confirming zero remaining dead `config.toml` keys.

@@ -6,7 +6,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 ---
 
-## Phase 1 — Hotfixes & Security (target `v1.8.1`)
+## Phase 1 — Hotfixes & Security (`v1.8.1` — complete, 9/9)
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -18,7 +18,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | P1.6 | VNC cleartext-auth guard | `done` | `c83cb2d` | Prefer TLS VeNCrypt subtypes; gate cleartext `VncAuth`/`Plain` behind timed bilingual modal & per-profile `allow_insecure_auth` (`vnc-auth`) |
 | P1.7 | Surface silent failures | `done` | `985f166` | Recorder write/flush error toast+indicator, SSH `want_reply=true` & keychain-save warnings, SSH/RDP async prompt timeout+cancel, WebDAV `MKCOL` & cloud-sync corruption checks, bounded terminal worker command channel (`silent-failures`) |
 | P1.8 | Remove or wire dead config | `done` | `681f276` | Wired motion-aware/reduced-motion/WCAG-AAA `terminal.visual_bell` + Preferences toggle & search; audited all 80 `AppConfig` leaf fields (0 remaining dead keys) (`visual-bell`) |
-| P1.9-hotfix | Fix tab / segmented control hover readability | `done` | *(recorded next)* | Fixed `Hsla::alpha` replacement bug in `SegmentedControl`, OOBE, titlebar, and Tabs sidebar; WCAG AA (`>= 4.5:1`) & AAA (`>= 7.0:1`) verified across all 14 built-in themes (`tab-hover-fix`) |
+| P1.9-hotfix | Fix tab / segmented control hover readability | `done` | `9071bd2` | Fixed `Hsla::alpha` replacement bug in `SegmentedControl`, OOBE, titlebar, and Tabs sidebar; WCAG AA (`>= 4.5:1`) & AAA (`>= 7.0:1`) verified across all 14 built-in themes (`tab-hover-fix`) |
 
 ---
 
