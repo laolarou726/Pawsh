@@ -27,7 +27,6 @@ use ring::digest::{Context as DigestContext, SHA256};
 use ring::hkdf::{HKDF_SHA256, KeyType, Salt as HkdfSalt};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::Path;
 use thiserror::Error;
@@ -1070,56 +1069,11 @@ pub(crate) fn load_encrypted_credentials_inner(
     open_encrypted_credentials_bytes_inner(&raw, passphrase, enforce_production_kdf)
 }
 
-/// Writes `bytes` atomically via a unique sibling temp file, restricting permissions to `0600` on Unix.
+/// Writes `bytes` atomically via [`pawsh_core::fs::atomic_write_with_mode`], restricting
+/// permissions to `0600` on Unix.
 pub fn write_private_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), CryptoError> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| CryptoError::Io(e.to_string()))?;
-
-    let tmp_name = format!(
-        ".{}.tmp.{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("vault"),
-        uuid::Uuid::new_v4()
-    );
-    let tmp_path = parent.join(tmp_name);
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CryptoError::Io(err.to_string()));
-    }
-
-    #[cfg(windows)]
-    let rename_res = match std::fs::rename(&tmp_path, target) {
-        Ok(()) => Ok(()),
-        Err(_) if target.exists() => {
-            std::fs::remove_file(target).and_then(|()| std::fs::rename(&tmp_path, target))
-        }
-        Err(err) => Err(err),
-    };
-    #[cfg(not(windows))]
-    let rename_res = std::fs::rename(&tmp_path, target);
-
-    if let Err(err) = rename_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CryptoError::Io(err.to_string()));
-    }
-    Ok(())
+    pawsh_core::fs::atomic_write_with_mode(target, bytes, Some(0o600))
+        .map_err(|e| CryptoError::Io(e.to_string()))
 }
 
 #[cfg(test)]

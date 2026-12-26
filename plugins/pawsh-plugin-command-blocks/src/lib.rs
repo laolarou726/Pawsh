@@ -16,8 +16,8 @@ pub use shell_config::{
 };
 pub use state::{
     AutoConfigFeedback, AutoConfigFeedbackKind, CommandBlocksConfig, CommandBlocksMessage,
-    CommandBlocksState, ShellKind, current_unix_ms, format_duration_ms, format_exit_code,
-    format_hms_in_tz, format_local_hms, format_running_duration_ms, format_utc_hms,
+    CommandBlocksState, ShellKind, format_exit_code, format_hms_in_tz, format_local_hms,
+    format_running_duration_ms, format_utc_hms,
 };
 
 use gpui_kit::{AnyElement, App, Window};
@@ -155,13 +155,6 @@ pub struct CommandBlocksUiPlugin {
 }
 
 impl CommandBlocksUiPlugin {
-    fn save_config_action(config: &CommandBlocksConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: config.to_toml(),
-        }
-    }
-
     fn feedback_from_report(report: AutoConfigureReport, was_remove: bool) -> AutoConfigFeedback {
         let kind = if report.error_count() > 0 {
             AutoConfigFeedbackKind::Error
@@ -258,8 +251,7 @@ impl CommandBlocksUiPlugin {
                 guard.config = CommandBlocksConfig::default();
             }
         }
-        let save = Self::save_config_action(&guard.config);
-        vec![save, HostAction::NotifyPluginUi]
+        HostAction::save_plugin_config_and_notify(PLUGIN_ID, guard.config.to_toml())
     }
 
     /// Pure command handler usable without a live GPUI window.
@@ -514,14 +506,14 @@ mod tests {
 
     #[test]
     fn duration_and_timestamp_formatters_cover_all_scales() {
-        assert_eq!(format_duration_ms(0), "0ms");
-        assert_eq!(format_duration_ms(12), "12ms");
-        assert_eq!(format_duration_ms(2_420), "2.4s");
-        assert_eq!(format_duration_ms(9_960), "10s");
-        assert_eq!(format_duration_ms(14_900), "15s");
-        assert_eq!(format_duration_ms(59_600), "1m 00s");
-        assert_eq!(format_duration_ms(65_000), "1m 05s");
-        assert_eq!(format_duration_ms(3_720_000), "1h 02m");
+        assert_eq!(pawsh_core::format_duration_ms(0), "0ms");
+        assert_eq!(pawsh_core::format_duration_ms(12), "12ms");
+        assert_eq!(pawsh_core::format_duration_ms(2_420), "2.4s");
+        assert_eq!(pawsh_core::format_duration_ms(9_960), "10s");
+        assert_eq!(pawsh_core::format_duration_ms(14_900), "15s");
+        assert_eq!(pawsh_core::format_duration_ms(59_600), "1m 00s");
+        assert_eq!(pawsh_core::format_duration_ms(65_000), "1m 05s");
+        assert_eq!(pawsh_core::format_duration_ms(3_720_000), "1h 02m");
 
         // Live running elapsed duration stays on whole-second granularity across all scales.
         assert_eq!(format_running_duration_ms(0), "0s");
@@ -552,7 +544,7 @@ mod tests {
         assert_eq!(format_hms_in_tz(early_utc_ms, &tz_utc_minus_5), "20:15:20");
 
         // Host local formatter agrees with system timezone and out-of-range falls back safely.
-        let now_ms = current_unix_ms();
+        let now_ms = pawsh_core::time::unix_epoch_ms();
         let expected_local = format_hms_in_tz(now_ms, &jiff::tz::TimeZone::system());
         assert_eq!(format_local_hms(now_ms), expected_local);
         assert_eq!(format_local_hms(u64::MAX), format_utc_hms(u64::MAX));

@@ -8,7 +8,6 @@ use crate::shell_config::{
 use pawsh_core::{CommandBlockId, Osc133Marker, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const fn default_true() -> bool {
     true
@@ -401,39 +400,6 @@ pub fn format_exit_code(code: i32) -> String {
         format!("0x{:08X}", code.cast_unsigned())
     } else {
         code.to_string()
-    }
-}
-
-/// Returns the current system wall-clock timestamp in Unix epoch milliseconds.
-#[inline]
-pub fn current_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// Formats finished command runtime cleanly (`0ms`, `12ms`, `2.4s`, `15s`, `1m 05s`, `1h 02m`).
-pub fn format_duration_ms(ms: u64) -> String {
-    if ms < 1_000 {
-        format!("{ms}ms")
-    } else if ms < 9_950 {
-        let tenths = (ms + 50) / 100;
-        let secs = tenths / 10;
-        let frac = tenths % 10;
-        format!("{secs}.{frac}s")
-    } else if ms < 59_500 {
-        let secs = (ms + 500) / 1_000;
-        format!("{secs}s")
-    } else if ms < 3_600_000 {
-        let total_secs = if ms < 60_000 { 60 } else { ms / 1_000 };
-        let mins = total_secs / 60;
-        let secs = total_secs % 60;
-        format!("{mins}m {secs:02}s")
-    } else {
-        let total_mins = ms / 60_000;
-        let hours = total_mins / 60;
-        let mins = total_mins % 60;
-        format!("{hours}h {mins:02}m")
     }
 }
 

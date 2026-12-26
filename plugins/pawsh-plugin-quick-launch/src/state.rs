@@ -2,11 +2,12 @@
 //! `pawsh.quick_launch` (OS taskbar / dock right-click quick-launch history).
 
 use pawsh_config::{normalize_workspace_folder_path, workspace_folder_comparison_key};
-use pawsh_core::{LOCAL_TRANSPORT_ID, LocalShellConfig, SessionId, SessionTarget};
+use pawsh_core::{
+    LOCAL_TRANSPORT_ID, LocalShellConfig, SessionId, SessionTarget, truncate_chars,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current schema version for `<config_root>/quick_launch_history.json`.
 pub const HISTORY_SCHEMA_VERSION: u32 = 1;
@@ -48,14 +49,6 @@ const fn default_max_items() -> usize {
 
 const fn default_schema_version() -> u32 {
     HISTORY_SCHEMA_VERSION
-}
-
-/// Current Unix epoch milliseconds (`0` fallback if system clock precedes epoch).
-#[must_use]
-pub fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// How clicking a quick-launch history item in the OS taskbar / dock menu opens the session.
@@ -1067,22 +1060,6 @@ pub fn sanitize_single_line(raw: &str) -> String {
         }
     }
     out.trim().to_string()
-}
-
-/// Truncates `text` to at most `max_chars` Unicode scalar values, appending `…` when clipped.
-#[must_use]
-pub fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_string();
-    }
-    let keep = max_chars.saturating_sub(1);
-    let mut out: String = text.chars().take(keep).collect();
-    out.push('…');
-    out
 }
 
 /// Identifies titles that appear more than once across `entries` so OS menus can disambiguate them.

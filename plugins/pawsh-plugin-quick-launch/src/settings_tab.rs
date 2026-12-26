@@ -10,10 +10,10 @@ use crate::state::{
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div,
 };
 use pawsh_core::LOCAL_TRANSPORT_ID;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
     IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
@@ -25,17 +25,15 @@ use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::path::Path;
 use std::rc::Rc;
 
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: QuickLaunchMessage,
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -75,10 +73,10 @@ fn render_history_row(
     let mut main_area = div()
         .id(("ql-history-open", index))
         .flex_1()
-        .min_w(px(0.0))
-        .px(px(6.0))
-        .py(px(5.0))
-        .rounded(px(ct.radius_sm))
+        .min_w(ui_rem(0.0))
+        .px(ui_rem(6.0))
+        .py(ui_rem(5.0))
+        .rounded(ui_rem(ct.radius_sm))
         .cursor_pointer()
         .hover(|s| s.bg(ct.control_hover))
         .tooltip(TooltipView::for_text(
@@ -88,10 +86,7 @@ fn render_history_row(
         ))
         .on_click(move |_ev, window, cx| {
             open_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    QuickLaunchMessage::OpenEntry(entry_id_open.clone()),
-                ),
+                ACTIONS.message(QuickLaunchMessage::OpenEntry(entry_id_open.clone())),
                 window,
                 cx,
             );
@@ -99,7 +94,7 @@ fn render_history_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex_shrink_0()
@@ -108,14 +103,19 @@ fn render_history_row(
                 .child(render_icon(entry_icon(entry), 14.0, ct.text_muted)),
         );
 
-    let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(1.0));
+    let mut text_col = div()
+        .flex_1()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(1.0));
 
     let mut badge_row = div()
         .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             Badge::new(transport_badge_label(&entry.transport_id), ct)
                 .tone(badge_tone)
@@ -134,11 +134,11 @@ fn render_history_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
@@ -200,7 +200,7 @@ fn render_history_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(main_area)
         .child(
             div()
@@ -208,7 +208,7 @@ fn render_history_row(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(2.0))
+                .gap(ui_rem(2.0))
                 .child(pin_btn)
                 .child(remove_btn),
         )
@@ -241,7 +241,12 @@ pub fn render_settings_tab(
         }
     };
 
-    let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
+    let mut header_badges = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
         Badge::new(view.msg(platform_label_key), ct)
             .tone(platform_tone)
             .max_width(170.0)
@@ -305,10 +310,7 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(behavior) = QuickLaunchOpenBehavior::from_index(idx) {
             open_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    QuickLaunchMessage::SetOpenBehavior(behavior),
-                ),
+                ACTIONS.message(QuickLaunchMessage::SetOpenBehavior(behavior)),
                 window,
                 cx,
             );
@@ -339,10 +341,7 @@ pub fn render_settings_tab(
             .on_change(move |idx, window, cx| {
                 if let Some(&limit) = MAX_ITEMS_PRESETS.get(idx) {
                     max_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            QuickLaunchMessage::SetMaxItems(limit),
-                        ),
+                        ACTIONS.message(QuickLaunchMessage::SetMaxItems(limit)),
                         window,
                         cx,
                     );
@@ -444,7 +443,7 @@ pub fn render_settings_tab(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     Badge::new(
                         view.fmt(QuickLaunchKey::settings_history_count(total_entries)),
@@ -479,7 +478,7 @@ pub fn render_settings_tab(
                     .motion(motion),
             )
     } else {
-        let mut list = div().w_full().flex().flex_col().gap(px(2.0));
+        let mut list = div().w_full().flex().flex_col().gap(ui_rem(2.0));
         for (idx, entry) in state.history.entries.iter().take(20).enumerate() {
             if idx > 0 {
                 list = list.child(Divider::horizontal(ct).margin(1.0));
@@ -506,7 +505,7 @@ pub fn render_settings_tab(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             Button::new("ql-sync-now", view.msg(QuickLaunchKey::SettingsSyncNow), ct)
                 .variant(ButtonVariant::Subtle)
@@ -533,7 +532,7 @@ pub fn render_settings_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(general_header)
         .child(general_card);
     if let Some(banner) = flatpak_banner {

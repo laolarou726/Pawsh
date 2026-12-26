@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, CardRow, ControlSize, EmptyState, Modal, Tone,
 };
@@ -22,17 +22,15 @@ use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceR
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
 fn dispatch(
     sink: &HostActionSink,
     msg: CloudSyncMessage,
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -46,14 +44,11 @@ pub fn render_conflict_diff_modal(
     let comp = &theme.components;
     let motion = view.effective_motion();
 
-    let vw = f32::from(view.viewport_size.width);
-    let scale = view.ui_scale();
-    let logical_vw = if vw > 1.0 { vw / scale } else { 960.0 };
     let empty_modal_w = 560.0_f32;
     let empty_modal_max_h = 520.0_f32;
     let modal_w = 780.0_f32;
     let modal_max_h = 660.0_f32;
-    let stacked_diff = logical_vw < 640.0;
+    let stacked_diff = view.viewport_metrics().design_width_or(960.0) < 640.0;
 
     let Some(session) = session else {
         return Modal::new("cloud-sync-conflict-modal", comp)

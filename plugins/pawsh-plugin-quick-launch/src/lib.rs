@@ -39,10 +39,9 @@ pub use state::{
     QuickLaunchHistoryFile, QuickLaunchMessage, QuickLaunchOpenBehavior, QuickLaunchState,
     build_entry_from_target, build_local_folder_entry, compute_entry_id, compute_menu_fingerprint,
     detect_platform_backend, duplicate_title_set, folder_display_name, is_plausible_local_dir_path,
-    is_valid_entry_id, now_epoch_ms, sanitize_session_target, sanitize_single_line,
-    transport_badge_label, truncate_chars,
+    is_valid_entry_id, sanitize_session_target, sanitize_single_line, transport_badge_label,
 };
-pub use store::{QUICK_LAUNCH_HISTORY_FILENAME, QuickLaunchStore, atomic_write_bytes};
+pub use store::{QUICK_LAUNCH_HISTORY_FILENAME, QuickLaunchStore};
 
 use gpui_kit::{AnyElement, App, Window};
 #[cfg(not(target_os = "macos"))]
@@ -51,8 +50,8 @@ use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionTarget, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    PluginActions, PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext,
+    PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -64,6 +63,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Stable plugin identifier registered with `PluginHost`.
 pub const PLUGIN_ID: &str = "pawsh.quick_launch";
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Preferences drawer tab slug contributed by this plugin.
 pub const TAB_QUICK_LAUNCH: &str = "quick_launch";
@@ -133,7 +134,7 @@ fn resolve_and_mark_entry_for_launch(
     shared: &Arc<RwLock<QuickLaunchState>>,
     entry_id: &str,
 ) -> Option<(SessionTarget, QuickLaunchOpenBehavior)> {
-    let now_ms = now_epoch_ms();
+    let now_ms = pawsh_core::time::unix_epoch_ms();
     let mut guard = shared.write();
     if !guard.active {
         return None;
@@ -279,13 +280,6 @@ pub struct QuickLaunchUiPlugin {
 }
 
 impl QuickLaunchUiPlugin {
-    fn save_config_action(config: &QuickLaunchConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: config.to_toml(),
-        }
-    }
-
     fn schedule_os_menu_sync(&self, force: bool, show_feedback: bool, cx: &mut App) {
         if cx.is_test() {
             return;
@@ -431,7 +425,7 @@ impl QuickLaunchUiPlugin {
                     guard.config.enabled = *enabled;
                     guard.last_synced_fingerprint = None;
                     guard.sync_feedback_ok = false;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(true, false, app);
@@ -443,7 +437,7 @@ impl QuickLaunchUiPlugin {
                     let mut guard = self.shared.write();
                     guard.config.open_behavior = *behavior;
                     guard.last_synced_fingerprint = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(false, false, app);
@@ -455,7 +449,7 @@ impl QuickLaunchUiPlugin {
                     let mut guard = self.shared.write();
                     guard.config.max_items = (*limit).clamp(MIN_MENU_ITEMS, MAX_MENU_ITEMS);
                     guard.last_synced_fingerprint = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(false, false, app);
@@ -467,7 +461,7 @@ impl QuickLaunchUiPlugin {
                     let mut guard = self.shared.write();
                     guard.config.show_quick_tasks = *show;
                     guard.last_synced_fingerprint = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(false, false, app);
@@ -479,7 +473,7 @@ impl QuickLaunchUiPlugin {
                     let mut guard = self.shared.write();
                     guard.config.track_local_dirs = *track;
                     guard.last_synced_fingerprint = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(false, false, app);
@@ -491,7 +485,7 @@ impl QuickLaunchUiPlugin {
                     let mut guard = self.shared.write();
                     guard.config.track_ssh_hosts = *track;
                     guard.last_synced_fingerprint = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(false, false, app);
@@ -503,7 +497,7 @@ impl QuickLaunchUiPlugin {
                     let mut guard = self.shared.write();
                     guard.config.track_other_transports = *track;
                     guard.last_synced_fingerprint = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(false, false, app);
@@ -524,7 +518,7 @@ impl QuickLaunchUiPlugin {
             QuickLaunchMessage::TogglePinEntry(entry_id) => {
                 let changed = {
                     let mut guard = self.shared.write();
-                    let toggled = guard.toggle_pin(entry_id, now_epoch_ms()).is_some();
+                    let toggled = guard.toggle_pin(entry_id, pawsh_core::time::unix_epoch_ms()).is_some();
                     if toggled {
                         guard.last_synced_fingerprint = None;
                         persist_history_locked(&mut guard, &HashSet::new(), true);
@@ -588,7 +582,7 @@ impl QuickLaunchUiPlugin {
                     guard.last_synced_fingerprint = None;
                     guard.sync_feedback_ok = false;
                     guard.last_sync_error = None;
-                    Self::save_config_action(&guard.config)
+                    ACTIONS.save_config(guard.config.to_toml())
                 };
                 if let Some(app) = cx {
                     self.schedule_os_menu_sync(true, false, app);
@@ -656,7 +650,7 @@ impl UiPlugin for QuickLaunchUiPlugin {
             HostEvent::SessionOpened { session_id, target } => {
                 let recorded = {
                     let mut guard = self.shared.write();
-                    let entry = guard.record_session_opened(*session_id, target, now_epoch_ms());
+                    let entry = guard.record_session_opened(*session_id, target, pawsh_core::time::unix_epoch_ms());
                     if entry.is_some() {
                         persist_history_locked(&mut guard, &HashSet::new(), false);
                     }
@@ -684,7 +678,7 @@ impl UiPlugin for QuickLaunchUiPlugin {
                     let entry = guard.record_local_cwd_updated(
                         update.session_id,
                         &update.cwd,
-                        now_epoch_ms(),
+                        pawsh_core::time::unix_epoch_ms(),
                     );
                     if entry.is_some() {
                         persist_history_locked(&mut guard, &HashSet::new(), false);
@@ -729,7 +723,7 @@ impl UiPlugin for QuickLaunchUiPlugin {
         cx: &mut App,
     ) -> Vec<HostAction> {
         match command_id.as_str() {
-            CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_QUICK_LAUNCH.to_string())],
+            CMD_OPEN_SETTINGS => vec![HostAction::open_settings_tab(TAB_QUICK_LAUNCH)],
             CMD_SYNC_NOW => self.process_message(&QuickLaunchMessage::SyncNow, Some(cx)),
             CMD_CLEAR_HISTORY => self.process_message(&QuickLaunchMessage::ClearHistory, Some(cx)),
             other if other.starts_with(CMD_OPEN_PREFIX) => {

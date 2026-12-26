@@ -19,7 +19,7 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     BroadcastTargetInfo, CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, TerminalBarDock,
     TitlebarSlot,
 };
@@ -31,6 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const PLUGIN_ID: &str = "pawsh.broadcast";
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 pub const CMD_TOGGLE_BROADCAST: &str = "broadcast.toggle";
 pub const CMD_SELECT_ALL: &str = "broadcast.select_all";
 pub const CMD_SELECT_WINDOW: &str = "broadcast.select_window";
@@ -445,7 +446,7 @@ impl BroadcastUiPlugin {
 
 impl UiPlugin for BroadcastUiPlugin {
     fn id(&self) -> PluginId {
-        PluginId::from(PLUGIN_ID)
+        ACTIONS.id()
     }
 
     fn capabilities(&self) -> PluginCapabilities {

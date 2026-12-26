@@ -26,7 +26,7 @@ pub mod template;
 pub use config::{
     AutoLogFormat, DEFAULT_CAST_FILENAME_TEMPLATE, DEFAULT_EXPORT_FILENAME_TEMPLATE,
     DEFAULT_LOG_FILENAME_TEMPLATE, EffectiveLogPolicy, ExportScopeConfig, HostLogPolicy,
-    RecorderConfig, expand_tilde_path, glob_match_ci,
+    RecorderConfig, expand_tilde_path,
 };
 pub use logger::{
     HubSubscriptionHandle, RecorderIoError, SessionCaptureBuffer, StreamingDiskLogger,
@@ -53,19 +53,22 @@ pub use template::{
 use crate::i18n::RecorderKey;
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionTarget, TerminalSize, ThemePalette, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{StatusDot, Tone};
-use pawsh_ui::{HostActionSink, IconName, TextEditOutcome, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormKeyAction, FormKeyDispatch, HostActionSink, IconName, TextEditOutcome, UiPlugin,
+    WorkspaceRenderView,
+};
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
@@ -73,6 +76,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PLUGIN_ID: &str = "pawsh.recorder";
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 pub const TAB_RECORDER: &str = "recorder";
 pub const OVERLAY_REPLAY: &str = "pawsh.recorder.replay";
 
@@ -330,13 +334,6 @@ pub struct RecorderUiPlugin {
 }
 
 impl RecorderUiPlugin {
-    fn save_config_action(cfg: &RecorderConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml(),
-        }
-    }
-
     fn capture_view_context(&mut self, view: &WorkspaceRenderView<'_>) {
         self.last_palette = view.theme.palette.clone();
         self.last_active_session = view
@@ -578,67 +575,43 @@ impl RecorderUiPlugin {
             RecorderMessage::SetDefaultScope(scope) => {
                 let mut st = self.shared.write();
                 st.config.default_export_scope = scope;
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::ToggleAutoLogAll => {
                 let mut st = self.shared.write();
                 st.config.auto_log_all = !st.config.auto_log_all;
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::ToggleAutoLogTimestamps => {
                 let mut st = self.shared.write();
                 st.config.auto_log_timestamps = !st.config.auto_log_timestamps;
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::SetAutoLogFormat(fmt) => {
                 let mut st = self.shared.write();
                 st.config.auto_log_format = fmt;
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::ToggleRedactSecrets => {
                 let mut st = self.shared.write();
                 st.config.redact_secrets = !st.config.redact_secrets;
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::ToggleRecordInput => {
                 let mut st = self.shared.write();
                 st.config.record_input = !st.config.record_input;
                 st.sync_observer_interest();
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::SetIdleTimeLimit(limit) => {
                 let mut st = self.shared.write();
                 st.config.idle_time_limit_secs = limit;
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::AddHostPolicy => {
                 let mut st = self.shared.write();
                 if st.add_host_policy_from_input() {
-                    vec![
-                        Self::save_config_action(&st.config),
-                        HostAction::NotifyPluginUi,
-                    ]
+                    ACTIONS.save_config_and_notify(st.config.to_toml())
                 } else {
                     Vec::new()
                 }
@@ -647,10 +620,7 @@ impl RecorderUiPlugin {
                 let mut st = self.shared.write();
                 if let Some(p) = st.config.per_host_policies.get_mut(idx) {
                     p.enabled = !p.enabled;
-                    return vec![
-                        Self::save_config_action(&st.config),
-                        HostAction::NotifyPluginUi,
-                    ];
+                    return ACTIONS.save_config_and_notify(st.config.to_toml());
                 }
                 Vec::new()
             }
@@ -658,10 +628,7 @@ impl RecorderUiPlugin {
                 let mut st = self.shared.write();
                 if idx < st.config.per_host_policies.len() {
                     st.config.per_host_policies.remove(idx);
-                    return vec![
-                        Self::save_config_action(&st.config),
-                        HostAction::NotifyPluginUi,
-                    ];
+                    return ACTIONS.save_config_and_notify(st.config.to_toml());
                 }
                 Vec::new()
             }
@@ -670,10 +637,7 @@ impl RecorderUiPlugin {
                 match st.add_custom_regex_from_input() {
                     Ok(true) => {
                         st.feedback = None;
-                        vec![
-                            Self::save_config_action(&st.config),
-                            HostAction::NotifyPluginUi,
-                        ]
+                        ACTIONS.save_config_and_notify(st.config.to_toml())
                     }
                     Ok(false) => Vec::new(),
                     Err(err) => {
@@ -689,10 +653,7 @@ impl RecorderUiPlugin {
                 let mut st = self.shared.write();
                 if idx < st.config.custom_redaction_patterns.len() {
                     st.config.custom_redaction_patterns.remove(idx);
-                    return vec![
-                        Self::save_config_action(&st.config),
-                        HostAction::NotifyPluginUi,
-                    ];
+                    return ACTIONS.save_config_and_notify(st.config.to_toml());
                 }
                 Vec::new()
             }
@@ -703,10 +664,7 @@ impl RecorderUiPlugin {
                 st.inputs.sync_from_config(&cfg);
                 st.feedback = None;
                 st.sync_observer_interest();
-                vec![
-                    Self::save_config_action(&st.config),
-                    HostAction::NotifyPluginUi,
-                ]
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             RecorderMessage::OpenReplayOverlay => {
                 self.shared.write().refresh_recent_recordings();
@@ -787,10 +745,7 @@ impl RecorderUiPlugin {
         if st.inputs.flush_config_fields(&mut next) {
             next.sanitize();
             st.config = next;
-            vec![
-                Self::save_config_action(&st.config),
-                HostAction::NotifyPluginUi,
-            ]
+            ACTIONS.save_config_and_notify(st.config.to_toml())
         } else {
             vec![HostAction::NotifyPluginUi]
         }
@@ -891,56 +846,63 @@ impl UiPlugin for RecorderUiPlugin {
 
         let focused = self.shared.read().inputs.focused;
         if let Some(focus) = focused {
-            if keystroke.key == "escape" {
-                self.shared.write().inputs.focused = None;
-                return Some(vec![HostAction::NotifyPluginUi]);
-            }
-            if keystroke.key == "enter" {
-                return Some(match focus {
-                    RecorderInputFocus::NewHostPattern => {
-                        self.process_message(RecorderMessage::AddHostPolicy, window, cx)
-                    }
-                    RecorderInputFocus::NewCustomRegex => {
-                        self.process_message(RecorderMessage::AddCustomRegex, window, cx)
-                    }
-                    RecorderInputFocus::ReplayFilePath => {
-                        self.process_message(RecorderMessage::LoadReplayFromPathInput, window, cx)
-                    }
-                    _ => self.flush_focused_config_input(),
-                });
-            }
-            let outcome = self
-                .shared
-                .write()
-                .inputs
-                .field_mut(focus)
-                .handle_keystroke(keystroke, cx, false);
-            if outcome.is_handled() {
-                return Some(if outcome == TextEditOutcome::TextChanged {
-                    self.flush_focused_config_input()
-                } else {
-                    vec![HostAction::NotifyPluginUi]
-                });
+            let action = {
+                let mut st = self.shared.write();
+                FormKeyDispatch::dispatch_keystroke(
+                    keystroke,
+                    Some(st.inputs.field_mut(focus)),
+                    false,
+                    cx,
+                )
+            };
+            match action {
+                FormKeyAction::Dismiss => {
+                    self.shared.write().inputs.focused = None;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                FormKeyAction::Submit => {
+                    return Some(match focus {
+                        RecorderInputFocus::NewHostPattern => {
+                            self.process_message(RecorderMessage::AddHostPolicy, window, cx)
+                        }
+                        RecorderInputFocus::NewCustomRegex => {
+                            self.process_message(RecorderMessage::AddCustomRegex, window, cx)
+                        }
+                        RecorderInputFocus::ReplayFilePath => {
+                            self.process_message(RecorderMessage::LoadReplayFromPathInput, window, cx)
+                        }
+                        _ => self.flush_focused_config_input(),
+                    });
+                }
+                FormKeyAction::Edited(outcome) => {
+                    return Some(if outcome == TextEditOutcome::TextChanged {
+                        self.flush_focused_config_input()
+                    } else {
+                        vec![HostAction::NotifyPluginUi]
+                    });
+                }
+                FormKeyAction::FocusNext | FormKeyAction::FocusPrev | FormKeyAction::Consumed => {}
             }
         }
 
         if replay_open {
-            match keystroke.key.as_str() {
-                "escape" => {
-                    return Some(self.process_message(
-                        RecorderMessage::CloseReplayOverlay,
-                        window,
-                        cx,
-                    ));
-                }
-                "space" => {
-                    return Some(self.process_message(
-                        RecorderMessage::ReplayTogglePlay,
-                        window,
-                        cx,
-                    ));
-                }
-                _ => {}
+            if pawsh_ui::is_escape_key(keystroke) {
+                return Some(self.process_message(
+                    RecorderMessage::CloseReplayOverlay,
+                    window,
+                    cx,
+                ));
+            }
+            if keystroke.key == "space"
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+            {
+                return Some(self.process_message(
+                    RecorderMessage::ReplayTogglePlay,
+                    window,
+                    cx,
+                ));
             }
         }
         None
@@ -952,13 +914,7 @@ impl UiPlugin for RecorderUiPlugin {
         }
         let st = self.shared.read();
         let focus = st.inputs.focused?;
-        Some(
-            st.inputs
-                .field(focus)
-                .selected_text()
-                .unwrap_or("")
-                .to_string(),
-        )
+        Some(FormKeyDispatch::handle_copy(st.inputs.field(focus), false))
     }
 
     fn handle_paste(
@@ -970,7 +926,7 @@ impl UiPlugin for RecorderUiPlugin {
             return None;
         }
         let focus = self.shared.read().inputs.focused?;
-        self.shared.write().inputs.field_mut(focus).insert_str(text);
+        FormKeyDispatch::handle_paste(self.shared.write().inputs.field_mut(focus), text);
         Some(self.flush_focused_config_input())
     }
 
@@ -996,6 +952,7 @@ impl UiPlugin for RecorderUiPlugin {
             )
         };
 
+        let seg_h = view.chrome_metrics().status_segment_h;
         let mut segments = Vec::new();
         if let Some(rec) = badge {
             let time_str = format_duration_mmss(rec.elapsed_secs);
@@ -1014,22 +971,18 @@ impl UiPlugin for RecorderUiPlugin {
             segments.push(
                 div()
                     .id("recorder-status-rec-badge")
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(4.0))
+                    .h(ui_rem(seg_h))
+                    .px(ui_rem(6.0))
+                    .rounded(ui_rem(ct.radius_xs))
                     .bg(bg)
                     .border_1()
                     .border_color(border)
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(ui_rem(5.0))
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
-                        sink_click(
-                            HostAction::InvokeCommand(CommandId::from(CMD_TOGGLE_RECORDING)),
-                            window,
-                            cx,
-                        );
+                        sink_click(HostAction::invoke_command(CMD_TOGGLE_RECORDING), window, cx);
                     })
                     .child(
                         StatusDot::from_tone(tone, ct)
@@ -1053,19 +1006,17 @@ impl UiPlugin for RecorderUiPlugin {
             segments.push(
                 div()
                     .id("recorder-status-autolog-badge")
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(px(4.0))
+                    .h(ui_rem(seg_h))
+                    .px(ui_rem(5.0))
+                    .rounded(ui_rem(ct.radius_xs))
                     .bg(bg)
                     .border_1()
                     .border_color(border)
+                    .flex()
+                    .items_center()
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
-                        sink_open(
-                            HostAction::OpenSettingsTab(TAB_RECORDER.to_string()),
-                            window,
-                            cx,
-                        );
+                        sink_open(HostAction::open_settings_tab(TAB_RECORDER), window, cx);
                     })
                     .child(
                         div()

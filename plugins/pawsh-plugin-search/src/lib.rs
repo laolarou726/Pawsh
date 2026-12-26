@@ -22,11 +22,13 @@ use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    PluginActivateContext, PluginActions, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::{
-    HostActionSink, IconName, PaneOverlayContext, TextEditOutcome, UiPlugin, WorkspaceRenderView,
+    FormKeyDispatch, HostActionSink, IconName, PaneOverlayContext, TextEditOutcome, UiPlugin,
+    WorkspaceRenderView, is_escape_key,
 };
 use std::any::Any;
 use std::cell::RefCell;
@@ -35,6 +37,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub const PLUGIN_ID: &str = "pawsh.search";
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 pub const TAB_SEARCH: &str = "search";
 
 pub const CMD_OPEN: &str = "search.open";
@@ -174,13 +177,6 @@ impl SearchUiPlugin {
         }
     }
 
-    fn save_config_action(config: SearchPluginConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: config.to_toml(),
-        }
-    }
-
     fn ensure_wakeup_task(&mut self, window: &mut Window, cx: &mut App) {
         if self.wakeup_task.is_some() || cx.is_test() {
             return;
@@ -279,12 +275,12 @@ impl SearchUiPlugin {
             SearchMessage::Close(session_id) => self.coordinator.close_for_session(session_id),
             SearchMessage::SetConfig(cfg) => {
                 self.coordinator.inner.write().config = cfg;
-                vec![Self::save_config_action(cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
             SearchMessage::ResetDefaults => {
                 let cfg = SearchPluginConfig::default();
                 self.coordinator.inner.write().config = cfg;
-                vec![Self::save_config_action(cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
         }
     }
@@ -441,12 +437,7 @@ impl UiPlugin for SearchUiPlugin {
         }
 
         // Pressing Escape while search is focused closes the search bar and frees its cache.
-        if keystroke.key == "escape"
-            && !keystroke.modifiers.control
-            && !keystroke.modifiers.alt
-            && !keystroke.modifiers.platform
-            && is_focused
-        {
+        if is_escape_key(keystroke) && is_focused {
             return Some(self.coordinator.close_for_session(sid));
         }
 
@@ -470,6 +461,7 @@ impl UiPlugin for SearchUiPlugin {
             && !keystroke.modifiers.control
             && !keystroke.modifiers.alt
             && !keystroke.modifiers.platform
+            && !keystroke.modifiers.function
         {
             let forward = !keystroke.modifiers.shift;
             return Some(self.coordinator.step_match(sid, forward));
@@ -501,7 +493,7 @@ impl UiPlugin for SearchUiPlugin {
         if !sess.open || !sess.input_focused {
             return None;
         }
-        Some(sess.input.copy_text(false).unwrap_or_default())
+        Some(FormKeyDispatch::handle_copy(&sess.input, false))
     }
 
     fn handle_paste(
@@ -520,7 +512,7 @@ impl UiPlugin for SearchUiPlugin {
             if !sess.open || !sess.input_focused {
                 return None;
             }
-            sess.input.insert_single_line(text)
+            FormKeyDispatch::handle_paste(&mut sess.input, text)
         };
         if changed {
             self.coordinator.schedule_search(sid, true);

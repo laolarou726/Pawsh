@@ -3,7 +3,7 @@
 
 use crate::i18n::BroadcastKey;
 use crate::state::{BroadcastMessage, BroadcastState, collect_targets, is_prod_env_tag};
-use crate::{CMD_TOGGLE_BROADCAST, PLUGIN_ID};
+use crate::{ACTIONS, CMD_TOGGLE_BROADCAST};
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels,
@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use parking_lot::Mutex;
 use pawsh_core::{CoreKey, SessionId, WindowId};
-use pawsh_plugin_api::{BroadcastTargetInfo, CommandId, HostAction};
+use pawsh_plugin_api::{BroadcastTargetInfo, HostAction};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, Divider, IconButton,
     StatusDot, TextInput, Tone,
@@ -23,7 +23,7 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_TOOLBAR, IconName,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_TOOLBAR, IconName,
     PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::collections::HashSet;
@@ -32,23 +32,13 @@ use std::sync::Arc;
 
 const BAR_SLIDE_TRAVEL_PX: f32 = 14.0;
 
-/// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
-#[inline]
-pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    view.effective_motion()
-}
-
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: BroadcastMessage,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -135,7 +125,7 @@ pub fn render_titlebar_toggle(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let active = state.broadcast_open;
     let targets = active.then(|| collect_targets(view));
     let selected_count = targets.as_ref().map_or(state.selected_sessions.len(), |t| {
@@ -161,7 +151,7 @@ pub fn render_titlebar_toggle(
             .motion(motion)
             .on_click(move |window, cx| {
                 toggle_sink(
-                    HostAction::InvokeCommand(CommandId::new(CMD_TOGGLE_BROADCAST)),
+                    HostAction::invoke_command(CMD_TOGGLE_BROADCAST),
                     window,
                     cx,
                 );
@@ -170,15 +160,15 @@ pub fn render_titlebar_toggle(
     } else {
         IconButton::new("titlebar-broadcast-toggle", IconName::Radio, ct)
             .variant(ButtonVariant::Ghost)
-            .box_size(26.0)
+            .box_size(view.chrome_metrics().titlebar_btn_box)
             .icon_size(ICON_TOOLBAR)
-            .radius(6.0)
+            .radius(ct.radius_sm)
             .active(active)
             .tooltip(tooltip)
             .motion(motion)
             .on_click(move |window, cx| {
                 toggle_sink(
-                    HostAction::InvokeCommand(CommandId::new(CMD_TOGGLE_BROADCAST)),
+                    HostAction::invoke_command(CMD_TOGGLE_BROADCAST),
                     window,
                     cx,
                 );
@@ -208,7 +198,8 @@ pub fn render_broadcast_bar_with_presence(
         return None;
     }
 
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
+    let scale = view.scale();
     let bar_div = build_broadcast_bar_div(state, view, motion, sink);
 
     Some(
@@ -224,7 +215,7 @@ pub fn render_broadcast_bar_with_presence(
                 } else {
                     0.0
                 };
-                PrepaintMotionElement::new(bar_div.opacity(p), point(px(0.0), px(offset_y)), true)
+                PrepaintMotionElement::new(bar_div.opacity(p), point(px(0.0), scale.to_px(offset_y)), true)
                     .into_any_element()
             })),
         }
@@ -239,7 +230,7 @@ pub fn render_broadcast_bar(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     build_broadcast_bar_div(state, view, motion, sink).motion_enter(
         "pawsh-broadcast-bar-enter",
         &motion,
@@ -258,7 +249,6 @@ fn build_broadcast_bar_div(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let targets = collect_targets(view);
 
     let total_count = targets.len();
@@ -465,21 +455,21 @@ fn build_broadcast_bar_div(
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
-        .px(px(12.0))
-        .py(px(8.0))
-        .bg(glass.status_bar_bg)
+        .px(ui_rem(12.0))
+        .py(ui_rem(8.0))
+        .bg(theme.status_bar_bg)
         .border_t_1()
         .border_color(if prod_count > 0 {
-            glass.danger_border
+            theme.danger_border()
         } else {
             ct.border_divider
         })
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(AcrylicBackdrop::new(
             AcrylicSurfaceKind::DockedPanel,
-            glass.status_bar_bg,
+            theme.status_bar_bg,
             ct,
         ))
         .child(
@@ -489,7 +479,7 @@ fn build_broadcast_bar_div(
                 .items_center()
                 .justify_between()
                 .flex_wrap()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(header_left)
                 .child(quick_actions),
         )
@@ -559,10 +549,7 @@ fn build_broadcast_bar_div(
                 .on_focus(dispatch_msg(sink, BroadcastMessage::FocusInput))
                 .on_selection_change(move |anchor, cursor, window, cx| {
                     sel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            BroadcastMessage::SetSelection { anchor, cursor },
-                        ),
+                        ACTIONS.message(BroadcastMessage::SetSelection { anchor, cursor }),
                         window,
                         cx,
                     );
@@ -573,8 +560,7 @@ fn build_broadcast_bar_div(
     let send_targets = targets.clone();
     let ctrl_c_targets = targets;
     let can_send = selected_count > 0 && !prod_blocked;
-    let vw = f32::from(view.viewport_size.width);
-    let show_clear_btn = vw <= 1.0 || vw >= 680.0 * view.ui_scale();
+    let show_clear_btn = view.viewport_metrics().is_at_least_design_width(680.0);
 
     let send_btn = div()
         .flex_shrink_0()
@@ -736,14 +722,14 @@ fn render_target_chip(
                         .max_w(ui_rem(220.0))
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .px(px(7.0))
-                        .rounded(px(theme.radius_sm))
+                        .px(ui_rem(7.0))
+                        .rounded(ui_rem(theme.radius_sm))
                         .bg(bg)
                         .border_1()
                         .border_color(border)
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .text_size(ui_rem(11.0))
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
@@ -810,7 +796,7 @@ pub fn render_pane_broadcast_overlay(
 
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let is_prod = is_prod_env_tag(ctx.target.env_tag.as_deref());
     let tone = if is_prod { Tone::Danger } else { Tone::Accent };
     let badge_rgb = if is_prod {

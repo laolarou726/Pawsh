@@ -25,16 +25,27 @@ use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
     CommandExecutionContext, CommandId, CommandInterceptDecision, CommandSpec,
     EnvironmentStylePolicy, GuardSeverity, HookFlags, HostAction, HostEvent, PawshPlugin,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    PluginActivateContext, PluginActions, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::components::TextEditOutcome;
-use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormKeyDispatch, HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView,
+    is_escape_key,
+};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
 
 pub const PLUGIN_ID: &str = "pawsh.env_isolation";
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+const RULE_EDIT_FIELDS: [EditField; 4] = [
+    EditField::Name,
+    EditField::BadgeLabel,
+    EditField::TagAliases,
+    EditField::HostPatterns,
+];
 pub const TAB_ENV_ISOLATION: &str = "env_isolation";
 pub const CMD_TOGGLE_ISOLATION: &str = "env_isolation.toggle";
 pub const CMD_TOGGLE_WATERMARK: &str = "env_isolation.toggle_watermark";
@@ -220,10 +231,7 @@ pub struct EnvIsolationUiPlugin {
 impl EnvIsolationUiPlugin {
     fn save_and_refresh(config: &EnvIsolationConfig) -> Vec<HostAction> {
         vec![
-            HostAction::SavePluginConfig {
-                plugin_id: PluginId::from(PLUGIN_ID),
-                config: config.to_toml(),
-            },
+            ACTIONS.save_config(config.to_toml()),
             HostAction::RefreshEnvironment,
             HostAction::NotifyPluginUi,
         ]
@@ -412,7 +420,7 @@ impl EnvIsolationUiPlugin {
                 let next = !self.shared.read().config.enable_watermark;
                 self.process_message(EnvIsolationMessage::SetWatermark(next))
             }
-            CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_ENV_ISOLATION.to_string())],
+            CMD_OPEN_SETTINGS => vec![HostAction::open_settings_tab(TAB_ENV_ISOLATION)],
             _ => Vec::new(),
         }
     }
@@ -432,11 +440,11 @@ impl EnvIsolationUiPlugin {
         if guard.guard_pattern_focused && guard.editor.is_none() {
             let key = keystroke.key.as_str();
             let mods = &keystroke.modifiers;
-            if key == "escape" {
+            if is_escape_key(keystroke) {
                 guard.guard_pattern_focused = false;
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
-            if key == "enter" {
+            if FormKeyDispatch::is_submit_key(keystroke) {
                 let pattern = guard.guard_pattern_input.text().trim().to_string();
                 if pattern.is_empty() {
                     guard.guard_pattern_focused = false;
@@ -503,7 +511,7 @@ impl EnvIsolationUiPlugin {
         let key = keystroke.key.as_str();
         let mods = &keystroke.modifiers;
 
-        if key == "escape" || key == "enter" {
+        if is_escape_key(keystroke) || FormKeyDispatch::is_submit_key(keystroke) {
             if let Some(ed) = guard.editor.take()
                 && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
             {
@@ -513,22 +521,12 @@ impl EnvIsolationUiPlugin {
             return Some(Self::save_and_refresh(&guard.config));
         }
 
-        if key == "tab" {
-            if let Some(ed) = guard.editor.as_mut() {
-                ed.focused_field = match (ed.focused_field, mods.shift) {
-                    (EditField::Name, false) | (EditField::TagAliases, true) => {
-                        EditField::BadgeLabel
-                    }
-                    (EditField::BadgeLabel, false) | (EditField::HostPatterns, true) => {
-                        EditField::TagAliases
-                    }
-                    (EditField::TagAliases, false) | (EditField::Name, true) => {
-                        EditField::HostPatterns
-                    }
-                    (EditField::HostPatterns, false) | (EditField::BadgeLabel, true) => {
-                        EditField::Name
-                    }
-                };
+        if let Some(reverse) = FormKeyDispatch::tab_direction(keystroke) {
+            if let Some(ed) = guard.editor.as_mut()
+                && let Some(next) =
+                    FormKeyDispatch::cycle_focus(&RULE_EDIT_FIELDS, Some(ed.focused_field), reverse)
+            {
+                ed.focused_field = next;
             }
             return Some(vec![HostAction::NotifyPluginUi]);
         }
@@ -684,13 +682,13 @@ impl EnvIsolationUiPlugin {
         }
         let mut guard = self.shared.write();
         if guard.guard_pattern_focused && guard.editor.is_none() {
-            if guard.guard_pattern_input.insert_single_line(text) {
+            if FormKeyDispatch::handle_paste(&mut guard.guard_pattern_input, text) {
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
             return Some(Vec::new());
         }
         let ed = guard.editor.as_mut()?;
-        if !ed.active_edit_mut().insert_single_line(text) {
+        if !FormKeyDispatch::handle_paste(ed.active_edit_mut(), text) {
             return Some(Vec::new());
         }
         let snapshot = ed.clone();
@@ -847,15 +845,13 @@ impl UiPlugin for EnvIsolationUiPlugin {
         }
         let guard = self.shared.read();
         if guard.guard_pattern_focused && guard.editor.is_none() {
-            return Some(
-                guard
-                    .guard_pattern_input
-                    .copy_text(false)
-                    .unwrap_or_default(),
-            );
+            return Some(FormKeyDispatch::handle_copy(
+                &guard.guard_pattern_input,
+                false,
+            ));
         }
         let ed = guard.editor.as_ref()?;
-        Some(ed.active_edit().copy_text(false).unwrap_or_default())
+        Some(FormKeyDispatch::handle_copy(ed.active_edit(), false))
     }
 
     fn handle_paste(
@@ -1260,6 +1256,31 @@ mod tests {
                 .as_deref(),
             Some("CAN")
         );
+
+        // Shift+Tab cycles backward and modified Ctrl+Tab / Ctrl+Enter are ignored cleanly.
+        let ks_shift_tab = Keystroke {
+            modifiers: Modifiers::shift(),
+            key: "tab".to_string(),
+            key_char: None,
+        };
+        assert!(
+            ui.process_key_down(&ks_shift_tab, true, Some(TAB_ENV_ISOLATION))
+                .is_some()
+        );
+        assert_eq!(
+            shared.read().editor.as_ref().unwrap().focused_field,
+            EditField::Name
+        );
+        let ks_ctrl_enter = Keystroke {
+            modifiers: Modifiers::control(),
+            key: "enter".to_string(),
+            key_char: None,
+        };
+        assert!(
+            ui.process_key_down(&ks_ctrl_enter, true, Some(TAB_ENV_ISOLATION))
+                .is_none()
+        );
+        assert!(shared.read().editor.is_some());
     }
 
     #[test]

@@ -10,15 +10,17 @@ use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
 use crate::overlay::platform_ai_shortcut;
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
-use pawsh_plugin_api::HostAction;
+use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, SecretInput,
-    SectionHeader, SettingsGroup, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, SecretInput, SectionHeader,
+    SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, labeled_field, labeled_input};
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Snapshot captured outside locks before building Preferences GPUI elements.
 pub struct AiSettingsSnapshot {
@@ -54,11 +56,7 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -173,19 +171,15 @@ pub fn render_settings_tab(
             ))
             .on_selection_change(move |anchor, cursor, window, cx| {
                 sink_sel(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        AiMessage::SetSelection {
-                            focus: AiInputFocus::SettingsModel,
-                            anchor,
-                            cursor,
-                        },
-                    ),
+                    ACTIONS.message(AiMessage::SetSelection {
+                        focus: AiInputFocus::SettingsModel,
+                        anchor,
+                        cursor,
+                    }),
                     window,
                     cx,
                 );
             })
-            .into_any_element()
     };
 
     let base_url_input = {
@@ -203,27 +197,23 @@ pub fn render_settings_tab(
             ))
             .on_selection_change(move |anchor, cursor, window, cx| {
                 sink_sel(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        AiMessage::SetSelection {
-                            focus: AiInputFocus::SettingsBaseUrl,
-                            anchor,
-                            cursor,
-                        },
-                    ),
+                    ACTIONS.message(AiMessage::SetSelection {
+                        focus: AiInputFocus::SettingsBaseUrl,
+                        anchor,
+                        cursor,
+                    }),
                     window,
                     cx,
                 );
             })
-            .into_any_element()
     };
 
     let mut provider_card = Card::new(ct)
         .gap(10.0)
         .motion(motion)
         .child(provider_chips)
-        .child(labeled_field(view.msg(AiKey::FieldModel), model_input, ct))
-        .child(labeled_field(
+        .child(labeled_input(view.msg(AiKey::FieldModel), model_input, ct))
+        .child(labeled_input(
             view.msg(AiKey::FieldBaseUrl),
             base_url_input,
             ct,
@@ -295,24 +285,17 @@ pub fn render_settings_tab(
         .on_toggle_reveal(dispatch(sink, AiMessage::ToggleRevealApiKey))
         .on_selection_change(move |anchor, cursor, window, cx| {
             sink_sel(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    AiMessage::SetSelection {
-                        focus: AiInputFocus::SettingsApiKey,
-                        anchor,
-                        cursor,
-                    },
-                ),
+                ACTIONS.message(AiMessage::SetSelection {
+                    focus: AiInputFocus::SettingsApiKey,
+                    anchor,
+                    cursor,
+                }),
                 window,
                 cx,
             );
         });
 
-        cred_card = cred_card.child(labeled_field(
-            view.msg(AiKey::FieldApiKey),
-            secret_input.into_any_element(),
-            ct,
-        ));
+        cred_card = cred_card.child(labeled_field(view.msg(AiKey::FieldApiKey), secret_input, ct));
     }
 
     let test_label = if snap.testing_connection {
@@ -420,26 +403,4 @@ pub fn render_settings_tab(
         );
 
     root.into_any_element()
-}
-
-fn labeled_field(
-    label: impl Into<SharedString>,
-    input: AnyElement,
-    ct: &ComponentTheme,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ct.text_muted)
-                .child(label.into()),
-        )
-        .child(input)
-        .into_any_element()
 }

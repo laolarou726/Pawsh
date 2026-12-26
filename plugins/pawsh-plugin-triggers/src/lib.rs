@@ -27,8 +27,7 @@ pub use engine::{
     SessionLogActionMode, SessionMatchMetadata, TriggerAction, TriggerActionKind,
     TriggerCompileError, TriggerMatch, TriggerMatchMode, TriggerMatcherEngine, TriggerRule,
     TriggerScope, TriggerScopeKind, expand_capture_template, expand_escape_sequences,
-    extract_safe_literal_prefilter, glob_match_ci, render_send_text_bytes,
-    validate_trigger_pattern,
+    extract_safe_literal_prefilter, render_send_text_bytes, validate_trigger_pattern,
 };
 pub use guardrails::{
     DEFAULT_ACTION_COOLDOWN_MS, DEFAULT_ACTION_MAX_PER_MINUTE, DEFAULT_MAX_CONSECUTIVE_AUTO_SENDS,
@@ -41,8 +40,8 @@ pub use state::{
     MIN_BADGE_TTL_MS, RuleTestResult, SYNC_SCHEMA_VERSION, SYNC_SCOPE_ID, SessionEnvOverride,
     TriggerAuditEntry, TriggerEditField, TriggerFireOutcome, TriggerNotificationEvent,
     TriggerOutputObserver, TriggerRuleEditor, TriggersConfig, TriggersMessage, TriggersRuntime,
-    TriggersSharedState, TriggersSyncBundle, TriggersSyncContributor, current_unix_ms,
-    parse_csv_patterns, resolve_preset_style, summarize_action_preview,
+    TriggersSharedState, TriggersSyncBundle, TriggersSyncContributor, parse_csv_patterns,
+    resolve_preset_style, summarize_action_preview,
 };
 
 use crate::i18n::TriggersKey;
@@ -53,15 +52,15 @@ use gpui_kit::{
 use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, EnvironmentStylePolicy, HookFlags, HostAction, HostEvent,
-    KeybindingSpec, NotificationUrgency, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    SettingsSearchItem, SettingsTabDescriptor, SyncContributor, TerminalOutputObserver,
-    TerminalOutputObserverRegistry,
+    KeybindingSpec, NotificationUrgency, PawshPlugin, PluginActivateContext, PluginActions,
+    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, SyncContributor,
+    TerminalOutputObserver, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::{TextEditOutcome, Toast, Tone};
 use pawsh_ui::{
-    HostActionSink, IconName, PaneOverlayContext, TabSummary, UiPlugin, WorkspaceRenderView,
-    contrast_fg_for, rgb_to_hsla,
+    FormKeyDispatch, HostActionSink, IconName, PaneOverlayContext, TabSummary, UiPlugin,
+    ViewportScaleMetrics, WorkspaceRenderView, contrast_fg_for, is_escape_key, rgb_to_hsla,
 };
 use std::any::Any;
 use std::path::Path;
@@ -71,6 +70,8 @@ use uuid::Uuid;
 
 /// Canonical plugin identifier for Pawsh's Output Triggers & Automation plugin.
 pub const PLUGIN_ID: &str = "pawsh.triggers";
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Settings tab slug rendered inside Core's Preferences drawer.
 pub const TAB_TRIGGERS: &str = "triggers";
@@ -559,7 +560,7 @@ impl TriggersUiPlugin {
         let mut actions = Vec::new();
         if persist_and_rebuild {
             self.shared.rebuild_engine();
-            let save = self.shared.read().save_config_action();
+            let save = ACTIONS.save_config(self.shared.read().config.to_toml());
             actions.push(save);
         }
         if refresh_env {
@@ -580,7 +581,7 @@ impl TriggersUiPlugin {
             }
         }
         self.shared.rebuild_engine();
-        let save = self.shared.read().save_config_action();
+        let save = ACTIONS.save_config(self.shared.read().config.to_toml());
         vec![save, HostAction::NotifyPluginUi]
     }
 }
@@ -666,7 +667,7 @@ impl UiPlugin for TriggersUiPlugin {
         _cx: &mut App,
     ) -> Vec<HostAction> {
         match command_id.as_str() {
-            CMD_OPEN_MANAGER => vec![HostAction::OpenSettingsTab(TAB_TRIGGERS.to_string())],
+            CMD_OPEN_MANAGER => vec![HostAction::open_settings_tab(TAB_TRIGGERS)],
             CMD_TOGGLE_ENABLED => {
                 let next = !self.shared.read().config.enabled;
                 self.process_message(TriggersMessage::SetMasterEnabled(next))
@@ -686,14 +687,13 @@ impl UiPlugin for TriggersUiPlugin {
             return None;
         }
         let field = self.shared.read().focused_field?;
-        let key = keystroke.key.as_str();
 
-        if key == "escape" {
+        if is_escape_key(keystroke) {
             self.shared.write().focused_field = None;
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
-        if key == "enter"
+        if FormKeyDispatch::is_submit_key(keystroke)
             && matches!(
                 field,
                 TriggerEditField::TesterLine | TriggerEditField::TesterHost
@@ -739,7 +739,7 @@ impl UiPlugin for TriggersUiPlugin {
             TriggerEditField::TesterHost => &guard.tester_host,
             other => guard.editor.as_ref()?.edit_for(other)?,
         };
-        Some(edit.copy_text(false).unwrap_or_default())
+        Some(FormKeyDispatch::handle_copy(edit, false))
     }
 
     fn handle_paste(
@@ -751,14 +751,17 @@ impl UiPlugin for TriggersUiPlugin {
             return None;
         }
         let field = self.shared.read().focused_field?;
-        {
+        let changed = {
             let mut guard = self.shared.write();
             let edit = match field {
                 TriggerEditField::TesterLine => &mut guard.tester_line,
                 TriggerEditField::TesterHost => &mut guard.tester_host,
                 other => guard.editor.as_mut()?.edit_for_mut(other)?,
             };
-            edit.insert_single_line(text);
+            FormKeyDispatch::handle_paste(edit, text)
+        };
+        if !changed {
+            return Some(Vec::new());
         }
         if matches!(
             field,
@@ -843,7 +846,7 @@ impl UiPlugin for TriggersUiPlugin {
             self.shared.sync_env_policy(view.services);
         }
         let sid = tab.focused_session_id?;
-        let now_ms = current_unix_ms();
+        let now_ms = pawsh_core::time::unix_epoch_ms();
         let badge = self.shared.active_badge_for(sid, now_ms)?;
         let bg = rgb_to_hsla(badge.color, 1.0);
         let fg = contrast_fg_for(bg);
@@ -879,7 +882,7 @@ impl UiPlugin for TriggersUiPlugin {
         if self.shared.take_env_policy_dirty() {
             self.shared.sync_env_policy(view.services);
         }
-        let now_ms = current_unix_ms();
+        let now_ms = pawsh_core::time::unix_epoch_ms();
         let mut elements = Vec::new();
         let inset_right = ctx.scrollbar_inset_px + 10.0;
 
@@ -935,19 +938,19 @@ impl UiPlugin for TriggersUiPlugin {
             let progress = (remaining as f32 / total as f32).clamp(0.0, 1.0);
             let dismiss_sink = Rc::clone(sink);
             let sid = ctx.session_id;
-            let pane_w = f32::from(ctx.pane_bounds.size.width);
-            let scale = view.ui_scale();
-            let toast_max_w = if pane_w.is_finite() && pane_w > 40.0 {
-                (pane_w - inset_right - 16.0).clamp(180.0, 320.0 * scale)
+            let pane_metrics =
+                ViewportScaleMetrics::new(ctx.pane_bounds.size, view.viewport_metrics().scale);
+            let toast_max_w = if pane_metrics.viewport_width_px() > 40.0 {
+                pane_metrics.clamp_width_px(320.0, 180.0, 320.0, inset_right + 16.0)
             } else {
-                320.0 * scale
+                pane_metrics.scale.to_px(320.0)
             };
             elements.push(
                 div()
                     .absolute()
                     .bottom(px(12.0))
                     .right(px(inset_right))
-                    .w(px(toast_max_w))
+                    .w(toast_max_w)
                     .child(
                         Toast::new(
                             SharedString::from(format!("trig-toast-{}", toast.tag)),
@@ -961,10 +964,7 @@ impl UiPlugin for TriggersUiPlugin {
                         .motion(motion)
                         .on_dismiss(move |window, cx| {
                             dismiss_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    TriggersMessage::DismissToast(sid),
-                                ),
+                                ACTIONS.message(TriggersMessage::DismissToast(sid)),
                                 window,
                                 cx,
                             );

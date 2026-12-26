@@ -22,7 +22,7 @@ use crate::types::{
 };
 use memchr::memmem;
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::SessionId;
+use pawsh_core::{SessionId, usize_to_i32_sat};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -329,11 +329,6 @@ fn partial_top_k(scored: &mut Vec<(i32, usize)>, limit: usize) {
         scored.truncate(limit);
     }
     scored.sort_unstable_by(cmp);
-}
-
-#[inline]
-fn usize_to_i32_sat(v: usize) -> i32 {
-    i32::try_from(v).unwrap_or(i32::MAX)
 }
 
 #[inline]

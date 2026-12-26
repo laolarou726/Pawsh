@@ -5,7 +5,7 @@
 //! Speed Control (`0.5x`, `1x`, `1.5x`, `2x`, `4x`), elapsed/total duration, markers,
 //! recent recordings browser, and one-click session export actions.
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::i18n::RecorderKey;
 use crate::replay::{RecordingFileEntry, ReplayMarker, ReplaySpeed, format_duration_mmss};
 use crate::state::{RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderState};
@@ -14,7 +14,6 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::{CellFlags, ColorSpec, PackedColor, TerminalRow, TerminalSnapshot};
-use pawsh_plugin_api::HostAction;
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, EmptyState,
@@ -153,11 +152,7 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -171,12 +166,9 @@ pub fn render_replay_overlay(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
     let modal_w = 960.0_f32;
     let modal_max_h = 700.0_f32;
-    let logical_vw = if vw > 1.0 { vw / scale } else { 960.0 };
-    let stacked_layout = logical_vw < 760.0;
+    let stacked_layout = view.viewport_metrics().design_width_or(960.0) < 760.0;
 
     // Quick export toolbar row for the active live session
     let mut top_bar = div()
@@ -213,14 +205,11 @@ pub fn render_replay_overlay(
                             let sink = Rc::clone(sink);
                             move |anchor, cursor, window, cx| {
                                 sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        RecorderMessage::SetSelection {
-                                            focus: RecorderInputFocus::ReplayFilePath,
-                                            anchor,
-                                            cursor,
-                                        },
-                                    ),
+                                    ACTIONS.message(RecorderMessage::SetSelection {
+                                        focus: RecorderInputFocus::ReplayFilePath,
+                                        anchor,
+                                        cursor,
+                                    }),
                                     window,
                                     cx,
                                 );
@@ -580,7 +569,7 @@ fn render_replay_stage(
         let sink = Rc::clone(sink);
         Rc::new(move |norm, window, cx| {
             sink(
-                HostAction::plugin_message(PLUGIN_ID, RecorderMessage::ReplaySeekNormalized(norm)),
+                ACTIONS.message(RecorderMessage::ReplaySeekNormalized(norm)),
                 window,
                 cx,
             );

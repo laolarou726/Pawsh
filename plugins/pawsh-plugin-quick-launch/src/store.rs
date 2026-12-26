@@ -5,15 +5,12 @@ use crate::state::{QuickLaunchHistoryFile, build_local_folder_entry};
 use parking_lot::Mutex;
 use pawsh_config::RecentWorkspacesStore;
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Filename stored inside Pawsh's `<config_root>` directory.
 pub const QUICK_LAUNCH_HISTORY_FILENAME: &str = "quick_launch_history.json";
 
 static STORE_IO_LOCK: Mutex<()> = Mutex::new(());
-static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Atomic persistence store for [`QuickLaunchHistoryFile`].
 #[derive(Clone, Debug)]
@@ -87,7 +84,7 @@ impl QuickLaunchStore {
         }
         let payload = serde_json::to_vec_pretty(state)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        atomic_write_bytes(&self.path, &payload)
+        pawsh_core::fs::atomic_write(&self.path, &payload)
     }
 
     fn read_unlocked(&self) -> Option<QuickLaunchHistoryFile> {
@@ -117,47 +114,6 @@ impl QuickLaunchStore {
                 );
                 None
             }
-        }
-    }
-}
-
-/// Atomically writes `bytes` to `target` using a unique temp file in the same directory + rename.
-pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("quick_launch");
-    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = target.with_file_name(tmp_name);
-
-    {
-        let mut file = std::fs::File::create(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-
-    match std::fs::rename(&tmp_path, target) {
-        Ok(()) => Ok(()),
-        Err(rename_err) => {
-            #[cfg(target_os = "windows")]
-            {
-                // On Windows, `rename` can occasionally fail if an indexer holds the destination
-                // momentarily; remove-then-rename fallback cleanly replaces the target.
-                if target.exists() {
-                    let _ = std::fs::remove_file(target);
-                    if std::fs::rename(&tmp_path, target).is_ok() {
-                        return Ok(());
-                    }
-                }
-            }
-            let _ = std::fs::remove_file(&tmp_path);
-            Err(rename_err)
         }
     }
 }

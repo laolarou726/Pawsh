@@ -20,7 +20,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::{HighlightSpan, RgbColor, RowHighlighter};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
     IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
@@ -31,9 +31,12 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, rgb_to_hsla,
+    HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, labeled_field,
+    labeled_input, rgb_to_hsla,
 };
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 const PREVIEW_LINES: &[&str] = &[
     "2026-06-15T12:34:56Z ERROR HTTP 502 from 10.0.4.21 https://api.prod.internal/v1",
@@ -86,11 +89,7 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -101,14 +100,11 @@ fn dispatch_selection(
     let sink = Rc::clone(sink);
     move |anchor, cursor, window, cx| {
         sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                HighlighterMessage::SetFieldSelection {
-                    field,
-                    anchor,
-                    cursor,
-                },
-            ),
+            ACTIONS.message(HighlighterMessage::SetFieldSelection {
+                field,
+                anchor,
+                cursor,
+            }),
             window,
             cx,
         );
@@ -683,10 +679,8 @@ fn render_rule_editor(
     };
 
     // Name & Pattern text fields
-    let name_field = labeled_field(
+    let name_field = labeled_input(
         view.msg(HighlighterKey::FieldName),
-        name_focused,
-        theme,
         TextInput::from_state("hl-edit-name", name_state, ct)
             .placeholder(view.msg(HighlighterKey::PlaceholderName))
             .focused(name_focused)
@@ -702,11 +696,10 @@ fn render_rule_editor(
                 HighlighterMessage::ClearField(EditField::Name),
             ))
             .on_selection_change(dispatch_selection(sink, EditField::Name)),
+        ct,
     );
-    let pattern_field = labeled_field(
+    let pattern_field = labeled_input(
         view.msg(HighlighterKey::FieldPattern),
-        pattern_focused,
-        theme,
         TextInput::from_state("hl-edit-pattern", pattern_state, ct)
             .placeholder(view.msg(HighlighterKey::PlaceholderPattern))
             .focused(pattern_focused)
@@ -724,6 +717,7 @@ fn render_rule_editor(
                 HighlighterMessage::ClearField(EditField::Pattern),
             ))
             .on_selection_change(dispatch_selection(sink, EditField::Pattern)),
+        ct,
     );
 
     // Kind segmented control (Keyword vs Regex)
@@ -753,13 +747,10 @@ fn render_rule_editor(
             RuleKind::Regex
         };
         sink_kind(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                HighlighterMessage::SetRuleKind {
-                    id: rule_id_kind.clone(),
-                    kind,
-                },
-            ),
+            ACTIONS.message(HighlighterMessage::SetRuleKind {
+                id: rule_id_kind.clone(),
+                kind,
+            }),
             window,
             cx,
         );
@@ -995,60 +986,26 @@ fn render_rule_editor(
     editor
         .child(labeled_field(
             view.msg(HighlighterKey::FieldKind),
-            false,
-            theme,
             div().w_full().min_w(px(0.0)).child(kind_control),
+            ct,
         ))
         .child(labeled_field(
             view.msg(HighlighterKey::FieldOptions),
-            false,
-            theme,
             options_row,
+            ct,
         ))
         .child(labeled_field(
             view.msg(HighlighterKey::FieldStyle),
-            false,
-            theme,
             style_row,
+            ct,
         ))
         .child(fg_section)
         .child(bg_section)
         .child(labeled_field(
             view.msg(HighlighterKey::FieldPriority),
-            false,
-            theme,
             priority_row,
+            ct,
         ))
-        .into_any_element()
-}
-
-fn field_label(label: SharedString, focused: bool, theme: &ResolvedTheme) -> AnyElement {
-    div()
-        .text_size(ui_rem(10.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if focused {
-            theme.components.accent
-        } else {
-            theme.components.text_muted
-        })
-        .child(label)
-        .into_any_element()
-}
-
-fn labeled_field(
-    label: SharedString,
-    focused: bool,
-    theme: &ResolvedTheme,
-    control: impl IntoElement,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(field_label(label, focused, theme))
-        .child(control)
         .into_any_element()
 }
 
@@ -1169,12 +1126,5 @@ fn render_color_picker_row(
 
     row = row.child(div().w(ui_rem(112.0)).flex_shrink_0().child(hex_input));
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .child(field_label(args.label, args.hex_focused, theme))
-        .child(row)
-        .into_any_element()
+    labeled_field(args.label, row, ct).into_any_element()
 }

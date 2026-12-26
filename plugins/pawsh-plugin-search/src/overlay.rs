@@ -4,18 +4,35 @@ use crate::PLUGIN_ID;
 use crate::i18n::SearchKey;
 use crate::state::{PaneSearchSession, SearchMessage, format_match_counter};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, div, px, size,
 };
 use pawsh_core::SessionId;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{ButtonVariant, ControlSize, IconButton, SearchInput, TooltipView};
 use pawsh_ui::motion::{lerp_hsla, with_hover_motion_cx};
-use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, WhenExt, WorkspaceRenderView,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, UiScale, ViewportScaleMetrics,
+    WhenExt, WorkspaceRenderView, ui_rem,
 };
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+fn compute_search_bar_max_width(pane_width_px: f32, right_inset_px: f32, scale: UiScale) -> Pixels {
+    let valid_pane_w = if pane_width_px.is_finite() && pane_width_px > 40.0 {
+        pane_width_px
+    } else {
+        0.0
+    };
+    let pane_metrics = ViewportScaleMetrics::new(size(px(valid_pane_w), px(0.0)), scale);
+    pane_metrics.clamp_width_px(
+        520.0,
+        scale.to_px_f32(200.0),
+        520.0,
+        right_inset_px.max(0.0) + scale.to_px_f32(20.0),
+    )
+}
 
 /// Renders the compact floating search bar anchored to the top-right corner of a terminal pane.
 pub fn render_search_bar(
@@ -54,32 +71,21 @@ pub fn render_search_bar(
     .size(ControlSize::Sm)
     .motion(motion)
     .on_focus(move |window, cx| {
-        focus_sink(
-            HostAction::plugin_message(PLUGIN_ID, SearchMessage::FocusInput(session_id)),
-            window,
-            cx,
-        );
+        focus_sink(ACTIONS.message(SearchMessage::FocusInput(session_id)), window, cx);
     })
     .on_selection_change(move |a, c, window, cx| {
         sel_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                SearchMessage::SetInputSelection {
-                    session_id,
-                    anchor: a,
-                    cursor: c,
-                },
-            ),
+            ACTIONS.message(SearchMessage::SetInputSelection {
+                session_id,
+                anchor: a,
+                cursor: c,
+            }),
             window,
             cx,
         );
     })
     .on_clear(move |window, cx| {
-        clear_sink(
-            HostAction::plugin_message(PLUGIN_ID, SearchMessage::ClearQuery(session_id)),
-            window,
-            cx,
-        );
+        clear_sink(ACTIONS.message(SearchMessage::ClearQuery(session_id)), window, cx);
     });
 
     // Status badge: regex error / searching / "3 / 128" / "No results".
@@ -155,11 +161,7 @@ pub fn render_search_bar(
     .tooltip(view.msg(SearchKey::BarPrevTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
-        prev_sink(
-            HostAction::plugin_message(PLUGIN_ID, SearchMessage::PrevMatch(session_id)),
-            window,
-            cx,
-        );
+        prev_sink(ACTIONS.message(SearchMessage::PrevMatch(session_id)), window, cx);
     });
 
     let next_sink = Rc::clone(sink);
@@ -175,11 +177,7 @@ pub fn render_search_bar(
     .tooltip(view.msg(SearchKey::BarNextTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
-        next_sink(
-            HostAction::plugin_message(PLUGIN_ID, SearchMessage::NextMatch(session_id)),
-            window,
-            cx,
-        );
+        next_sink(ACTIONS.message(SearchMessage::NextMatch(session_id)), window, cx);
     });
 
     let close_sink = Rc::clone(sink);
@@ -194,11 +192,7 @@ pub fn render_search_bar(
     .tooltip(view.msg(SearchKey::BarCloseTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
-        close_sink(
-            HostAction::plugin_message(PLUGIN_ID, SearchMessage::Close(session_id)),
-            window,
-            cx,
-        );
+        close_sink(ACTIONS.message(SearchMessage::Close(session_id)), window, cx);
     });
 
     let border_col = if has_error {
@@ -207,17 +201,14 @@ pub fn render_search_bar(
         comp.border_overlay
     };
 
-    let max_bar_w = if pane_width_px.is_finite() && pane_width_px > 40.0 {
-        (pane_width_px - right_inset_px - 20.0).max(200.0)
-    } else {
-        480.0
-    };
+    let scale = view.scale();
+    let max_bar_w = compute_search_bar_max_width(pane_width_px, right_inset_px, scale);
     let mut bar = div()
         .id(("pawsh-search-bar", session_id.as_u64()))
         .absolute()
         .top(ui_rem(8.0))
-        .right(px(12.0 + right_inset_px))
-        .max_w(px(max_bar_w))
+        .right(px(scale.to_px_f32(12.0) + right_inset_px.max(0.0)))
+        .max_w(max_bar_w)
         .px(ui_rem(8.0))
         .py(ui_rem(5.0))
         .rounded(ui_rem(8.0))
@@ -352,9 +343,34 @@ fn render_option_toggle(
             .tooltip(TooltipView::for_text(tooltip_text, &comp_copy, motion))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
-                sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
+                sink(ACTIONS.message(msg), window, cx);
             })
             .child(label)
     })
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_bar_max_width_scales_with_ui_scale_and_clamps_narrow_panes() {
+        let s1 = UiScale::default();
+        let s2 = UiScale::new(2.0);
+
+        // Unset / tiny pane width falls back to scaled design width instead of raw 480px.
+        assert_eq!(f32::from(compute_search_bar_max_width(0.0, 0.0, s1)), 520.0);
+        assert_eq!(f32::from(compute_search_bar_max_width(0.0, 0.0, s2)), 1040.0);
+
+        // At 2.0x on a 700px pane with 18px scrollbar inset, clamps inside pane minus scaled margin.
+        assert_eq!(
+            f32::from(compute_search_bar_max_width(700.0, 18.0, s2)),
+            700.0 - (18.0 + 40.0)
+        );
+
+        // Never overflows a very narrow split pane (< 200px).
+        let narrow = f32::from(compute_search_bar_max_width(180.0, 18.0, s1));
+        assert!((140.0..=180.0).contains(&narrow), "got {narrow}");
+    }
 }

@@ -4,13 +4,25 @@ use crate::PLUGIN_ID;
 use crate::config::SearchPluginConfig;
 use crate::i18n::SearchKey;
 use crate::state::SearchMessage;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
-use pawsh_plugin_api::HostAction;
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Button, ButtonVariant, ControlSize, SectionHeader, SettingsGroup, ToggleRow,
 };
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+fn dispatch_msg(
+    sink: &HostActionSink,
+    msg: SearchMessage,
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    let sink = Rc::clone(sink);
+    move |window, cx| {
+        sink(ACTIONS.message(msg), window, cx);
+    }
+}
 
 pub fn render_settings_tab(
     config: SearchPluginConfig,
@@ -23,33 +35,26 @@ pub fn render_settings_tab(
 
     let is_default = config == SearchPluginConfig::default();
 
-    let s_case = Rc::clone(sink);
     let mut cfg_case = config;
     cfg_case.case_sensitive_default = !config.case_sensitive_default;
 
-    let s_word = Rc::clone(sink);
     let mut cfg_word = config;
     cfg_word.whole_word_default = !config.whole_word_default;
 
-    let s_regex = Rc::clone(sink);
     let mut cfg_regex = config;
     cfg_regex.use_regex_default = !config.use_regex_default;
 
-    let s_wrap = Rc::clone(sink);
     let mut cfg_wrap = config;
     cfg_wrap.wrap_around = !config.wrap_around;
 
-    let s_jump = Rc::clone(sink);
     let mut cfg_jump = config;
     cfg_jump.auto_jump_on_type = !config.auto_jump_on_type;
-
-    let s_reset = Rc::clone(sink);
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(ui_rem(14.0))
         .child(
             div().w_full().flex().items_center().justify_end().child(
                 Button::new(
@@ -62,13 +67,7 @@ pub fn render_settings_tab(
                 .icon(IconName::RotateCcw)
                 .disabled(is_default)
                 .motion(motion)
-                .on_click(move |window, cx| {
-                    s_reset(
-                        HostAction::plugin_message(PLUGIN_ID, SearchMessage::ResetDefaults),
-                        window,
-                        cx,
-                    );
-                }),
+                .on_click(dispatch_msg(sink, SearchMessage::ResetDefaults)),
             ),
         )
         .child(SectionHeader::new(
@@ -86,16 +85,7 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_case(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SearchMessage::SetConfig(cfg_case),
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_case))),
                 )
                 .child(
                     ToggleRow::new(
@@ -105,16 +95,7 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_word(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SearchMessage::SetConfig(cfg_word),
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_word))),
                 )
                 .child(
                     ToggleRow::new(
@@ -124,16 +105,7 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_regex(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SearchMessage::SetConfig(cfg_regex),
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_regex))),
                 ),
         )
         .child(SectionHeader::new(
@@ -151,16 +123,7 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_wrap(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SearchMessage::SetConfig(cfg_wrap),
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_wrap))),
                 )
                 .child(
                     ToggleRow::new(
@@ -170,16 +133,7 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_jump(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SearchMessage::SetConfig(cfg_jump),
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_jump))),
                 ),
         )
         .into_any_element()

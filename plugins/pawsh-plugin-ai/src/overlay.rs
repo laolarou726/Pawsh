@@ -26,7 +26,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::CoreKey;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ComponentTheme, ControlSize,
     Divider, DrawerContainer, DrawerDock, EmptyState, IconButton, Modal, SegmentedControl,
@@ -35,10 +35,12 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, MotionPolicy,
+    BASE_UI_REM_PX, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, MotionPolicy,
     WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Returns the platform-appropriate primary AI Assistant shortcut label.
 #[inline]
@@ -121,11 +123,7 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -138,6 +136,7 @@ pub fn render_titlebar_toggle(
     let theme = view.theme.as_ref();
     let motion = view.effective_motion();
     let tip = view.msg(AiKey::TooltipToggleAssistant);
+    let btn_box = view.chrome_metrics().titlebar_btn_box;
 
     div()
         .flex_shrink_0()
@@ -147,7 +146,7 @@ pub fn render_titlebar_toggle(
         .child(
             IconButton::new("ai-titlebar-toggle", IconName::Sparkles, &theme.components)
                 .variant(ButtonVariant::Ghost)
-                .box_size(26.0)
+                .box_size(btn_box)
                 .icon_size(ICON_TOOLBAR)
                 .active(drawer_open)
                 .tooltip_with_shortcut(tip, platform_ai_shortcut())
@@ -166,22 +165,13 @@ pub fn render_ai_drawer(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
 
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let logical_vw = if vw.is_finite() && vw > 1.0 {
-        vw / scale
-    } else {
-        vw
-    };
-    let drawer_w = if logical_vw.is_finite() && logical_vw > 1.0 {
-        let max_w = (logical_vw * 0.44).clamp(310.0, 440.0);
-        snap.drawer_width_px.clamp(310.0_f32.min(max_w), max_w)
-    } else {
-        snap.drawer_width_px
-    };
+    let drawer_w = view
+        .viewport_metrics()
+        .clamp_drawer_width_rems(snap.drawer_width_px.clamp(310.0, 440.0), 0.44, 310.0)
+        .0
+        * BASE_UI_REM_PX;
 
     // Compact 38px header matching Snippets & SFTP right drawers
     let header = div()
@@ -190,7 +180,7 @@ pub fn render_ai_drawer(
         .flex_shrink_0()
         .px(ui_rem(12.0))
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .flex()
         .items_center()
         .justify_between()
@@ -329,11 +319,7 @@ fn render_ai_panel_body(
             2 => AiOverlayMode::SummarizeOutput,
             _ => AiOverlayMode::GenerateCommand,
         };
-        sink_mode(
-            HostAction::plugin_message(PLUGIN_ID, AiMessage::SetMode(mode)),
-            window,
-            cx,
-        );
+        sink_mode(ACTIONS.message(AiMessage::SetMode(mode)), window, cx);
     });
 
     // Active provider/model chip (clickable to jump to settings) + live shell/OS/env context pills
@@ -548,14 +534,11 @@ fn render_generate_section(
                     ))
                     .on_selection_change(move |anchor, cursor, window, cx| {
                         sink_sel(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                AiMessage::SetSelection {
-                                    focus: AiInputFocus::Prompt,
-                                    anchor,
-                                    cursor,
-                                },
-                            ),
+                            ACTIONS.message(AiMessage::SetSelection {
+                                focus: AiInputFocus::Prompt,
+                                anchor,
+                                cursor,
+                            }),
                             window,
                             cx,
                         );
@@ -734,14 +717,11 @@ fn render_summarize_section(
                             ))
                             .on_selection_change(move |anchor, cursor, window, cx| {
                                 sink_sel(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        AiMessage::SetSelection {
-                                            focus: AiInputFocus::OutputText,
-                                            anchor,
-                                            cursor,
-                                        },
-                                    ),
+                                    ACTIONS.message(AiMessage::SetSelection {
+                                        focus: AiInputFocus::OutputText,
+                                        anchor,
+                                        cursor,
+                                    }),
                                     window,
                                     cx,
                                 );

@@ -20,7 +20,7 @@ pub use state::{
     TEST_NOTIFICATION_TAG, TerminalNotificationInput, bell_notification_tag,
     build_test_notification, command_notification_tag, default_ignored_commands, evaluate_bell,
     evaluate_command_finished, evaluate_terminal_notification, extract_command_program,
-    format_duration_ms, format_exit_code, format_ignored_commands_csv, is_command_ignored,
+    format_exit_code, format_ignored_commands_csv, is_command_ignored,
     normalize_program_name, parse_ignored_commands_csv, sanitize_command_preview,
     sanitize_notification_text, terminal_notification_tag, urgency_from_index, urgency_index,
     urgency_rank,
@@ -31,18 +31,20 @@ use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsSearchItem, SettingsTabDescriptor, WorkspaceHub,
+    PluginActions, PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext,
+    PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor, WorkspaceHub,
 };
-use pawsh_ui::IconName;
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
-use pawsh_ui::{HostActionSink, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView, is_escape_key,
+};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 pub const PLUGIN_ID: &str = "pawsh.notifications";
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 pub const TAB_NOTIFICATIONS: &str = "notifications";
 pub const CMD_TOGGLE: &str = "notifications.toggle";
 pub const CMD_TEST: &str = "notifications.test";
@@ -174,13 +176,6 @@ pub struct NotificationsUiPlugin {
 }
 
 impl NotificationsUiPlugin {
-    fn save_config_action(config: &NotificationsConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: config.to_toml(),
-        }
-    }
-
     fn tab_is_interactive(view: &WorkspaceRenderView<'_>) -> bool {
         view.settings_open
             && view.active_settings_tab == Some(TAB_NOTIFICATIONS)
@@ -199,8 +194,7 @@ impl NotificationsUiPlugin {
         let parsed = parse_ignored_commands_csv(self.ignored_edit.text());
         let mut guard = self.shared.write();
         guard.config.ignored_commands = parsed;
-        let save = Self::save_config_action(&guard.config);
-        vec![save, HostAction::NotifyPluginUi]
+        ACTIONS.save_config_and_notify(guard.config.to_toml())
     }
 
     fn dispatch_payload(payload: NotificationPayload, cx: &App) {
@@ -276,68 +270,57 @@ impl NotificationsUiPlugin {
                 if !*v {
                     self.ignored_focused = false;
                 }
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetFocusScope(scope) => {
                 let mut guard = self.shared.write();
                 guard.config.focus_scope = *scope;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetStatusFilter(filter) => {
                 let mut guard = self.shared.write();
                 guard.config.status_filter = *filter;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetMinDurationSecs(secs) => {
                 let mut guard = self.shared.write();
                 guard.config.min_duration_secs = *secs;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetIncludeCommandText(v) => {
                 let mut guard = self.shared.write();
                 guard.config.include_command_text = *v;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetIncludeExitCode(v) => {
                 let mut guard = self.shared.write();
                 guard.config.include_exit_code = *v;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetNotifyOnBell(v) => {
                 let mut guard = self.shared.write();
                 guard.config.notify_on_bell = *v;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetNotifyOnTerminalOsc(v) => {
                 let mut guard = self.shared.write();
                 guard.config.notify_on_terminal_osc = *v;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetMinOscUrgency(urg) => {
                 let mut guard = self.shared.write();
                 guard.config.min_osc_urgency = *urg;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetCriticalAlwaysNotify(v) => {
                 let mut guard = self.shared.write();
                 guard.config.critical_always_notify = *v;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::SetOscCooldownMs(ms) => {
                 let mut guard = self.shared.write();
                 guard.config.osc_cooldown_ms = (*ms).min(MAX_OSC_COOLDOWN_MS);
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
             NotificationsMessage::ClearHistory => {
                 self.shared.write().clear_history();
@@ -376,7 +359,7 @@ impl NotificationsUiPlugin {
             }
             NotificationsMessage::OpenCommandBlocksSettings => {
                 self.ignored_focused = false;
-                vec![HostAction::OpenSettingsTab("command_blocks".to_string())]
+                vec![HostAction::open_settings_tab("command_blocks")]
             }
             NotificationsMessage::ResetDefaults => {
                 let default_cfg = NotificationsConfig::default();
@@ -386,8 +369,7 @@ impl NotificationsUiPlugin {
                 let mut guard = self.shared.write();
                 guard.config = default_cfg;
                 guard.test_sent_feedback = false;
-                let save = Self::save_config_action(&guard.config);
-                vec![save, HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(guard.config.to_toml())
             }
         }
     }
@@ -707,9 +689,7 @@ impl UiPlugin for NotificationsUiPlugin {
                 self.process_message(&NotificationsMessage::SetEnabled(next), Some(cx))
             }
             CMD_TEST => self.process_message(&NotificationsMessage::SendTestNotification, Some(cx)),
-            CMD_OPEN_SETTINGS => {
-                vec![HostAction::OpenSettingsTab(TAB_NOTIFICATIONS.to_string())]
-            }
+            CMD_OPEN_SETTINGS => vec![HostAction::open_settings_tab(TAB_NOTIFICATIONS)],
             _ => Vec::new(),
         }
     }
@@ -740,18 +720,14 @@ impl UiPlugin for NotificationsUiPlugin {
         if !self.ignored_focused || !self.shared.read().config.enabled {
             return None;
         }
-        let has_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
-        if !has_cmd
-            && !keystroke.modifiers.alt
-            && !keystroke.modifiers.function
-            && matches!(keystroke.key.as_str(), "escape" | "enter")
-        {
+        if is_escape_key(keystroke) || FormKeyDispatch::is_submit_key(keystroke) {
             self.ignored_focused = false;
             let actions = self.commit_ignored_edit();
             self.sync_ignored_edit_from_config();
             return Some(actions);
         }
 
+        let has_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
         match self.ignored_edit.handle_keystroke(keystroke, cx, false) {
             TextEditOutcome::TextChanged => Some(self.commit_ignored_edit()),
             TextEditOutcome::SelectionChanged => Some(vec![HostAction::NotifyPluginUi]),
@@ -773,7 +749,7 @@ impl UiPlugin for NotificationsUiPlugin {
         if !Self::tab_is_interactive(view) || !self.ignored_focused {
             return None;
         }
-        Some(self.ignored_edit.copy_text(false).unwrap_or_default())
+        Some(FormKeyDispatch::handle_copy(&self.ignored_edit, false))
     }
 
     fn handle_paste(

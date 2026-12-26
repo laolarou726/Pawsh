@@ -2,13 +2,12 @@
 
 use crate::i18n::CommandBlocksKey;
 use crate::state::{
-    CommandBlocksConfig, current_unix_ms, format_duration_ms, format_exit_code, format_hms_in_tz,
-    format_running_duration_ms,
+    CommandBlocksConfig, format_exit_code, format_hms_in_tz, format_running_duration_ms,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
-    Pixels, SharedString, Styled, Task, Window, div, px,
+    Pixels, SharedString, Styled, Task, Window, div, px, size,
 };
 use pawsh_core::{CommandBlockState, CommandBlockVisualSpan};
 use pawsh_plugin_api::{CommandId, CommandRegistry, HostAction};
@@ -18,11 +17,27 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, PaneOverlayContext, ResolvedTheme, WorkspaceRenderView,
-    rgb_to_hsla,
+    HostActionSink, ICON_SM, IconName, PaneOverlayContext, ResolvedTheme, UiScale,
+    ViewportScaleMetrics, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// Cached host local timezone so OSC 133 block rendering never re-queries
+/// `jiff::tz::TimeZone::system()` on every workbench render frame.
+#[inline]
+fn cached_system_tz() -> &'static jiff::tz::TimeZone {
+    static SYSTEM_TZ: OnceLock<jiff::tz::TimeZone> = OnceLock::new();
+    SYSTEM_TZ.get_or_init(jiff::tz::TimeZone::system)
+}
+
+/// Packs `(pane_id, block_id)` into a deterministic 64-bit key for allocation-free
+/// `ElementId::from((&'static str, u64))` tuple element identifiers.
+#[inline]
+const fn block_element_key(pane_id: u64, block_id: u64) -> u64 {
+    pane_id.wrapping_shl(32) ^ (block_id & 0xFFFF_FFFF) ^ (block_id >> 32)
+}
 
 /// Command ID exposed by the optional `pawsh.ai` plugin for diagnosing failed OSC 133 blocks.
 pub const CMD_AI_EXPLAIN_FAILED_COMMAND: &str = "pawsh.ai.explain_failed_command";
@@ -106,7 +121,7 @@ impl Element for LiveElapsedDuration {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let global_id = global_id.expect("LiveElapsedDuration always has an ElementId");
         window.with_element_state(global_id, |state: Option<LiveElapsedState>, window| {
-            let elapsed_ms = current_unix_ms().saturating_sub(self.started_at_unix_ms);
+            let elapsed_ms = pawsh_core::time::unix_epoch_ms().saturating_sub(self.started_at_unix_ms);
             let now_mono = cx.background_executor().now();
 
             let next_state = match state {
@@ -193,20 +208,15 @@ pub fn block_accent_color(state: CommandBlockState, theme: &ResolvedTheme) -> Hs
 #[cfg(test)]
 #[inline]
 pub(crate) fn compute_pill_height(line_height: f32) -> f32 {
-    compute_pill_height_scaled(line_height, 1.0)
+    compute_pill_height_scaled(line_height, UiScale::default())
 }
 
-/// Computes a floating pill height scaled by `ui_scale` (`0.75..=2.0`) while preferring to stay
+/// Computes a floating pill height scaled by [`UiScale`] (`0.75..=2.0`) while preferring to stay
 /// readable when the user zooms the overall UI independently of the terminal font size.
 #[inline]
-pub(crate) fn compute_pill_height_scaled(line_height: f32, ui_scale: f32) -> f32 {
-    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
-        ui_scale.clamp(0.75, 2.0)
-    } else {
-        1.0
-    };
-    let min_h = 16.0 * s;
-    let max_h = 24.0 * s;
+pub(crate) fn compute_pill_height_scaled(line_height: f32, scale: UiScale) -> f32 {
+    let min_h = scale.to_px_f32(16.0);
+    let max_h = scale.to_px_f32(24.0);
     (line_height - 2.0).clamp(min_h, max_h)
 }
 
@@ -249,7 +259,7 @@ pub(crate) fn resolve_pill_horizontal_budget(
         scrollbar_inset_px,
         pill_h,
         show_timestamp,
-        1.0,
+        UiScale::default(),
     )
 }
 
@@ -260,32 +270,30 @@ pub(crate) fn resolve_pill_horizontal_budget_scaled(
     scrollbar_inset_px: f32,
     pill_h: f32,
     show_timestamp: bool,
-    ui_scale: f32,
+    scale: UiScale,
 ) -> (f32, f32, bool, bool) {
-    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
-        ui_scale.clamp(0.75, 2.0)
-    } else {
-        1.0
-    };
     let sb = if scrollbar_inset_px.is_finite() {
         scrollbar_inset_px.max(0.0)
     } else {
         0.0
     };
     let pill_right = resolve_pill_right_px(padding, sb);
-    let effective_pane_w = if pane_w > 1.0 {
+    let has_pane_w = pane_w > 1.0;
+    let effective_pane_w = if has_pane_w {
         (pane_w - sb).max(0.0)
     } else {
         0.0
     };
-    let show_action_labels =
-        (pill_h / s) >= 21.0 && (pane_w <= 1.0 || effective_pane_w >= 620.0 * s);
-    let show_timestamp_compact = show_timestamp && (pane_w <= 1.0 || effective_pane_w >= 460.0 * s);
-    let max_pill_w = if pane_w > 1.0 {
-        let preferred = (pane_w - pill_right - 22.0).max(96.0 * s);
+    let pane_metrics = ViewportScaleMetrics::new(size(px(effective_pane_w), px(0.0)), scale);
+    let show_action_labels = scale.to_design(pill_h) >= 21.0
+        && (!has_pane_w || pane_metrics.design_width() >= 620.0);
+    let show_timestamp_compact =
+        show_timestamp && (!has_pane_w || pane_metrics.design_width() >= 460.0);
+    let max_pill_w = if has_pane_w {
+        let preferred = (pane_w - pill_right - 22.0).max(scale.to_px_f32(96.0));
         preferred.min((pane_w - pill_right - 12.0).max(32.0))
     } else {
-        420.0 * s
+        scale.to_px_f32(420.0)
     };
     (
         pill_right,
@@ -393,9 +401,9 @@ pub fn render_command_blocks_overlay(
     let padding = ctx.padding.max(0.0);
     let pane_h = f32::from(ctx.pane_bounds.size.height);
     let grid_h = (pane_h > padding * 2.0 + 1.0).then_some(pane_h - padding * 2.0);
-    let ui_scale = view.ui_scale();
-    let pill_h = compute_pill_height_scaled(line_height, ui_scale);
-    let local_tz = config.show_timestamp.then(jiff::tz::TimeZone::system);
+    let scale = view.scale();
+    let pill_h = compute_pill_height_scaled(line_height, scale);
+    let local_tz = config.show_timestamp.then(cached_system_tz);
 
     let mut layer = div()
         .absolute()
@@ -467,7 +475,7 @@ pub fn render_command_blocks_overlay(
             pill_h,
             accent,
             config,
-            local_tz.as_ref(),
+            local_tz,
             ctx,
             view,
             sink,
@@ -501,6 +509,7 @@ fn render_block_action_pill(
     let ct = &theme.components;
     let motion = view.effective_motion();
     let pane_id_u64 = ctx.pane_id.as_u64();
+    let block_key = block_element_key(pane_id_u64, block.id.0);
     let padding = ctx.padding.max(0.0);
 
     let pill_bg = rgb_to_hsla(
@@ -514,7 +523,7 @@ fn render_block_action_pill(
     };
     let muted_color = ct.text_muted;
 
-    let ui_scale = view.ui_scale();
+    let scale = view.scale();
     let pane_w = f32::from(ctx.pane_bounds.size.width);
     let (pill_right, max_pill_w, show_action_labels, show_timestamp_compact) =
         resolve_pill_horizontal_budget_scaled(
@@ -523,18 +532,15 @@ fn render_block_action_pill(
             ctx.scrollbar_inset_px,
             pill_h,
             config.show_timestamp,
-            ui_scale,
+            scale,
         );
-    let unscaled_pill_h = pill_h / ui_scale;
+    let unscaled_pill_h = scale.to_design(pill_h);
     let icon_btn_box = (unscaled_pill_h - 2.0).clamp(14.0, 18.0);
     let icon_glyph_sz = (icon_btn_box - 5.0).clamp(10.0, ICON_SM - 2.0);
     let pill_font_px = if unscaled_pill_h < 19.0 { 10.0 } else { 10.5 };
 
     let mut pill = div()
-        .id(SharedString::from(format!(
-            "cmd-block-pill-{pane_id_u64}-{}",
-            block.id.0
-        )))
+        .id(ElementId::from(("cmd-block-pill", block_key)))
         .max_w(px(max_pill_w))
         .h(px(pill_h))
         .px(ui_rem(5.0))
@@ -570,19 +576,13 @@ fn render_block_action_pill(
                     .whitespace_nowrap()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(ui_rem(4.0))
                     .text_color(ct.accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(
                         StatusDot::from_tone(Tone::Accent, ct)
                             .size(6.0)
-                            .pulsing(
-                                SharedString::from(format!(
-                                    "cmd-block-run-dot-{pane_id_u64}-{}",
-                                    block.id.0
-                                )),
-                                true,
-                            )
+                            .pulsing(ElementId::from(("cmd-block-run-dot", block_key)), true)
                             .motion(motion),
                     )
                     .child(view.msg(CommandBlocksKey::BadgeRunning)),
@@ -611,12 +611,12 @@ fn render_block_action_pill(
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_color(muted_color)
-                    .child(format_duration_ms(ms)),
+                    .child(pawsh_core::format_duration_ms(ms)),
             );
             showed_duration = true;
         } else if block.state == CommandBlockState::Running && block.started_at_unix_ms > 0 {
             pill = pill.child(LiveElapsedDuration::new(
-                SharedString::from(format!("cmd-block-live-dur-{pane_id_u64}-{}", block.id.0)),
+                ElementId::from(("cmd-block-live-dur", block_key)),
                 block.started_at_unix_ms,
                 muted_color,
             ));
@@ -673,7 +673,7 @@ fn render_block_action_pill(
     } else {
         view.msg(CommandBlocksKey::ActionCollapse)
     };
-    let toggle_id = SharedString::from(format!("cmd-block-toggle-{pane_id_u64}-{}", block_id.0));
+    let toggle_id = ElementId::from(("cmd-block-toggle", block_key));
     let sink_toggle = Rc::clone(sink);
     let on_toggle = move |window: &mut Window, cx: &mut App| {
         cx.stop_propagation();
@@ -718,8 +718,7 @@ fn render_block_action_pill(
     // Copy Cmd & Copy Output buttons
     if config.show_copy_actions {
         let copy_cmd_label = view.msg(CommandBlocksKey::ActionCopyCmd);
-        let copy_cmd_id =
-            SharedString::from(format!("cmd-block-copy-cmd-{pane_id_u64}-{}", block_id.0));
+        let copy_cmd_id = ElementId::from(("cmd-block-copy-cmd", block_key));
         let sink_cmd = Rc::clone(sink);
         let on_copy_cmd = move |window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
@@ -756,8 +755,7 @@ fn render_block_action_pill(
         }
 
         let copy_out_label = view.msg(CommandBlocksKey::ActionCopyOutput);
-        let copy_out_id =
-            SharedString::from(format!("cmd-block-copy-out-{pane_id_u64}-{}", block_id.0));
+        let copy_out_id = ElementId::from(("cmd-block-copy-out", block_key));
         let sink_out = Rc::clone(sink);
         let on_copy_out = move |window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
@@ -797,16 +795,15 @@ fn render_block_action_pill(
     // Optional AI "Explain & Fix" trigger on failed blocks (ONLY visible when `pawsh.ai` is enabled!)
     if should_show_explain_fix_button(block.state, view.commands) {
         let explain_label = view.msg(CommandBlocksKey::ActionExplainFix);
-        let explain_id =
-            SharedString::from(format!("cmd-block-ai-explain-{pane_id_u64}-{}", block_id.0));
+        let explain_id = ElementId::from(("cmd-block-ai-explain", block_key));
         let sink_explain = Rc::clone(sink);
-        let cmd_id = CommandId::from(format!(
-            "{CMD_AI_EXPLAIN_FAILED_COMMAND}:{session_id}:{}",
-            block_id.0
-        ));
         let on_explain = move |window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
-            sink_explain(HostAction::InvokeCommand(cmd_id.clone()), window, cx);
+            let cmd_id = CommandId::from(format!(
+                "{CMD_AI_EXPLAIN_FAILED_COMMAND}:{session_id}:{}",
+                block_id.0
+            ));
+            sink_explain(HostAction::invoke_command(cmd_id), window, cx);
         };
         if show_action_labels {
             pill = pill.child(
@@ -831,7 +828,7 @@ fn render_block_action_pill(
         }
     }
 
-    let enter_id = SharedString::from(format!("cmd-block-pill-enter-{pane_id_u64}-{}", block.id.0));
+    let enter_id = ElementId::from(("cmd-block-pill-enter", block_key));
     div()
         .absolute()
         .top(px(pill_top))
@@ -843,7 +840,7 @@ fn render_block_action_pill(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Context, Render, TestAppContext, size};
+    use gpui_kit::{Context, Render, TestAppContext};
     use pawsh_core::CommandBlockId;
     use std::cell::Cell;
     use std::sync::Arc;
@@ -1175,7 +1172,7 @@ mod tests {
     #[gpui_kit::test]
     fn live_elapsed_duration_ticks_while_running_and_stops_when_finished(cx: &mut TestAppContext) {
         let renders = Rc::new(Cell::new(0));
-        let started = current_unix_ms().saturating_sub(2_500);
+        let started = pawsh_core::time::unix_epoch_ms().saturating_sub(2_500);
         let win = cx.open_window(size(px(320.0), px(80.0)), {
             let renders = Rc::clone(&renders);
             move |_, _| LiveDurationHarness {
@@ -1226,20 +1223,34 @@ mod tests {
 
     #[test]
     fn scaled_pill_height_and_horizontal_budget_scale_cleanly() {
-        assert_eq!(compute_pill_height_scaled(18.0, 1.0), 16.0);
-        assert_eq!(compute_pill_height_scaled(30.0, 1.0), 24.0);
-        assert_eq!(compute_pill_height_scaled(18.0, 1.5), 24.0);
-        assert_eq!(compute_pill_height_scaled(40.0, 1.5), 36.0);
+        assert_eq!(compute_pill_height_scaled(18.0, UiScale::default()), 16.0);
+        assert_eq!(compute_pill_height_scaled(30.0, UiScale::default()), 24.0);
+        assert_eq!(compute_pill_height_scaled(18.0, UiScale::new(1.5)), 24.0);
+        assert_eq!(compute_pill_height_scaled(40.0, UiScale::new(1.5)), 36.0);
 
         let (_, _, labels_at_100, ts_at_100) =
-            resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 22.0, true, 1.0);
+            resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 22.0, true, UiScale::default());
         assert!(labels_at_100);
         assert!(ts_at_100);
 
         // At 150% UI scale inside a 700px pane, text labels collapse cleanly to icons.
         let (_, _, labels_at_150, ts_at_150) =
-            resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 33.0, true, 1.5);
+            resolve_pill_horizontal_budget_scaled(700.0, 8.0, 0.0, 33.0, true, UiScale::new(1.5));
         assert!(!labels_at_150);
         assert!(ts_at_150);
+    }
+
+    #[test]
+    fn cached_system_tz_returns_stable_pointer_and_block_element_keys_are_distinct() {
+        let tz1 = cached_system_tz();
+        let tz2 = cached_system_tz();
+        assert!(std::ptr::eq(tz1, tz2));
+
+        let k11 = block_element_key(1, 1);
+        let k12 = block_element_key(1, 2);
+        let k21 = block_element_key(2, 1);
+        assert_ne!(k11, k12);
+        assert_ne!(k11, k21);
+        assert_ne!(k12, k21);
     }
 }

@@ -173,16 +173,6 @@ impl ShortcutsHudUiPlugin {
         active_overlay.is_some_and(|id| id.as_str() == OVERLAY_HUD)
     }
 
-    fn save_config_actions(cfg: &ShortcutsHudConfig) -> Vec<HostAction> {
-        vec![
-            HostAction::SavePluginConfig {
-                plugin_id: PluginId::from(PLUGIN_ID),
-                config: cfg.to_toml(),
-            },
-            HostAction::NotifyPluginUi,
-        ]
-    }
-
     /// Cancels any pending hold timer while optionally resetting `hold_armed` (keep `hold_armed`
     /// set on in-flight keystrokes/clicks so the same held key cannot re-arm until released).
     fn cancel_pending_timer(&mut self, reset_armed: bool) {
@@ -533,7 +523,7 @@ impl UiPlugin for ShortcutsHudUiPlugin {
                 if was_preview {
                     st.close();
                 }
-                let mut actions = Self::save_config_actions(&st.config);
+                let mut actions = HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml());
                 drop(st);
                 if !enabled {
                     self.cancel_pending_timer(true);
@@ -547,19 +537,19 @@ impl UiPlugin for ShortcutsHudUiPlugin {
                 self.cancel_pending_timer(true);
                 let mut st = self.shared.write();
                 st.config.trigger_key = trigger_key;
-                Self::save_config_actions(&st.config)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml())
             }
             HudMessage::SetHoldDelayMs(ms) => {
                 self.cancel_pending_timer(true);
                 let mut st = self.shared.write();
                 st.config.hold_delay_ms = ms;
                 st.config = st.config.clamped();
-                Self::save_config_actions(&st.config)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml())
             }
             HudMessage::SetShowUnbound(show) => {
                 let mut st = self.shared.write();
                 st.config.show_unbound_commands = show;
-                Self::save_config_actions(&st.config)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml())
             }
             HudMessage::PreviewHud => {
                 self.cancel_pending_timer(true);
@@ -574,7 +564,7 @@ impl UiPlugin for ShortcutsHudUiPlugin {
                 self.cancel_pending_timer(true);
                 let mut st = self.shared.write();
                 st.config = ShortcutsHudConfig::default();
-                Self::save_config_actions(&st.config)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml())
             }
         }
     }

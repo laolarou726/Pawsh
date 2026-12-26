@@ -14,7 +14,7 @@ use gpui_kit::{
     AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, div, point, px,
 };
-use pawsh_plugin_api::{HostAction, KeybindingsSnapshotProvider};
+use pawsh_plugin_api::{KeybindingsSnapshotProvider, PluginActions};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ComponentTheme, ControlSize, EmptyState, IconButton, SearchInput,
     Tone, TooltipView,
@@ -30,17 +30,15 @@ use pawsh_ui::{
 use std::rc::Rc;
 use std::sync::Arc;
 
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: HudMessage,
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -84,22 +82,34 @@ pub fn render_shortcuts_hud_overlay(
     );
     let total_entries: usize = groups.iter().map(|(_, entries)| entries.len()).sum();
 
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw > 1.0 {
-        (vw - 48.0).clamp(320.0, 860.0 * scale)
-    } else {
-        820.0 * scale
-    };
-    let card_max_h = if vh > 1.0 {
-        (vh - 64.0).clamp(240.0, 660.0 * scale)
-    } else {
-        600.0 * scale
-    };
-    let two_columns = (card_w / scale) >= 620.0 && groups.len() > 1;
-    let header_and_footer_h = (if is_pinned { 152.0 } else { 98.0 }) * scale;
-    let body_max_h = (card_max_h - header_and_footer_h).max(120.0);
+    let metrics = view.viewport_metrics();
+    let card_w = metrics.clamp_width_px(
+        if metrics.has_valid_width() {
+            860.0
+        } else {
+            820.0
+        },
+        320.0,
+        860.0,
+        48.0,
+    );
+    let card_max_h = metrics.clamp_height_px(
+        if metrics.has_valid_height() {
+            660.0
+        } else {
+            600.0
+        },
+        240.0,
+        660.0,
+        0.0,
+        64.0,
+    );
+    let two_columns =
+        metrics.scale.to_design(f32::from(card_w)) >= 620.0 && groups.len() > 1;
+    let header_and_footer_design = if is_pinned { 152.0 } else { 98.0 };
+    let body_max_h = px(
+        (f32::from(card_max_h) - metrics.scale.to_px_f32(header_and_footer_design)).max(120.0),
+    );
 
     // Header row
     let mut header_left = div()
@@ -154,7 +164,7 @@ pub fn render_shortcuts_hud_overlay(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(3.0))
+            .gap(ui_rem(3.0))
             .flex_shrink_0();
         for token in state.config.trigger_key.keycap_tokens() {
             trigger_pills = trigger_pills.child(render_keycap(token, ct, true));
@@ -184,7 +194,7 @@ pub fn render_shortcuts_hud_overlay(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .flex_shrink_0();
 
     if is_pinned {
@@ -242,15 +252,15 @@ pub fn render_shortcuts_hud_overlay(
     let header = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(16.0))
-        .py(px(12.0))
+        .px(ui_rem(16.0))
+        .py(ui_rem(12.0))
         .border_b_1()
         .border_color(ct.border_divider)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(ui_rem(12.0))
         .child(header_left)
         .child(header_right);
 
@@ -274,28 +284,17 @@ pub fn render_shortcuts_hud_overlay(
         .clear_tooltip(view.msg(ShortcutsHudKey::HudClearFilter))
         .motion(motion)
         .on_focus(move |window, cx| {
-            focus_sink(
-                HostAction::plugin_message(PLUGIN_ID, HudMessage::FocusFilter),
-                window,
-                cx,
-            );
+            focus_sink(ACTIONS.message(HudMessage::FocusFilter), window, cx);
         })
         .on_selection_change(move |anchor, cursor, window, cx| {
             select_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    HudMessage::SetFilterSelection { anchor, cursor },
-                ),
+                ACTIONS.message(HudMessage::SetFilterSelection { anchor, cursor }),
                 window,
                 cx,
             );
         })
         .on_clear(move |window, cx| {
-            clear_sink(
-                HostAction::plugin_message(PLUGIN_ID, HudMessage::ClearFilter),
-                window,
-                cx,
-            );
+            clear_sink(ACTIONS.message(HudMessage::ClearFilter), window, cx);
         });
 
         if !query.trim().is_empty() {
@@ -305,8 +304,8 @@ pub fn render_shortcuts_hud_overlay(
         div()
             .w_full()
             .flex_shrink_0()
-            .px(px(16.0))
-            .py(px(10.0))
+            .px(ui_rem(16.0))
+            .py(ui_rem(10.0))
             .border_b_1()
             .border_color(ct.border_divider)
             .child(search)
@@ -323,7 +322,7 @@ pub fn render_shortcuts_hud_overlay(
                 dispatch_msg(sink, HudMessage::ClearFilter),
             );
         }
-        div().w_full().py(px(28.0)).child(empty)
+        div().w_full().py(ui_rem(28.0)).child(empty)
     } else if two_columns {
         let (left_groups, right_groups) = balance_two_columns(groups);
         let mut left_col = div()
@@ -331,7 +330,7 @@ pub fn render_shortcuts_hud_overlay(
             .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap(px(10.0));
+            .gap(ui_rem(10.0));
         let mut row_seq = 0usize;
         for (cat, entries) in left_groups {
             left_col = left_col.child(render_category_card(
@@ -350,7 +349,7 @@ pub fn render_shortcuts_hud_overlay(
             .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap(px(10.0));
+            .gap(ui_rem(10.0));
         for (cat, entries) in right_groups {
             right_col = right_col.child(render_category_card(
                 cat,
@@ -368,11 +367,11 @@ pub fn render_shortcuts_hud_overlay(
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(12.0))
+            .gap(ui_rem(12.0))
             .child(left_col)
             .child(right_col)
     } else {
-        let mut col = div().w_full().flex().flex_col().gap(px(10.0));
+        let mut col = div().w_full().flex().flex_col().gap(ui_rem(10.0));
         let mut row_seq = 0usize;
         for (cat, entries) in groups {
             col = col.child(render_category_card(
@@ -393,10 +392,10 @@ pub fn render_shortcuts_hud_overlay(
         .id("shortcuts-hud-body")
         .w_full()
         .min_h(px(0.0))
-        .max_h(px(body_max_h))
+        .max_h(body_max_h)
         .overflow_y_scroll()
-        .px(px(16.0))
-        .py(px(12.0))
+        .px(ui_rem(16.0))
+        .py(ui_rem(12.0))
         .child(body_content)
         .smooth_scroll();
 
@@ -406,8 +405,8 @@ pub fn render_shortcuts_hud_overlay(
 
     let mut card = div()
         .id("shortcuts-hud-card")
-        .w(px(card_w))
-        .max_h(px(card_max_h))
+        .w(card_w)
+        .max_h(card_max_h)
         .rounded(ui_rem(ct.radius_lg))
         .overflow_hidden()
         .when(!ct.acrylic_blur, |d| d.bg(ct.modal_bg))
@@ -499,18 +498,10 @@ pub fn render_shortcuts_hud_overlay(
                 cx.stop_propagation();
             })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                close_left(
-                    HostAction::plugin_message(PLUGIN_ID, HudMessage::CloseHud),
-                    window,
-                    cx,
-                );
+                close_left(ACTIONS.message(HudMessage::CloseHud), window, cx);
             })
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                close_right(
-                    HostAction::plugin_message(PLUGIN_ID, HudMessage::CloseHud),
-                    window,
-                    cx,
-                );
+                close_right(ACTIONS.message(HudMessage::CloseHud), window, cx);
             });
     }
 
@@ -559,21 +550,21 @@ fn render_category_card(
 ) -> Div {
     let header = div()
         .w_full()
-        .pb(px(6.0))
-        .mb(px(4.0))
+        .pb(ui_rem(6.0))
+        .mb(ui_rem(4.0))
         .border_b_1()
         .border_color(ct.border_subtle)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(render_icon(category.icon(), 13.0, ct.accent))
                 .child(
                     div()
@@ -593,15 +584,15 @@ fn render_category_card(
     let mut card = div()
         .w_full()
         .flex_shrink_0()
-        .rounded(px(ct.radius_md))
+        .rounded(ui_rem(ct.radius_md))
         .bg(ct.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
-        .px(px(10.0))
-        .py(px(9.0))
+        .px(ui_rem(10.0))
+        .py(ui_rem(9.0))
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .child(header);
 
     for entry in entries {
@@ -628,7 +619,7 @@ fn render_shortcut_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(3.0))
+        .gap(ui_rem(3.0))
         .flex_shrink_0();
 
     if entry.has_conflict {
@@ -648,9 +639,9 @@ fn render_shortcut_row(
     if entry.keycaps.is_empty() {
         keys_group = keys_group.child(
             div()
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(4.0))
+                .px(ui_rem(5.0))
+                .py(ui_rem(1.5))
+                .rounded(ui_rem(4.0))
                 .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
                 .child(view.msg(ShortcutsHudKey::HudUnboundDash)),
@@ -670,14 +661,14 @@ fn render_shortcut_row(
     let mut row = div()
         .id(("shortcuts-hud-row", idx))
         .w_full()
-        .px(px(6.0))
-        .py(px(4.5))
-        .rounded(px(ct.radius_xs))
+        .px(ui_rem(6.0))
+        .py(ui_rem(4.5))
+        .rounded(ui_rem(ct.radius_xs))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(
             div()
                 .flex_1()
@@ -709,10 +700,7 @@ fn render_shortcut_row(
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
                         invoke_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                HudMessage::InvokeCommand(cmd_id.clone()),
-                            ),
+                            ACTIONS.message(HudMessage::InvokeCommand(cmd_id.clone())),
                             window,
                             cx,
                         );
@@ -734,10 +722,10 @@ fn render_keycap(label: &str, ct: &ComponentTheme, accented: bool) -> Div {
     };
 
     div()
-        .min_w(px(20.0))
-        .px(px(5.5))
-        .py(px(1.5))
-        .rounded(px(4.5))
+        .min_w(ui_rem(20.0))
+        .px(ui_rem(5.5))
+        .py(ui_rem(1.5))
+        .rounded(ui_rem(4.5))
         .bg(bg)
         .border_1()
         .border_b_2()

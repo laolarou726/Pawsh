@@ -11,9 +11,9 @@ use crate::state::{
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div,
 };
-use pawsh_plugin_api::{HostAction, NotificationUrgency, TerminalNotificationSource};
+use pawsh_plugin_api::{NotificationUrgency, PluginActions, TerminalNotificationSource};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
     SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
@@ -23,17 +23,15 @@ use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: NotificationsMessage,
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -121,7 +119,7 @@ fn render_history_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .flex_shrink_0()
         .child(
             Badge::new(source_label, ct)
@@ -142,11 +140,11 @@ fn render_history_row(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
@@ -159,12 +157,12 @@ fn render_history_row(
     let mut row = div()
         .id(("notif-history-row", entry.seq))
         .w_full()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(ct.radius_sm))
+        .px(ui_rem(8.0))
+        .py(ui_rem(6.0))
+        .rounded(ui_rem(ct.radius_sm))
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .child(top_row)
         .child(
             div()
@@ -189,10 +187,7 @@ fn render_history_row(
             ))
             .on_click(move |_ev, window, cx| {
                 focus_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        NotificationsMessage::FocusHistoryTarget { tab_id, pane_id },
-                    ),
+                    ACTIONS.message(NotificationsMessage::FocusHistoryTarget { tab_id, pane_id }),
                     window,
                     cx,
                 );
@@ -237,7 +232,7 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(scope) = NotifyFocusScope::from_index(idx) {
             focus_sink(
-                HostAction::plugin_message(PLUGIN_ID, NotificationsMessage::SetFocusScope(scope)),
+                ACTIONS.message(NotificationsMessage::SetFocusScope(scope)),
                 window,
                 cx,
             );
@@ -264,10 +259,7 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(filter) = NotifyStatusFilter::from_index(idx) {
             status_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    NotificationsMessage::SetStatusFilter(filter),
-                ),
+                ACTIONS.message(NotificationsMessage::SetStatusFilter(filter)),
                 window,
                 cx,
             );
@@ -299,10 +291,7 @@ pub fn render_settings_tab(
             .on_change(move |idx, window, cx| {
                 if let Some(&secs) = DURATION_PRESETS_SECS.get(idx) {
                     dur_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            NotificationsMessage::SetMinDurationSecs(secs),
-                        ),
+                        ACTIONS.message(NotificationsMessage::SetMinDurationSecs(secs)),
                         window,
                         cx,
                     );
@@ -330,7 +319,7 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(urg) = urgency_from_index(idx) {
             urgency_sink(
-                HostAction::plugin_message(PLUGIN_ID, NotificationsMessage::SetMinOscUrgency(urg)),
+                ACTIONS.message(NotificationsMessage::SetMinOscUrgency(urg)),
                 window,
                 cx,
             );
@@ -360,10 +349,7 @@ pub fn render_settings_tab(
         .on_change(move |idx, window, cx| {
             if let Some(&ms) = OSC_COOLDOWN_PRESETS_MS.get(idx) {
                 cd_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        NotificationsMessage::SetOscCooldownMs(ms),
-                    ),
+                    ACTIONS.message(NotificationsMessage::SetOscCooldownMs(ms)),
                     window,
                     cx,
                 );
@@ -443,10 +429,7 @@ pub fn render_settings_tab(
         .on_clear(dispatch_msg(sink, NotificationsMessage::ClearIgnoredInput))
         .on_selection_change(move |anchor, cursor, window, cx| {
             sel_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    NotificationsMessage::SetIgnoredSelection { anchor, cursor },
-                ),
+                ACTIONS.message(NotificationsMessage::SetIgnoredSelection { anchor, cursor }),
                 window,
                 cx,
             );
@@ -507,7 +490,7 @@ pub fn render_settings_tab(
         SectionHeader::new(view.msg(NotificationsKey::SettingsSectionGeneral), ct)
             .icon(IconName::Bell);
     if state.total_sent > 0 || state.test_sent_feedback {
-        let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0));
+        let mut header_badges = div().flex().items_center().flex_wrap().gap(ui_rem(6.0));
         if state.total_sent > 0 {
             header_badges = header_badges.child(
                 Badge::new(
@@ -538,7 +521,7 @@ pub fn render_settings_tab(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     Badge::new(
                         view.fmt(NotificationsKey::settings_history_count(
@@ -575,7 +558,7 @@ pub fn render_settings_tab(
                     .motion(motion),
             )
     } else {
-        let mut list = div().w_full().flex().flex_col().gap(px(2.0));
+        let mut list = div().w_full().flex().flex_col().gap(ui_rem(2.0));
         for (idx, entry) in state.history.iter().take(12).enumerate() {
             if idx > 0 {
                 list = list.child(Divider::horizontal(ct).margin(1.0));
@@ -595,7 +578,7 @@ pub fn render_settings_tab(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             Button::new(
                 "notif-send-test",
@@ -628,7 +611,7 @@ pub fn render_settings_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(general_header)
         .child(
             SettingsGroup::new(ct).motion(motion).child(

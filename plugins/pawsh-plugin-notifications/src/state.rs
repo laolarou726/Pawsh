@@ -832,31 +832,6 @@ pub fn format_exit_code(code: i32) -> String {
     }
 }
 
-/// Formats finished command duration (`0ms`, `450ms`, `3.2s`, `15s`, `1m 05s`, `1h 02m`).
-pub fn format_duration_ms(ms: u64) -> String {
-    if ms < 1_000 {
-        format!("{ms}ms")
-    } else if ms < 9_950 {
-        let tenths = (ms + 50) / 100;
-        let secs = tenths / 10;
-        let frac = tenths % 10;
-        format!("{secs}.{frac}s")
-    } else if ms < 59_500 {
-        let secs = (ms + 500) / 1_000;
-        format!("{secs}s")
-    } else if ms < 3_600_000 {
-        let total_secs = if ms < 60_000 { 60 } else { ms / 1_000 };
-        let mins = total_secs / 60;
-        let secs = total_secs % 60;
-        format!("{mins}m {secs:02}s")
-    } else {
-        let total_mins = ms / 60_000;
-        let hours = total_mins / 60;
-        let mins = total_mins % 60;
-        format!("{hours}h {mins:02}m")
-    }
-}
-
 /// Sanitizes arbitrary notification text into a single-line, control-character-free string
 /// truncated to `max_chars`.
 pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
@@ -923,7 +898,7 @@ pub fn evaluate_command_finished(
 
     let i18n = global_i18n();
     let failed_code = ev.exit_code.filter(|&c| c != 0);
-    let dur_str = (ev.duration_ms > 0).then(|| format_duration_ms(ev.duration_ms));
+    let dur_str = (ev.duration_ms > 0).then(|| pawsh_core::format_duration_ms(ev.duration_ms));
 
     let title = match (failed_code, dur_str.as_deref()) {
         (Some(code), Some(dur)) if config.include_exit_code => {

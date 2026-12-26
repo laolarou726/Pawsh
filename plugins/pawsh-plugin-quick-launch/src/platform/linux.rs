@@ -10,7 +10,6 @@
 
 use crate::platform::OsMenuSyncRequest;
 use crate::state::sanitize_single_line;
-use crate::store::atomic_write_bytes;
 use pawsh_core::LOCAL_TRANSPORT_ID;
 use std::path::Path;
 
@@ -391,7 +390,7 @@ pub fn sync_desktop_file_at(
     if base_content.as_deref() == Some(rendered.as_str()) && target_path.is_file() {
         return Ok(());
     }
-    atomic_write_bytes(target_path, rendered.as_bytes())
+    pawsh_core::fs::atomic_write(target_path, rendered.as_bytes())
 }
 
 /// Strips managed quick-launch actions from `target_path` if it exists.
@@ -404,7 +403,7 @@ pub fn clear_desktop_file_at(target_path: &Path) -> std::io::Result<()> {
     if stripped == existing {
         return Ok(());
     }
-    atomic_write_bytes(target_path, stripped.as_bytes())
+    pawsh_core::fs::atomic_write(target_path, stripped.as_bytes())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

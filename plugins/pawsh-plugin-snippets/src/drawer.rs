@@ -16,7 +16,7 @@ use gpui_kit::{
     transparent_black,
 };
 use pawsh_core::{CoreKey, SessionId};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, Divider, DrawerContainer, DrawerDock,
     EmptyState, IconButton, SearchInput, SectionHeader, TextInput, Tone, TooltipView,
@@ -24,12 +24,14 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
+    BASE_UI_REM_PX, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
     WorkspaceRenderView, render_icon,
 };
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 const INLINE_DEFAULT_PREVIEW_MAX_CHARS: usize = 12;
 
@@ -122,11 +124,7 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -139,6 +137,7 @@ pub fn render_titlebar_toggle(
     let theme = view.theme.as_ref();
     let motion = view.effective_motion();
     let tip = view.msg(SnippetsKey::TooltipToggleDrawer);
+    let btn_box = view.chrome_metrics().titlebar_btn_box;
     let shortcut = if cfg!(target_os = "macos") {
         "⌘⇧S"
     } else {
@@ -157,7 +156,7 @@ pub fn render_titlebar_toggle(
                 &theme.components,
             )
             .variant(ButtonVariant::Ghost)
-            .box_size(26.0)
+            .box_size(btn_box)
             .icon_size(ICON_TOOLBAR)
             .active(drawer_open)
             .tooltip_with_shortcut(tip, shortcut)
@@ -176,25 +175,13 @@ pub fn render_snippets_drawer(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
 
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let logical_vw = if vw.is_finite() && vw > 1.0 {
-        vw / scale
-    } else {
-        vw
-    };
-    let drawer_w = if logical_vw.is_finite() && logical_vw > 1.0 {
-        let max_w = (logical_vw * 0.45).clamp(240.0, 520.0);
-        state
-            .config
-            .drawer_width_px
-            .clamp(240.0_f32.min(max_w), max_w)
-    } else {
-        state.config.drawer_width_px
-    };
+    let drawer_w = view
+        .viewport_metrics()
+        .clamp_drawer_width_rems(state.config.drawer_width_px.clamp(240.0, 520.0), 0.45, 240.0)
+        .0
+        * BASE_UI_REM_PX;
 
     let filter = state.drawer_filter();
     let filtered = search_snippets(&state.config.snippets, &filter);
@@ -216,7 +203,7 @@ pub fn render_snippets_drawer(
         .flex_shrink_0()
         .px(ui_rem(12.0))
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .flex()
         .items_center()
         .justify_between()
@@ -288,7 +275,7 @@ pub fn render_snippets_drawer(
         .px(px(10.0))
         .py(px(8.0))
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -316,14 +303,11 @@ pub fn render_snippets_drawer(
                 ))
                 .on_selection_change(move |anchor, cursor, window, cx| {
                     search_sel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SnippetsMessage::SetDrawerSelection {
-                                focus: DrawerInputFocus::Search,
-                                anchor,
-                                cursor,
-                            },
-                        ),
+                        ACTIONS.message(SnippetsMessage::SetDrawerSelection {
+                            focus: DrawerInputFocus::Search,
+                            anchor,
+                            cursor,
+                        }),
                         window,
                         cx,
                     );
@@ -399,7 +383,7 @@ pub fn render_snippets_drawer(
             .px(px(12.0))
             .py(px(6.0))
             .border_t_1()
-            .border_color(glass.divider)
+            .border_color(theme.divider_hairline)
             .text_size(ui_rem(11.0))
             .text_color(theme.text_muted)
             .truncate()
@@ -510,14 +494,11 @@ fn render_folder_tree_section(
                         .on_selection_change(
                             move |anchor, cursor, window, cx| {
                                 sel_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        SnippetsMessage::SetDrawerSelection {
-                                            focus: DrawerInputFocus::NewFolder,
-                                            anchor,
-                                            cursor,
-                                        },
-                                    ),
+                                    ACTIONS.message(SnippetsMessage::SetDrawerSelection {
+                                        focus: DrawerInputFocus::NewFolder,
+                                        anchor,
+                                        cursor,
+                                    }),
                                     window,
                                     cx,
                                 );
@@ -614,14 +595,11 @@ fn render_folder_tree_section(
                             .on_selection_change(
                                 move |anchor, cursor, window, cx| {
                                     sel_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            SnippetsMessage::SetDrawerSelection {
-                                                focus: DrawerInputFocus::RenameFolder,
-                                                anchor,
-                                                cursor,
-                                            },
-                                        ),
+                                        ACTIONS.message(SnippetsMessage::SetDrawerSelection {
+                                            focus: DrawerInputFocus::RenameFolder,
+                                            anchor,
+                                            cursor,
+                                        }),
                                         window,
                                         cx,
                                     );

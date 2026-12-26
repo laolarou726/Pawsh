@@ -5,17 +5,12 @@
 //! modes, UTF-8 BOMs, and shell-appropriate line endings (always LF for Bash/Zsh/Fish).
 
 use crate::state::{ShellKind, default_platform_shell};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Start delimiter for Pawsh's managed OSC 133 + OSC 7 shell integration block.
 pub const MANAGED_BLOCK_BEGIN: &str = "# >>> Pawsh OSC 133 Command Blocks >>>";
 /// End delimiter for Pawsh's managed OSC 133 + OSC 7 shell integration block.
 pub const MANAGED_BLOCK_END: &str = "# <<< Pawsh OSC 133 Command Blocks <<<";
-
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the complete Pawsh-managed integration block using LF (`\n`) line endings.
 pub fn managed_block(shell: ShellKind) -> String {
@@ -575,65 +570,17 @@ pub fn write_profile_atomic(path: &Path, content: &str) -> std::io::Result<()> {
         _ => path.to_path_buf(),
     };
 
-    let parent = effective_path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-
     #[cfg(unix)]
-    let existing_perms = std::fs::metadata(&effective_path)
-        .ok()
-        .map(|m| m.permissions());
+    let existing_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(&effective_path)
+            .ok()
+            .map(|m| m.permissions().mode())
+    };
+    #[cfg(not(unix))]
+    let existing_mode = None;
 
-    let file_name = effective_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("profile");
-    let pid = std::process::id();
-    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.pawsh-tmp.{pid}.{seq}"));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        #[cfg(unix)]
-        if let Some(perms) = existing_perms {
-            file.set_permissions(perms)?;
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = rename_replacing(&tmp_path, &effective_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    Ok(())
-}
-
-fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        match std::fs::rename(from, to) {
-            Ok(()) => Ok(()),
-            Err(_) if to.exists() => {
-                std::fs::remove_file(to)?;
-                std::fs::rename(from, to)
-            }
-            Err(err) => Err(err),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(from, to)
-    }
+    pawsh_core::fs::atomic_write_with_mode(&effective_path, content.as_bytes(), existing_mode)
 }
 
 fn unresolved_dir_report(shell: ShellKind) -> AutoConfigureReport {

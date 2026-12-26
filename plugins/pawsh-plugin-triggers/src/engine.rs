@@ -119,7 +119,7 @@ impl TriggerScope {
                 }
                 patterns.iter().any(|pat| {
                     let p = pat.trim();
-                    !p.is_empty() && candidates.iter().any(|cand| glob_match_ci(p, cand))
+                    !p.is_empty() && candidates.iter().any(|cand| pawsh_core::glob_match_ci(p, cand))
                 })
             }
         }
@@ -1189,12 +1189,6 @@ fn has_top_level_alternation(s: &str) -> bool {
         }
     }
     false
-}
-
-/// Case-insensitive glob matching supporting `*` (any sequence) and `?` (single char).
-#[inline]
-pub fn glob_match_ci(pattern: &str, text: &str) -> bool {
-    pawsh_core::glob_match_ci(pattern, text)
 }
 
 /// Expands capture references (`$0`, `$1`..`$9`, `${1}`, `${name}`, `$$`) inside `template`.

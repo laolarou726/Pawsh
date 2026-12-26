@@ -18,18 +18,20 @@ use gpui_kit::{
     point, px, size, transparent_black,
 };
 use pawsh_core::Locale;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::Badge;
 use pawsh_ui::motion::{
     MotionPolicy, PopoverEdge, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, GlassTokens, HostActionSink, IconName,
-    PaneOverlayContext, ResolvedTheme, Tone, WhenExt, WorkspaceRenderView, render_icon,
+    AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, HostActionSink, IconName, PaneOverlayContext,
+    ResolvedTheme, Tone, UiScale, ViewportScaleMetrics, WhenExt, WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 use std::time::Duration;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Maximum logical width of the upgraded adaptive completion popup.
 pub const POPUP_MAX_WIDTH: f32 = 480.0;
@@ -169,15 +171,24 @@ impl Default for PopupRenderOptions {
     }
 }
 
-/// Strictly clamps popup width to `[min_width, max_width]` while guaranteeing fit inside
-/// `(pane_w - 16.0).max(200.0)` and never exceeding `pane_w` on ultra-narrow split panes.
+/// Strictly clamps a `100%`-authored design width into `[min_design, max_design]` and scales it
+/// into logical pane pixels via [`ViewportScaleMetrics`], guaranteeing fit inside
+/// `(pane_w - 16.0).max(hard_floor)` and never exceeding `pane_w` on ultra-narrow split panes.
 #[inline]
-fn clamp_popup_width(desired_width: f32, min_width: f32, max_width: f32, raw_pane_w: f32) -> f32 {
-    let pane_w = raw_pane_w.max(1.0);
-    let max_allowed = (pane_w - EDGE_MARGIN * 2.0)
-        .max(POPUP_HARD_MIN_WIDTH)
-        .min(pane_w);
-    desired_width.clamp(min_width, max_width).min(max_allowed)
+fn clamp_popup_width_scaled(
+    metrics: ViewportScaleMetrics,
+    desired_design: f32,
+    min_design: f32,
+    max_design: f32,
+) -> f32 {
+    let clamped_design = desired_design.clamp(min_design, max_design);
+    let hard_floor_px = min_design.min(POPUP_HARD_MIN_WIDTH);
+    f32::from(metrics.clamp_width_px(
+        clamped_design,
+        hard_floor_px,
+        max_design,
+        EDGE_MARGIN * 2.0,
+    ))
 }
 
 /// Strictly clamps popup horizontal origin so `left >= 0.0` and `left + width <= pane_w`.
@@ -234,8 +245,29 @@ pub fn compute_popup_anchor_with_docs(
     item_count: usize,
     has_docs_strip: bool,
 ) -> PopupAnchor {
-    let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
-    let pane_h = f32::from(pane_bounds.size.height).max(96.0);
+    compute_popup_anchor_with_docs_scaled(
+        pane_bounds,
+        cursor_rect,
+        line_height,
+        item_count,
+        has_docs_strip,
+        UiScale::default(),
+    )
+}
+
+/// Scale-aware variant of [`compute_popup_anchor_with_docs`] sizing rows, docs strip, footer, and
+/// flip thresholds according to `scale` (`0.75..=2.0`) via [`ViewportScaleMetrics`].
+pub fn compute_popup_anchor_with_docs_scaled(
+    pane_bounds: Bounds<Pixels>,
+    cursor_rect: Bounds<Pixels>,
+    line_height: f32,
+    item_count: usize,
+    has_docs_strip: bool,
+    scale: UiScale,
+) -> PopupAnchor {
+    let metrics = ViewportScaleMetrics::new(pane_bounds.size, scale);
+    let raw_pane_w = metrics.viewport_width_px().max(1.0);
+    let pane_h = metrics.viewport_height_px().max(96.0);
 
     let rel_x = f32::from(cursor_rect.origin.x - pane_bounds.origin.x);
     let rel_y = f32::from(cursor_rect.origin.y - pane_bounds.origin.y);
@@ -243,25 +275,31 @@ pub fn compute_popup_anchor_with_docs(
         .max(line_height)
         .max(16.0);
 
-    let width = clamp_popup_width(
+    let width = clamp_popup_width_scaled(
+        metrics,
         LEGACY_POPUP_WIDTH_TARGET,
         POPUP_MIN_WIDTH,
         POPUP_MAX_WIDTH,
-        raw_pane_w,
     );
-    let chrome_h = FOOTER_HEIGHT
-        + BORDER_Y
-        + if has_docs_strip {
-            DOCS_STRIP_HEIGHT
-        } else {
-            0.0
-        };
-    let min_list_h = ROW_HEIGHT * 2.0 + ROW_GAP + LIST_PAD_Y;
-    let max_list_h = (pane_h - EDGE_MARGIN * 2.0 - chrome_h).clamp(min_list_h, MAX_LIST_HEIGHT);
+    let row_h = scale.to_px_f32(ROW_HEIGHT);
+    let row_gap = scale.to_px_f32(ROW_GAP);
+    let list_pad_y = scale.to_px_f32(LIST_PAD_Y);
+    let max_list_cap = scale.to_px_f32(MAX_LIST_HEIGHT);
+    let footer_h = scale.to_px_f32(FOOTER_HEIGHT);
+    let docs_h = if has_docs_strip {
+        scale.to_px_f32(DOCS_STRIP_HEIGHT)
+    } else {
+        0.0
+    };
+    let chrome_h = footer_h + BORDER_Y + docs_h;
+    let avail_total_h = (pane_h - EDGE_MARGIN * 2.0).max(row_h + footer_h + BORDER_Y);
+    let min_list_h = (row_h * 2.0 + row_gap + list_pad_y).min(max_list_cap);
+    let avail_list_h = (avail_total_h - chrome_h).max(row_h + list_pad_y);
+    let max_list_h = avail_list_h.clamp(min_list_h.min(avail_list_h), max_list_cap);
     let n = item_count.max(1) as f32;
-    let natural_list_h = n * ROW_HEIGHT + (n - 1.0) * ROW_GAP + LIST_PAD_Y;
+    let natural_list_h = n * row_h + (n - 1.0) * row_gap + list_pad_y;
     let list_h = natural_list_h.min(max_list_h);
-    let estimated_height = list_h + chrome_h;
+    let estimated_height = (list_h + chrome_h).min(avail_total_h);
 
     let (top, flipped_above) = place_popup_vertically(rel_y, cursor_h, estimated_height, pane_h);
     let left = clamp_popup_left(rel_x, width, raw_pane_w);
@@ -315,8 +353,26 @@ pub fn compute_signature_pill_anchor(
     line_height: f32,
     signature: &CommandSignature,
 ) -> PopupAnchor {
-    let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
-    let pane_h = f32::from(pane_bounds.size.height).max(48.0);
+    compute_signature_pill_anchor_scaled(
+        pane_bounds,
+        cursor_rect,
+        line_height,
+        signature,
+        UiScale::default(),
+    )
+}
+
+/// Scale-aware variant of [`compute_signature_pill_anchor`] using [`ViewportScaleMetrics`].
+pub fn compute_signature_pill_anchor_scaled(
+    pane_bounds: Bounds<Pixels>,
+    cursor_rect: Bounds<Pixels>,
+    line_height: f32,
+    signature: &CommandSignature,
+    scale: UiScale,
+) -> PopupAnchor {
+    let metrics = ViewportScaleMetrics::new(pane_bounds.size, scale);
+    let raw_pane_w = metrics.viewport_width_px().max(1.0);
+    let pane_h = metrics.viewport_height_px().max(48.0);
 
     let rel_x = f32::from(cursor_rect.origin.x - pane_bounds.origin.x);
     let rel_y = f32::from(cursor_rect.origin.y - pane_bounds.origin.y);
@@ -325,8 +381,12 @@ pub fn compute_signature_pill_anchor(
         .max(16.0);
 
     let desired_w = estimate_signature_pill_width(signature);
-    let width = clamp_popup_width(desired_w, PILL_MIN_WIDTH, POPUP_MAX_WIDTH, raw_pane_w);
-    let estimated_height = (PILL_HEIGHT + BORDER_Y).min((pane_h - EDGE_MARGIN * 2.0).max(24.0));
+    let width = clamp_popup_width_scaled(metrics, desired_w, PILL_MIN_WIDTH, POPUP_MAX_WIDTH);
+    let natural_pill_h = scale.to_px_f32(PILL_HEIGHT) + BORDER_Y;
+    let min_pill_h = scale
+        .to_px_f32(24.0)
+        .min((pane_h - EDGE_MARGIN * 2.0).max(24.0));
+    let estimated_height = natural_pill_h.min((pane_h - EDGE_MARGIN * 2.0).max(min_pill_h));
 
     let (top, flipped_above) = place_popup_vertically(rel_y, cursor_h, estimated_height, pane_h);
     let left = clamp_popup_left(rel_x, width, raw_pane_w);
@@ -455,14 +515,50 @@ pub fn compute_popup_anchor_v2(
     show_descriptions: bool,
     show_parameter_hints: bool,
 ) -> PopupAnchor {
+    compute_popup_anchor_v2_scaled(
+        pane_bounds,
+        cursor_rect,
+        line_height,
+        result,
+        selected_index,
+        show_descriptions,
+        show_parameter_hints,
+        UiScale::default(),
+    )
+}
+
+/// Scale-aware variant of [`compute_popup_anchor_v2`] sizing row height, max list height,
+/// signature/docs/footer chrome, adaptive width, and above/below flip thresholds via
+/// [`ViewportScaleMetrics`] so scaled rows at `1.5×–2.0×` are never clipped.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public scale-aware anchor calculator takes pane/cursor bounds, line height, completion result, selection, display flags, and UiScale"
+)]
+pub fn compute_popup_anchor_v2_scaled(
+    pane_bounds: Bounds<Pixels>,
+    cursor_rect: Bounds<Pixels>,
+    line_height: f32,
+    result: &CompletionResult,
+    selected_index: usize,
+    show_descriptions: bool,
+    show_parameter_hints: bool,
+    scale: UiScale,
+) -> PopupAnchor {
     if result.is_signature_only()
         && let Some(sig) = result.signature.as_ref()
     {
-        return compute_signature_pill_anchor(pane_bounds, cursor_rect, line_height, sig);
+        return compute_signature_pill_anchor_scaled(
+            pane_bounds,
+            cursor_rect,
+            line_height,
+            sig,
+            scale,
+        );
     }
 
-    let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
-    let pane_h = f32::from(pane_bounds.size.height).max(96.0);
+    let metrics = ViewportScaleMetrics::new(pane_bounds.size, scale);
+    let raw_pane_w = metrics.viewport_width_px().max(1.0);
+    let pane_h = metrics.viewport_height_px().max(96.0);
 
     let rel_x = f32::from(cursor_rect.origin.x - pane_bounds.origin.x);
     let rel_y = f32::from(cursor_rect.origin.y - pane_bounds.origin.y);
@@ -476,26 +572,34 @@ pub fn compute_popup_anchor_v2(
         show_descriptions,
         show_parameter_hints,
     );
-    let width = clamp_popup_width(desired_w, POPUP_MIN_WIDTH, POPUP_MAX_WIDTH, raw_pane_w);
+    let width = clamp_popup_width_scaled(metrics, desired_w, POPUP_MIN_WIDTH, POPUP_MAX_WIDTH);
 
+    let row_h = scale.to_px_f32(ROW_HEIGHT);
+    let row_gap = scale.to_px_f32(ROW_GAP);
+    let list_pad_y = scale.to_px_f32(LIST_PAD_Y);
+    let max_list_cap = scale.to_px_f32(MAX_LIST_HEIGHT);
+    let footer_h = scale.to_px_f32(FOOTER_HEIGHT);
     let has_sig_header = show_parameter_hints && result.signature.is_some();
+    let sig_h = if has_sig_header {
+        scale.to_px_f32(SIGNATURE_HEADER_HEIGHT)
+    } else {
+        0.0
+    };
     let selected_item = result
         .items
         .get(selected_index.min(result.items.len().saturating_sub(1)));
-    let docs_h = estimate_docs_strip_height(selected_item, show_descriptions, width);
-    let chrome_h = FOOTER_HEIGHT
-        + BORDER_Y
-        + docs_h
-        + if has_sig_header {
-            SIGNATURE_HEADER_HEIGHT
-        } else {
-            0.0
-        };
+    let docs_h = scale.to_px_f32(estimate_docs_strip_height(
+        selected_item,
+        show_descriptions,
+        scale.to_design(width),
+    ));
+    let chrome_h = footer_h + BORDER_Y + docs_h + sig_h;
 
-    let avail_total_h = (pane_h - EDGE_MARGIN * 2.0).max(ROW_HEIGHT + FOOTER_HEIGHT + BORDER_Y);
-    let max_list_h = (avail_total_h - chrome_h).clamp(ROW_HEIGHT + LIST_PAD_Y, MAX_LIST_HEIGHT);
+    let min_list_h = row_h + list_pad_y;
+    let avail_total_h = (pane_h - EDGE_MARGIN * 2.0).max(row_h + footer_h + BORDER_Y);
+    let max_list_h = (avail_total_h - chrome_h).clamp(min_list_h, max_list_cap);
     let n = result.items.len().max(1) as f32;
-    let natural_list_h = n * ROW_HEIGHT + (n - 1.0) * ROW_GAP + LIST_PAD_Y;
+    let natural_list_h = n * row_h + (n - 1.0) * row_gap + list_pad_y;
     let list_h = natural_list_h.min(max_list_h);
     let estimated_height = (list_h + chrome_h).min(avail_total_h);
 
@@ -665,7 +769,8 @@ pub fn render_pane_completion_popup_v2(
         ctx.pane_bounds.origin,
         size(px(usable_w), ctx.pane_bounds.size.height),
     );
-    let anchor = compute_popup_anchor_v2(
+    let scale = view.viewport_metrics().scale;
+    let anchor = compute_popup_anchor_v2_scaled(
         effective_bounds,
         ctx.cursor_rect,
         ctx.line_height,
@@ -673,12 +778,13 @@ pub fn render_pane_completion_popup_v2(
         selected_index,
         show_descriptions,
         show_parameter_hints,
+        scale,
     );
 
     let click_sink = Rc::clone(sink);
     let on_click: PopupClickCallback = Rc::new(move |idx, window, cx| {
         click_sink(
-            HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::AcceptIndex(idx)),
+            ACTIONS.message(IntelliSenseMsg::AcceptIndex(idx)),
             window,
             cx,
         );
@@ -729,7 +835,8 @@ pub fn render_completion_popup_v2(
         return render_signature_pill_v2(sig, result.loading, anchor, options, theme, motion);
     }
 
-    let glass = GlassTokens::from_theme(theme);
+    let scale = theme.ui_scale();
+    let width_design = scale.to_design(anchor.width);
     let locale = options.locale;
     let selected_idx = options
         .selected_index
@@ -741,27 +848,33 @@ pub fn render_completion_popup_v2(
         .then_some(result.signature.as_ref())
         .flatten();
     let has_sig_header = active_sig.is_some();
-    let docs_h = estimate_docs_strip_height(selected_item, options.show_descriptions, anchor.width);
-    let chrome_h = FOOTER_HEIGHT
+    let row_h = scale.to_px_f32(ROW_HEIGHT);
+    let list_pad_y = scale.to_px_f32(LIST_PAD_Y);
+    let max_list_cap = scale.to_px_f32(MAX_LIST_HEIGHT);
+    let docs_h = scale.to_px_f32(estimate_docs_strip_height(
+        selected_item,
+        options.show_descriptions,
+        width_design,
+    ));
+    let chrome_h = scale.to_px_f32(FOOTER_HEIGHT)
         + BORDER_Y
         + docs_h
         + if has_sig_header {
-            SIGNATURE_HEADER_HEIGHT
+            scale.to_px_f32(SIGNATURE_HEADER_HEIGHT)
         } else {
             0.0
         };
-    let max_list_h =
-        (anchor.estimated_height - chrome_h).clamp(ROW_HEIGHT + LIST_PAD_Y, MAX_LIST_HEIGHT);
+    let max_list_h = (anchor.estimated_height - chrome_h).clamp(row_h + list_pad_y, max_list_cap);
 
-    let show_desc_col = options.show_descriptions && anchor.width >= 300.0;
-    let desc_max_w = if anchor.width >= 430.0 {
+    let show_desc_col = options.show_descriptions && width_design >= 300.0;
+    let desc_max_w = if width_design >= 430.0 {
         200.0
-    } else if anchor.width >= 360.0 {
+    } else if width_design >= 360.0 {
         156.0
     } else {
         116.0
     };
-    let detail_max_w = if anchor.width >= 400.0 { 120.0 } else { 90.0 };
+    let detail_max_w = if width_design >= 400.0 { 120.0 } else { 90.0 };
 
     let start_offset = if options.scroll_offset < result.items.len() {
         options.scroll_offset
@@ -775,10 +888,10 @@ pub fn render_completion_popup_v2(
         .max_h(px(max_list_h))
         .min_h(px(0.0))
         .overflow_y_scroll()
-        .p(px(4.0))
+        .p(ui_rem(4.0))
         .flex()
         .flex_col()
-        .gap(px(ROW_GAP));
+        .gap(ui_rem(ROW_GAP));
 
     for (idx, item) in result.items.iter().enumerate().skip(start_offset) {
         let is_selected = idx == selected_idx;
@@ -806,10 +919,9 @@ pub fn render_completion_popup_v2(
         surface = surface.child(render_signature_header_strip(
             sig,
             result.loading,
-            anchor.width,
+            width_design,
             locale,
             theme,
-            &glass,
         ));
     }
 
@@ -817,18 +929,17 @@ pub fn render_completion_popup_v2(
 
     if let Some(sel) = selected_item.filter(|it| item_has_docs_strip(it, options.show_descriptions))
     {
-        surface = surface.child(render_selected_docs_strip(sel, theme, &glass));
+        surface = surface.child(render_selected_docs_strip(sel, theme));
     }
 
     let footer = render_footer_strip_v2(
         selected_idx,
         result.items.len(),
         result.loading && !has_sig_header,
-        anchor.width,
+        width_design,
         options.enter_accepts,
         locale,
         theme,
-        &glass,
     );
     let surface = surface.child(footer);
 
@@ -852,7 +963,7 @@ fn build_popover_shell(
         .id(id)
         .relative()
         .w_full()
-        .rounded(px(ct.radius_md))
+        .rounded(ui_rem(ct.radius_md))
         .when(!ct.acrylic_blur, |d| d.bg(ct.popover_bg))
         .border_1()
         .border_color(ct.border_overlay)
@@ -936,18 +1047,19 @@ fn render_signature_pill_v2(
     motion: &MotionPolicy,
 ) -> AnyElement {
     let ct = &theme.components;
+    let width_design = theme.ui_scale().to_design(anchor.width);
     let locale = options.locale;
     let mono = monospace_font_family();
 
     let mut content = div()
         .min_h(ui_rem(PILL_HEIGHT))
         .w_full()
-        .px(px(10.0))
-        .py(px(5.0))
+        .px(ui_rem(10.0))
+        .py(ui_rem(5.0))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .overflow_hidden();
 
     if let Some(param) = signature.active_param.as_ref() {
@@ -967,9 +1079,9 @@ fn render_signature_pill_v2(
             content = content.child(
                 div()
                     .flex_shrink_0()
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(px(ct.radius_xs))
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.0))
+                    .rounded(ui_rem(ct.radius_xs))
                     .bg(ct.pill_bg)
                     .font_family(mono)
                     .text_size(ui_rem(11.0))
@@ -1004,7 +1116,7 @@ fn render_signature_pill_v2(
             );
         }
 
-        if anchor.width >= 210.0 {
+        if width_design >= 210.0 {
             let (status_key, status_tone) = if param.required {
                 (IntellisenseKey::PopupParamRequired, Tone::Warning)
             } else {
@@ -1041,7 +1153,7 @@ fn render_signature_pill_v2(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            && anchor.width >= 250.0
+            && width_design >= 250.0
         {
             content = content.child(
                 Badge::new(ctx_label.to_string(), ct)
@@ -1077,10 +1189,9 @@ fn render_signature_pill_v2(
 fn render_signature_header_strip(
     signature: &CommandSignature,
     loading: bool,
-    popup_width: f32,
+    popup_width_design: f32,
     locale: Locale,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
 ) -> AnyElement {
     let ct = &theme.components;
     let mono = monospace_font_family();
@@ -1128,7 +1239,7 @@ fn render_signature_header_strip(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0));
+        .gap(ui_rem(6.0));
 
     if loading {
         let loading_label = SharedString::new_static(IntellisenseKey::PopupLoading.resolve(locale));
@@ -1137,11 +1248,11 @@ fn render_signature_header_strip(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(3.0))
+                .gap(ui_rem(3.0))
                 .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
                 .child(render_icon(IconName::RefreshCw, 10.0, ct.text_muted))
-                .when(popup_width >= 360.0, |d| d.child(loading_label)),
+                .when(popup_width_design >= 360.0, |d| d.child(loading_label)),
         );
     }
 
@@ -1150,9 +1261,13 @@ fn render_signature_header_strip(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && popup_width >= 270.0
+        && popup_width_design >= 270.0
     {
-        let ctx_max_w = if popup_width >= 400.0 { 142.0 } else { 96.0 };
+        let ctx_max_w = if popup_width_design >= 400.0 {
+            142.0
+        } else {
+            96.0
+        };
         right_group = right_group.child(
             Badge::new(ctx_label.to_string(), ct)
                 .tone(Tone::Neutral)
@@ -1166,16 +1281,16 @@ fn render_signature_header_strip(
         .h(ui_rem(SIGNATURE_HEADER_HEIGHT))
         .w_full()
         .flex_shrink_0()
-        .px(px(10.0))
+        .px(ui_rem(10.0))
         .bg(ct.control_bg)
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(ct.border_divider)
         .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(syntax_row)
         .child(right_group)
         .into_any_element()
@@ -1190,8 +1305,8 @@ fn render_inline_active_param_suffix(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
-        .ml(px(6.0));
+        .gap(ui_rem(4.0))
+        .ml(ui_rem(6.0));
 
     suffix = suffix.child(div().text_color(ct.text_muted).child("·"));
 
@@ -1229,11 +1344,7 @@ fn format_param_placeholder(name: &str) -> String {
     }
 }
 
-fn render_selected_docs_strip(
-    item: &CompletionItemV2,
-    theme: &ResolvedTheme,
-    glass: &GlassTokens,
-) -> AnyElement {
+fn render_selected_docs_strip(item: &CompletionItemV2, theme: &ResolvedTheme) -> AnyElement {
     let ct = &theme.components;
     let mono = monospace_font_family();
     let heading = format_selected_item_header(item);
@@ -1244,7 +1355,7 @@ fn render_selected_docs_strip(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .overflow_hidden()
         .child(
             div()
@@ -1277,14 +1388,14 @@ fn render_selected_docs_strip(
     let mut strip = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(10.0))
-        .py(px(5.0))
+        .px(ui_rem(10.0))
+        .py(ui_rem(5.0))
         .bg(ct.control_bg)
         .border_t_1()
-        .border_color(glass.divider)
+        .border_color(ct.border_divider)
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .overflow_hidden()
         .child(header_row);
 
@@ -1311,11 +1422,10 @@ fn render_footer_strip_v2(
     selected_idx: usize,
     total_items: usize,
     show_loading: bool,
-    popup_width: f32,
+    popup_width_design: f32,
     enter_accepts: bool,
     locale: Locale,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
 ) -> AnyElement {
     let ct = &theme.components;
     let accept_hint = IntellisenseKey::PopupHintAccept.resolve(locale);
@@ -1331,7 +1441,7 @@ fn render_footer_strip_v2(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0));
+        .gap(ui_rem(6.0));
 
     hints_row = hints_row.child(div().flex_shrink_0().whitespace_nowrap().child(
         if enter_accepts {
@@ -1341,7 +1451,7 @@ fn render_footer_strip_v2(
         },
     ));
 
-    if popup_width >= 250.0 {
+    if popup_width_design >= 250.0 {
         hints_row = hints_row.child(div().flex_shrink_0().child("·")).child(
             div()
                 .flex_shrink_0()
@@ -1350,7 +1460,7 @@ fn render_footer_strip_v2(
         );
     }
 
-    if popup_width >= 325.0 {
+    if popup_width_design >= 325.0 {
         hints_row = hints_row.child(div().flex_shrink_0().child("·")).child(
             div()
                 .flex_shrink_0()
@@ -1359,7 +1469,7 @@ fn render_footer_strip_v2(
         );
     }
 
-    if popup_width >= 410.0 {
+    if popup_width_design >= 410.0 {
         hints_row = hints_row.child(div().flex_shrink_0().child("·")).child(
             div()
                 .flex_shrink_0()
@@ -1373,7 +1483,7 @@ fn render_footer_strip_v2(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0));
+        .gap(ui_rem(6.0));
 
     if show_loading {
         right_meta = right_meta.child(render_icon(IconName::RefreshCw, 10.0, theme.text_muted));
@@ -1392,16 +1502,16 @@ fn render_footer_strip_v2(
         .h(ui_rem(FOOTER_HEIGHT))
         .w_full()
         .flex_shrink_0()
-        .px(px(8.0))
+        .px(ui_rem(8.0))
         .bg(ct.control_bg)
         .border_t_1()
-        .border_color(glass.divider)
+        .border_color(ct.border_divider)
         .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .text_size(ui_rem(10.5))
         .text_color(theme.text_muted)
         .child(hints_row)
@@ -1431,7 +1541,7 @@ fn render_completion_row_v2(
 
     let mut label_el = div()
         .flex_1()
-        .min_w(px(84.0))
+        .min_w(ui_rem(84.0))
         .flex()
         .flex_row()
         .items_center()
@@ -1458,7 +1568,7 @@ fn render_completion_row_v2(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .overflow_hidden()
         .child(
             Badge::new(badge_text, &ct)
@@ -1510,8 +1620,8 @@ fn render_completion_row_v2(
                 .h(ui_rem(ROW_HEIGHT))
                 .w_full()
                 .flex_shrink_0()
-                .px(px(6.0))
-                .rounded(px(ct.radius_sm))
+                .px(ui_rem(6.0))
+                .rounded(ui_rem(ct.radius_sm))
                 .overflow_hidden()
                 .bg(lerp_hsla(row_bg, hover_bg, hover_t))
                 .active(move |s| {
@@ -1527,7 +1637,7 @@ fn render_completion_row_v2(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -1856,5 +1966,95 @@ mod tests {
         assert!(!popup_should_animate(&MotionPolicy::low_end(), false));
         assert!(!popup_should_animate(&MotionPolicy::minimal(), false));
         assert!(!popup_should_animate(&MotionPolicy::instant(), false));
+    }
+
+    #[test]
+    fn v2_anchor_scales_rows_max_list_height_and_flip_cleanly_at_high_ui_scale() {
+        let pane = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(700.0)));
+        let six_items = CompletionResult {
+            items: (0..6)
+                .map(|i| {
+                    CompletionItemV2::new(
+                        format!("cmd-{i}"),
+                        format!("cmd-{i}"),
+                        CompletionKindV2::Command,
+                    )
+                })
+                .collect(),
+            signature: None,
+            loading: false,
+        };
+
+        // At cursor y = 420 inside a 700px pane:
+        // - 1.0x popup height is ~195px -> fits cleanly below cursor (`420 + 18 + 4 + 195 = 637 <= 692`).
+        // - 2.0x popup height is ~388px -> MUST flip above cursor rather than clipping off bottom!
+        let cursor_mid = Bounds::new(point(px(40.0), px(420.0)), size(px(9.0), px(18.0)));
+        let a_100 = compute_popup_anchor_v2_scaled(
+            pane,
+            cursor_mid,
+            18.0,
+            &six_items,
+            0,
+            false,
+            false,
+            UiScale::default(),
+        );
+        let a_150 = compute_popup_anchor_v2_scaled(
+            pane,
+            cursor_mid,
+            18.0,
+            &six_items,
+            0,
+            false,
+            false,
+            UiScale::new(1.5),
+        );
+        let a_200 = compute_popup_anchor_v2_scaled(
+            pane,
+            cursor_mid,
+            18.0,
+            &six_items,
+            0,
+            false,
+            false,
+            UiScale::new(2.0),
+        );
+
+        assert!(!a_100.flipped_above);
+        assert!(a_200.flipped_above);
+        assert!(a_200.top + a_200.estimated_height <= 420.0 - CURSOR_GAP + 0.01);
+        assert!(a_200.top >= EDGE_MARGIN - 0.01);
+
+        // Verify exact scaled height progression: 6 rows + gaps + list padding + footer + 2px border.
+        let expected_h_150 =
+            (6.0 * ROW_HEIGHT + 5.0 * ROW_GAP + LIST_PAD_Y + FOOTER_HEIGHT) * 1.5 + BORDER_Y;
+        let expected_h_200 =
+            (6.0 * ROW_HEIGHT + 5.0 * ROW_GAP + LIST_PAD_Y + FOOTER_HEIGHT) * 2.0 + BORDER_Y;
+        assert!((a_150.estimated_height - expected_h_150).abs() < 0.01);
+        assert!((a_200.estimated_height - expected_h_200).abs() < 0.01);
+        assert!(a_200.width > a_150.width && a_150.width > a_100.width);
+
+        // Standalone signature pill also scales height cleanly at 2.0x without overflow.
+        let sig_only = CompletionResult {
+            items: Vec::new(),
+            signature: Some(CommandSignature {
+                command_path: "git commit".to_string(),
+                syntax: "git commit [flags]".to_string(),
+                active_param: None,
+                context_label: None,
+            }),
+            loading: false,
+        };
+        let pill_200 = compute_popup_anchor_v2_scaled(
+            pane,
+            Bounds::new(point(px(60.0), px(50.0)), size(px(9.0), px(18.0))),
+            18.0,
+            &sig_only,
+            0,
+            true,
+            true,
+            UiScale::new(2.0),
+        );
+        assert!((pill_200.estimated_height - (PILL_HEIGHT * 2.0 + BORDER_Y)).abs() < 0.01);
     }
 }

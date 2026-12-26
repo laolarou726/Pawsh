@@ -133,7 +133,7 @@ pub fn render_env_pane_overlay(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .text_size(ui_rem(10.0))
             .font_weight(FontWeight::BOLD)
             .text_color(badge_fg);
@@ -151,7 +151,7 @@ pub fn render_env_pane_overlay(
         ));
         let badge = badge.child(
             div()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .whitespace_nowrap()
                 .truncate()
                 .child(style.label),
@@ -160,8 +160,8 @@ pub fn render_env_pane_overlay(
         elements.push(
             div()
                 .absolute()
-                .bottom(px(8.0))
-                .right(px(ctx.scrollbar_inset_px + 10.0))
+                .bottom(ui_rem(8.0))
+                .right(px(ctx.scrollbar_inset_px + view.scale().to_px_f32(10.0)))
                 .child(badge.motion_enter(enter_id, &motion, TransitionPreset::Fade))
                 .into_any_element(),
         );

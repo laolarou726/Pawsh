@@ -1,6 +1,6 @@
 //! Preferences -> Recorder settings tab UI for `pawsh.recorder`.
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::config::{AutoLogFormat, ExportScopeConfig, RecorderConfig};
 use crate::i18n::RecorderKey;
 use crate::state::{
@@ -9,7 +9,6 @@ use crate::state::{
 use crate::template::{TemplateContext, render_filename_template};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use jiff::Timestamp;
-use pawsh_plugin_api::HostAction;
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
     Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider, IconButton,
@@ -17,7 +16,7 @@ use pawsh_ui::components::{
     ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView, labeled_input};
 use std::rc::Rc;
 
 /// Snapshot captured outside the lock before building GPUI settings elements.
@@ -56,11 +55,7 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -72,7 +67,7 @@ fn build_text_field(
     ct: &ComponentTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
-) -> AnyElement {
+) -> TextInput {
     let field = inputs.field(focus);
     let sink_sel = Rc::clone(sink);
     TextInput::new(id, field.text().to_string(), ct)
@@ -84,19 +79,15 @@ fn build_text_field(
         .on_focus(dispatch(sink, RecorderMessage::FocusInput(Some(focus))))
         .on_selection_change(move |anchor, cursor, window, cx| {
             sink_sel(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    RecorderMessage::SetSelection {
-                        focus,
-                        anchor,
-                        cursor,
-                    },
-                ),
+                ACTIONS.message(RecorderMessage::SetSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                }),
                 window,
                 cx,
             );
         })
-        .into_any_element()
 }
 
 pub fn render_settings_tab(
@@ -244,7 +235,7 @@ pub fn render_settings_tab(
                 Card::new(ct)
                     .gap(10.0)
                     .motion(motion)
-                    .child(labeled_field(
+                    .child(labeled_input(
                         view.msg(RecorderKey::FieldExportDir),
                         build_text_field(
                             "recorder-input-export-dir",
@@ -257,7 +248,7 @@ pub fn render_settings_tab(
                         ),
                         ct,
                     ))
-                    .child(labeled_field(
+                    .child(labeled_input(
                         view.msg(RecorderKey::FieldExportTemplate),
                         build_text_field(
                             "recorder-input-export-tpl",
@@ -270,7 +261,7 @@ pub fn render_settings_tab(
                         ),
                         ct,
                     ))
-                    .child(labeled_field(
+                    .child(labeled_input(
                         view.msg(RecorderKey::FieldCastTemplate),
                         build_text_field(
                             "recorder-input-cast-tpl",
@@ -283,7 +274,7 @@ pub fn render_settings_tab(
                         ),
                         ct,
                     ))
-                    .child(labeled_field(
+                    .child(labeled_input(
                         view.msg(RecorderKey::FieldLogTemplate),
                         build_text_field(
                             "recorder-input-log-tpl",
@@ -340,10 +331,7 @@ pub fn render_settings_tab(
                                     ExportScopeConfig::Viewport
                                 };
                                 sink_scope(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        RecorderMessage::SetDefaultScope(scope),
-                                    ),
+                                    ACTIONS.message(RecorderMessage::SetDefaultScope(scope)),
                                     window,
                                     cx,
                                 );
@@ -486,10 +474,7 @@ pub fn render_settings_tab(
                                 AutoLogFormat::RawAnsi
                             };
                             sink_fmt(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    RecorderMessage::SetAutoLogFormat(fmt),
-                                ),
+                                ACTIONS.message(RecorderMessage::SetAutoLogFormat(fmt)),
                                 window,
                                 cx,
                             );
@@ -714,21 +699,4 @@ pub fn render_settings_tab(
         );
 
     root.into_any_element()
-}
-
-fn labeled_field(label: SharedString, input: AnyElement, ct: &ComponentTheme) -> AnyElement {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ct.text_muted)
-                .child(label),
-        )
-        .child(input)
-        .into_any_element()
 }

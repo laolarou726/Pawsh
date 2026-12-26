@@ -357,13 +357,6 @@ impl AiUiPlugin {
         }
     }
 
-    fn save_config_action(cfg: &AiConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml(),
-        }
-    }
-
     fn attach_sink(&self, sink: &HostActionSink) {
         *self.sink_slot.borrow_mut() = Some(Rc::clone(sink));
         if !self.coordinator.pending_actions.lock().is_empty() {
@@ -481,7 +474,7 @@ impl AiUiPlugin {
             .flush_non_secret_config(&mut cfg);
         if changed {
             cfg.sanitize();
-            vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
         } else {
             vec![HostAction::NotifyPluginUi]
         }
@@ -519,7 +512,7 @@ impl AiUiPlugin {
                     ui.inputs.focused = None;
                     ui.inputs.clear_secret_input();
                     ui.inputs.sync_from_config(&cfg);
-                    Self::save_config_action(&cfg)
+                    HostAction::save_plugin_config(PLUGIN_ID, cfg.to_toml())
                 };
                 self.coordinator.refresh_keychain_status_async(provider);
                 vec![save, HostAction::NotifyPluginUi]
@@ -527,22 +520,22 @@ impl AiUiPlugin {
             AiMessage::ToggleAllowHttp => {
                 let mut cfg = self.coordinator.config.write();
                 cfg.allow_insecure_http = !cfg.allow_insecure_http;
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             AiMessage::ToggleRequireOsVerification => {
                 let mut cfg = self.coordinator.config.write();
                 cfg.require_os_verification = !cfg.require_os_verification;
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             AiMessage::ToggleIncludeCwd => {
                 let mut cfg = self.coordinator.config.write();
                 cfg.include_cwd_context = !cfg.include_cwd_context;
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             AiMessage::ToggleFailedCommandBadge => {
                 let mut cfg = self.coordinator.config.write();
                 cfg.show_failed_command_badge = !cfg.show_failed_command_badge;
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             AiMessage::SaveApiKeyToKeychain => self.coordinator.save_api_key_async(),
             AiMessage::ClearApiKeyFromKeychain => self.coordinator.clear_api_key_async(),
@@ -554,7 +547,7 @@ impl AiUiPlugin {
                 ui.inputs.sync_from_config(&cfg);
                 ui.inputs.clear_secret_input();
                 ui.feedback = None;
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             AiMessage::ToggleDrawer => {
                 let open_now = {

@@ -90,7 +90,7 @@ impl HostLogPolicy {
         if pat.is_empty() {
             return false;
         }
-        glob_match_ci(pat, candidate.trim())
+        pawsh_core::glob_match_ci(pat, candidate.trim())
     }
 }
 
@@ -258,26 +258,8 @@ impl RecorderConfig {
 
 /// Expands a leading `~` or `~/` / `~\` against the user's home directory.
 pub fn expand_tilde_path(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~"
-        && let Some(home) = dirs::home_dir()
-    {
-        return home;
-    }
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-        && let Some(home) = dirs::home_dir()
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(trimmed)
-}
-
-/// Case-insensitive glob matching supporting `*` (0+ chars) and `?` (single char).
-#[inline]
-pub fn glob_match_ci(pattern: &str, text: &str) -> bool {
-    pawsh_core::glob_match_ci(pattern, text)
+    let home = dirs::home_dir();
+    pawsh_core::fs::expand_tilde_with_home(raw.trim(), home.as_deref())
 }
 
 #[cfg(test)]

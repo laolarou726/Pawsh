@@ -250,13 +250,6 @@ impl CloudSyncUiPlugin {
         }
     }
 
-    fn save_config_action(cfg: &CloudSyncConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml(),
-        }
-    }
-
     fn take_pending_for_sink(
         coordinator: &CloudSyncCoordinator,
         sink_slot: &Rc<RefCell<Option<HostActionSink>>>,
@@ -342,73 +335,73 @@ impl CloudSyncUiPlugin {
                 let mut st = self.coordinator.inner.write();
                 st.config.provider = provider;
                 st.inputs.focused = None;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::SetWebDavAuthMode(mode) => {
                 let mut st = self.coordinator.inner.write();
                 st.config.webdav_auth_mode = mode;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleWebDavAllowHttp => {
                 let mut st = self.coordinator.inner.write();
                 st.config.webdav_allow_insecure_http = !st.config.webdav_allow_insecure_http;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleS3ForcePathStyle => {
                 let mut st = self.coordinator.inner.write();
                 st.config.s3_force_path_style = !st.config.s3_force_path_style;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleS3AllowHttp => {
                 let mut st = self.coordinator.inner.write();
                 st.config.s3_allow_insecure_http = !st.config.s3_allow_insecure_http;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleScopeCore => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.core_terminal = !st.config.scopes.core_terminal;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleScopeAppearance => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.appearance = !st.config.scopes.appearance;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleScopePlugins => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.plugins = !st.config.scopes.plugins;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleScopeEncryptedVault => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.encrypted_vault = !st.config.scopes.encrypted_vault;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleVaultSshCredentials => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.vault_ssh_credentials = !st.config.scopes.vault_ssh_credentials;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleVaultSshKeys => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.vault_ssh_keys = !st.config.scopes.vault_ssh_keys;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleVaultPluginScopes => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.vault_plugin_scopes = !st.config.scopes.vault_plugin_scopes;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleContributorScope(scope_id) => {
@@ -423,25 +416,25 @@ impl CloudSyncUiPlugin {
                 } else {
                     st.config.disabled_contributor_scopes.push(scope_id);
                 }
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::SetVaultCipher(cipher) => {
                 let mut st = self.coordinator.inner.write();
                 st.config.vault_cipher = cipher;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::SetVaultKdfProfile(profile) => {
                 let mut st = self.coordinator.inner.write();
                 st.config.vault_kdf_profile = profile;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleAutoSync => {
                 let mut st = self.coordinator.inner.write();
                 st.config.auto_sync = !st.config.auto_sync;
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleRememberCreds => {
@@ -463,7 +456,7 @@ impl CloudSyncUiPlugin {
                     let should_save =
                         enabled && st.is_unlocked() && has_root && !st.secrets.is_empty();
                     (
-                        Self::save_config_action(&st.config),
+                        HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml()),
                         path,
                         has_root,
                         enabled,
@@ -741,7 +734,7 @@ impl CloudSyncUiPlugin {
                         item.read_only = ro;
                     }
                 }
-                let save = Self::save_config_action(&st.config);
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::TeamPull(vault_id) => self.coordinator.team_pull(vault_id),
@@ -766,7 +759,7 @@ impl CloudSyncUiPlugin {
                     let persist = removed_pass
                         && st.is_unlocked()
                         && st.config.remember_encrypted_credentials;
-                    (Self::save_config_action(&st.config), persist)
+                    (HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml()), persist)
                 };
                 if should_persist {
                     self.coordinator.persist_credentials_quietly();
@@ -791,7 +784,7 @@ impl CloudSyncUiPlugin {
         if cfg_changed && !focus.is_secret() {
             st.config = cfg;
             vec![
-                Self::save_config_action(&st.config),
+                HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml()),
                 HostAction::NotifyPluginUi,
             ]
         } else {

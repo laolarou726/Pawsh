@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SYNC_SCOPE_ID: &str = "triggers";
 pub const SYNC_SCHEMA_VERSION: u32 = 1;
@@ -33,13 +32,6 @@ pub const MAX_AUDIT_ENTRIES: usize = 100;
 pub const MIN_BADGE_TTL_MS: u64 = 500;
 pub const MAX_BADGE_TTL_MS: u64 = 300_000;
 pub const DEFAULT_TOAST_TTL_MS: u64 = 6_000;
-
-/// Returns current Unix epoch milliseconds (non-panicking monotonic fallback).
-pub fn current_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
 
 /// Persisted configuration stored under `[plugins.settings."pawsh.triggers"]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,13 +440,6 @@ impl Default for TriggersRuntime {
 }
 
 impl TriggersRuntime {
-    pub fn save_config_action(&self) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: self.config.to_toml(),
-        }
-    }
-
     pub fn record_audit(&mut self, entry: TriggerAuditEntry) {
         self.audit_log.push_front(entry);
         while self.audit_log.len() > MAX_AUDIT_ENTRIES {
@@ -748,7 +733,7 @@ impl TriggersSharedState {
             let ts = if event.timestamp_ms > 0 {
                 event.timestamp_ms
             } else {
-                current_unix_ms()
+                pawsh_core::time::unix_epoch_ms()
             };
             (meta, ts)
         };
@@ -1203,7 +1188,7 @@ impl SyncContributor for TriggersSyncContributor {
             rules: bundle.rules,
         };
         self.shared.apply_config(cfg);
-        let save = self.shared.read().save_config_action();
+        let save = HostAction::save_plugin_config(PLUGIN_ID, self.shared.read().config.to_toml());
         Ok(vec![save, HostAction::NotifyPluginUi])
     }
 }
