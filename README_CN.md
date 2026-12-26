@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/laolarou726/Pawsh/releases"><img alt="Version 1.7.12" src="https://img.shields.io/badge/Version-1.7.12-3b82f6" /></a>
+    <a href="https://github.com/laolarou726/Pawsh/releases"><img alt="Version 1.8.0" src="https://img.shields.io/badge/Version-1.8.0-3b82f6" /></a>
     <img alt="Platforms" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-64748b" />
     <img alt="Built with Rust" src="https://img.shields.io/badge/Built%20with-Rust-orange?logo=rust" />
     <img alt="31 Modular Plugins" src="https://img.shields.io/badge/Plugins-31%20Built--in%20%2B%20WASM%2FLua-10b981" />

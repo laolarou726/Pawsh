@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-26
+
+### Highlights
+
+Introduces **Comfortable vs Compact UI Density** across the entire design system, adds cross-platform **OS High Contrast** detection with 4 curated **WCAG AAA High Contrast** built-in themes, delivers major GPU/VRAM/CPU efficiency wins across acrylic backdrops, incremental minimap sampling, motion controllers, and telemetry hysteresis, and completes a sweeping architecture modularization and shared-primitive deduplication pass (`-20k` net lines).
+
+### Added
+
+- **Comfortable vs Compact UI Density (`pawsh-config`, `pawsh-components`, `pawsh-ui`, `pawsh-app`, built-in plugins)**: Added `UiDensity` (`Comfortable` / `Compact`) in **Preferences → Workspace & Window → Interface Scaling & Density** plus Command Palette actions (`Toggle Compact UI Density`, `Switch to Comfortable UI`, `Switch to Compact UI`) that sync live across windows. Backed by precomputed `const DensityMetrics` token sheets (`pawsh-components/src/density.rs`) that compose orthogonally with `UiScale` (`pawsh-components/src/scale.rs`) across titlebars, tabs, status bars, sidebars, settings modals, drawers, popovers, and plugin UIs.
+- **OS High Contrast Detection & 4 Built-in WCAG AAA High Contrast Themes (`pawsh-core`, `pawsh-ui`, `pawsh-app`, `pawsh.themes`, `pawsh.window_effects`)**: Added event-driven cross-platform OS High Contrast monitoring (`crates/pawsh-ui/src/system_high_contrast.rs`: Windows `SPI_GETHIGHCONTRAST` + `GetSysColor` + Win32/registry listener with 0% idle CPU, macOS AppKit `accessibilityDisplayShouldIncreaseContrast`, and Linux XDG Desktop Portal / GNOME `gsettings` / KDE `kdeglobals`). Added 4 curated WCAG AAA built-in themes (`High Contrast Dark`, `High Contrast Light`, `High Contrast Amber`, `High Contrast Desert`, expanding built-in themes to 14), **Auto-Apply System High Contrast** preferences and toggle command (`pawsh.themes.toggle_auto_high_contrast`), a `Contrast` filter chip, automatic High Contrast seeding in OOBE, and automatic blur/acrylic/system-accent suppression under High Contrast.
+- **Shared Core Primitives, Form Helpers & Criterion Benchmarks (`pawsh-core`, `pawsh-plugin-api`, `pawsh-components`, `pawsh-motion`, `pawsh-ui`)**: Centralized crash-safe atomic file writes (using Win32 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows) and tilde expansion (`pawsh_core::fs`), byte/rate/duration/UTF-8 formatters (`pawsh_core::fmt`), canonical Hex+ASCII dump & Hex Send parser (`pawsh_core::hex_dump`), numeric clamping (`pawsh_core::num`), UTC epoch/calendar math (`pawsh_core::time`), single-pass split-tree mutation reporting (`resize_pane_with_path`, `equalize_with_changes`), `PluginActions` action builders, shared `FormField`/`FormKeyDispatch` form helpers, and new Criterion benchmarks (`acrylic_bench`, `motion_bench`, `theme_bench`).
+
+### Changed
+
+- **GPU/VRAM Backdrop Quality Tiers, Incremental Minimap & Idle-Wakeup Reduction (`Cargo.toml`, `pawsh-components`, `pawsh-motion`, `pawsh-term`, `pawsh-app`, `pawsh.telemetry`, `pawsh.minimap`)**: Added `BackdropQualityTier` (`Full` / `BalancedLite` / `Flat`) with a 43× smaller `256×256` micro-grain texture (256 KiB), 4× downscaled backdrop blur (`max 320×200`), 150 ms resize/overlay throttle, cursor-blink-invariant `content_fingerprint`, hardware `sqrt` sRGB conversion, zero inset SDF shadows on cards/docked panels, and `[profile.release.package.pawsh-components] opt-level = 3`. Upgraded minimap sampling to phase-stable `O(dirty_rows)` incremental bucket reuse with lock-free worker-side `ArcSwap` publication, added cached durations and same-timestamp short-circuiting to motion controllers, and added quantized display-bucket hysteresis (`TelemetrySnapshot::display_changed`) to eliminate idle telemetry redraw chatter.
+- **Workbench, Terminal Pane & Component Modularization (`pawsh-app`, `pawsh-components`, `pawsh-ui`, built-in plugins)**: Decomposed monolithic `workbench/mod.rs`, `workbench/actions.rs`, `terminal_pane/mod.rs`, and `pawsh-components/src/lib.rs` tests into focused submodules, removed deprecated `pawsh-ui/src/widgets.rs`, and migrated all built-in plugins to shared `pawsh_core`, `PluginActions`, `FormField`, and `DensityMetrics` APIs.
+
+### Fixed
+
+- **Stale OSC 9;4 Progress Cleanup on Disconnect/Reconnect (`pawsh-term`)**: Cleared stale OSC 9;4 progress indicators whenever a session transport disconnects, exits, or hot-swaps so parked and reconnected tabs never retain outdated progress bars.
+
 ## [1.7.12] - 2026-12-25
 
 ### Highlights

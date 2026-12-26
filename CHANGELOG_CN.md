@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-26
+
+### 亮点
+
+全面引入**标准 / 紧凑界面风格（UI Density）**设计系统，新增跨平台**系统高对比度**自动感知与 4 套 **WCAG AAA 高对比度**内置主题，针对亚克力背景模糊、增量小地图采样、动效控制器与遥测防抖进行深度 GPU/VRAM/CPU 性能优化，并完成大规模架构模块化拆分与共享基础设施去重（净精简约 2 万行代码）。
+
+### 新增
+
+- **标准 / 紧凑界面风格（`pawsh-config`、`pawsh-components`、`pawsh-ui`、`pawsh-app` 及各内置插件）**：在「偏好设置 → 工作区与窗口 → 界面缩放与风格」中新增 `UiDensity`（标准 / 紧凑）切换及命令面板快捷命令（切换紧凑界面风格、切换为标准界面风格、切换为紧凑界面风格），跨窗口实时同步；底层基于预计算的 `const DensityMetrics` 间距表（`pawsh-components/src/density.rs`）与 `UiScale`（`pawsh-components/src/scale.rs`）正交组合，统一覆盖顶栏、标签栏、状态栏、侧边栏、设置弹窗、抽屉、浮层与全部插件界面。
+- **跨平台系统高对比度感知与 4 套 WCAG AAA 高对比度主题（`pawsh-core`、`pawsh-ui`、`pawsh-app`、`pawsh.themes`、`pawsh.window_effects`）**：新增事件驱动的系统高对比度监测（`crates/pawsh-ui/src/system_high_contrast.rs`：Windows 基于 `SPI_GETHIGHCONTRAST` + `GetSysColor` + Win32/注册表零空转监听；macOS 基于 AppKit `accessibilityDisplayShouldIncreaseContrast`；Linux 支持 XDG Desktop Portal、GNOME `gsettings` 与 KDE `kdeglobals`）。新增 4 套 WCAG AAA 内置高对比度主题（`High Contrast Dark`、`High Contrast Light`、`High Contrast Amber`、`High Contrast Desert`，内置主题增至 14 套），提供「自动应用系统高对比度主题」选项与命令（`pawsh.themes.toggle_auto_high_contrast`）、「高对比」筛选标签、OOBE 高对比度自动预选，并在高对比度模式下自动禁用毛玻璃模糊与系统强调色覆写。
+- **核心共享基础设施、表单封装与 Criterion 基准测试（`pawsh-core`、`pawsh-plugin-api`、`pawsh-components`、`pawsh-motion`、`pawsh-ui`）**：在 `pawsh-core` 中统一收敛原子文件写入（Windows 升级为 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`）与 `~` 路径展开（`pawsh_core::fs`）、字节/速率/时长/UTF-8 截断格式化（`pawsh_core::fmt`）、十六进制转储与 Hex Send 解析（`pawsh_core::hex_dump`）、安全数值钳制（`pawsh_core::num`）、UTC 日历时间戳（`pawsh_core::time`）及单遍分屏树变更回传（`resize_pane_with_path`、`equalize_with_changes`）；新增 `PluginActions` 工厂、通用表单封装 `FormField`/`FormKeyDispatch` 以及 `acrylic_bench`、`motion_bench`、`theme_bench` 性能基准。
+
+### 变更
+
+- **亚克力分级渲染、增量小地图与遥测空转抑制（`Cargo.toml`、`pawsh-components`、`pawsh-motion`、`pawsh-term`、`pawsh-app`、`pawsh.telemetry`、`pawsh.minimap`）**：新增 `BackdropQualityTier`（`Full` / `BalancedLite` / `Flat`），将磨砂微颗粒纹理缩减至 `256×256`（显存占用降低约 43 倍至 256 KiB），采用 4 倍降采样背景模糊（上限 `320×200`）、150ms 节流与缩放冷却、忽略光标闪烁的 `content_fingerprint`、硬件 `sqrt` sRGB 转换与零内阴影卡片绘制，并将 `pawsh-components` 纳入发布模式 `opt-level = 3` 热路径；小地图升级为相位稳定的 `O(dirty_rows)` 增量桶复用与工作线程无锁 `ArcSwap` 发布；动效控制器缓存时长并短路同时间戳更新；系统监控条新增量化桶与迟滞阈值（`TelemetrySnapshot::display_changed`）以消除空闲重绘抖动。
+- **工作台、终端窗格与组件测试模块化重构（`pawsh-app`、`pawsh-components`、`pawsh-ui` 及各内置插件）**：将超大型 `workbench/mod.rs`、`workbench/actions.rs`、`terminal_pane/mod.rs` 与 `pawsh-components/src/lib.rs` 测试拆分为职责清晰的子模块，移除废弃的 `pawsh-ui/src/widgets.rs`，并推动全部内置插件统一迁移至 `pawsh_core`、`PluginActions`、`FormField` 与 `DensityMetrics`。
+
+### 修复
+
+- **断开/重连时清理过期 OSC 9;4 进度状态（`pawsh-term`）**：在会话传输断开、退出或热切换时自动清除残留的 OSC 9;4 进度条，避免挂起或重连后的标签页残留旧进度状态。
+
 ## [1.7.12] - 2026-12-25
 
 ### 亮点
