@@ -1,0 +1,85 @@
+# Pawsh Roadmap Progress Tracker
+
+This document tracks implementation status across all 6 roadmap phases from **v1.8.1** through **v2.0.0**.
+
+**Status Legend:** `pending` · `in_progress` · `done` · `deferred`
+
+---
+
+## Phase 1 — Hotfixes & Security (target `v1.8.1`)
+
+| Task ID | Title | Status | Commit Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| P1.1 | Fix X11 forwarding cookie validation | `in_progress` | — | Assigned (`ssh-x11`) |
+| P1.2 | Protect `config.toml` from silent loss | `in_progress` | — | Assigned (`config-recovery`) |
+| P1.3 | macOS Option-as-Alt and non-US layouts | `pending` | — | |
+| P1.4 | SFTP concurrency and timeouts | `in_progress` | — | Assigned (`sftp-async`) |
+| P1.5 | Redact secrets before sending to the AI | `in_progress` | — | Assigned (`secret-redaction`) |
+| P1.6 | VNC cleartext-auth guard | `in_progress` | — | Assigned (`vnc-auth`) |
+| P1.7 | Surface silent failures | `pending` | — | |
+| P1.8 | Remove or wire dead config | `pending` | — | |
+
+---
+
+## Phase 2 — Terminal Experience (target `v1.9.0`)
+
+| Task ID | Title | Status | Commit Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| P2.1 | Prompt navigation and command actions | `pending` | — | |
+| P2.2 | Automatic shell-integration injection | `pending` | — | |
+| P2.3 | Per-profile and per-host appearance | `pending` | — | |
+| P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `pending` | — | |
+| P2.5 | Search and terminal-emulation polish | `pending` | — | |
+
+---
+
+## Phase 3 — AI Assistant 2.0 (target `v1.10.0`)
+
+| Task ID | Title | Status | Commit Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| P3.1 | Streaming | `pending` | — | |
+| P3.2 | Multi-turn chat | `pending` | — | |
+| P3.3 | Limits, retries and usage | `pending` | — | |
+| P3.4 | Agent mode with MCP | `pending` | — | |
+| P3.5 | Tests | `pending` | — | |
+
+---
+
+## Phase 4 — Remote Workflows (target `v1.11.0`)
+
+| Task ID | Title | Status | Commit Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| P4.1 | ZMODEM and trzsz | `pending` | — | |
+| P4.2 | SFTP 2.0 | `pending` | — | |
+| P4.3 | "Connect via SSH host" for RDP, VNC and generic ports | `pending` | — | |
+| P4.4 | SSH config completeness and legacy devices | `pending` | — | |
+| P4.5 | Authentication improvements | `pending` | — | |
+| P4.6 | Remote UX | `pending` | — | |
+
+---
+
+## Phase 5 — Productivity & Workflows (target `v1.12.0`)
+
+| Task ID | Title | Status | Commit Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| P5.1 | Launch configs and project workspaces | `pending` | — | |
+| P5.2 | Workflows and runbooks | `pending` | — | |
+| P5.3 | Snippets and triggers | `pending` | — | |
+| P5.4 | Notifications | `pending` | — | |
+| P5.5 | Cloud Sync | `pending` | — | |
+| P5.6 | IntelliSense extensibility | `pending` | — | |
+
+---
+
+## Phase 6 — Platform, Ecosystem & Engineering (target `v2.0.0`)
+
+| Task ID | Title | Status | Commit Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| P6.1 | Real external-plugin runtime | `pending` | — | |
+| P6.2 | Signed and trusted releases | `pending` | — | |
+| P6.3 | Supply chain, fuzzing, coverage and benchmarks | `pending` | — | |
+| P6.4 | Config robustness | `pending` | — | |
+| P6.5 | i18n migration to Fluent | `pending` | — | |
+| P6.6 | Accessibility | `pending` | — | |
+| P6.7 | Architecture refactors | `pending` | — | |
+| P6.8 | Docs and community | `pending` | — | |
