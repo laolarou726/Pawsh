@@ -2,12 +2,24 @@
 //! backed by `ironrdp-tls` (`rustls-ring`, zero OpenSSL / zero `aws-lc-sys`).
 
 use ironrdp_tls::{CertificateValidation, NegotiatedTls, TlsStream};
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
+
+/// Error produced by [`upgrade_rdp_tls_nonblocking`] distinguishing interactive TOFU prompts
+/// from transport or cryptographic TLS failures (never blocking a Tokio thread).
+#[derive(Debug, Error)]
+pub enum RdpTlsError {
+    #[error("server certificate requires interactive TOFU verification")]
+    PromptRequired(Box<TlsCertPromptInfo>),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
 
 /// User decision returned by an interactive TOFU certificate verification prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,6 +111,141 @@ where
     };
     let decision = prompt_user(info);
     (decision, fp_hex)
+}
+
+/// Performs a non-blocking async pure-Rust (`rustls` + `ring`) TLS upgrade using `policy`.
+///
+/// Under [`crate::config::RdpTlsCertPolicy::Tofu`], if the server certificate fails OS CA
+/// validation and does not match `pinned_fingerprint_hex`, the rustls callback captures
+/// [`TlsCertPromptInfo`] and rejects immediately without blocking any thread, returning
+/// [`RdpTlsError::PromptRequired`] so the async supervisor can present an async `oneshot` prompt
+/// with timeout & cancellation support.
+pub fn upgrade_rdp_tls_nonblocking<S>(
+    stream: S,
+    server_name: String,
+    endpoint: String,
+    policy: crate::config::RdpTlsCertPolicy,
+    pinned_fingerprint_hex: Option<String>,
+) -> Pin<Box<dyn Future<Output = Result<TlsUpgradeOutcome<S>, RdpTlsError>> + Send>>
+where
+    S: Unpin + AsyncRead + AsyncWrite + Send + 'static,
+{
+    Box::pin(async move {
+        upgrade_rdp_tls_nonblocking_inner(
+            stream,
+            server_name,
+            endpoint,
+            policy,
+            pinned_fingerprint_hex,
+        )
+        .await
+    })
+}
+
+async fn upgrade_rdp_tls_nonblocking_inner<S>(
+    stream: S,
+    server_name: String,
+    endpoint: String,
+    policy: crate::config::RdpTlsCertPolicy,
+    pinned_fingerprint_hex: Option<String>,
+) -> Result<TlsUpgradeOutcome<S>, RdpTlsError>
+where
+    S: Unpin + AsyncRead + AsyncWrite + Send,
+{
+    use crate::config::RdpTlsCertPolicy;
+
+    let pending_prompt: Arc<Mutex<Option<TlsCertPromptInfo>>> = Arc::new(Mutex::new(None));
+    let observed_fp: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    let (tls_stream, cert) = match policy {
+        RdpTlsCertPolicy::Strict => ironrdp_tls::upgrade_with_certificate_validation(
+            stream,
+            &server_name,
+            CertificateValidation::Strict,
+        )
+        .await
+        .map_err(RdpTlsError::Io)?,
+        RdpTlsCertPolicy::AcceptInvalid => ironrdp_tls::upgrade_with_certificate_validation(
+            stream,
+            &server_name,
+            CertificateValidation::DangerouslyAcceptInvalidCertificate,
+        )
+        .await
+        .map_err(RdpTlsError::Io)?,
+        RdpTlsCertPolicy::Tofu => {
+            let prompt_cb = Arc::clone(&pending_prompt);
+            let obs_cb = Arc::clone(&observed_fp);
+            let pinned = pinned_fingerprint_hex;
+            let callback: ironrdp_tls::CertificateValidationCallback =
+                Arc::new(move |leaf_der, ep, err_desc| {
+                    let fp_hex = sha256_fingerprint_hex(leaf_der);
+                    *obs_cb.lock() = Some(fp_hex.clone());
+                    if let Some(ref known) = pinned
+                        && known.eq_ignore_ascii_case(&fp_hex)
+                    {
+                        return true;
+                    }
+                    let prev_display = pinned.as_deref().map(format_fingerprint_display);
+                    *prompt_cb.lock() = Some(TlsCertPromptInfo {
+                        endpoint: ep.to_string(),
+                        fingerprint_display: format_fingerprint_display(&fp_hex),
+                        fingerprint_sha256: fp_hex,
+                        is_mismatch: prev_display.is_some(),
+                        previous_fingerprint_display: prev_display,
+                        validation_error: err_desc.to_string(),
+                    });
+                    // Return immediately without blocking any Tokio thread!
+                    false
+                });
+            match ironrdp_tls::upgrade_with_certificate_validation_callback_for_endpoint(
+                stream,
+                &server_name,
+                &endpoint,
+                callback,
+            )
+            .await
+            {
+                Ok(pair) => pair,
+                Err(io_err) => {
+                    let captured = pending_prompt.lock().take();
+                    if let Some(info) = captured {
+                        return Err(RdpTlsError::PromptRequired(Box::new(info)));
+                    }
+                    return Err(RdpTlsError::Io(io_err));
+                }
+            }
+        }
+    };
+
+    let server_public_key = ironrdp_tls::extract_tls_server_public_key(&cert)
+        .ok_or_else(|| {
+            RdpTlsError::Io(io::Error::other(
+                "failed to extract TLS server public key for CredSSP",
+            ))
+        })?
+        .to_vec();
+    let negotiated = ironrdp_tls::negotiated(&tls_stream);
+
+    let leaf_fingerprint_sha256 = observed_fp
+        .lock()
+        .take()
+        .or_else(|| {
+            tls_stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|certs| certs.first())
+                .map(|der| sha256_fingerprint_hex(der.as_ref()))
+        })
+        .unwrap_or_default();
+
+    Ok(TlsUpgradeOutcome {
+        stream: tls_stream,
+        server_public_key,
+        negotiated,
+        leaf_fingerprint_sha256,
+        newly_trusted_fingerprint: None,
+    })
 }
 
 /// Performs an async pure-Rust (`rustls` + `ring`) TLS upgrade using the selected policy.

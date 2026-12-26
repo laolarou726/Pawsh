@@ -2,6 +2,7 @@
 //! adaptive burst coalescing, cooperative UI lock yields, lock-free `ArcSwap` snapshot
 //! publication, atomic mode mirroring, and frame-paced visibility-gated UI wakeups.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -12,12 +13,12 @@ use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     ClipboardLoadRequest, CommandBlock, CommandBlockId, ConnectionState, KeyCode,
     KittyKeyboardFlags, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, RgbColor, RowHighlighter,
-    SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionScrollMetrics,
-    SessionTransport, TerminalInputEvent, TerminalModeFlags, TerminalProgress,
-    TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette, TransportControl,
-    TransportError, VisibleImagePlacement, empty_visible_images,
+    SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionNotice,
+    SessionScrollMetrics, SessionTransport, TerminalInputEvent, TerminalModeFlags,
+    TerminalProgress, TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette,
+    TransportControl, TransportError, VisibleImagePlacement, empty_visible_images,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::engine::{
     DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptSnapshot, SearchIndex,
@@ -34,6 +35,18 @@ const HOOK_ON_OUTPUT_BURST_BIT: u64 = 1 << 11;
 /// Bit value matching `pawsh_plugin_api::HookFlags::ON_INTELLISENSE.bits()`.
 const HOOK_ON_INTELLISENSE_BIT: u64 = 1 << 17;
 
+/// Default bounded capacity (in commands/chunks) for transport writes & resizes.
+/// Combined with [`MAX_WRITE_CHUNK_BYTES`] (`16 KiB`), keeps bounded channel RAM `<= 2 MiB`
+/// while preserving zero-latency interactive typing and responsive `close()` / reconnect preemption.
+pub const DEFAULT_COMMAND_CHANNEL_CAPACITY: usize = 128;
+
+/// Maximum write slice size (16 KiB) pushed through the bounded command channel.
+pub const MAX_WRITE_CHUNK_BYTES: usize = 16 * 1024;
+
+/// Hard upper bound (32 MiB) on non-blocking overflow paste bytes queued ahead of the bounded
+/// command channel so pathological paste floods can never OOM the application.
+pub const MAX_PENDING_COMMAND_BYTES: usize = 32 * 1024 * 1024;
+
 /// Configuration parameters for a background session engine worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkerConfig {
@@ -42,6 +55,7 @@ pub struct WorkerConfig {
     pub max_burst_bytes: usize,
     pub max_coalesce_us: u64,
     pub yield_slice_bytes: usize,
+    pub command_channel_capacity: usize,
 }
 
 impl Default for WorkerConfig {
@@ -52,13 +66,62 @@ impl Default for WorkerConfig {
             max_burst_bytes: 256 * 1024,
             max_coalesce_us: 1_500,
             yield_slice_bytes: 32 * 1024,
+            command_channel_capacity: DEFAULT_COMMAND_CHANNEL_CAPACITY,
         }
     }
 }
 
 enum TransportCommand {
-    Write(Vec<u8>),
+    Write(Bytes),
     Resize(TerminalSize),
+}
+
+enum PendingCommandItem {
+    Write { data: Bytes, offset: usize },
+    Resize(TerminalSize),
+}
+
+#[derive(Default)]
+struct PendingCommandQueue {
+    items: VecDeque<PendingCommandItem>,
+    queued_bytes: usize,
+    /// `true` while the dedicated overflow drainer task has popped an item and is awaiting
+    /// `cmd_tx.send(...).await` — ensures fast-path `try_send` never overtakes in-flight chunks.
+    draining: bool,
+}
+
+impl PendingCommandQueue {
+    fn pop_next_chunk(&mut self, max_chunk: usize) -> Option<TransportCommand> {
+        let front = self.items.front_mut()?;
+        match front {
+            PendingCommandItem::Resize(size) => {
+                let sz = *size;
+                self.items.pop_front();
+                Some(TransportCommand::Resize(sz))
+            }
+            PendingCommandItem::Write { data, offset } => {
+                let remaining = data.len().saturating_sub(*offset);
+                if remaining <= max_chunk {
+                    let slice = data.slice(*offset..);
+                    self.items.pop_front();
+                    self.queued_bytes = self.queued_bytes.saturating_sub(remaining);
+                    Some(TransportCommand::Write(slice))
+                } else {
+                    let end = *offset + max_chunk;
+                    let slice = data.slice(*offset..end);
+                    *offset = end;
+                    self.queued_bytes = self.queued_bytes.saturating_sub(max_chunk);
+                    Some(TransportCommand::Write(slice))
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.queued_bytes = 0;
+        self.draining = false;
+    }
 }
 
 enum WorkerLoopOutcome {
@@ -114,7 +177,12 @@ struct WorkerShared {
     active_hooks: Arc<AtomicU64>,
     on_frame_dirty: Arc<dyn Fn() + Send + Sync>,
     transport: RwLock<Option<Arc<dyn SessionTransport>>>,
-    cmd_tx: mpsc::UnboundedSender<TransportCommand>,
+    cmd_tx: mpsc::Sender<TransportCommand>,
+    cmd_capacity: usize,
+    pending_cmds: Mutex<PendingCommandQueue>,
+    pending_cmd_notify: Notify,
+    pending_space_notify: Notify,
+    control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
     /// Lazily materialized per-session chunked search cache (`None` when search is closed).
     search_index: Mutex<Option<SearchIndex>>,
 
@@ -122,6 +190,7 @@ struct WorkerShared {
     total_bytes_parsed: AtomicU64,
     peak_channel_len: AtomicUsize,
     peak_queued_bytes: AtomicUsize,
+    peak_cmd_channel_len: AtomicUsize,
     dirty_notifications: AtomicU64,
 }
 
@@ -260,6 +329,101 @@ impl WorkerShared {
             (self.on_frame_dirty)();
         }
     }
+
+    /// Non-blocking, strictly FIFO write enqueue. Small interactive writes take a lock-free
+    /// `try_send` fast path onto the bounded command channel; huge pastes and backpressured writes
+    /// stream asynchronously in `MAX_WRITE_CHUNK_BYTES` slices via the dedicated drainer task
+    /// without ever blocking the GPUI UI thread or VTE engine worker.
+    fn enqueue_write(&self, data: Vec<u8>) {
+        if data.is_empty() || self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let bytes = Bytes::from(data);
+        let mut notify_drainer = false;
+        let mut overflow_exceeded = false;
+        {
+            let mut q = self.pending_cmds.lock();
+            if q.items.is_empty() && !q.draining && bytes.len() <= MAX_WRITE_CHUNK_BYTES {
+                match self.cmd_tx.try_send(TransportCommand::Write(bytes)) {
+                    Err(mpsc::error::TrySendError::Full(TransportCommand::Write(full_bytes))) => {
+                        q.queued_bytes = q.queued_bytes.saturating_add(full_bytes.len());
+                        q.items.push_back(PendingCommandItem::Write {
+                            data: full_bytes,
+                            offset: 0,
+                        });
+                        notify_drainer = true;
+                    }
+                    Ok(())
+                    | Err(
+                        mpsc::error::TrySendError::Closed(_)
+                        | mpsc::error::TrySendError::Full(TransportCommand::Resize(_)),
+                    ) => return,
+                }
+            } else if q.queued_bytes.saturating_add(bytes.len()) > MAX_PENDING_COMMAND_BYTES {
+                overflow_exceeded = true;
+            } else {
+                q.queued_bytes = q.queued_bytes.saturating_add(bytes.len());
+                q.items.push_back(PendingCommandItem::Write {
+                    data: bytes,
+                    offset: 0,
+                });
+                notify_drainer = true;
+            }
+        }
+        if notify_drainer {
+            self.pending_cmd_notify.notify_one();
+        }
+        if overflow_exceeded {
+            tracing::warn!(
+                session_id = %self.session_id,
+                max_bytes = MAX_PENDING_COMMAND_BYTES,
+                "terminal write buffer limit exceeded; rejecting excess paste input to prevent OOM"
+            );
+            let notice_msg = match pawsh_core::current_locale() {
+                pawsh_core::Locale::ZhCn => "终端输入缓冲区已满 — 粘贴内容超过 32 MiB 待发送上限",
+                pawsh_core::Locale::En => {
+                    "Terminal input buffer full — paste exceeds 32 MiB pending limit"
+                }
+            };
+            let _ = self.control_tx.send((
+                self.session_id,
+                SessionControlEvent::Notice(SessionNotice::warning(notice_msg, 5_000)),
+            ));
+        }
+    }
+
+    /// Non-blocking, strictly FIFO resize enqueue (coalescing consecutive backlogged resizes).
+    fn enqueue_resize(&self, size: TerminalSize) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let mut notify_drainer = false;
+        {
+            let mut q = self.pending_cmds.lock();
+            if q.items.is_empty() && !q.draining {
+                match self.cmd_tx.try_send(TransportCommand::Resize(size)) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        q.items.push_back(PendingCommandItem::Resize(size));
+                        notify_drainer = true;
+                    }
+                }
+            } else if let Some(PendingCommandItem::Resize(last)) = q.items.back_mut() {
+                *last = size;
+            } else {
+                q.items.push_back(PendingCommandItem::Resize(size));
+                notify_drainer = true;
+            }
+        }
+        if notify_drainer {
+            self.pending_cmd_notify.notify_one();
+        }
+    }
+
+    fn clear_pending_commands(&self) {
+        self.pending_cmds.lock().clear();
+        self.pending_space_notify.notify_waiters();
+    }
 }
 
 struct UiWaitGuard<'a>(&'a AtomicUsize);
@@ -322,7 +486,8 @@ impl SessionWorkerHandle {
                 (None, false)
             };
 
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let cmd_capacity = config.command_channel_capacity.max(1);
+        let (cmd_tx, cmd_rx) = mpsc::channel(cmd_capacity);
         let (close_tx, close_rx) = watch::channel(false);
         let (replace_tx, mut replace_rx) = mpsc::unbounded_channel::<Box<dyn SessionTransport>>();
 
@@ -361,10 +526,16 @@ impl SessionWorkerHandle {
             on_frame_dirty,
             transport: RwLock::new(None),
             cmd_tx,
+            cmd_capacity,
+            pending_cmds: Mutex::new(PendingCommandQueue::default()),
+            pending_cmd_notify: Notify::new(),
+            pending_space_notify: Notify::new(),
+            control_tx: control_tx.clone(),
             search_index: Mutex::new(None),
             total_bytes_parsed: AtomicU64::new(0),
             peak_channel_len: AtomicUsize::new(0),
             peak_queued_bytes: AtomicUsize::new(0),
+            peak_cmd_channel_len: AtomicUsize::new(0),
             dirty_notifications: AtomicU64::new(0),
         });
 
@@ -373,6 +544,14 @@ impl SessionWorkerHandle {
         runtime.spawn(async move {
             let (transport_watch_tx, transport_watch_rx) =
                 watch::channel::<Option<Arc<dyn SessionTransport>>>(None);
+
+            // Spawn a dedicated FIFO drainer task for chunked large pastes and backpressure
+            // overflow so the GPUI UI thread and VTE worker never block on `cmd_tx`.
+            let drain_shared = Arc::clone(&worker_shared);
+            let drain_close_rx = close_rx.clone();
+            let drain_task = worker_rt.spawn(async move {
+                run_command_overflow_drainer(drain_shared, drain_close_rx).await;
+            });
 
             // Spawn an independent FIFO command pump for writes & resizes so interactive input
             // is NEVER delayed behind VTE parsing bursts and survives seamless transport swaps.
@@ -533,8 +712,10 @@ impl SessionWorkerHandle {
             tracing::debug!(%session_id, "session worker stopped");
             worker_shared.closed.store(true, Ordering::Release);
             let _ = worker_shared.close_tx.send(true);
+            worker_shared.clear_pending_commands();
             *worker_shared.transport.write() = None;
             let _ = transport_watch_tx.send(None);
+            drain_task.abort();
             io_task.abort();
         });
 
@@ -1225,13 +1406,102 @@ impl SessionWorkerHandle {
         *self.shared.search_index.lock() = None;
     }
 
-    /// Enqueues raw wire bytes to the underlying transport in strict FIFO order.
+    /// Enqueues raw wire bytes to the underlying transport in strict FIFO order without ever
+    /// blocking the calling thread (safe on the GPUI UI thread even for multi-megabyte pastes).
     #[inline]
     pub fn write_bytes(&self, data: Vec<u8>) {
-        if data.is_empty() || self.shared.closed.load(Ordering::Acquire) {
-            return;
+        self.shared.enqueue_write(data);
+    }
+
+    /// Streams raw wire bytes in bounded [`MAX_WRITE_CHUNK_BYTES`] slices with direct async
+    /// backpressure when the bounded command channel is saturated, preserving strict FIFO order
+    /// with concurrent [`Self::write_bytes`] calls.
+    pub async fn write_bytes_async(&self, data: Vec<u8>) -> Result<(), TransportError> {
+        if data.is_empty() {
+            return Ok(());
         }
-        let _ = self.shared.cmd_tx.send(TransportCommand::Write(data));
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
+
+        let bytes = Bytes::from(data);
+        let max_backlog = self
+            .shared
+            .cmd_capacity
+            .saturating_mul(MAX_WRITE_CHUNK_BYTES);
+        let mut offset = 0usize;
+        let mut close_rx = self.shared.close_tx.subscribe();
+
+        while offset < bytes.len() {
+            if self.shared.closed.load(Ordering::Acquire) || *close_rx.borrow() {
+                return Err(TransportError::Closed);
+            }
+
+            let space_notified = self.shared.pending_space_notify.notified();
+            tokio::pin!(space_notified);
+            space_notified.as_mut().enable();
+
+            let mut pushed = false;
+            let mut notify_drainer = false;
+            {
+                let mut q = self.shared.pending_cmds.lock();
+                if q.queued_bytes < max_backlog {
+                    let end = (offset + MAX_WRITE_CHUNK_BYTES).min(bytes.len());
+                    let chunk = bytes.slice(offset..end);
+                    if q.items.is_empty() && !q.draining {
+                        match self.shared.cmd_tx.try_send(TransportCommand::Write(chunk)) {
+                            Ok(()) => {
+                                offset = end;
+                                pushed = true;
+                            }
+                            Err(mpsc::error::TrySendError::Full(TransportCommand::Write(
+                                full_chunk,
+                            ))) => {
+                                q.queued_bytes = q.queued_bytes.saturating_add(full_chunk.len());
+                                q.items.push_back(PendingCommandItem::Write {
+                                    data: full_chunk,
+                                    offset: 0,
+                                });
+                                offset = end;
+                                pushed = true;
+                                notify_drainer = true;
+                            }
+                            Err(
+                                mpsc::error::TrySendError::Closed(_)
+                                | mpsc::error::TrySendError::Full(TransportCommand::Resize(_)),
+                            ) => {
+                                return Err(TransportError::Closed);
+                            }
+                        }
+                    } else {
+                        q.queued_bytes = q.queued_bytes.saturating_add(chunk.len());
+                        q.items.push_back(PendingCommandItem::Write {
+                            data: chunk,
+                            offset: 0,
+                        });
+                        offset = end;
+                        pushed = true;
+                        notify_drainer = true;
+                    }
+                }
+            }
+
+            if notify_drainer {
+                self.shared.pending_cmd_notify.notify_one();
+            }
+            if !pushed {
+                tokio::select! {
+                    biased;
+                    _ = close_rx.changed() => {
+                        if *close_rx.borrow() {
+                            return Err(TransportError::Closed);
+                        }
+                    }
+                    () = space_notified => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Resizes the local [`TerminalEngine`], publishes the resized snapshot immediately,
@@ -1249,7 +1519,7 @@ impl SessionWorkerHandle {
             true
         });
         if changed {
-            let _ = self.shared.cmd_tx.send(TransportCommand::Resize(size));
+            self.shared.enqueue_resize(size);
         }
     }
 
@@ -1270,6 +1540,7 @@ impl SessionWorkerHandle {
         // Level-triggered watch signal guarantees `run_engine_worker_loop` wakes immediately,
         // drops `streams.output_rx` (unblocking any bounded PTY reader), aborts `io_task`,
         // and runs `transport.close().await` in strict deadlock-free order.
+        self.shared.clear_pending_commands();
         let _ = self.shared.close_tx.send(true);
     }
 
@@ -1301,6 +1572,24 @@ impl SessionWorkerHandle {
     #[inline]
     pub fn peak_queued_bytes(&self) -> usize {
         self.shared.peak_queued_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Configured bounded capacity (in commands/chunks) of the transport command channel.
+    #[inline]
+    pub fn command_channel_capacity(&self) -> usize {
+        self.shared.cmd_capacity
+    }
+
+    /// Peak observed queue length (in commands/chunks) on the bounded command channel.
+    #[inline]
+    pub fn peak_command_channel_len(&self) -> usize {
+        self.shared.peak_cmd_channel_len.load(Ordering::Relaxed)
+    }
+
+    /// Current bytes waiting in the non-blocking paste overflow cursor ahead of `cmd_tx`.
+    #[inline]
+    pub fn pending_command_bytes(&self) -> usize {
+        self.shared.pending_cmds.lock().queued_bytes
     }
 
     /// Total number of `on_frame_dirty` notifications fired (gated by `dirty_gate` + visibility).
@@ -1362,9 +1651,61 @@ pub fn poll_foreground_process_names(workers: &[&SessionWorkerHandle]) -> Vec<Op
     }
 }
 
+async fn run_command_overflow_drainer(
+    shared: Arc<WorkerShared>,
+    mut close_rx: watch::Receiver<bool>,
+) {
+    loop {
+        if shared.closed.load(Ordering::Acquire) || *close_rx.borrow() {
+            shared.clear_pending_commands();
+            break;
+        }
+
+        let notified = shared.pending_cmd_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let next_cmd = {
+            let mut q = shared.pending_cmds.lock();
+            if let Some(cmd) = q.pop_next_chunk(MAX_WRITE_CHUNK_BYTES) {
+                q.draining = true;
+                Some(cmd)
+            } else {
+                q.draining = false;
+                None
+            }
+        };
+
+        if let Some(cmd) = next_cmd {
+            let aborted = tokio::select! {
+                biased;
+                _ = close_rx.changed() => *close_rx.borrow(),
+                res = shared.cmd_tx.send(cmd) => res.is_err(),
+            };
+            if aborted {
+                shared.clear_pending_commands();
+                break;
+            }
+            shared.pending_space_notify.notify_waiters();
+        } else {
+            shared.pending_space_notify.notify_waiters();
+            tokio::select! {
+                biased;
+                _ = close_rx.changed() => {
+                    if *close_rx.borrow() {
+                        shared.clear_pending_commands();
+                        break;
+                    }
+                }
+                () = notified => {}
+            }
+        }
+    }
+}
+
 async fn run_transport_io_pump(
     mut transport_rx: watch::Receiver<Option<Arc<dyn SessionTransport>>>,
-    mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
+    mut cmd_rx: mpsc::Receiver<TransportCommand>,
     shared: Arc<WorkerShared>,
     mut close_rx: watch::Receiver<bool>,
 ) {
@@ -1388,6 +1729,12 @@ async fn run_transport_io_pump(
                 None => break,
             }
         };
+
+        // Track bounded command channel high-water mark (current item + remaining queued items).
+        let queued = cmd_rx.len().saturating_add(1).min(shared.cmd_capacity);
+        shared
+            .peak_cmd_channel_len
+            .fetch_max(queued, Ordering::Relaxed);
 
         // Mark current transport snapshot as seen before dispatching so `transport_rx.changed()`
         // cancels any hung write/resize immediately on `replace_transport`.
@@ -1467,7 +1814,7 @@ async fn run_transport_io_pump(
             }
             TransportCommand::Resize(mut latest) => {
                 // Coalesce rapid back-to-back resize requests to the most recent size.
-                let mut pending_write: Option<Vec<u8>> = None;
+                let mut pending_write: Option<Bytes> = None;
                 while let Ok(next) = cmd_rx.try_recv() {
                     match next {
                         TransportCommand::Resize(sz) => latest = sz,
@@ -1825,7 +2172,7 @@ fn dispatch_flushed_engine_state(
     }
 
     for reply in flushed.pty_writes {
-        let _ = shared.cmd_tx.send(TransportCommand::Write(reply));
+        shared.enqueue_write(reply);
     }
     if let Some(Some(new_title)) = flushed.title_change {
         let _ = control_tx.send((session_id, SessionControlEvent::TitleChanged(new_title)));
@@ -2670,7 +3017,7 @@ mod tests {
         let mock = MockTransportHandle::new(sid);
         let (event_tx, _event_rx) = mpsc::unbounded_channel();
         let hooks = Arc::new(AtomicU64::new(0));
-        let notify = Arc::new(tokio::sync::Notify::new());
+        let notify = Arc::new(Notify::new());
         let notify_cb = Arc::clone(&notify);
 
         let worker = SessionWorkerHandle::spawn(
@@ -3177,5 +3524,194 @@ mod tests {
         assert!(!Arc::ptr_eq(&refreshed, &mm2));
 
         worker.close();
+    }
+
+    struct SlowWriteTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+        received: Arc<Mutex<Vec<u8>>>,
+        resizes: Arc<Mutex<Vec<TerminalSize>>>,
+        write_delay: Duration,
+    }
+
+    #[async_trait]
+    impl SessionTransport for SlowWriteTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+
+        async fn start(
+            &mut self,
+            initial_size: TerminalSize,
+        ) -> Result<TransportStreams, TransportError> {
+            self.resizes.lock().push(initial_size);
+            let output_rx = self.out_rx.lock().take().ok_or(TransportError::Closed)?;
+            let control_rx = self.ctrl_rx.lock().take().ok_or(TransportError::Closed)?;
+            Ok(TransportStreams {
+                output_rx,
+                control_rx,
+            })
+        }
+
+        async fn write(&self, data: &[u8]) -> Result<(), TransportError> {
+            if !self.write_delay.is_zero() {
+                tokio::time::sleep(self.write_delay).await;
+            }
+            self.received.lock().extend_from_slice(data);
+            Ok(())
+        }
+
+        async fn resize(&self, size: TerminalSize) -> Result<(), TransportError> {
+            self.resizes.lock().push(size);
+            Ok(())
+        }
+
+        async fn close(&self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_bounded_command_channel_streams_multi_mb_paste_without_blocking_ui_or_reordering()
+     {
+        let sid = SessionId::new();
+        let (out_tx, out_rx) = mpsc::channel(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let resizes = Arc::new(Mutex::new(Vec::new()));
+
+        let transport = Box::new(SlowWriteTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            received: Arc::clone(&received),
+            resizes: Arc::clone(&resizes),
+            write_delay: Duration::from_millis(1),
+        });
+
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let bounded_cap = 8usize;
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            transport,
+            WorkerConfig {
+                command_channel_capacity: bounded_cap,
+                max_coalesce_us: 0,
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+        assert_eq!(worker.command_channel_capacity(), bounded_cap);
+
+        // Wait until transport.start() completes so writes aren't dropped while connecting.
+        for _ in 0..100 {
+            if !resizes.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Build a deterministic 4 MiB paste payload (~256 chunks of 16 KiB -> 32x channel capacity).
+        let paste_len = 4 * 1024 * 1024;
+        let mut paste = Vec::with_capacity(paste_len);
+        for i in 0..paste_len {
+            paste.push(u8::try_from(i % 251).unwrap());
+        }
+        let trailer1 = b"__PAWSH_TRAILER_ONE__\r".to_vec();
+        let trailer2 = b"__PAWSH_TRAILER_TWO__\r".to_vec();
+
+        // Synchronous `write_bytes` (UI thread hot path) MUST return immediately (zero UI stall!).
+        let start = Instant::now();
+        worker.write_bytes(paste.clone());
+        worker.write_bytes(trailer1.clone());
+        worker.write_bytes(trailer2.clone());
+        let enqueue_elapsed = start.elapsed();
+        assert!(
+            enqueue_elapsed < Duration::from_millis(100),
+            "synchronous write_bytes must never block UI thread; took {enqueue_elapsed:?}"
+        );
+
+        // Concurrently blast PTY stdout while the 4 MiB paste drains (verifies zero deadlock!).
+        for i in 0..16u32 {
+            out_tx
+                .send(Bytes::from(format!("stdout-concurrent-{i}\r\n")))
+                .await
+                .unwrap();
+        }
+
+        let expected_len = paste.len() + trailer1.len() + trailer2.len();
+        let deadline = tokio::time::sleep(Duration::from_secs(10));
+        tokio::pin!(deadline);
+        loop {
+            if received.lock().len() >= expected_len {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline => panic!(
+                    "timed out waiting for 4 MiB paste to drain (got {} / {} bytes)",
+                    received.lock().len(),
+                    expected_len
+                ),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+
+        // Verify 100% complete, byte-for-byte FIFO delivery with bounded command channel!
+        let got = received.lock().clone();
+        assert_eq!(got.len(), expected_len);
+        assert_eq!(&got[..paste.len()], paste.as_slice());
+        assert_eq!(
+            &got[paste.len()..paste.len() + trailer1.len()],
+            trailer1.as_slice()
+        );
+        assert_eq!(&got[paste.len() + trailer1.len()..], trailer2.as_slice());
+        assert!(
+            worker.peak_command_channel_len() <= bounded_cap,
+            "peak command channel len {} exceeded bounded capacity {bounded_cap}",
+            worker.peak_command_channel_len()
+        );
+        assert_eq!(worker.pending_command_bytes(), 0);
+        assert!(
+            !worker
+                .with_engine(|e| e.search_text("stdout-concurrent-15"))
+                .is_empty(),
+            "concurrent stdout must parse without full-duplex deadlock"
+        );
+
+        // Also exercise async backpressured `write_bytes_async` + clean abort on `close()`.
+        let async_payload = vec![0x5Au8; 512 * 1024];
+        worker
+            .write_bytes_async(async_payload.clone())
+            .await
+            .expect("write_bytes_async succeeds");
+        let total_with_async = expected_len + async_payload.len();
+        let deadline2 = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline2);
+        loop {
+            if received.lock().len() >= total_with_async {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline2 => panic!("timed out waiting for async paste"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        assert_eq!(&received.lock()[expected_len..], async_payload.as_slice());
+
+        // Enqueue another huge paste and immediately close -> must clear pending buffer cleanly!
+        worker.write_bytes(vec![0xAAu8; 2 * 1024 * 1024]);
+        worker.close();
+        assert!(worker.is_closed());
+        assert_eq!(worker.pending_command_bytes(), 0);
     }
 }

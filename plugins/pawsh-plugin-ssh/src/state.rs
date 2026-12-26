@@ -14,7 +14,7 @@ use pawsh_ssh::{
     AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, KeyAlgorithmSpec,
     ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy, SecretString,
     SshAgentPreference, SshAuthMethod, SshEnvironmentTag, SshProfile, SshProfileSource,
-    TunnelConfig,
+    SshSessionWarning, TunnelConfig,
 };
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use std::cmp::Ordering;
@@ -213,6 +213,7 @@ pub enum SshUiMessage {
     TriggerReconnectNow(SessionId),
     CancelSessionReconnect(SessionId),
     DismissReconnectNotice(SessionId),
+    DismissSessionWarnings(SessionId),
     // Cross-plugin quick links (SFTP / Tunnels)
     OpenSftpForSession {
         session_id: Option<SessionId>,
@@ -1481,6 +1482,7 @@ pub struct SshUiState {
     /// queued security/auth prompts always replay entrance choreography cleanly.
     pub prompt_seq: u64,
     pub reconnect_notices: HashMap<SessionId, ReconnectNotice>,
+    pub session_warnings: HashMap<SessionId, Vec<SshSessionWarning>>,
     pub key_manager: KeyManagerUiState,
     pub host_importer: HostImporterUiState,
 }
@@ -1642,6 +1644,47 @@ impl SshUiState {
         }
     }
 
+    /// Records a session warning (channel request denial or keychain save failure), deduplicating
+    /// identical warnings for the same session.
+    pub fn push_session_warning(&mut self, warning: SshSessionWarning) {
+        let entry = self.session_warnings.entry(warning.session_id).or_default();
+        if !entry.contains(&warning) {
+            entry.push(warning);
+        }
+    }
+
+    /// Removes a specific expired/cancelled prompt by `(session_id, request_id)` from active or
+    /// queued prompt lists. Returns `true` when the active modal overlay state changed.
+    pub fn dismiss_expired_prompt(
+        &mut self,
+        session_id: SessionId,
+        request_id: u64,
+        save_by_default: bool,
+    ) -> bool {
+        self.queued_host_keys
+            .retain(|p| !(p.session_id == session_id && p.request_id == request_id));
+        self.queued_auths
+            .retain(|p| !(p.session_id == session_id && p.request_id == request_id));
+        let mut active_changed = false;
+        if self
+            .active_host_key
+            .as_ref()
+            .is_some_and(|p| p.session_id == session_id && p.request_id == request_id)
+        {
+            self.advance_host_key_queue();
+            active_changed = true;
+        }
+        if self
+            .active_auth
+            .as_ref()
+            .is_some_and(|p| p.session_id == session_id && p.request_id == request_id)
+        {
+            self.advance_auth_queue(save_by_default);
+            active_changed = true;
+        }
+        active_changed
+    }
+
     pub fn close_host_editor(&mut self) {
         if matches!(self.focused_input, Some(SshInputFocus::HostDraft(_))) {
             self.focused_input = None;
@@ -1681,6 +1724,7 @@ impl SshUiState {
         self.queued_host_keys.retain(|p| p.session_id != session_id);
         self.queued_auths.retain(|p| p.session_id != session_id);
         self.reconnect_notices.remove(&session_id);
+        self.session_warnings.remove(&session_id);
 
         let hk_changed = if self
             .active_host_key
@@ -1739,6 +1783,7 @@ impl SshUiState {
         self.queued_auths.clear();
         self.active_hardware_touch = None;
         self.reconnect_notices.clear();
+        self.session_warnings.clear();
         self.key_manager.zeroize_secrets();
         self.key_manager = KeyManagerUiState::new();
         self.host_importer.reset_all();

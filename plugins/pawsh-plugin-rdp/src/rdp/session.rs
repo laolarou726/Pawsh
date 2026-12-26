@@ -7,6 +7,7 @@ use crate::config::{
     RdpGraphicsPipeline, RdpLiveRuntimeSettings, RdpProfile, RdpReconnectPolicy,
     RdpSecurityProtocol, clamp_rdp_dimensions,
 };
+use crate::i18n::RdpKey;
 use crate::plugin::{ActiveRdpPrompt, RdpCredentialSubmission, RdpSharedState};
 use crate::rdp::cliprdr::{PawshCliprdrBackend, RdpClipboardShared};
 use crate::rdp::connector_cfg::build_connector_config;
@@ -17,7 +18,9 @@ use crate::rdp::framebuffer::{
 };
 use crate::rdp::input::RdpInputTranslator;
 use crate::rdp::telemetry::RdpTelemetryTracker;
-use crate::rdp::tls::{TlsCertPromptInfo, TlsTrustDecision, upgrade_rdp_tls};
+use crate::rdp::tls::{
+    RdpTlsError, TlsCertPromptInfo, TlsTrustDecision, upgrade_rdp_tls_nonblocking,
+};
 use ironrdp_cliprdr::CliprdrClient;
 use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_connector::connection_activation::ConnectionActivationState;
@@ -42,7 +45,8 @@ use pawsh_core::{
     ConnectionState, DesktopBackBuffer, DesktopCapabilities, DesktopClipboardMode,
     DesktopCursorState, DesktopFramebuffer, DesktopInputEvent, DesktopLiveSettings,
     DesktopMouseButtons, DesktopSession, DesktopSessionStreams, DesktopSize, SecretString,
-    SessionControlEvent, SessionId, SessionTarget, TransportError, TransportPluginEvent,
+    SessionControlEvent, SessionId, SessionNotice, SessionTarget, TransportError,
+    TransportPluginEvent,
 };
 use pawsh_plugin_api::DesktopSessionProvider;
 use std::io;
@@ -51,12 +55,26 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 /// Plugin event kind emitted by [`RdpSession`] on `SessionControlEvent::PluginEvent`.
 pub const RDP_EVENT_KIND: &str = "rdp.event";
+
+/// Default timeout for interactive RDP TOFU certificate & credential prompts so abandoned
+/// prompts never hang or leak session state.
+pub const DEFAULT_RDP_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Error returned when an interactive async RDP prompt does not yield a user decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum RdpPromptError {
+    #[error("prompt timed out after {}s", .0.as_secs().max(1))]
+    TimedOut(Duration),
+    #[error("prompt cancelled")]
+    Cancelled,
+}
 
 /// Bounded queue capacity for discrete non-move input events (keys, clicks, wheel, combos).
 const WORKER_INPUT_CAPACITY: usize = 512;
@@ -90,6 +108,7 @@ pub struct RdpSessionDiagnostics {
 pub enum RdpPluginEvent {
     DiagnosticsUpdated(RdpSessionDiagnostics),
     PromptQueued,
+    PromptDismissed,
     SaveKnownHost {
         endpoint: String,
         sha256_fingerprint: String,
@@ -526,19 +545,59 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
             &endpoint,
             None,
         );
-        if let Some(submitted) = reply_rx.await.ok().flatten() {
-            creds = Some(submitted);
-        } else {
-            let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
-                ConnectionState::Disconnected {
-                    reason: Some("authentication cancelled".to_string()),
-                },
-            ));
-            return;
+        let cred_res = tokio::select! {
+            biased;
+            () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => Err(RdpPromptError::Cancelled),
+            res = tokio::time::timeout(DEFAULT_RDP_PROMPT_TIMEOUT, reply_rx) => match res {
+                Ok(Ok(Some(submitted))) => Ok(submitted),
+                Ok(Ok(None) | Err(_)) => Err(RdpPromptError::Cancelled),
+                Err(_elapsed) => Err(RdpPromptError::TimedOut(DEFAULT_RDP_PROMPT_TIMEOUT)),
+            },
+        };
+        match cred_res {
+            Ok(submitted) => {
+                creds = Some(submitted);
+            }
+            Err(RdpPromptError::TimedOut(dur)) => {
+                let removed = ctx.shared.read().cancel_prompts_for_session(ctx.session_id);
+                let secs = dur.as_secs().max(1);
+                let notice =
+                    RdpKey::prompt_cred_timed_out(secs).format_static(pawsh_core::current_locale());
+                if removed {
+                    let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
+                        RdpPluginEvent::PromptDismissed.into_plugin_event(ctx.session_id),
+                    ));
+                }
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice, 6_500,
+                    )));
+                let err = format!("RDP authentication prompt timed out after {secs}s");
+                let _ = ctx.control_tx.send(SessionControlEvent::Error(err.clone()));
+                let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
+                    ConnectionState::Failed { error: err },
+                ));
+                return;
+            }
+            Err(RdpPromptError::Cancelled) => {
+                if ctx.shared.read().cancel_prompts_for_session(ctx.session_id) {
+                    let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
+                        RdpPluginEvent::PromptDismissed.into_plugin_event(ctx.session_id),
+                    ));
+                }
+                let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
+                    ConnectionState::Disconnected {
+                        reason: Some("authentication cancelled".to_string()),
+                    },
+                ));
+                return;
+            }
         }
     }
 
     let mut attempt: u32 = 0;
+    let mut session_trusted_fp: Option<String> = None;
 
     loop {
         if ctx.closed.load(Ordering::Acquire) {
@@ -566,7 +625,7 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
             ),
         };
 
-        let outcome = run_single_rdp_connection(
+        let outcome = Box::pin(run_single_rdp_connection(
             &mut ctx,
             endpoint.clone(),
             username,
@@ -575,7 +634,8 @@ async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
             &mut live,
             &mut current_viewport,
             &mut visible,
-        )
+            &mut session_trusted_fp,
+        ))
         .await;
 
         match outcome {
@@ -657,174 +717,251 @@ async fn run_single_rdp_connection(
     live: &mut RdpLiveRuntimeSettings,
     current_viewport: &mut DesktopSize,
     visible: &mut bool,
+    session_trusted_fp: &mut Option<String>,
 ) -> SessionLoopOutcome {
     let timeout_dur = Duration::from_secs(ctx.profile.connect_timeout_secs.clamp(1, 120));
-    let connect_res = tokio::select! {
-        biased;
-        () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
-            return SessionLoopOutcome::ClosedByUser;
-        }
-        res = tokio::time::timeout(timeout_dur, TcpStream::connect(endpoint.clone())) => res,
-    };
-    let tcp_stream = match connect_res {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(err)) => {
-            return SessionLoopOutcome::TransportLost(format!(
-                "TCP connect to {endpoint} failed: {err}"
-            ));
-        }
-        Err(_) => {
-            return SessionLoopOutcome::TransportLost(format!(
-                "connection to {endpoint} timed out after {}s",
-                timeout_dur.as_secs()
-            ));
-        }
-    };
-    let _ = tcp_stream.set_nodelay(true);
-    let client_addr = match tcp_stream.local_addr() {
-        Ok(addr) => addr,
-        Err(err) => {
-            return SessionLoopOutcome::TransportLost(format!(
-                "failed to read local socket address: {err}"
-            ));
-        }
-    };
 
-    // Build connector configuration and virtual channels.
-    let connector_cfg =
-        build_connector_config(&ctx.profile, username, domain, &password, *current_viewport);
-    // Zeroize temporary password clone immediately after building connector config.
-    drop(password);
-
-    let egfx_telemetry = Arc::new(EgfxTelemetryHandle::new());
-    let (clip_tx, mut clip_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
-    let fb_for_clip = Arc::clone(&ctx.framebuffer);
-    let ctrl_for_clip = ctx.control_tx.clone();
-    let clip_shared = Arc::new(RdpClipboardShared::new(
-        if ctx.profile.disable_clipboard_channel {
-            DesktopClipboardMode::Disabled
-        } else {
-            live.clipboard_mode
-        },
-        clip_tx,
-        move |remote_text| {
-            fb_for_clip.push_remote_clipboard(remote_text.clone());
-            let _ = ctrl_for_clip.send(SessionControlEvent::ClipboardStore(remote_text));
-        },
-    ));
-
-    let mut drdynvc =
-        DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|caps| {
-            tracing::debug!(?caps, "MS-RDPEDISP display control capabilities ready");
-            Ok(Vec::new())
-        }));
-    if matches!(ctx.profile.graphics_pipeline, RdpGraphicsPipeline::AutoEgfx) {
-        // `small_cache = !bitmap_caching`: full cache when bitmap caching is enabled,
-        // constrained 16 MiB small cache when bitmap caching is disabled.
-        drdynvc = drdynvc.with_dynamic_channel(PawshEgfxHandler::build_client(
-            !ctx.profile.bitmap_caching,
-            Arc::clone(&egfx_telemetry),
-        ));
-    }
-
-    let mut connector =
-        ClientConnector::new(connector_cfg, client_addr).with_static_channel(drdynvc);
-    if ctx.profile.security_protocol == RdpSecurityProtocol::StandardRdp {
-        connector = connector.with_rc4_encryption();
-    }
-    if !ctx.profile.disable_clipboard_channel {
-        let clip_client =
-            CliprdrClient::new(Box::new(PawshCliprdrBackend::new(Arc::clone(&clip_shared))));
-        connector = connector.with_static_channel(clip_client);
-    }
-
-    // Stage 1: X.224 Negotiation (`connect_begin`).
-    let mut framed_plain = TokioFramed::new(tcp_stream);
-    let should_upgrade = tokio::select! {
-        biased;
-        () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
-            return SessionLoopOutcome::ClosedByUser;
-        }
-        res = connect_begin(&mut framed_plain, &mut connector) => match res {
-            Ok(u) => u,
-            Err(err) => return classify_connector_error(&err),
-        },
-    };
-
-    // Inspect selected security protocol to decide between TLS upgrade vs legacy Standard RDP.
-    let selected_is_standard_rdp = matches!(
-        connector.state,
-        ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol }
-            if selected_protocol.is_standard_rdp_security()
-    );
-
-    let (raw_tcp, leftover) = framed_plain.into_inner();
-    let (mut framed, server_public_key, tls_cipher, tls_version) = if selected_is_standard_rdp {
-        (
-            TokioFramed::new_with_leftover(RdpStream::Plain(raw_tcp), leftover),
-            Vec::new(),
-            None,
-            None,
-        )
-    } else {
-        let pinned_fp = ctx
-            .shared
-            .read()
-            .config
-            .lookup_known_host(&endpoint)
-            .map(ToString::to_string);
-        let shared_for_prompt = Arc::clone(&ctx.shared);
-        let ctrl_for_prompt = ctx.control_tx.clone();
-        let sid = ctx.session_id;
-
-        let upgrade_res = upgrade_rdp_tls(
-            raw_tcp,
-            ctx.profile.host.clone(),
-            endpoint.clone(),
-            ctx.profile.tls_cert_policy,
-            pinned_fp,
-            move |info: TlsCertPromptInfo| {
-                let (reply_tx, reply_rx) = std::sync::mpsc::channel::<TlsTrustDecision>();
-                shared_for_prompt
-                    .read()
-                    .enqueue_prompt(ActiveRdpPrompt::TlsCertificate {
-                        session_id: sid,
-                        info,
-                        reply: reply_tx,
-                    });
-                let _ = ctrl_for_prompt.send(SessionControlEvent::PluginEvent(
-                    RdpPluginEvent::PromptQueued.into_plugin_event(sid),
-                ));
-                // Standard-library blocking recv is safe inside the dedicated per-session
-                // current-thread Tokio runtime (never triggers Tokio's `blocking_recv` panic).
-                reply_rx.recv().unwrap_or(TlsTrustDecision::Reject)
-            },
-        )
-        .await;
-
-        let outcome = match upgrade_res {
-            Ok(ok) => ok,
-            Err(err) => {
-                return SessionLoopOutcome::Fatal(format!("TLS handshake failed: {err}"));
-            }
-        };
-
-        if let Some((ep, fp)) = outcome.newly_trusted_fingerprint {
-            let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
-                RdpPluginEvent::SaveKnownHost {
-                    endpoint: ep,
-                    sha256_fingerprint: fp,
+    // At most 2 attempts: round 0 connects and upgrades TLS without blocking any Tokio thread;
+    // if an unpinned/mismatched TOFU certificate requires interactive user approval, round 0
+    // awaits the async oneshot prompt (with timeout + cancellation) and round 1 reconnects
+    // pinned strictly to the approved SHA-256 leaf fingerprint.
+    let (
+        mut connector,
+        should_upgrade,
+        mut framed,
+        server_public_key,
+        tls_cipher,
+        tls_version,
+        egfx_telemetry,
+        mut clip_rx,
+        clip_shared,
+    ) = {
+        let mut established = None;
+        let mut pending_save_fp: Option<String> = None;
+        for tls_round in 0..2 {
+            let connect_res = tokio::select! {
+                biased;
+                () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
+                    return SessionLoopOutcome::ClosedByUser;
                 }
-                .into_plugin_event(ctx.session_id),
-            ));
-        }
+                res = tokio::time::timeout(timeout_dur, TcpStream::connect(endpoint.clone())) => res,
+            };
+            let tcp_stream = match connect_res {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(err)) => {
+                    return SessionLoopOutcome::TransportLost(format!(
+                        "TCP connect to {endpoint} failed: {err}"
+                    ));
+                }
+                Err(_) => {
+                    return SessionLoopOutcome::TransportLost(format!(
+                        "connection to {endpoint} timed out after {}s",
+                        timeout_dur.as_secs()
+                    ));
+                }
+            };
+            let _ = tcp_stream.set_nodelay(true);
+            let client_addr = match tcp_stream.local_addr() {
+                Ok(addr) => addr,
+                Err(err) => {
+                    return SessionLoopOutcome::TransportLost(format!(
+                        "failed to read local socket address: {err}"
+                    ));
+                }
+            };
 
-        (
-            TokioFramed::new_with_leftover(RdpStream::Tls(Box::new(outcome.stream)), leftover),
-            outcome.server_public_key,
-            outcome.negotiated.cipher_suite,
-            outcome.negotiated.version,
-        )
+            let connector_cfg = build_connector_config(
+                &ctx.profile,
+                username.clone(),
+                domain.clone(),
+                &password,
+                *current_viewport,
+            );
+
+            let egfx_telemetry = Arc::new(EgfxTelemetryHandle::new());
+            let (clip_tx, clip_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
+            let fb_for_clip = Arc::clone(&ctx.framebuffer);
+            let ctrl_for_clip = ctx.control_tx.clone();
+            let clip_shared = Arc::new(RdpClipboardShared::new(
+                if ctx.profile.disable_clipboard_channel {
+                    DesktopClipboardMode::Disabled
+                } else {
+                    live.clipboard_mode
+                },
+                clip_tx,
+                move |remote_text| {
+                    fb_for_clip.push_remote_clipboard(remote_text.clone());
+                    let _ = ctrl_for_clip.send(SessionControlEvent::ClipboardStore(remote_text));
+                },
+            ));
+
+            let mut drdynvc =
+                DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|caps| {
+                    tracing::debug!(?caps, "MS-RDPEDISP display control capabilities ready");
+                    Ok(Vec::new())
+                }));
+            if matches!(ctx.profile.graphics_pipeline, RdpGraphicsPipeline::AutoEgfx) {
+                drdynvc = drdynvc.with_dynamic_channel(PawshEgfxHandler::build_client(
+                    !ctx.profile.bitmap_caching,
+                    Arc::clone(&egfx_telemetry),
+                ));
+            }
+
+            let mut connector =
+                ClientConnector::new(connector_cfg, client_addr).with_static_channel(drdynvc);
+            if ctx.profile.security_protocol == RdpSecurityProtocol::StandardRdp {
+                connector = connector.with_rc4_encryption();
+            }
+            if !ctx.profile.disable_clipboard_channel {
+                let clip_client = CliprdrClient::new(Box::new(PawshCliprdrBackend::new(
+                    Arc::clone(&clip_shared),
+                )));
+                connector = connector.with_static_channel(clip_client);
+            }
+
+            // Stage 1: X.224 Negotiation (`connect_begin`).
+            let mut framed_plain = TokioFramed::new(tcp_stream);
+            let should_upgrade = tokio::select! {
+                biased;
+                () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
+                    return SessionLoopOutcome::ClosedByUser;
+                }
+                res = connect_begin(&mut framed_plain, &mut connector) => match res {
+                    Ok(u) => u,
+                    Err(err) => return classify_connector_error(&err),
+                },
+            };
+
+            let selected_is_standard_rdp = matches!(
+                connector.state,
+                ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol }
+                    if selected_protocol.is_standard_rdp_security()
+            );
+
+            let (raw_tcp, leftover) = framed_plain.into_inner();
+            if selected_is_standard_rdp {
+                established = Some((
+                    connector,
+                    should_upgrade,
+                    TokioFramed::new_with_leftover(RdpStream::Plain(raw_tcp), leftover),
+                    Vec::new(),
+                    None,
+                    None,
+                    egfx_telemetry,
+                    clip_rx,
+                    clip_shared,
+                ));
+                break;
+            }
+
+            let pinned_fp = session_trusted_fp.clone().or_else(|| {
+                ctx.shared
+                    .read()
+                    .config
+                    .lookup_known_host(&endpoint)
+                    .map(ToString::to_string)
+            });
+
+            let upgrade_res = tokio::select! {
+                biased;
+                () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
+                    return SessionLoopOutcome::ClosedByUser;
+                }
+                res = upgrade_rdp_tls_nonblocking(
+                    raw_tcp,
+                    ctx.profile.host.clone(),
+                    endpoint.clone(),
+                    ctx.profile.tls_cert_policy,
+                    pinned_fp,
+                ) => res,
+            };
+
+            match upgrade_res {
+                Ok(outcome) => {
+                    if let Some(fp_to_save) = pending_save_fp.take() {
+                        let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
+                            RdpPluginEvent::SaveKnownHost {
+                                endpoint: endpoint.clone(),
+                                sha256_fingerprint: fp_to_save,
+                            }
+                            .into_plugin_event(ctx.session_id),
+                        ));
+                    }
+                    established = Some((
+                        connector,
+                        should_upgrade,
+                        TokioFramed::new_with_leftover(
+                            RdpStream::Tls(Box::new(outcome.stream)),
+                            leftover,
+                        ),
+                        outcome.server_public_key,
+                        outcome.negotiated.cipher_suite,
+                        outcome.negotiated.version,
+                        egfx_telemetry,
+                        clip_rx,
+                        clip_shared,
+                    ));
+                    break;
+                }
+                Err(RdpTlsError::PromptRequired(info)) => {
+                    if tls_round > 0 {
+                        return SessionLoopOutcome::Fatal(
+                            "TLS handshake failed: server certificate changed during verification"
+                                .to_string(),
+                        );
+                    }
+                    let fp_to_trust = info.fingerprint_sha256.clone();
+                    let decision = await_tofu_prompt(
+                        ctx.session_id,
+                        *info,
+                        &ctx.shared,
+                        &ctx.control_tx,
+                        DEFAULT_RDP_PROMPT_TIMEOUT,
+                        wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed),
+                    )
+                    .await;
+                    match decision {
+                        Ok(TlsTrustDecision::TrustOnce) => {
+                            *session_trusted_fp = Some(fp_to_trust);
+                        }
+                        Ok(TlsTrustDecision::TrustAndSave) => {
+                            *session_trusted_fp = Some(fp_to_trust.clone());
+                            // Defer `SaveKnownHost` until round 1 proves the pinned TLS handshake succeeds.
+                            pending_save_fp = Some(fp_to_trust);
+                        }
+                        Ok(TlsTrustDecision::Reject) => {
+                            return SessionLoopOutcome::Fatal(
+                                "TLS handshake failed: server certificate rejected by user"
+                                    .to_string(),
+                            );
+                        }
+                        Err(RdpPromptError::TimedOut(dur)) => {
+                            return SessionLoopOutcome::Fatal(format!(
+                                "TLS handshake failed: certificate verification prompt timed out after {}s",
+                                dur.as_secs().max(1)
+                            ));
+                        }
+                        Err(RdpPromptError::Cancelled) => {
+                            return SessionLoopOutcome::ClosedByUser;
+                        }
+                    }
+                }
+                Err(RdpTlsError::Io(err)) => {
+                    return SessionLoopOutcome::Fatal(format!("TLS handshake failed: {err}"));
+                }
+            }
+        }
+        // Zeroize temporary password immediately after TLS/connector setup completes.
+        drop(password);
+        match established {
+            Some(v) => v,
+            None => {
+                return SessionLoopOutcome::Fatal(
+                    "TLS handshake failed: server certificate changed during verification"
+                        .to_string(),
+                );
+            }
+        }
     };
 
     let upgraded = mark_as_upgraded(should_upgrade, &mut connector);
@@ -1465,6 +1602,104 @@ fn enqueue_credentials_prompt(
     reply_rx
 }
 
+struct RdpPromptCleanupGuard<'a> {
+    shared: &'a Arc<RwLock<RdpSharedState>>,
+    session_id: SessionId,
+    armed: bool,
+}
+
+impl RdpPromptCleanupGuard<'_> {
+    fn cleanup_now(&mut self) -> bool {
+        if self.armed {
+            self.armed = false;
+            self.shared
+                .read()
+                .cancel_prompts_for_session(self.session_id)
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for RdpPromptCleanupGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.cleanup_now();
+    }
+}
+
+/// Enqueues an interactive RDP TOFU certificate prompt using an async [`oneshot`] channel
+/// with bounded [`tokio::time::timeout`] and cancellation handling (zero blocking on Tokio threads).
+pub async fn await_tofu_prompt<F>(
+    session_id: SessionId,
+    info: TlsCertPromptInfo,
+    shared: &Arc<RwLock<RdpSharedState>>,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    timeout: Duration,
+    cancel_fut: F,
+) -> Result<TlsTrustDecision, RdpPromptError>
+where
+    F: Future<Output = ()>,
+{
+    let (reply_tx, reply_rx) = oneshot::channel::<TlsTrustDecision>();
+    let mut guard = RdpPromptCleanupGuard {
+        shared,
+        session_id,
+        armed: true,
+    };
+
+    shared
+        .read()
+        .enqueue_prompt(ActiveRdpPrompt::TlsCertificate {
+            session_id,
+            info,
+            reply: reply_tx,
+        });
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        RdpPluginEvent::PromptQueued.into_plugin_event(session_id),
+    ));
+
+    let res = tokio::select! {
+        biased;
+        () = cancel_fut => Err(RdpPromptError::Cancelled),
+        timed = tokio::time::timeout(timeout, reply_rx) => match timed {
+            Ok(Ok(decision)) => {
+                guard.armed = false;
+                Ok(decision)
+            }
+            Ok(Err(_)) => Err(RdpPromptError::Cancelled),
+            Err(_elapsed) => Err(RdpPromptError::TimedOut(timeout)),
+        },
+    };
+
+    match res {
+        Ok(decision) => Ok(decision),
+        Err(RdpPromptError::TimedOut(dur)) => {
+            let removed = guard.cleanup_now();
+            let secs = dur.as_secs().max(1);
+            let notice =
+                RdpKey::prompt_tls_timed_out(secs).format_static(pawsh_core::current_locale());
+            tracing::warn!(%session_id, timeout_secs = secs, "RDP TOFU certificate prompt timed out");
+            if removed {
+                let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                    RdpPluginEvent::PromptDismissed.into_plugin_event(session_id),
+                ));
+            }
+            let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::warning(
+                notice, 6_500,
+            )));
+            Err(RdpPromptError::TimedOut(dur))
+        }
+        Err(RdpPromptError::Cancelled) => {
+            if guard.cleanup_now() {
+                let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                    RdpPluginEvent::PromptDismissed.into_plugin_event(session_id),
+                ));
+            }
+            Err(RdpPromptError::Cancelled)
+        }
+    }
+}
+
 async fn wait_for_close_cmd(
     ctrl_rx: &mut mpsc::UnboundedReceiver<RdpControlCmd>,
     closed: &AtomicBool,
@@ -1616,71 +1851,179 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn tofu_std_mpsc_blocking_recv_succeeds_inside_current_thread_tokio_runtime() {
-        // Explicitly exercises the exact synchronous TOFU callback pattern inside a
-        // single-threaded Tokio runtime (`block_on`) to guarantee zero runtime panic.
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("build current-thread runtime");
+    fn sample_tofu_info() -> TlsCertPromptInfo {
+        TlsCertPromptInfo {
+            endpoint: "selfsigned.lan:3389".to_string(),
+            fingerprint_sha256: "ef".repeat(32),
+            fingerprint_display: "EF:EF".to_string(),
+            previous_fingerprint_display: None,
+            is_mismatch: false,
+            validation_error: "unknown issuer".to_string(),
+        }
+    }
 
+    #[tokio::test]
+    async fn async_tofu_prompt_handles_accept_reject_cancel_and_timeout() {
         let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
         let sid = SessionId::new();
 
-        let decision = rt.block_on(async {
-            let (reply_tx, reply_rx) = std::sync::mpsc::channel::<TlsTrustDecision>();
-            shared
-                .read()
-                .enqueue_prompt(ActiveRdpPrompt::TlsCertificate {
-                    session_id: sid,
-                    info: TlsCertPromptInfo {
-                        endpoint: "selfsigned.lan:3389".to_string(),
-                        fingerprint_sha256: "ef".repeat(32),
-                        fingerprint_display: "EF:EF".to_string(),
-                        previous_fingerprint_display: None,
-                        is_mismatch: false,
-                        validation_error: "unknown issuer".to_string(),
-                    },
-                    reply: reply_tx,
-                });
-
-            // Simulate UI thread resolving the TOFU prompt asynchronously.
+        // 1. Accept (TrustOnce and TrustAndSave)
+        for expected in [TlsTrustDecision::TrustOnce, TlsTrustDecision::TrustAndSave] {
             let ui_shared = Arc::clone(&shared);
-            let ui_handle = std::thread::spawn(move || {
-                let prompt = ui_shared.read().prompt_queue.lock().pop_front();
-                if let Some(ActiveRdpPrompt::TlsCertificate { reply, .. }) = prompt {
-                    let _ = reply.send(TlsTrustDecision::TrustAndSave);
+            let resolver = tokio::spawn(async move {
+                for _ in 0..50 {
+                    let popped = ui_shared.read().prompt_queue.lock().pop_front();
+                    if let Some(ActiveRdpPrompt::TlsCertificate { reply, .. }) = popped {
+                        let _ = reply.send(expected);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
+                panic!("TOFU prompt never appeared in queue");
             });
 
-            let result = reply_rx.recv().unwrap_or(TlsTrustDecision::Reject);
-            let _ = ui_handle.join();
-            result
-        });
-        assert_eq!(decision, TlsTrustDecision::TrustAndSave);
+            let decision = await_tofu_prompt(
+                sid,
+                sample_tofu_info(),
+                &shared,
+                &ctrl_tx,
+                Duration::from_secs(2),
+                std::future::pending(),
+            )
+            .await
+            .expect("TOFU prompt accepted");
+            resolver.await.unwrap();
+            assert_eq!(decision, expected);
+            assert!(shared.read().prompt_queue.lock().is_empty());
+        }
 
-        // Also verify cancellation (dropping sender via `cancel_prompts_for_session`) resolves to Reject.
-        let cancelled = rt.block_on(async {
-            let (reply_tx, reply_rx) = std::sync::mpsc::channel::<TlsTrustDecision>();
-            shared
-                .read()
-                .enqueue_prompt(ActiveRdpPrompt::TlsCertificate {
-                    session_id: sid,
-                    info: TlsCertPromptInfo {
-                        endpoint: "selfsigned.lan:3389".to_string(),
-                        fingerprint_sha256: "ef".repeat(32),
-                        fingerprint_display: "EF:EF".to_string(),
-                        previous_fingerprint_display: None,
-                        is_mismatch: false,
-                        validation_error: "unknown issuer".to_string(),
-                    },
-                    reply: reply_tx,
-                });
-            shared.read().cancel_prompts_for_session(sid);
-            reply_rx.recv().unwrap_or(TlsTrustDecision::Reject)
+        // 2. Reject
+        {
+            let ui_shared = Arc::clone(&shared);
+            let resolver = tokio::spawn(async move {
+                for _ in 0..50 {
+                    let popped = ui_shared.read().prompt_queue.lock().pop_front();
+                    if let Some(ActiveRdpPrompt::TlsCertificate { reply, .. }) = popped {
+                        let _ = reply.send(TlsTrustDecision::Reject);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                panic!("TOFU prompt never appeared in queue");
+            });
+            let decision = await_tofu_prompt(
+                sid,
+                sample_tofu_info(),
+                &shared,
+                &ctrl_tx,
+                Duration::from_secs(2),
+                std::future::pending(),
+            )
+            .await
+            .expect("TOFU prompt rejected cleanly");
+            resolver.await.unwrap();
+            assert_eq!(decision, TlsTrustDecision::Reject);
+        }
+
+        // 3. Cancellation via external cancellation future cleans up pending queue.
+        {
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+            let cancel_trigger = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                let _ = cancel_tx.send(());
+            });
+            let res = await_tofu_prompt(
+                sid,
+                sample_tofu_info(),
+                &shared,
+                &ctrl_tx,
+                Duration::from_secs(5),
+                async move {
+                    let _ = cancel_rx.await;
+                },
+            )
+            .await;
+            cancel_trigger.await.unwrap();
+            assert_eq!(res, Err(RdpPromptError::Cancelled));
+            assert!(shared.read().prompt_queue.lock().is_empty());
+        }
+
+        // 4. Timeout removes pending prompt from queue and emits PromptDismissed + warning Notice.
+        while ctrl_rx.try_recv().is_ok() {}
+        let timed = await_tofu_prompt(
+            sid,
+            sample_tofu_info(),
+            &shared,
+            &ctrl_tx,
+            Duration::from_millis(30),
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(timed, Err(RdpPromptError::TimedOut(_))));
+        assert!(
+            shared.read().prompt_queue.lock().is_empty(),
+            "timed-out TOFU prompt must be cleaned up"
+        );
+
+        let mut saw_dismissed = false;
+        let mut saw_notice = false;
+        while let Ok(ev) = ctrl_rx.try_recv() {
+            match ev {
+                SessionControlEvent::PluginEvent(pe)
+                    if matches!(
+                        RdpPluginEvent::from_plugin_event(&pe),
+                        Some(RdpPluginEvent::PromptDismissed)
+                    ) =>
+                {
+                    saw_dismissed = true;
+                }
+                SessionControlEvent::Notice(notice)
+                    if notice.level == pawsh_core::NoticeLevel::Warning =>
+                {
+                    saw_notice = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_dismissed, "expected PromptDismissed on TOFU timeout");
+        assert!(saw_notice, "expected warning Notice on TOFU timeout");
+
+        // 5. External removal (e.g. SessionClosed already cleared the queue) does NOT emit a
+        //    spurious PromptDismissed that could close an unrelated active overlay.
+        while ctrl_rx.try_recv().is_ok() {}
+        let ext_shared = Arc::clone(&shared);
+        let remover = tokio::spawn(async move {
+            for _ in 0..50 {
+                if ext_shared.read().cancel_prompts_for_session(sid) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("TOFU prompt never appeared for external removal");
         });
-        assert_eq!(cancelled, TlsTrustDecision::Reject);
+        let ext_res = await_tofu_prompt(
+            sid,
+            sample_tofu_info(),
+            &shared,
+            &ctrl_tx,
+            Duration::from_secs(2),
+            std::future::pending(),
+        )
+        .await;
+        remover.await.unwrap();
+        assert_eq!(ext_res, Err(RdpPromptError::Cancelled));
+        while let Ok(ev) = ctrl_rx.try_recv() {
+            if let SessionControlEvent::PluginEvent(pe) = ev {
+                assert!(
+                    !matches!(
+                        RdpPluginEvent::from_plugin_event(&pe),
+                        Some(RdpPluginEvent::PromptDismissed)
+                    ),
+                    "must not emit PromptDismissed when prompt was already cleared externally"
+                );
+            }
+        }
     }
 
     #[test]

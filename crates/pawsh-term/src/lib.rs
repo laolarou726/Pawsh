@@ -43,4 +43,7 @@ pub use profiles::{
     split_windows_commandline, strip_jsonc,
 };
 pub use pty::{LocalPtyTransport, foreground_process_names_for_pids};
-pub use worker::{SessionWorkerHandle, WorkerConfig, poll_foreground_process_names};
+pub use worker::{
+    DEFAULT_COMMAND_CHANNEL_CAPACITY, MAX_PENDING_COMMAND_BYTES, MAX_WRITE_CHUNK_BYTES,
+    SessionWorkerHandle, WorkerConfig, poll_foreground_process_names,
+};

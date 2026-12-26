@@ -323,17 +323,63 @@ impl RevisionHistoryStore {
         write_private_file_atomic(path, &bytes)
     }
 
-    /// Loads an existing encrypted history store from disk, or returns an empty store when absent.
-    pub fn load_or_new(path: &Path, vault_id: &str, namespace: &str, max_entries: usize) -> Self {
-        let Ok(bytes) = std::fs::read(path) else {
-            return Self::new(vault_id, namespace, max_entries);
-        };
-        match serde_json::from_slice::<Self>(&bytes) {
-            Ok(mut store) if store.vault_id == vault_id && store.namespace == namespace => {
-                store.set_max_entries(max_entries);
-                store
+    /// Loads an existing encrypted history store from disk, returning an empty store ONLY when
+    /// the history file does not yet exist. Corrupted JSON, I/O errors, schema mismatches, or
+    /// mismatched vault/namespace metadata return an explicit error rather than silently
+    /// replacing user history with an empty default.
+    pub fn load_checked(
+        path: &Path,
+        vault_id: &str,
+        namespace: &str,
+        max_entries: usize,
+    ) -> Result<Self, CryptoError> {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::new(vault_id, namespace, max_entries));
             }
-            _ => Self::new(vault_id, namespace, max_entries),
+            Err(err) => {
+                return Err(CryptoError::Io(format!(
+                    "failed to read revision history '{}': {err}",
+                    path.display()
+                )));
+            }
+        };
+        let mut store: Self = serde_json::from_slice(&bytes).map_err(|err| {
+            CryptoError::AuthenticationFailed(format!(
+                "corrupted revision history file '{}': {err}",
+                path.display()
+            ))
+        })?;
+        if store.schema_version != HISTORY_SCHEMA_VERSION {
+            return Err(CryptoError::UnsupportedVersion(store.schema_version));
+        }
+        if store.vault_id != vault_id || store.namespace != namespace {
+            return Err(CryptoError::AuthenticationFailed(format!(
+                "revision history metadata mismatch for '{}': expected {namespace}/{vault_id}, found {}/{}",
+                path.display(),
+                store.namespace,
+                store.vault_id
+            )));
+        }
+        store.set_max_entries(max_entries);
+        Ok(store)
+    }
+
+    /// Loads an existing encrypted history store from disk, or returns an empty store when absent.
+    /// Logs an error if the existing history file is corrupted; prefer [`Self::load_checked`] so
+    /// callers can surface corruption without overwriting disk state.
+    pub fn load_or_new(path: &Path, vault_id: &str, namespace: &str, max_entries: usize) -> Self {
+        match Self::load_checked(path, vault_id, namespace, max_entries) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::error!(
+                    path = %path.display(),
+                    %err,
+                    "failed to load revision history store; refusing silent data assumption"
+                );
+                Self::new(vault_id, namespace, max_entries)
+            }
         }
     }
 }
@@ -431,8 +477,9 @@ mod tests {
         assert!(!on_disk.contains("secret-rev-7"));
         assert!(!on_disk.contains("secret-rev-3"));
 
-        // Reload from disk
-        let mut reloaded = RevisionHistoryStore::load_or_new(&path, "personal", "personal", 5);
+        // Reload from disk via checked loader
+        let mut reloaded = RevisionHistoryStore::load_checked(&path, "personal", "personal", 5)
+            .expect("load valid history");
         assert_eq!(reloaded.entries.len(), 5);
 
         // Wrong passphrase fails rollback WITHOUT creating spurious backup
@@ -492,6 +539,35 @@ mod tests {
             inspected_backup.credentials[0].secret,
             "secret-current-live"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_checked_rejects_corrupted_history_and_vault_mismatch() {
+        let dir = std::env::temp_dir().join(format!("pawsh-history-corrupt-{}", Uuid::new_v4()));
+        let path = history_file_path_for(&dir, "personal");
+
+        // Absent file returns empty store cleanly.
+        let empty = RevisionHistoryStore::load_checked(&path, "personal", "personal", 10)
+            .expect("missing history returns fresh store");
+        assert_eq!(empty.entries.len(), 0);
+
+        // Corrupted JSON MUST return an error instead of silently wiping history to empty.
+        std::fs::create_dir_all(path.parent().expect("parent")).unwrap();
+        std::fs::write(&path, b"{not valid json!!!").unwrap();
+        assert!(matches!(
+            RevisionHistoryStore::load_checked(&path, "personal", "personal", 10),
+            Err(CryptoError::AuthenticationFailed(ref msg)) if msg.contains("corrupted")
+        ));
+
+        // Wrong vault_id / namespace MUST also return an explicit error.
+        let wrong_vault = RevisionHistoryStore::new("other-vault", "team/other", 10);
+        wrong_vault.save_to_disk(&path).unwrap();
+        assert!(matches!(
+            RevisionHistoryStore::load_checked(&path, "personal", "personal", 10),
+            Err(CryptoError::AuthenticationFailed(ref msg)) if msg.contains("mismatch")
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

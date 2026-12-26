@@ -310,21 +310,34 @@ pub async fn execute_team_push(
     // 2. Check remote envelope for zero-knowledge conflict detection.
     let remote_existing = provider.fetch_envelope().await?;
     let mut base_revision = team.last_synced_revision;
-    if let Some(remote) = remote_existing
-        && let Ok(remote_env) =
-            serde_json::from_slice::<VaultEncryptedEnvelope>(&remote.envelope_json)
-    {
-        let remote_hash = remote_env.envelope_hash();
-        base_revision = base_revision.max(remote_env.revision);
-        if !force && team.last_synced_hash.as_deref() != Some(remote_hash.as_str()) {
-            return Ok(TeamPushOutcome::Conflict {
-                vault_id: team.vault_id.clone(),
-                remote_device: remote_env.device_name.clone(),
-                remote_updated_at: remote_env.updated_at.clone(),
-                remote_revision: remote_env.revision,
-                remote_hash,
-                remote_envelope: Box::new(remote_env),
-            });
+    if let Some(remote) = remote_existing {
+        match serde_json::from_slice::<VaultEncryptedEnvelope>(&remote.envelope_json) {
+            Ok(remote_env) => {
+                let remote_hash = remote_env.envelope_hash();
+                base_revision = base_revision.max(remote_env.revision);
+                if !force && team.last_synced_hash.as_deref() != Some(remote_hash.as_str()) {
+                    return Ok(TeamPushOutcome::Conflict {
+                        vault_id: team.vault_id.clone(),
+                        remote_device: remote_env.device_name.clone(),
+                        remote_updated_at: remote_env.updated_at.clone(),
+                        remote_revision: remote_env.revision,
+                        remote_hash,
+                        remote_envelope: Box::new(remote_env),
+                    });
+                }
+            }
+            Err(err) if !force => {
+                return Err(TeamSyncError::Payload(format!(
+                    "remote team vault payload is corrupted or unrecognized (use Force Push only to overwrite): {err}"
+                )));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    vault_id = %team.vault_id,
+                    %err,
+                    "force-overwriting corrupted remote team vault payload"
+                );
+            }
         }
     }
 
@@ -962,5 +975,54 @@ username = "me"
         team_namespace("a/b").unwrap_err();
         team_namespace("").unwrap_err();
         team_namespaced_remote_path("vault.json", "../escape", ProviderKind::S3).unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn team_push_and_pull_reject_corrupted_remote_envelope() {
+        let sync_dir = std::env::temp_dir().join(format!("pawsh-team-corrupt-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let remote_path = sync_dir.join("team-corrupt.enc.json");
+        std::fs::write(&remote_path, b"not-json-at-all").unwrap();
+
+        let provider = crate::providers::folder::LocalFolderProvider::new(
+            &sync_dir.to_string_lossy(),
+            "team-corrupt.enc.json",
+        )
+        .unwrap();
+        let cfg = CloudSyncConfig::default();
+        let team = TeamVaultConfig {
+            vault_id: "ops-corrupt".to_string(),
+            name: "Ops Corrupt".to_string(),
+            role: TeamVaultRole::ReadWrite,
+            ..TeamVaultConfig::default()
+        };
+        let pass = Zeroizing::new("team-corrupt-passphrase-123".to_string());
+        let local_tbl: toml::Table = toml::from_str("[terminal]\nfont_size = 14.0\n").unwrap();
+        let payload = export_team_payload(&team, &local_tbl, None, Vec::new(), "dev".to_string())
+            .expect("export payload");
+
+        let push_err = execute_team_push(
+            &provider,
+            &cfg,
+            &team,
+            &pass,
+            &payload,
+            false,
+            KdfParams::TEST_FAST,
+        )
+        .await
+        .err()
+        .expect("non-forced team push must reject corrupted remote envelope");
+        assert!(matches!(push_err, TeamSyncError::Payload(ref m) if m.contains("corrupted")));
+
+        let pull_err = execute_team_pull(&provider, &team, &pass, &local_tbl, None, None, false)
+            .await
+            .err()
+            .expect("team pull must reject corrupted remote envelope");
+        assert!(
+            matches!(pull_err, TeamSyncError::Payload(ref m) if m.contains("invalid team envelope"))
+        );
+
+        let _ = std::fs::remove_dir_all(&sync_dir);
     }
 }

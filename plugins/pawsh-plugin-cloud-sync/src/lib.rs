@@ -140,14 +140,22 @@ impl PawshPlugin for CloudSyncPlugin {
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
-        let cfg = CloudSyncConfig::from_toml(ctx.raw_config());
+        let (cfg, parse_err) = match CloudSyncConfig::try_from_toml(ctx.raw_config()) {
+            Ok(c) => (c, None),
+            Err(err) => {
+                tracing::error!(%err, "corrupted pawsh.cloud_sync config detected on activate");
+                (CloudSyncConfig::default(), Some(err))
+            }
+        };
         {
             let mut st = self.coordinator.inner.write();
             st.active = true;
             st.config_root = ctx.config_root().to_path_buf();
             st.inputs.sync_from_config(&cfg);
             st.config = cfg;
-            if !st.is_unlocked() {
+            if let Some(err) = parse_err {
+                st.set_raw_error(err);
+            } else if !st.is_unlocked() {
                 st.status = SyncStatus::Locked;
             }
         }
@@ -213,11 +221,18 @@ impl PawshPlugin for CloudSyncPlugin {
     }
 
     fn on_config_changed(&mut self, config: &toml::Value) {
-        let cfg = CloudSyncConfig::from_toml(Some(config));
         let mut st = self.coordinator.inner.write();
-        st.config = cfg.clone();
-        if st.inputs.focused.is_none() {
-            st.inputs.sync_from_config(&cfg);
+        match CloudSyncConfig::try_from_toml(Some(config)) {
+            Ok(cfg) => {
+                st.config = cfg.clone();
+                if st.inputs.focused.is_none() {
+                    st.inputs.sync_from_config(&cfg);
+                }
+            }
+            Err(err) => {
+                tracing::error!(%err, "ignoring corrupted pawsh.cloud_sync config reload");
+                st.set_raw_error(err);
+            }
         }
     }
 

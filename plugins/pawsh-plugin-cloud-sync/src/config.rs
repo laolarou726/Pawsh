@@ -425,12 +425,30 @@ impl Default for CloudSyncConfig {
 }
 
 impl CloudSyncConfig {
-    pub fn from_toml(raw: Option<&toml::Value>) -> Self {
-        let mut cfg = raw
-            .and_then(|v| v.clone().try_into::<Self>().ok())
-            .unwrap_or_default();
+    /// Parses `raw` TOML into [`CloudSyncConfig`], returning an explicit error if non-empty
+    /// persisted config is malformed/corrupted rather than silently defaulting.
+    pub fn try_from_toml(raw: Option<&toml::Value>) -> Result<Self, String> {
+        let mut cfg = match raw {
+            None => Self::default(),
+            Some(v) => v
+                .clone()
+                .try_into::<Self>()
+                .map_err(|err| format!("corrupted cloud-sync configuration: {err}"))?,
+        };
         cfg.sanitize();
-        cfg
+        Ok(cfg)
+    }
+
+    pub fn from_toml(raw: Option<&toml::Value>) -> Self {
+        match Self::try_from_toml(raw) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                tracing::error!(%err, "failed to parse pawsh.cloud_sync config; using defaults");
+                let mut cfg = Self::default();
+                cfg.sanitize();
+                cfg
+            }
+        }
     }
 
     pub fn sanitize(&mut self) {
@@ -622,5 +640,17 @@ mod tests {
         assert!(!dbg.contains("wJalrXUtnFEMI"));
         assert!(!dbg.contains("team-ultra-secret-789"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn try_from_toml_rejects_corrupted_config_instead_of_silent_default() {
+        let corrupt: toml::Value = toml::toml! {
+            provider = "not_a_real_provider"
+            max_history_snapshots = "not-a-number"
+        }
+        .into();
+        let err = CloudSyncConfig::try_from_toml(Some(&corrupt))
+            .expect_err("corrupted cloud-sync TOML must error");
+        assert!(err.contains("corrupted cloud-sync configuration"));
     }
 }

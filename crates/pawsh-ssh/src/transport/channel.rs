@@ -15,13 +15,18 @@ use crate::reconnect::{
 use crate::session::{
     LiveSshSession, RemoteForwardRegistry, SshHandleGeneration, SshSessionRegistry,
 };
-use crate::transport::auth::{SessionAuthCache, authenticate_handle};
+use crate::transport::auth::{
+    SessionAuthCache, authenticate_handle, store_credential_with_warning,
+};
 use crate::transport::handler::PawshClientHandler;
 use crate::transport::jump::{JumpHostResolver, resolve_jump_chain};
 use crate::transport::proxy::{SshByteStream, dial_with_proxy};
 use crate::transport::proxy_command::ProxyCommandStream;
-use crate::transport::x11::{X11ForwardingConfig, resolve_process_pty_env_vars};
-use crate::types::{AuthPromptKind, AuthResponse, ProxyConfig, SshPluginEvent, SshProfile};
+use crate::transport::x11::{X11ForwardingConfig, resolve_process_pty_env_vars_tagged};
+use crate::types::{
+    AuthPromptKind, AuthResponse, ProxyConfig, SshPluginEvent, SshProfile, SshSessionWarning,
+    SshSessionWarningKind,
+};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
@@ -286,7 +291,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
     let mut active_gen = initial_gen;
     let mut is_first_connect = true;
 
-    let final_reason: Option<String> = loop {
+    let final_reason: Option<String> = 'session_loop: loop {
         // Apply any queued resize/close commands accumulated while connecting.
         let mut user_closed_before_shell = false;
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -312,16 +317,20 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         }
 
         // Open interactive PTY + shell channel on the active generation.
-        let channel = match open_interactive_shell(
-            &active_gen.handle,
-            &profile,
-            active_gen.x11_forwarding.as_deref(),
-            current_size,
-            is_first_connect,
-        )
+        let reply_timeout = connect_timeout.min(Duration::from_secs(5));
+        let (channel, early_output) = match open_interactive_shell(ShellOpenParams {
+            handle: &active_gen.handle,
+            session_id,
+            profile: &profile,
+            x11_forwarding: active_gen.x11_forwarding.as_deref(),
+            size: current_size,
+            run_startup_command: is_first_connect,
+            control_tx: &control_tx,
+            reply_timeout,
+        })
         .await
         {
-            Ok(ch) => ch,
+            Ok(opened) => opened,
             Err(err) => {
                 if is_first_connect {
                     let msg = err.to_string();
@@ -392,6 +401,14 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         };
 
         is_first_connect = false;
+
+        // Forward any early shell output observed while awaiting `request_shell` reply.
+        for chunk in early_output {
+            if !send_output_or_cancel(&output_tx, chunk, &mut cancel_rx).await {
+                active_gen.disconnect_lifo("closed by user").await;
+                break 'session_loop Some("closed by user".to_string());
+            }
+        }
 
         // Flush any buffered input typed during a silent reconnect.
         if !pending_writes.is_empty() {
@@ -573,19 +590,117 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
     ));
 }
 
-async fn open_interactive_shell(
-    handle: &Handle<PawshClientHandler>,
-    profile: &SshProfile,
-    x11_forwarding: Option<&X11ForwardingConfig>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChannelSetupRequest {
+    AgentForward,
+    X11Forward,
+    SetEnv { name: String, explicit: bool },
+}
+
+enum ChannelReplyStatus {
+    Accepted,
+    Denied,
+    Closed,
+    TimedOut,
+}
+
+async fn wait_single_channel_reply(
+    channel: &mut russh::Channel<client::Msg>,
+    timeout: Duration,
+    early_output: Option<&mut Vec<Bytes>>,
+) -> ChannelReplyStatus {
+    let mut early = early_output;
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return ChannelReplyStatus::TimedOut;
+        };
+        match tokio::time::timeout(remaining, channel.wait()).await {
+            Ok(Some(ChannelMsg::Success)) => return ChannelReplyStatus::Accepted,
+            Ok(Some(ChannelMsg::Failure)) => return ChannelReplyStatus::Denied,
+            Ok(Some(ChannelMsg::Close) | None) => return ChannelReplyStatus::Closed,
+            Ok(Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. })) => {
+                if let Some(buf) = early.as_deref_mut() {
+                    buf.push(Bytes::copy_from_slice(&data));
+                }
+            }
+            Ok(Some(_)) => {}
+            Err(_elapsed) => return ChannelReplyStatus::TimedOut,
+        }
+    }
+}
+
+fn emit_session_warnings(
+    session_id: SessionId,
+    host: &str,
+    kinds: Vec<SshSessionWarningKind>,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+) {
+    if kinds.is_empty() {
+        return;
+    }
+    let locale = pawsh_core::current_locale();
+    let mut combined_parts = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let warning = SshSessionWarning {
+            session_id,
+            host: host.to_string(),
+            kind,
+        };
+        let msg = warning.localized_message(locale);
+        tracing::warn!(%session_id, %host, warning = %msg, "SSH channel setup warning");
+        combined_parts.push(msg);
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            SshPluginEvent::SessionWarning(warning).into_plugin_event(session_id),
+        ));
+    }
+    let summary = combined_parts.join(" · ");
+    let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::warning(
+        summary, 6_500,
+    )));
+}
+
+struct ShellOpenParams<'a> {
+    handle: &'a Handle<PawshClientHandler>,
+    session_id: SessionId,
+    profile: &'a SshProfile,
+    x11_forwarding: Option<&'a X11ForwardingConfig>,
     size: TerminalSize,
     run_startup_command: bool,
-) -> Result<russh::Channel<client::Msg>, TransportError> {
-    let channel = handle.channel_open_session().await.map_err(|err| {
+    control_tx: &'a mpsc::UnboundedSender<SessionControlEvent>,
+    reply_timeout: Duration,
+}
+
+async fn open_interactive_shell(
+    params: ShellOpenParams<'_>,
+) -> Result<(russh::Channel<client::Msg>, Vec<Bytes>), TransportError> {
+    let ShellOpenParams {
+        handle,
+        session_id,
+        profile,
+        x11_forwarding,
+        size,
+        run_startup_command,
+        control_tx,
+        reply_timeout,
+    } = params;
+    let mut channel = handle.channel_open_session().await.map_err(|err| {
         TransportError::ConnectionFailed(format!("failed to open SSH session channel: {err}"))
     })?;
 
+    let mut pending_batch: Vec<ChannelSetupRequest> = Vec::new();
+    let mut agent_denied = false;
+    let mut x11_denied = false;
+    let mut rejected_env_vars: Vec<String> = Vec::new();
+
     if profile.forward_agent {
-        let _ = channel.agent_forward(false).await;
+        match channel.agent_forward(true).await {
+            Ok(()) => pending_batch.push(ChannelSetupRequest::AgentForward),
+            Err(err) => {
+                tracing::warn!(%session_id, host = %profile.host, %err, "failed to send SSH agent forwarding request");
+                agent_denied = true;
+            }
+        }
     }
 
     if let Some(x11) = x11_forwarding {
@@ -597,9 +712,9 @@ async fn open_interactive_shell(
             has_expiry = x11.expires_at.is_some(),
             "requesting SSH X11 forwarding"
         );
-        if let Err(err) = channel
+        match channel
             .request_x11(
-                false,
+                true,
                 false,
                 &x11.auth_protocol,
                 x11.auth_cookie_hex.as_str(),
@@ -607,22 +722,77 @@ async fn open_interactive_shell(
             )
             .await
         {
-            tracing::warn!(
-                display = %x11.display,
-                screen = x11.screen,
-                %err,
-                "failed to send SSH x11-req channel request"
-            );
+            Ok(()) => pending_batch.push(ChannelSetupRequest::X11Forward),
+            Err(err) => {
+                tracing::warn!(
+                    %session_id,
+                    display = %x11.display,
+                    screen = x11.screen,
+                    %err,
+                    "failed to send SSH x11-req channel request"
+                );
+                x11_denied = true;
+            }
         }
     }
 
-    // Transmit OpenSSH `SetEnv` / `SendEnv` plus safe UTF-8 locale and pager charset defaults
-    // before starting the remote shell (`want_reply = false`, so servers with strict `AcceptEnv`
-    // silently ignore unsupported variables without failing session startup).
-    for (name, value) in resolve_process_pty_env_vars(&profile.set_env, &profile.send_env) {
-        let _ = channel.set_env(false, name, value).await;
+    // Transmit OpenSSH `SetEnv` / `SendEnv` plus best-effort UTF-8 locale defaults with
+    // `want_reply = true` so RFC 4254 reply framing stays deterministic; surface denials for
+    // explicitly configured `SetEnv` / `SendEnv` vars while logging best-effort defaults at debug.
+    for (name, value, explicit) in
+        resolve_process_pty_env_vars_tagged(&profile.set_env, &profile.send_env)
+    {
+        match channel.set_env(true, name.clone(), value).await {
+            Ok(()) => pending_batch.push(ChannelSetupRequest::SetEnv { name, explicit }),
+            Err(err) => {
+                if explicit {
+                    tracing::warn!(%session_id, host = %profile.host, env = %name, %err, "failed to send SSH env request");
+                    rejected_env_vars.push(name);
+                } else {
+                    tracing::debug!(%session_id, host = %profile.host, env = %name, %err, "failed to send best-effort UTF-8 default SSH env request");
+                }
+            }
+        }
     }
 
+    // Drain replies for optional setup requests strictly in RFC 4254 FIFO order before PTY.
+    for req in &pending_batch {
+        match wait_single_channel_reply(&mut channel, reply_timeout, None).await {
+            ChannelReplyStatus::Accepted => {}
+            ChannelReplyStatus::Denied => match req {
+                ChannelSetupRequest::AgentForward => agent_denied = true,
+                ChannelSetupRequest::X11Forward => x11_denied = true,
+                ChannelSetupRequest::SetEnv { name, explicit } => {
+                    if *explicit {
+                        rejected_env_vars.push(name.clone());
+                    } else {
+                        tracing::debug!(
+                            %session_id,
+                            host = %profile.host,
+                            env = %name,
+                            "SSH server declined best-effort UTF-8 default env var"
+                        );
+                    }
+                }
+            },
+            ChannelReplyStatus::Closed => {
+                return Err(TransportError::ConnectionFailed(
+                    "SSH session channel closed during channel setup".to_string(),
+                ));
+            }
+            ChannelReplyStatus::TimedOut => {
+                tracing::warn!(
+                    %session_id,
+                    host = %profile.host,
+                    request = ?req,
+                    "SSH server did not reply to channel setup request within timeout"
+                );
+                break;
+            }
+        }
+    }
+
+    // Request PTY with `want_reply = true` and verify server acceptance.
     channel
         .request_pty(
             true,
@@ -638,9 +808,69 @@ async fn open_interactive_shell(
             TransportError::ConnectionFailed(format!("failed to allocate remote PTY: {err}"))
         })?;
 
+    let mut pty_denied = false;
+    match wait_single_channel_reply(&mut channel, reply_timeout, None).await {
+        ChannelReplyStatus::Accepted => {}
+        ChannelReplyStatus::Denied => {
+            pty_denied = true;
+        }
+        ChannelReplyStatus::Closed => {
+            return Err(TransportError::ConnectionFailed(
+                "SSH session channel closed while allocating remote PTY".to_string(),
+            ));
+        }
+        ChannelReplyStatus::TimedOut => {
+            tracing::warn!(
+                %session_id,
+                host = %profile.host,
+                "SSH server did not reply to pty-req within timeout"
+            );
+            pty_denied = true;
+        }
+    }
+
+    let mut warnings = Vec::new();
+    if agent_denied {
+        warnings.push(SshSessionWarningKind::AgentForwardingDenied);
+    }
+    if x11_denied {
+        warnings.push(SshSessionWarningKind::X11ForwardingDenied);
+    }
+    if !rejected_env_vars.is_empty() {
+        warnings.push(SshSessionWarningKind::EnvVarsRejected {
+            vars: rejected_env_vars,
+        });
+    }
+    if pty_denied {
+        warnings.push(SshSessionWarningKind::PtyAllocationDenied);
+    }
+    emit_session_warnings(session_id, &profile.host, warnings, control_tx);
+
     channel.request_shell(true).await.map_err(|err| {
         TransportError::ConnectionFailed(format!("failed to start remote shell: {err}"))
     })?;
+
+    let mut early_output = Vec::new();
+    match wait_single_channel_reply(&mut channel, reply_timeout, Some(&mut early_output)).await {
+        ChannelReplyStatus::Accepted => {}
+        ChannelReplyStatus::Denied => {
+            return Err(TransportError::ConnectionFailed(
+                "remote SSH server rejected shell request".to_string(),
+            ));
+        }
+        ChannelReplyStatus::Closed => {
+            return Err(TransportError::ConnectionFailed(
+                "SSH session channel closed before shell started".to_string(),
+            ));
+        }
+        ChannelReplyStatus::TimedOut => {
+            tracing::warn!(
+                %session_id,
+                host = %profile.host,
+                "SSH server did not acknowledge shell request within timeout; continuing"
+            );
+        }
+    }
 
     if run_startup_command && let Some(ref startup_cmd) = profile.startup_command {
         let trimmed = startup_cmd.trim();
@@ -650,7 +880,7 @@ async fn open_interactive_shell(
         }
     }
 
-    Ok(channel)
+    Ok((channel, early_output))
 }
 
 #[allow(
@@ -1212,7 +1442,15 @@ async fn resolve_proxy_password(
         AuthResponse::SubmitAndSave(pw) => {
             let secret = SecretString::new(pw);
             if can_save {
-                let _ = credential_store.store(&cred_key, &secret).await;
+                store_credential_with_warning(
+                    session_id,
+                    &proxy.host,
+                    credential_store,
+                    &cred_key,
+                    &secret,
+                    control_tx,
+                )
+                .await;
             }
             auth_cache.set_proxy_password(proxy, secret.clone());
             Ok(Some(secret))
@@ -1781,5 +2019,147 @@ mod tests {
         .unwrap()
         .expect("silent reconnect must retrieve cached proxy password");
         assert_eq!(silent.expose(), "proxy-pw-1");
+    }
+
+    #[tokio::test]
+    async fn resolve_proxy_password_surfaces_warning_when_keychain_save_fails() {
+        struct FailingSaveStore;
+
+        #[async_trait::async_trait]
+        impl CredentialStore for FailingSaveStore {
+            fn backend_name(&self) -> &'static str {
+                "Test Keychain"
+            }
+
+            fn backend_kind(&self) -> crate::credentials::CredentialBackendKind {
+                crate::credentials::CredentialBackendKind::InMemory
+            }
+
+            async fn probe_status(&self) -> crate::credentials::VaultStatus {
+                crate::credentials::VaultStatus {
+                    backend: crate::credentials::CredentialBackendKind::InMemory,
+                    display_name: "Test Keychain".to_string(),
+                    detail: String::new(),
+                    available: true,
+                    user_verification_available: false,
+                }
+            }
+
+            async fn has(
+                &self,
+                _key: &CredentialKey,
+            ) -> Result<bool, crate::credentials::CredentialError> {
+                Ok(false)
+            }
+
+            async fn store(
+                &self,
+                _key: &CredentialKey,
+                _secret: &SecretString,
+            ) -> Result<(), crate::credentials::CredentialError> {
+                Err(crate::credentials::CredentialError::Backend(
+                    "keychain locked".to_string(),
+                ))
+            }
+
+            async fn get(
+                &self,
+                _key: &CredentialKey,
+                _options: &CredentialReadOptions,
+            ) -> Result<Option<SecretString>, crate::credentials::CredentialError> {
+                Ok(None)
+            }
+
+            async fn delete(
+                &self,
+                _key: &CredentialKey,
+            ) -> Result<(), crate::credentials::CredentialError> {
+                Ok(())
+            }
+        }
+
+        let proxy = ProxyConfig {
+            kind: crate::types::ProxyKind::HttpConnect,
+            host: "proxy.fail.local".into(),
+            port: 8080,
+            username: Some("alice".into()),
+            auth_required: true,
+        };
+        let sid = SessionId::new();
+        let store: Arc<dyn CredentialStore> = Arc::new(FailingSaveStore);
+        let prompts = Arc::new(SshPromptBroker::new());
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        let mut cache = SessionAuthCache::default();
+        let enabled_cred = CredentialPolicy {
+            enabled: true,
+            require_os_verification: false,
+        };
+
+        let prompts_clone = Arc::clone(&prompts);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let responder = tokio::spawn(async move {
+            let mut saw_warning_event = false;
+            let mut saw_warning_notice = false;
+            while let Some(ev) = ctrl_rx.recv().await {
+                match ev {
+                    SessionControlEvent::PluginEvent(pe) => {
+                        match SshPluginEvent::from_plugin_event(&pe) {
+                            Some(SshPluginEvent::AuthChallenge(prompt)) => {
+                                prompts_clone
+                                    .resolve_auth(
+                                        prompt.request_id,
+                                        AuthResponse::SubmitAndSave("proxy-secret".into()),
+                                    )
+                                    .unwrap();
+                            }
+                            Some(SshPluginEvent::SessionWarning(w)) => {
+                                if matches!(
+                                    w.kind,
+                                    SshSessionWarningKind::CredentialSaveFailed { ref backend, ref detail }
+                                        if backend == "Test Keychain" && detail.contains("keychain locked")
+                                ) {
+                                    saw_warning_event = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    SessionControlEvent::Notice(notice)
+                        if notice.level == pawsh_core::NoticeLevel::Warning
+                            && notice.message.contains("keychain locked") =>
+                    {
+                        saw_warning_notice = true;
+                    }
+                    _ => {}
+                }
+                if saw_warning_event && saw_warning_notice {
+                    break;
+                }
+            }
+            let _ = done_tx.send((saw_warning_event, saw_warning_notice));
+        });
+
+        let secret = resolve_proxy_password(
+            &proxy,
+            sid,
+            &store,
+            enabled_cred,
+            &prompts,
+            &ctrl_tx,
+            &mut cache,
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("proxy password still returned even if save fails");
+        assert_eq!(secret.expose(), "proxy-secret");
+
+        let (saw_event, saw_notice) = tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("expected credential save failure warning")
+            .unwrap();
+        responder.await.unwrap();
+        assert!(saw_event);
+        assert!(saw_notice);
     }
 }

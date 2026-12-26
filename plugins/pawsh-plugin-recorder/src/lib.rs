@@ -29,8 +29,9 @@ pub use config::{
     RecorderConfig, expand_tilde_path,
 };
 pub use logger::{
-    HubSubscriptionHandle, RecorderIoError, SessionCaptureBuffer, StreamingDiskLogger,
-    export_captured_session_to_file, export_engine_to_file, export_format_extension,
+    DiskLogErrorCallback, HubSubscriptionHandle, RecorderIoError, SessionCaptureBuffer,
+    StreamingDiskLogger, export_captured_session_to_file, export_engine_to_file,
+    export_format_extension,
 };
 pub use redaction::{
     REDACTED_PEM_PLACEHOLDER, REDACTED_PLACEHOLDER, SecretRedactor, StreamingRedactor,
@@ -40,10 +41,14 @@ pub use replay::{
     RecordingFileEntry, ReplayMarker, ReplayPlayer, ReplaySpeed, discover_recent_recordings,
     format_duration_mmss, parse_resize_dims,
 };
-pub use session_recorder::{ActiveCastRecorder, CompletedRecording, RecordingPhase};
+pub use session_recorder::{
+    ActiveCastRecorder, CastRecorderErrorCallback, CastRecorderStartOptions, CompletedRecording,
+    RecordingPhase,
+};
 pub use state::{
-    RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderOutputObserver, RecorderService,
-    RecorderState, SessionRecordingBadge,
+    RecorderErrorKind, RecorderErrorState, RecorderErrorToast, RecorderFeedback,
+    RecorderInputFocus, RecorderMessage, RecorderOutputObserver, RecorderService, RecorderState,
+    SessionRecordingBadge,
 };
 pub use template::{
     TemplateContext, extract_host_and_user, render_filename_template,
@@ -52,8 +57,8 @@ pub use template::{
 
 use crate::i18n::RecorderKey;
 use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    StatefulInteractiveElement, Styled, Task, Window, div,
+    AnyElement, App, AsyncWindowContext, ElementId, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionTarget, TerminalSize, ThemePalette, global_i18n};
@@ -64,10 +69,10 @@ use pawsh_plugin_api::{
     SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_term::ExportFormat;
-use pawsh_ui::components::{StatusDot, Tone};
+use pawsh_ui::components::{StatusDot, Toast, Tone};
 use pawsh_ui::{
-    FormKeyAction, FormKeyDispatch, HostActionSink, IconName, TextEditOutcome, UiPlugin,
-    WorkspaceRenderView,
+    FormKeyAction, FormKeyDispatch, HostActionSink, IconName, PaneOverlayContext, TextEditOutcome,
+    UiPlugin, WorkspaceRenderView, spawn_notify_refresh_task,
 };
 use std::any::Any;
 use std::path::Path;
@@ -97,6 +102,7 @@ const ICON_RECORDER_SVG: &[u8] = IconName::CircleDot.svg_bytes();
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
     .union(PluginCapabilities::KEYBINDINGS)
     .union(PluginCapabilities::STATUS_BAR_UI)
+    .union(PluginCapabilities::PANE_OVERLAY_UI)
     .union(PluginCapabilities::OVERLAY_UI)
     .union(PluginCapabilities::SETTINGS_UI)
     .union(PluginCapabilities::SESSION_HOOKS)
@@ -123,6 +129,7 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
             shared,
             service,
             playback_task: None,
+            refresh_task: None,
             last_active_session: None,
             last_palette: ThemePalette::core_default(),
         }),
@@ -329,11 +336,34 @@ pub struct RecorderUiPlugin {
     shared: Arc<RwLock<RecorderState>>,
     service: Arc<RecorderService>,
     playback_task: Option<Task<()>>,
+    refresh_task: Option<Task<()>>,
     last_active_session: Option<(pawsh_core::SessionId, SessionTarget, TerminalSize)>,
     last_palette: ThemePalette,
 }
 
 impl RecorderUiPlugin {
+    fn ensure_refresh_task(&mut self, window: &mut Window, cx: &mut App) {
+        if self.refresh_task.is_some() {
+            return;
+        }
+        let notify = self.shared.read().ui_notify();
+        let shared = Arc::clone(&self.shared);
+        self.refresh_task = Some(spawn_notify_refresh_task(
+            notify,
+            move || {
+                let mut st = shared.write();
+                if !st.active {
+                    return None;
+                }
+                if st.has_pending_errors() {
+                    st.reconcile_errors();
+                }
+                Some(st.ui_revision_value())
+            },
+            window,
+            cx,
+        ));
+    }
     fn capture_view_context(&mut self, view: &WorkspaceRenderView<'_>) {
         self.last_palette = view.theme.palette.clone();
         self.last_active_session = view
@@ -410,12 +440,21 @@ impl RecorderUiPlugin {
         };
 
         let mut st = self.shared.write();
+        if st.has_pending_errors() {
+            st.reconcile_errors();
+        }
         if st.cast_recorders.contains_key(&sid) {
             if let Some(done) = st.stop_cast_recording(sid) {
-                let path_str = done.path.display().to_string();
-                st.feedback = Some(RecorderFeedback::Success(i18n.fmt(
-                    RecorderKey::feedback_rec_stopped(done.event_count, &path_str),
-                )));
+                if let Some(ref err) = done.io_error {
+                    st.feedback = Some(RecorderFeedback::Error(
+                        i18n.fmt(RecorderKey::toast_rec_error_body(err)),
+                    ));
+                } else {
+                    let path_str = done.path.display().to_string();
+                    st.feedback = Some(RecorderFeedback::Success(i18n.fmt(
+                        RecorderKey::feedback_rec_stopped(done.event_count, &path_str),
+                    )));
+                }
             }
         } else {
             match st.start_cast_recording(sid, &target, size, Some(&self.last_palette)) {
@@ -484,6 +523,9 @@ impl RecorderUiPlugin {
         };
 
         let mut st = self.shared.write();
+        if st.has_pending_errors() {
+            st.reconcile_errors();
+        }
         if start {
             if !st.cast_recorders.contains_key(&sid) {
                 match st.start_cast_recording(sid, &target, size, Some(&self.last_palette)) {
@@ -501,10 +543,16 @@ impl RecorderUiPlugin {
                 }
             }
         } else if let Some(done) = st.stop_cast_recording(sid) {
-            let path_str = done.path.display().to_string();
-            st.feedback = Some(RecorderFeedback::Success(i18n.fmt(
-                RecorderKey::feedback_rec_stopped(done.event_count, &path_str),
-            )));
+            if let Some(ref err) = done.io_error {
+                st.feedback = Some(RecorderFeedback::Error(
+                    i18n.fmt(RecorderKey::toast_rec_error_body(err)),
+                ));
+            } else {
+                let path_str = done.path.display().to_string();
+                st.feedback = Some(RecorderFeedback::Success(i18n.fmt(
+                    RecorderKey::feedback_rec_stopped(done.event_count, &path_str),
+                )));
+            }
         }
         vec![HostAction::NotifyPluginUi]
     }
@@ -736,6 +784,14 @@ impl RecorderUiPlugin {
                 self.shared.write().feedback = None;
                 vec![HostAction::NotifyPluginUi]
             }
+            RecorderMessage::DismissErrorToast => {
+                self.shared.write().dismiss_error_toast();
+                vec![HostAction::NotifyPluginUi]
+            }
+            RecorderMessage::ClearSessionError(sid) => {
+                self.shared.write().clear_session_error(sid);
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -777,17 +833,21 @@ impl UiPlugin for RecorderUiPlugin {
         &mut self,
         config: Option<&toml::Value>,
         config_root: &Path,
-        _window: &mut Window,
-        _cx: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Vec<HostAction> {
-        let mut st = self.shared.write();
-        if !st.active {
-            st.activate_with(config, config_root);
+        {
+            let mut st = self.shared.write();
+            if !st.active {
+                st.activate_with(config, config_root);
+            }
         }
+        self.ensure_refresh_task(window, cx);
         Vec::new()
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.refresh_task = None;
         self.playback_task = None;
         self.last_active_session = None;
         self.shared.write().deactivate();
@@ -936,19 +996,31 @@ impl UiPlugin for RecorderUiPlugin {
         let Some(active) = view.active_session else {
             return Vec::new();
         };
+        if self.shared.read().has_pending_errors() {
+            self.shared.write().reconcile_errors();
+        }
         let ct = &view.theme.components;
+        let density = view.density();
+        let high_contrast = view.is_high_contrast();
         let motion = view.effective_motion();
-        let (badge, is_logging) = {
+        let (badge, is_logging, session_error) = {
             let st = self.shared.read();
+            if !st.active {
+                return Vec::new();
+            }
             (
                 st.recording_badge(active.id),
                 st.disk_loggers.contains_key(&active.id),
+                st.session_error(active.id).cloned(),
             )
         };
 
         let seg_h = view.chrome_metrics().status_segment_h;
+        let pad_x = (density.controls[0].padding_x * 0.9).clamp(4.0, 8.0);
+        let gap_x = (density.input_gap * 0.65).clamp(3.0, 6.0);
+        let radius = density.radius_xs;
         let mut segments = Vec::new();
-        if let Some(rec) = badge {
+        if let Some(ref rec) = badge {
             let time_str = format_duration_mmss(rec.elapsed_secs);
             let (label, tone) = match rec.phase {
                 RecordingPhase::Recording => (
@@ -962,68 +1034,202 @@ impl UiPlugin for RecorderUiPlugin {
             };
             let (bg, fg, border) = ct.tone_colors(tone);
             let sink_click = Rc::clone(sink);
-            segments.push(
-                div()
-                    .id("recorder-status-rec-badge")
+            let mut seg = div()
+                .id("recorder-status-rec-badge")
+                .h(ui_rem(seg_h))
+                .px(ui_rem(pad_x))
+                .rounded(ui_rem(radius))
+                .bg(bg)
+                .border_color(border)
+                .flex()
+                .items_center()
+                .gap(ui_rem(gap_x))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    sink_click(HostAction::invoke_command(CMD_TOGGLE_RECORDING), window, cx);
+                })
+                .child(
+                    StatusDot::from_tone(tone, ct)
+                        .pulsing("recorder-rec-dot", rec.phase == RecordingPhase::Recording)
+                        .motion(motion),
+                )
+                .child(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .text_color(fg)
+                        .whitespace_nowrap()
+                        .child(label),
+                );
+            seg = if high_contrast {
+                seg.border_2()
+            } else {
+                seg.border_1()
+            };
+            segments.push(seg.into_any_element());
+        }
+
+        if let Some(err) = session_error {
+            let show_error_badge = match err.kind {
+                RecorderErrorKind::Recording => badge.is_none(),
+                RecorderErrorKind::AutoLog => !is_logging,
+            };
+            if show_error_badge {
+                let (bg, fg, border) = ct.tone_colors(Tone::Danger);
+                let label = match err.kind {
+                    RecorderErrorKind::Recording => view.msg(RecorderKey::StatusRecError),
+                    RecorderErrorKind::AutoLog => view.msg(RecorderKey::StatusLogError),
+                };
+                let sink_open = Rc::clone(sink);
+                let mut seg = div()
+                    .id("recorder-status-error-badge")
                     .h(ui_rem(seg_h))
-                    .px(ui_rem(6.0))
-                    .rounded(ui_rem(ct.radius_xs))
+                    .px(ui_rem(pad_x))
+                    .rounded(ui_rem(radius))
                     .bg(bg)
-                    .border_1()
-                    .border_color(border)
+                    .border_color(if high_contrast { fg } else { border })
                     .flex()
                     .items_center()
-                    .gap(ui_rem(5.0))
+                    .gap(ui_rem(gap_x))
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
-                        sink_click(HostAction::invoke_command(CMD_TOGGLE_RECORDING), window, cx);
+                        sink_open(HostAction::open_settings_tab(TAB_RECORDER), window, cx);
                     })
-                    .child(
-                        StatusDot::from_tone(tone, ct)
-                            .pulsing("recorder-rec-dot", rec.phase == RecordingPhase::Recording)
-                            .motion(motion),
-                    )
+                    .child(StatusDot::from_tone(Tone::Danger, ct).motion(motion))
                     .child(
                         div()
                             .text_size(ui_rem(10.5))
                             .text_color(fg)
                             .whitespace_nowrap()
                             .child(label),
-                    )
-                    .into_any_element(),
-            );
+                    );
+                seg = if high_contrast {
+                    seg.border_2()
+                } else {
+                    seg.border_1()
+                };
+                segments.push(seg.into_any_element());
+            }
         }
 
         if is_logging {
             let (bg, fg, border) = ct.tone_colors(Tone::Accent);
             let sink_open = Rc::clone(sink);
-            segments.push(
-                div()
-                    .id("recorder-status-autolog-badge")
-                    .h(ui_rem(seg_h))
-                    .px(ui_rem(5.0))
-                    .rounded(ui_rem(ct.radius_xs))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        sink_open(HostAction::open_settings_tab(TAB_RECORDER), window, cx);
-                    })
-                    .child(
-                        div()
-                            .text_size(ui_rem(10.0))
-                            .text_color(fg)
-                            .whitespace_nowrap()
-                            .child(view.msg(RecorderKey::StatusAutolog)),
-                    )
-                    .into_any_element(),
-            );
+            let mut seg = div()
+                .id("recorder-status-autolog-badge")
+                .h(ui_rem(seg_h))
+                .px(ui_rem(pad_x))
+                .rounded(ui_rem(radius))
+                .bg(bg)
+                .border_color(border)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    sink_open(HostAction::open_settings_tab(TAB_RECORDER), window, cx);
+                })
+                .child(
+                    div()
+                        .text_size(ui_rem(10.0))
+                        .text_color(fg)
+                        .whitespace_nowrap()
+                        .child(view.msg(RecorderKey::StatusAutolog)),
+                );
+            seg = if high_contrast {
+                seg.border_2()
+            } else {
+                seg.border_1()
+            };
+            segments.push(seg.into_any_element());
         }
 
         segments
+    }
+
+    fn render_pane_overlay(
+        &self,
+        ctx: &PaneOverlayContext<'_>,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if self.shared.read().has_pending_errors() {
+            self.shared.write().reconcile_errors();
+        }
+        let toast_data = {
+            let st = self.shared.read();
+            if !st.active {
+                return Vec::new();
+            }
+            st.active_toast.clone()
+        };
+        let Some(toast_item) = toast_data else {
+            return Vec::new();
+        };
+        if toast_item.error.session_id != ctx.session_id {
+            return Vec::new();
+        }
+
+        let ct = &view.theme.components;
+        let density = view.density();
+        let motion = view.effective_motion();
+        let (title, body) = match toast_item.error.kind {
+            RecorderErrorKind::Recording => (
+                view.msg(RecorderKey::ToastRecErrorTitle),
+                view.fmt(RecorderKey::toast_rec_error_body(&toast_item.error.detail)),
+            ),
+            RecorderErrorKind::AutoLog => (
+                view.msg(RecorderKey::ToastLogErrorTitle),
+                view.fmt(RecorderKey::toast_log_error_body(&toast_item.error.detail)),
+            ),
+        };
+        let dismiss_sink = Rc::clone(sink);
+        let toast = Toast::new(
+            ElementId::from(("recorder-error-toast", toast_item.seq)),
+            body,
+            ct,
+        )
+        .title(title)
+        .tone(Tone::Danger)
+        .full_width(true)
+        .icon(IconName::AlertCircle)
+        .close_icon(IconName::Close)
+        .dismiss_tooltip(view.msg(RecorderKey::ToastDismiss))
+        .motion(motion)
+        .on_dismiss(move |window, cx| {
+            dismiss_sink(
+                ACTIONS.message(RecorderMessage::DismissErrorToast),
+                window,
+                cx,
+            );
+        });
+
+        let card_pad_px = view.scale().to_px_f32(density.card_pad);
+        let right_inset_px = ctx.scrollbar_inset_px.max(0.0) + card_pad_px;
+        let pane_metrics = pawsh_ui::ViewportScaleMetrics::new(
+            ctx.pane_bounds.size,
+            view.viewport_metrics().scale,
+        );
+        let max_w = if pane_metrics.viewport_width_px() > 40.0 {
+            pane_metrics.clamp_width_px(340.0, 180.0, 340.0, right_inset_px + card_pad_px)
+        } else {
+            pane_metrics.scale.to_px(340.0)
+        };
+        let right_inset = px(right_inset_px);
+        let top_inset = ui_rem(density.card_pad);
+
+        vec![
+            div()
+                .id(("recorder-error-toast-anchor", toast_item.seq))
+                .absolute()
+                .top(top_inset)
+                .right(right_inset)
+                .w(max_w)
+                .max_w(max_w)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .child(toast)
+                .into_any_element(),
+        ]
     }
 
     fn render_overlay(
@@ -1108,9 +1314,10 @@ impl UiPlugin for RecorderUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pawsh_core::{Locale, SessionId};
+    use pawsh_core::{Locale, MessageKey, SessionId};
     use pawsh_plugin_api::{
-        ObserverInterest, PluginHost, PluginsConfig, TerminalLineEvent, TerminalRawChunkEvent,
+        ObserverInterest, PluginHost, PluginsConfig, TerminalLineEvent, TerminalOutputObserver,
+        TerminalRawChunkEvent,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1359,5 +1566,166 @@ mod tests {
         assert_eq!(discovered[0].path, cast_path);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorder_state_propagates_write_and_flush_errors_stops_cleanly_and_clears_on_deactivate() {
+        struct FailAfterHeaderWriter {
+            writes: usize,
+            fail_on_write: Option<usize>,
+            fail_on_flush: bool,
+        }
+
+        impl std::io::Write for FailAfterHeaderWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let idx = self.writes;
+                self.writes += 1;
+                if self.fail_on_write == Some(idx) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "disk full on state test",
+                    ));
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_on_flush {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "flush error on state test",
+                    ));
+                }
+                Ok(())
+            }
+        }
+
+        let shared = Arc::new(RwLock::new(RecorderState::default()));
+        shared
+            .write()
+            .activate_with(None, Path::new("/tmp/pawsh-rec-err-test"));
+        let svc = RecorderService::new(Arc::clone(&shared));
+        let sid = SessionId::new();
+
+        // 1. Cast write error stops active recording cleanly, records session error + toast,
+        //    and resets observer interest to EMPTY.
+        let rec = ActiveCastRecorder::start_with_writer(
+            CastRecorderStartOptions {
+                session_id: sid,
+                path: std::path::PathBuf::from("/tmp/fail-state.cast"),
+                size: TerminalSize::new(80, 24),
+                title: None,
+                idle_time_limit: None,
+                palette: None,
+                record_input: false,
+                redactor: SecretRedactor::new(false, &[]),
+                on_error: Some(shared.read().make_cast_error_callback()),
+            },
+            FailAfterHeaderWriter {
+                writes: 0,
+                fail_on_write: Some(2),
+                fail_on_flush: false,
+            },
+        )
+        .expect("start failing cast recorder");
+        {
+            let mut st = shared.write();
+            st.cast_recorders.insert(sid, rec);
+            st.sync_observer_interest();
+        }
+        assert!(svc.is_recording(sid));
+        assert!(
+            shared
+                .read()
+                .compute_observer_interest()
+                .contains(ObserverInterest::RAW_OUTPUT)
+        );
+
+        let observer = RecorderOutputObserver::new(Arc::clone(&shared));
+        observer.on_raw_chunk(&TerminalRawChunkEvent {
+            session_id: sid,
+            is_output: true,
+            bytes: b"trigger write error\r\n".to_vec(),
+            timestamp_ms: 10,
+        });
+
+        for _ in 0..50 {
+            if shared.read().has_pending_errors() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(svc.reconcile_errors());
+        assert!(!svc.is_recording(sid), "failed recording must stop cleanly");
+        assert_eq!(
+            shared.read().compute_observer_interest(),
+            ObserverInterest::EMPTY
+        );
+        let err = svc.session_error(sid).expect("session error surfaced");
+        assert_eq!(err.kind, RecorderErrorKind::Recording);
+        assert!(err.detail.contains("disk full on state test"));
+        let toast = svc.active_error_toast().expect("error toast surfaced");
+        assert_eq!(toast.error.session_id, sid);
+
+        // 2. Bilingual formatting for both EN and zh-CN
+        assert!(
+            RecorderKey::toast_rec_error_body(&err.detail)
+                .format_static(Locale::En)
+                .contains("disk full on state test")
+        );
+        assert!(
+            RecorderKey::toast_rec_error_body(&err.detail)
+                .format_static(Locale::ZhCn)
+                .contains("磁盘写入错误")
+        );
+        assert_eq!(
+            RecorderKey::StatusRecError.resolve_static(Locale::En),
+            "REC ERR"
+        );
+        assert_eq!(
+            RecorderKey::StatusRecError.resolve_static(Locale::ZhCn),
+            "录制错误"
+        );
+
+        // 3. Auto-log flush error also propagates cleanly and cleans up disk_loggers.
+        let sid2 = SessionId::new();
+        let logger = StreamingDiskLogger::start_with_writer(
+            std::path::PathBuf::from("/tmp/fail-flush.log"),
+            AutoLogFormat::PlainText,
+            false,
+            SecretRedactor::new(false, &[]),
+            FailAfterHeaderWriter {
+                writes: 0,
+                fail_on_write: None,
+                fail_on_flush: true,
+            },
+            Some(shared.read().make_log_error_callback(sid2)),
+        )
+        .expect("start flush-failing logger");
+        logger.enqueue_line("hello log", 0);
+        logger.request_flush();
+        {
+            let mut st = shared.write();
+            st.disk_loggers.insert(sid2, logger);
+            st.sync_observer_interest();
+        }
+        for _ in 0..50 {
+            if shared.read().has_pending_errors() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(svc.reconcile_errors());
+        assert!(!svc.is_auto_logging(sid2));
+        let log_err = svc.session_error(sid2).expect("auto-log error surfaced");
+        assert_eq!(log_err.kind, RecorderErrorKind::AutoLog);
+        assert!(log_err.detail.contains("flush error on state test"));
+
+        // 4. Clean hot-disable purges all errors, toasts, and feedback.
+        shared.write().deactivate();
+        assert!(shared.read().session_errors.is_empty());
+        assert!(shared.read().active_toast.is_none());
+        assert!(shared.read().feedback.is_none());
     }
 }

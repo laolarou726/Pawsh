@@ -1,26 +1,59 @@
 use crate::types::{
     AuthPrompt, AuthPromptKind, AuthResponse, HostKeyDecision, HostKeyPrompt, HostKeyStatus,
-    SshPluginEvent,
+    SshNoticeKey, SshPluginEvent,
 };
 use parking_lot::Mutex;
-use pawsh_core::{SessionControlEvent, SessionId, TransportError};
+use pawsh_core::{SessionControlEvent, SessionId, SessionNotice, TransportError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::sync::{mpsc, oneshot};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// Default timeout for unanswered interactive SSH prompts (host-key verification & auth)
+/// so abandoned prompts never leak state or hang connections indefinitely.
+pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Coordinates asynchronous UI prompts (host key verification & interactive authentication)
 /// between background `russh` tasks and the GPUI main thread without blocking either side.
-#[derive(Default)]
 pub struct SshPromptBroker {
     next_id: AtomicU64,
     closed: AtomicBool,
+    timeout: Duration,
     pending_host_keys: Mutex<HashMap<u64, oneshot::Sender<HostKeyDecision>>>,
     pending_auth: Mutex<HashMap<u64, oneshot::Sender<AuthResponse>>>,
+}
+
+impl Default for SshPromptBroker {
+    fn default() -> Self {
+        Self::with_timeout(DEFAULT_PROMPT_TIMEOUT)
+    }
 }
 
 impl SshPromptBroker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a broker with an explicit prompt response timeout.
+    pub fn with_timeout(timeout: Duration) -> Self {
+        let clamped = if timeout.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            timeout
+        };
+        Self {
+            next_id: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            timeout: clamped,
+            pending_host_keys: Mutex::new(HashMap::new()),
+            pending_auth: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Returns the configured interactive prompt timeout.
+    #[inline]
+    pub fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// Returns `true` if the broker has been permanently closed (e.g. session disconnected).
@@ -107,7 +140,46 @@ impl SshPromptBroker {
             return Err(TransportError::Closed);
         }
 
-        rx.await.map_err(|_| TransportError::Closed)
+        self.await_prompt_response(rx, control_tx, session_id, request_id, false, None)
+            .await
+    }
+
+    /// Like [`Self::request_host_key`], additionally aborting immediately when `cancel_rx`
+    /// transitions to `true`.
+    pub async fn request_host_key_cancellable(
+        &self,
+        control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+        mut prompt: HostKeyPrompt,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> Result<HostKeyDecision, TransportError> {
+        if *cancel_rx.borrow() {
+            return Err(TransportError::Closed);
+        }
+        let session_id = prompt.session_id;
+        let (request_id, rx) = self.register_host_key();
+        let _guard = HostKeyDropGuard {
+            broker: self,
+            request_id,
+        };
+        prompt.request_id = request_id;
+
+        let plugin_event = SshPluginEvent::HostKeyChallenge(prompt).into_plugin_event(session_id);
+        if control_tx
+            .send(SessionControlEvent::PluginEvent(plugin_event))
+            .is_err()
+        {
+            return Err(TransportError::Closed);
+        }
+
+        self.await_prompt_response(
+            rx,
+            control_tx,
+            session_id,
+            request_id,
+            false,
+            Some(cancel_rx),
+        )
+        .await
     }
 
     /// Emits a [`SessionControlEvent::PluginEvent`] carrying [`SshPluginEvent::AuthChallenge`]
@@ -170,7 +242,127 @@ impl SshPromptBroker {
             return Err(TransportError::Closed);
         }
 
-        rx.await.map_err(|_| TransportError::Closed)
+        self.await_prompt_response(rx, control_tx, session_id, request_id, true, None)
+            .await
+    }
+
+    /// Like [`Self::request_auth_with_options`], additionally aborting immediately when
+    /// `cancel_rx` transitions to `true`.
+    pub async fn request_auth_cancellable(
+        &self,
+        control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+        mut prompt: AuthPrompt,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> Result<AuthResponse, TransportError> {
+        if *cancel_rx.borrow() {
+            return Err(TransportError::Closed);
+        }
+        let session_id = prompt.session_id;
+        let (request_id, rx) = self.register_auth();
+        let _guard = AuthDropGuard {
+            broker: self,
+            request_id,
+        };
+        prompt.request_id = request_id;
+
+        let plugin_event = SshPluginEvent::AuthChallenge(prompt).into_plugin_event(session_id);
+        if control_tx
+            .send(SessionControlEvent::PluginEvent(plugin_event))
+            .is_err()
+        {
+            return Err(TransportError::Closed);
+        }
+
+        self.await_prompt_response(
+            rx,
+            control_tx,
+            session_id,
+            request_id,
+            true,
+            Some(cancel_rx),
+        )
+        .await
+    }
+
+    async fn await_prompt_response<T>(
+        &self,
+        rx: oneshot::Receiver<T>,
+        control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+        session_id: SessionId,
+        request_id: u64,
+        is_auth: bool,
+        cancel_rx: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<T, TransportError> {
+        let timeout = self.timeout;
+        let wait_cancel = async move {
+            if let Some(rx) = cancel_rx {
+                if *rx.borrow() {
+                    return;
+                }
+                while rx.changed().await.is_ok() {
+                    if *rx.borrow() {
+                        return;
+                    }
+                }
+            }
+            std::future::pending::<()>().await;
+        };
+
+        let result = tokio::select! {
+            biased;
+            () = wait_cancel => {
+                let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                    SshPluginEvent::PromptExpired {
+                        session_id,
+                        request_id,
+                    }
+                    .into_plugin_event(session_id),
+                ));
+                return Err(TransportError::Closed);
+            }
+            res = tokio::time::timeout(timeout, rx) => res,
+        };
+
+        match result {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(_)) => Err(TransportError::Closed),
+            Err(_elapsed) => {
+                let secs = timeout.as_secs().max(1);
+                let localized = SshNoticeKey::prompt_timed_out(secs)
+                    .format_static(pawsh_core::current_locale());
+                tracing::warn!(
+                    %session_id,
+                    request_id,
+                    timeout_secs = secs,
+                    is_auth,
+                    "SSH interactive prompt timed out; cleaning up pending prompt"
+                );
+                let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                    SshPluginEvent::PromptExpired {
+                        session_id,
+                        request_id,
+                    }
+                    .into_plugin_event(session_id),
+                ));
+                let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::warning(
+                    localized, 6_500,
+                )));
+                let err_msg = format!(
+                    "SSH {} prompt timed out after {}s",
+                    if is_auth {
+                        "authentication"
+                    } else {
+                        "host key verification"
+                    },
+                    secs
+                );
+                if is_auth {
+                    Err(TransportError::AuthFailed(err_msg))
+                } else {
+                    Err(TransportError::ConnectionFailed(err_msg))
+                }
+            }
+        }
     }
 
     /// Delivers the user's host-key decision to the waiting SSH handshake task.
@@ -362,5 +554,130 @@ mod tests {
             )
             .await;
         assert!(matches!(post_close, Err(TransportError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn prompt_broker_times_out_abandoned_prompts_and_cleans_up_state() {
+        let broker = SshPromptBroker::with_timeout(Duration::from_millis(40));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sid = SessionId::new();
+
+        // 1. Host key prompt timeout cleans up pending map and emits PromptExpired + Notice.
+        let hk_res = broker
+            .request_host_key(
+                &tx,
+                sid,
+                "timeout.example.com".into(),
+                22,
+                "ssh-ed25519".into(),
+                "SHA256:timeout".into(),
+                HostKeyStatus::Unknown,
+            )
+            .await;
+        assert!(matches!(
+            hk_res,
+            Err(TransportError::ConnectionFailed(ref m)) if m.contains("timed out")
+        ));
+        assert_eq!(
+            broker.pending_count(),
+            0,
+            "timed-out host-key prompt must be removed from pending map"
+        );
+
+        let mut saw_expired = false;
+        let mut saw_notice = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if matches!(
+                        SshPluginEvent::from_plugin_event(&pe),
+                        Some(SshPluginEvent::PromptExpired { session_id, .. }) if session_id == sid
+                    ) {
+                        saw_expired = true;
+                    }
+                }
+                SessionControlEvent::Notice(notice) => {
+                    assert_eq!(notice.level, pawsh_core::NoticeLevel::Warning);
+                    saw_notice = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_expired, "expected PromptExpired event on timeout");
+        assert!(saw_notice, "expected warning Notice on timeout");
+
+        // 2. Auth prompt timeout also cleans up pending state and returns AuthFailed.
+        let auth_res = broker
+            .request_auth(
+                &tx,
+                sid,
+                "timeout.example.com".into(),
+                "alice".into(),
+                AuthPromptKind::Password,
+            )
+            .await;
+        assert!(matches!(
+            auth_res,
+            Err(TransportError::AuthFailed(ref m)) if m.contains("timed out")
+        ));
+        assert_eq!(broker.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn prompt_broker_cancellable_aborts_immediately_and_cleans_up() {
+        let broker = Arc::new(SshPromptBroker::with_timeout(Duration::from_secs(30)));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let sid = SessionId::new();
+
+        let b_clone = Arc::clone(&broker);
+        let tx_clone = tx.clone();
+        let task = tokio::spawn(async move {
+            b_clone
+                .request_auth_cancellable(
+                    &tx_clone,
+                    AuthPrompt {
+                        request_id: 0,
+                        session_id: sid,
+                        host: "cancel.example.com".into(),
+                        port: 22,
+                        username: "bob".into(),
+                        kind: AuthPromptKind::Password,
+                        can_save: false,
+                        status_hint: None,
+                    },
+                    &mut cancel_rx,
+                )
+                .await
+        });
+
+        // Wait for AuthChallenge to be emitted, then cancel via watch token.
+        let challenge = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(challenge, SessionControlEvent::PluginEvent(_)));
+        assert_eq!(broker.pending_count(), 1);
+
+        cancel_tx.send(true).unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("cancelled prompt must finish immediately")
+            .unwrap();
+        assert!(matches!(res, Err(TransportError::Closed)));
+        assert_eq!(broker.pending_count(), 0);
+
+        let expired = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            expired,
+            SessionControlEvent::PluginEvent(ref pe)
+                if matches!(
+                    SshPluginEvent::from_plugin_event(pe),
+                    Some(SshPluginEvent::PromptExpired { session_id, .. }) if session_id == sid
+                )
+        ));
     }
 }

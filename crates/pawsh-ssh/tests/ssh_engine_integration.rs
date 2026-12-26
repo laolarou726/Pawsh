@@ -2339,4 +2339,229 @@ mod tests {
         srv_handle.abort();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn ssh_channel_request_denials_emit_bilingual_warnings_and_notices() {
+        #[derive(Clone)]
+        struct DenyingMockServer;
+
+        struct DenyingMockConn {
+            channels: HashMap<ChannelId, Channel<ServerMsg>>,
+        }
+
+        impl server::Server for DenyingMockServer {
+            type Handler = DenyingMockConn;
+
+            fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+                DenyingMockConn {
+                    channels: HashMap::new(),
+                }
+            }
+        }
+
+        impl server::Handler for DenyingMockConn {
+            type Error = russh::Error;
+
+            async fn auth_password(
+                &mut self,
+                user: &str,
+                password: &str,
+            ) -> Result<Auth, Self::Error> {
+                if user == "tester" && password == "deny-pw" {
+                    Ok(Auth::Accept)
+                } else {
+                    Ok(Auth::Reject {
+                        proceed_with_methods: None,
+                        partial_success: false,
+                    })
+                }
+            }
+
+            async fn channel_open_session(
+                &mut self,
+                channel: Channel<ServerMsg>,
+                reply: server::ChannelOpenHandle,
+                _session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.channels.insert(channel.id(), channel);
+                reply.accept().await;
+                Ok(())
+            }
+
+            async fn agent_request(
+                &mut self,
+                _channel: ChannelId,
+                _session: &mut ServerSession,
+            ) -> Result<bool, Self::Error> {
+                Ok(false)
+            }
+
+            async fn x11_request(
+                &mut self,
+                channel: ChannelId,
+                _single_connection: bool,
+                _x11_auth_protocol: &str,
+                _x11_auth_cookie: &str,
+                _x11_screen_number: u32,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_failure(channel)?;
+                Ok(())
+            }
+
+            async fn env_request(
+                &mut self,
+                channel: ChannelId,
+                variable_name: &str,
+                _variable_value: &str,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                if matches!(variable_name, "DENIED_VAR" | "LESSCHARSET" | "COLORTERM") {
+                    session.channel_failure(channel)?;
+                } else {
+                    session.channel_success(channel)?;
+                }
+                Ok(())
+            }
+
+            async fn pty_request(
+                &mut self,
+                channel: ChannelId,
+                _term: &str,
+                _col_width: u32,
+                _row_height: u32,
+                _pix_width: u32,
+                _pix_height: u32,
+                _modes: &[(russh::Pty, u32)],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_failure(channel)?;
+                Ok(())
+            }
+
+            async fn shell_request(
+                &mut self,
+                channel: ChannelId,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                session.data(channel, b"DENY_SHELL_READY\r\n".to_vec())?;
+                Ok(())
+            }
+        }
+
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let server_pub = server_key.public_key().clone();
+        let mut methods = MethodSet::empty();
+        methods.push(MethodKind::Password);
+        let cfg = Arc::new(server::Config {
+            keys: vec![server_key],
+            methods,
+            auth_rejection_time: Duration::from_millis(5),
+            ..Default::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_handle = tokio::spawn(async move {
+            let mut srv = DenyingMockServer;
+            let _ = srv.run_on_socket(cfg, &listener).await;
+        });
+
+        let dir = temp_dir("deny-channel-reqs");
+        let kh = build_trusted_store(&dir, &[(port, &server_pub)]);
+        let cred_store = store_with_passwords(&[(port, "tester", "deny-pw")]);
+
+        let mut profile = SshProfile::new("strict-box", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+        profile.forward_agent = true;
+        profile.set_env = vec![("DENIED_VAR".to_string(), "1".to_string())];
+
+        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(cred_store)
+            .with_reconnect_policy(ReconnectPolicy::disabled());
+        let mut streams = transport
+            .start(TerminalSize::new(80, 24))
+            .await
+            .expect("start transport");
+
+        let mut warnings = Vec::new();
+        let mut notices = Vec::new();
+        let mut connected = false;
+        let deadline = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline);
+        while !connected {
+            tokio::select! {
+                () = &mut deadline => panic!("timed out waiting for Connected"),
+                ev = streams.control_rx.recv() => match ev {
+                    Some(SessionControlEvent::PluginEvent(pe)) => {
+                        if let Some(SshPluginEvent::SessionWarning(w)) =
+                            SshPluginEvent::from_plugin_event(&pe)
+                        {
+                            warnings.push(w);
+                        }
+                    }
+                    Some(SessionControlEvent::Notice(n)) => {
+                        notices.push(n);
+                    }
+                    Some(SessionControlEvent::StateChanged(ConnectionState::Connected)) => {
+                        connected = true;
+                    }
+                    Some(_) => {}
+                    None => panic!("control channel closed early"),
+                }
+            }
+        }
+
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w.kind,
+                pawsh_ssh::SshSessionWarningKind::AgentForwardingDenied
+            )),
+            "expected AgentForwardingDenied warning, got: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w.kind,
+                pawsh_ssh::SshSessionWarningKind::EnvVarsRejected { ref vars }
+                    if vars == &["DENIED_VAR"]
+            )),
+            "expected EnvVarsRejected([\"DENIED_VAR\"]) only (auto-injected defaults LESSCHARSET/COLORTERM must not spam warnings), got: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w.kind,
+                pawsh_ssh::SshSessionWarningKind::PtyAllocationDenied
+            )),
+            "expected PtyAllocationDenied warning, got: {warnings:?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.level == pawsh_core::NoticeLevel::Warning),
+            "expected warning SessionNotice, got: {notices:?}"
+        );
+
+        // Verify bilingual localization on all emitted warnings.
+        for w in &warnings {
+            let en = w.localized_message(pawsh_core::Locale::En);
+            let zh = w.localized_message(pawsh_core::Locale::ZhCn);
+            assert!(!en.is_empty() && !zh.is_empty() && en != zh);
+        }
+
+        // Verify shell output still arrived cleanly despite early request replies!
+        let output = tokio::time::timeout(Duration::from_secs(2), streams.output_rx.recv())
+            .await
+            .expect("shell output timeout")
+            .expect("shell output chunk");
+        assert!(
+            String::from_utf8_lossy(&output).contains("DENY_SHELL_READY"),
+            "expected early shell output preserved"
+        );
+
+        transport.close().await.unwrap();
+        srv_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

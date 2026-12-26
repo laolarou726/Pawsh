@@ -31,6 +31,8 @@ pub(crate) enum SshHandlerError {
     Russh(#[from] russh::Error),
     #[error("host key rejected: {0}")]
     HostKeyRejected(String),
+    #[error("{0}")]
+    PromptTimedOut(String),
     #[error("connection cancelled by user")]
     Cancelled,
 }
@@ -39,6 +41,7 @@ impl From<SshHandlerError> for TransportError {
     fn from(err: SshHandlerError) -> Self {
         match err {
             SshHandlerError::HostKeyRejected(msg) => TransportError::HostKeyRejected(msg),
+            SshHandlerError::PromptTimedOut(msg) => TransportError::ConnectionFailed(msg),
             SshHandlerError::Cancelled => TransportError::Closed,
             SshHandlerError::Russh(russh::Error::UnknownKey) => {
                 TransportError::HostKeyRejected("server host key rejected".to_string())
@@ -130,7 +133,10 @@ impl Handler for PawshClientHandler {
                         HostKeyStatus::Unknown,
                     )
                     .await
-                    .map_err(|_| SshHandlerError::Cancelled)?;
+                    .map_err(|err| match err {
+                        TransportError::Closed => SshHandlerError::Cancelled,
+                        other => SshHandlerError::PromptTimedOut(other.to_string()),
+                    })?;
 
                 match decision {
                     HostKeyDecision::AcceptOnce => Ok(true),
@@ -189,7 +195,10 @@ impl Handler for PawshClientHandler {
                         },
                     )
                     .await
-                    .map_err(|_| SshHandlerError::Cancelled)?;
+                    .map_err(|err| match err {
+                        TransportError::Closed => SshHandlerError::Cancelled,
+                        other => SshHandlerError::PromptTimedOut(other.to_string()),
+                    })?;
 
                 match decision {
                     HostKeyDecision::Reject => Err(SshHandlerError::HostKeyRejected(format!(

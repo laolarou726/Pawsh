@@ -40,6 +40,7 @@ pub const fn ssh_capabilities() -> PluginCapabilities {
         .union(PluginCapabilities::TITLEBAR_UI)
         .union(PluginCapabilities::SIDEBAR_UI)
         .union(PluginCapabilities::STATUS_BAR_UI)
+        .union(PluginCapabilities::TERMINAL_BAR_UI)
         .union(PluginCapabilities::OVERLAY_UI)
         .union(PluginCapabilities::SETTINGS_UI)
         .union(PluginCapabilities::SESSION_HOOKS)

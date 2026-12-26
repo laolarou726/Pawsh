@@ -16,8 +16,8 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | P1.4 | SFTP concurrency and timeouts | `done` | `3661862` | Lock-free `Arc<SftpClient>` multiplexing, `&self` reopen, configurable 5–300s per-request timeout + pending cleanup, non-blocking `tokio::fs`/`spawn_blocking` I/O (`sftp-async`) |
 | P1.5 | Redact secrets before sending to the AI | `done` | `2c987ec` | Shared `pawsh_core::redaction::SecretRedactor` across AI & recorder; pre-send redaction, count badge, preview disclosure, allowlist/denylist regexes (`secret-redaction`) |
 | P1.6 | VNC cleartext-auth guard | `done` | `c83cb2d` | Prefer TLS VeNCrypt subtypes; gate cleartext `VncAuth`/`Plain` behind timed bilingual modal & per-profile `allow_insecure_auth` (`vnc-auth`) |
-| P1.7 | Surface silent failures | `in_progress` | — | Assigned (`silent-failures`) |
-| P1.8 | Remove or wire dead config | `done` | *(recorded next)* | Wired motion-aware/reduced-motion/WCAG-AAA `terminal.visual_bell` + Preferences toggle & search; audited all 80 `AppConfig` leaf fields (0 remaining dead keys) (`visual-bell`) |
+| P1.7 | Surface silent failures | `done` | *(recorded next)* | Recorder write/flush error toast+indicator, SSH `want_reply=true` & keychain-save warnings, SSH/RDP async prompt timeout+cancel, WebDAV `MKCOL` & cloud-sync corruption checks, bounded terminal worker command channel (`silent-failures`) |
+| P1.8 | Remove or wire dead config | `done` | `681f276` | Wired motion-aware/reduced-motion/WCAG-AAA `terminal.visual_bell` + Preferences toggle & search; audited all 80 `AppConfig` leaf fields (0 remaining dead keys) (`visual-bell`) |
 
 ---
 

@@ -245,6 +245,14 @@ pawsh_core::define_catalog! {
             en: "LOG",
             zh_cn: "日志",
         },
+        StatusRecError => "status.rec_error" {
+            en: "REC ERR",
+            zh_cn: "录制错误",
+        },
+        StatusLogError => "status.log_error" {
+            en: "LOG ERR",
+            zh_cn: "日志错误",
+        },
         StatusTooltipRec => "status.tooltip_rec" {
             en: "Click to stop recording or open Replay Viewer",
             zh_cn: "点击停止录制或打开回放查看器",
@@ -252,6 +260,26 @@ pawsh_core::define_catalog! {
         StatusTooltipLog => "status.tooltip_log" {
             en: "Session auto-logging active",
             zh_cn: "会话自动日志记录中",
+        },
+        ToastRecErrorTitle => "toast.rec_error_title" {
+            en: "Recording Stopped",
+            zh_cn: "录制已停止",
+        },
+        ToastLogErrorTitle => "toast.log_error_title" {
+            en: "Auto-Logging Stopped",
+            zh_cn: "自动日志已停止",
+        },
+        ToastRecErrorBody => "toast.rec_error_body" (fn toast_rec_error_body(detail)) {
+            en: "Disk write error stopped recording: {detail}",
+            zh_cn: "磁盘写入错误，录制已停止：{detail}",
+        },
+        ToastLogErrorBody => "toast.log_error_body" (fn toast_log_error_body(detail)) {
+            en: "Disk write error stopped auto-logging: {detail}",
+            zh_cn: "磁盘写入错误，自动日志已停止：{detail}",
+        },
+        ToastDismiss => "toast.dismiss" {
+            en: "Dismiss",
+            zh_cn: "关闭",
         },
         ReplayTitle => "replay.title" {
             en: "Asciinema Replay Viewer",

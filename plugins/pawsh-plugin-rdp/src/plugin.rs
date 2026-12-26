@@ -67,9 +67,8 @@ pub enum ActiveRdpPrompt {
     TlsCertificate {
         session_id: SessionId,
         info: TlsCertPromptInfo,
-        /// Standard-library channel (never Tokio `oneshot::blocking_recv`) so synchronous
-        /// rustls verification callbacks inside a per-session Tokio runtime never panic.
-        reply: std::sync::mpsc::Sender<TlsTrustDecision>,
+        /// Async oneshot channel resolved from the Z5 TOFU modal without blocking Tokio threads.
+        reply: oneshot::Sender<TlsTrustDecision>,
     },
 }
 
@@ -223,8 +222,9 @@ impl RdpSharedState {
         self.bump_ui_revision();
     }
 
-    pub fn cancel_prompts_for_session(&self, session_id: SessionId) {
+    pub fn cancel_prompts_for_session(&self, session_id: SessionId) -> bool {
         let mut queue = self.prompt_queue.lock();
+        let before = queue.len();
         queue.retain(|p| match p {
             ActiveRdpPrompt::Credentials {
                 session_id: sid, ..
@@ -233,6 +233,12 @@ impl RdpSharedState {
                 session_id: sid, ..
             } => *sid != session_id,
         });
+        let removed = queue.len() != before;
+        if removed {
+            drop(queue);
+            self.bump_ui_revision();
+        }
+        removed
     }
 
     pub fn clear_ephemeral(&mut self) {
@@ -365,6 +371,14 @@ impl PawshPlugin for RdpPlugin {
                             )),
                             HostAction::NotifyPluginUi,
                         ];
+                    }
+                    RdpPluginEvent::PromptDismissed => {
+                        let empty = self.shared.read().prompt_queue.lock().is_empty();
+                        return if empty {
+                            vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+                        } else {
+                            vec![HostAction::NotifyPluginUi]
+                        };
                     }
                     RdpPluginEvent::SaveKnownHost {
                         endpoint,
@@ -554,7 +568,7 @@ mod tests {
         );
 
         // 4. SessionClosed clears diagnostics and cancels any queued prompt for that session.
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, mut rx) = oneshot::channel();
         shared
             .read()
             .enqueue_prompt(ActiveRdpPrompt::TlsCertificate {
@@ -579,7 +593,7 @@ mod tests {
         assert_eq!(shared.read().prompt_queue.lock().len(), 0);
         assert_eq!(
             rx.try_recv().err(),
-            Some(std::sync::mpsc::TryRecvError::Disconnected)
+            Some(oneshot::error::TryRecvError::Closed)
         );
     }
 }

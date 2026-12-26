@@ -402,6 +402,14 @@ pawsh_core::define_catalog! {
             en: "Reject",
             zh_cn: "拒绝连接",
         },
+        PromptTlsTimedOut => "prompt.tls_timed_out" (fn prompt_tls_timed_out(secs)) {
+            en: "RDP certificate verification prompt timed out after {secs}s",
+            zh_cn: "RDP 服务器证书验证在 {secs} 秒后超时",
+        },
+        PromptCredTimedOut => "prompt.cred_timed_out" (fn prompt_cred_timed_out(secs)) {
+            en: "RDP authentication prompt timed out after {secs}s",
+            zh_cn: "RDP 身份验证提示在 {secs} 秒后超时",
+        },
 
         // --- Live Session Controls (Drawer) ---
         LiveSecRdp => "live.sec_rdp" {

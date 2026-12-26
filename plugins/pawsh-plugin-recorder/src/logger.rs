@@ -6,20 +6,24 @@ use crate::redaction::{SecretRedactor, StreamingRedactor};
 use crate::template::{TemplateContext, render_filename_template, unique_output_path};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use parking_lot::Mutex;
 use pawsh_core::{SessionId, SessionTarget, TerminalSize, ThemePalette};
 use pawsh_term::{
     ExportFormat, ExportOptions, ExportScope, ObserverHub, ObserverId, TerminalEngine,
     export_engine_transcript,
 };
 use std::collections::VecDeque;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use thiserror::Error;
+
+/// Callback invoked once on the background writer thread when a disk write or flush fails.
+pub type DiskLogErrorCallback = Arc<dyn Fn(PathBuf, String) + Send + Sync>;
 
 /// Bounded queue depth for non-blocking disk log writes per active auto-logged session.
 const DISK_LOG_CHANNEL_CAPACITY: usize = 1024;
@@ -242,6 +246,8 @@ pub struct StreamingDiskLogger {
     tx: SyncSender<DiskLogCmd>,
     dropped: Arc<AtomicU64>,
     bytes_written: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -252,6 +258,18 @@ impl StreamingDiskLogger {
         format: AutoLogFormat,
         include_timestamps: bool,
         redactor: SecretRedactor,
+    ) -> Result<Self, RecorderIoError> {
+        Self::start_with_error_callback(path, format, include_timestamps, redactor, None)
+    }
+
+    /// Opens/creates `path` and starts the non-blocking log writer with an optional I/O failure
+    /// callback invoked once if a disk write or flush fails.
+    pub fn start_with_error_callback(
+        path: PathBuf,
+        format: AutoLogFormat,
+        include_timestamps: bool,
+        redactor: SecretRedactor,
+        on_error: Option<DiskLogErrorCallback>,
     ) -> Result<Self, RecorderIoError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -270,22 +288,51 @@ impl StreamingDiskLogger {
                 source,
             })?;
 
+        Self::start_with_writer(
+            path,
+            format,
+            include_timestamps,
+            redactor,
+            BufWriter::with_capacity(16 * 1024, file),
+            on_error,
+        )
+    }
+
+    /// Starts the non-blocking log writer against an arbitrary `Write` sink (used by disk
+    /// startup and deterministic write/flush error regression tests).
+    pub(crate) fn start_with_writer<W: Write + Send + 'static>(
+        path: PathBuf,
+        format: AutoLogFormat,
+        include_timestamps: bool,
+        redactor: SecretRedactor,
+        writer: W,
+        on_error: Option<DiskLogErrorCallback>,
+    ) -> Result<Self, RecorderIoError> {
         let (tx, rx) = mpsc::sync_channel::<DiskLogCmd>(DISK_LOG_CHANNEL_CAPACITY);
         let dropped = Arc::new(AtomicU64::new(0));
         let bytes_written = Arc::new(AtomicU64::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let last_error = Arc::new(Mutex::new(None));
         let bytes_counter = Arc::clone(&bytes_written);
+        let failed_worker = Arc::clone(&failed);
+        let error_worker = Arc::clone(&last_error);
         let log_path = path.clone();
 
         let worker = thread::Builder::new()
             .name("pawsh-recorder-log".to_string())
             .spawn(move || {
                 run_log_writer_loop(
-                    file,
+                    writer,
                     &rx,
                     include_timestamps,
                     StreamingRedactor::new(redactor),
-                    &bytes_counter,
-                    &log_path,
+                    LogWriterContext {
+                        bytes_written: &bytes_counter,
+                        failed: &failed_worker,
+                        last_error: &error_worker,
+                        log_path: &log_path,
+                        on_error: on_error.as_ref(),
+                    },
                 );
             })
             .map_err(|source| RecorderIoError::WriteFile {
@@ -299,6 +346,8 @@ impl StreamingDiskLogger {
             tx,
             dropped,
             bytes_written,
+            failed,
+            last_error,
             worker: Some(worker),
         })
     }
@@ -323,9 +372,18 @@ impl StreamingDiskLogger {
         self.bytes_written.load(Ordering::Relaxed)
     }
 
+    #[inline]
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
+    }
+
     /// Enqueues a completed plain-text line without blocking (drops & counts if queue is full).
     pub fn enqueue_line(&self, text: &str, timestamp_ms: u64) {
-        if self.format != AutoLogFormat::PlainText {
+        if self.format != AutoLogFormat::PlainText || self.has_failed() {
             return;
         }
         match self.tx.try_send(DiskLogCmd::Line {
@@ -341,7 +399,7 @@ impl StreamingDiskLogger {
 
     /// Enqueues raw ANSI bytes without blocking (used when `format == AutoLogFormat::RawAnsi`).
     pub fn enqueue_raw_bytes(&self, bytes: &[u8]) {
-        if self.format != AutoLogFormat::RawAnsi || bytes.is_empty() {
+        if self.format != AutoLogFormat::RawAnsi || bytes.is_empty() || self.has_failed() {
             return;
         }
         match self.tx.try_send(DiskLogCmd::RawBytes(bytes.to_vec())) {
@@ -354,13 +412,26 @@ impl StreamingDiskLogger {
 
     /// Requests an asynchronous flush of buffered log data to disk.
     pub fn request_flush(&self) {
+        if self.has_failed() {
+            return;
+        }
         let _ = self.tx.try_send(DiskLogCmd::Flush);
     }
 
     /// Cleanly flushes and stops the background writer thread.
     pub fn stop(mut self) {
-        let _ = self.tx.send(DiskLogCmd::Close);
-        if let Some(handle) = self.worker.take() {
+        self.stop_inner(true);
+    }
+
+    fn stop_inner(&mut self, blocking_send: bool) {
+        if blocking_send {
+            let _ = self.tx.send(DiskLogCmd::Close);
+        } else {
+            let _ = self.tx.try_send(DiskLogCmd::Close);
+        }
+        if let Some(handle) = self.worker.take()
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
     }
@@ -368,23 +439,52 @@ impl StreamingDiskLogger {
 
 impl Drop for StreamingDiskLogger {
     fn drop(&mut self) {
-        let _ = self.tx.try_send(DiskLogCmd::Close);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+        self.stop_inner(false);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LogWriterContext<'a> {
+    bytes_written: &'a AtomicU64,
+    failed: &'a AtomicBool,
+    last_error: &'a Mutex<Option<String>>,
+    log_path: &'a Path,
+    on_error: Option<&'a DiskLogErrorCallback>,
+}
+
+impl LogWriterContext<'_> {
+    fn record_failure(&self, action: &str, err: &std::io::Error) {
+        let msg = format!("{action} failed: {err}");
+        tracing::error!(
+            path = %self.log_path.display(),
+            error = %msg,
+            "session auto-logger I/O failure; stopping logger cleanly"
+        );
+        let notify = {
+            let mut slot = self.last_error.lock();
+            if slot.is_none() {
+                *slot = Some(msg.clone());
+                true
+            } else {
+                false
+            }
+        };
+        self.failed.store(true, Ordering::Release);
+        if notify && let Some(cb) = self.on_error {
+            cb(self.log_path.to_path_buf(), msg);
         }
     }
 }
 
-fn run_log_writer_loop(
-    file: File,
+fn run_log_writer_loop<W: Write>(
+    mut writer: W,
     rx: &mpsc::Receiver<DiskLogCmd>,
     include_timestamps: bool,
     mut redactor: StreamingRedactor,
-    bytes_written: &AtomicU64,
-    log_path: &Path,
+    ctx: LogWriterContext<'_>,
 ) {
-    let mut writer = BufWriter::with_capacity(16 * 1024, file);
     let tz = TimeZone::system();
+    let mut had_error = false;
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -397,30 +497,43 @@ fn run_log_writer_loop(
                     format!("{sanitized}\n")
                 };
                 if let Err(err) = writer.write_all(out.as_bytes()) {
-                    tracing::warn!(path = %log_path.display(), %err, "failed writing session log line");
-                } else {
-                    bytes_written.fetch_add(out.len() as u64, Ordering::Relaxed);
+                    ctx.record_failure("write session log line", &err);
+                    had_error = true;
+                    break;
                 }
+                ctx.bytes_written
+                    .fetch_add(out.len() as u64, Ordering::Relaxed);
             }
             DiskLogCmd::RawBytes(raw) => {
                 let text = String::from_utf8_lossy(&raw);
                 let sanitized = redactor.redact_chunk(&text);
                 if let Err(err) = writer.write_all(sanitized.as_bytes()) {
-                    tracing::warn!(path = %log_path.display(), %err, "failed writing raw session log chunk");
-                } else {
-                    bytes_written.fetch_add(sanitized.len() as u64, Ordering::Relaxed);
+                    ctx.record_failure("write raw session log chunk", &err);
+                    had_error = true;
+                    break;
                 }
+                ctx.bytes_written
+                    .fetch_add(sanitized.len() as u64, Ordering::Relaxed);
             }
             DiskLogCmd::Flush => {
-                let _ = writer.flush();
+                if let Err(err) = writer.flush() {
+                    ctx.record_failure("flush session log", &err);
+                    had_error = true;
+                    break;
+                }
             }
             DiskLogCmd::Close => {
-                let _ = writer.flush();
+                if let Err(err) = writer.flush() {
+                    ctx.record_failure("final flush session log", &err);
+                    had_error = true;
+                }
                 break;
             }
         }
     }
-    let _ = writer.flush();
+    if !had_error && let Err(err) = writer.flush() {
+        ctx.record_failure("final flush session log", &err);
+    }
 }
 
 fn format_hms_prefix(timestamp_ms: u64, tz: &TimeZone) -> String {
@@ -559,5 +672,130 @@ mod tests {
         assert!(!html.contains("sk_live_secret"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct FailingWriter {
+        fail_write_after: Option<usize>,
+        fail_flush: bool,
+        writes_seen: Arc<AtomicU64>,
+        flushes_seen: Arc<AtomicU64>,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = self.writes_seen.fetch_add(1, Ordering::SeqCst);
+            if let Some(limit) = self.fail_write_after
+                && n >= limit as u64
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "simulated disk full",
+                ));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes_seen.fetch_add(1, Ordering::SeqCst);
+            if self.fail_flush {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "simulated flush failure",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn streaming_disk_logger_surfaces_write_error_once_and_stops_cleanly() {
+        let writes_seen = Arc::new(AtomicU64::new(0));
+        let flushes_seen = Arc::new(AtomicU64::new(0));
+        let callback_errors: Arc<Mutex<Vec<(PathBuf, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let cb_clone = Arc::clone(&callback_errors);
+
+        let writer = FailingWriter {
+            fail_write_after: Some(1),
+            fail_flush: false,
+            writes_seen: Arc::clone(&writes_seen),
+            flushes_seen: Arc::clone(&flushes_seen),
+        };
+        let logger = StreamingDiskLogger::start_with_writer(
+            PathBuf::from("/tmp/simulated-fail.log"),
+            AutoLogFormat::PlainText,
+            false,
+            SecretRedactor::new(false, &[]),
+            writer,
+            Some(Arc::new(move |path, msg| {
+                cb_clone.lock().push((path, msg));
+            })),
+        )
+        .expect("start failing logger");
+
+        logger.enqueue_line("first line ok", 0);
+        logger.enqueue_line("second line triggers disk full", 1000);
+        logger.enqueue_line("third line must not loop", 2000);
+
+        // Wait briefly for background writer to process and exit cleanly on first failure.
+        for _ in 0..50 {
+            if logger.has_failed() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert!(logger.has_failed());
+        let err = logger.last_error().expect("error recorded");
+        assert!(err.contains("simulated disk full"), "unexpected err: {err}");
+        // Further enqueues are ignored cleanly without looping.
+        logger.enqueue_line("fourth line ignored", 3000);
+        logger.stop();
+
+        let errs = callback_errors.lock();
+        assert_eq!(errs.len(), 1, "error callback must fire exactly once");
+        assert_eq!(errs[0].0, PathBuf::from("/tmp/simulated-fail.log"));
+        assert_eq!(
+            writes_seen.load(Ordering::SeqCst),
+            2,
+            "worker must stop immediately after first failed write"
+        );
+    }
+
+    #[test]
+    fn streaming_disk_logger_surfaces_flush_error_on_flush_and_stop() {
+        let writes_seen = Arc::new(AtomicU64::new(0));
+        let flushes_seen = Arc::new(AtomicU64::new(0));
+        let callback_errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let cb_clone = Arc::clone(&callback_errors);
+
+        let writer = FailingWriter {
+            fail_write_after: None,
+            fail_flush: true,
+            writes_seen: Arc::clone(&writes_seen),
+            flushes_seen: Arc::clone(&flushes_seen),
+        };
+        let logger = StreamingDiskLogger::start_with_writer(
+            PathBuf::from("/tmp/flush-fail.log"),
+            AutoLogFormat::PlainText,
+            false,
+            SecretRedactor::new(false, &[]),
+            writer,
+            Some(Arc::new(move |_path, msg| {
+                cb_clone.lock().push(msg);
+            })),
+        )
+        .expect("start flush-failing logger");
+
+        logger.enqueue_line("buffered line", 0);
+        logger.stop();
+
+        let errs = callback_errors.lock();
+        assert_eq!(errs.len(), 1, "final flush error must fire callback once");
+        assert!(
+            errs[0].contains("simulated flush failure"),
+            "unexpected err: {}",
+            errs[0]
+        );
+        assert_eq!(flushes_seen.load(Ordering::SeqCst), 1);
     }
 }

@@ -128,6 +128,12 @@ impl SshTransport {
         self
     }
 
+    /// Configures the timeout applied to interactive host-key and auth prompts.
+    pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
+        self.prompts = Arc::new(SshPromptBroker::with_timeout(timeout));
+        self
+    }
+
     /// Overrides the OS credential store backend (e.g. `InMemoryCredentialStore` for tests).
     pub fn with_credential_store(mut self, store: Arc<dyn CredentialStore>) -> Self {
         self.credential_store = store;
@@ -612,6 +618,17 @@ mod tests {
         ) -> Result<(), Self::Error> {
             self.channels.insert(channel.id(), channel);
             reply.accept().await;
+            Ok(())
+        }
+
+        async fn env_request(
+            &mut self,
+            channel: ChannelId,
+            _variable_name: &str,
+            _variable_value: &str,
+            session: &mut ServerSession,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
             Ok(())
         }
 
@@ -1223,6 +1240,17 @@ mod tests {
             _session: &mut ServerSession,
         ) -> Result<(), Self::Error> {
             reply.accept().await;
+            Ok(())
+        }
+
+        async fn env_request(
+            &mut self,
+            channel: ChannelId,
+            _variable_name: &str,
+            _variable_value: &str,
+            session: &mut ServerSession,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
             Ok(())
         }
 

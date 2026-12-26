@@ -22,6 +22,7 @@ use crate::plugin::{
     ssh_capabilities,
 };
 use crate::quick_connect::build_quick_connect_profile;
+use crate::session_banner::render_session_warning_bar;
 use crate::settings_tab::render_ssh_settings_tab;
 use crate::sidebar::{
     compute_sidebar_width, render_new_connection_menu_popover, render_ssh_sidebar,
@@ -46,7 +47,8 @@ use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions,
-    PluginCapabilities, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    PluginCapabilities, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    TitlebarSlot,
 };
 use pawsh_ssh::{
     AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileJumpHostResolver,
@@ -124,6 +126,15 @@ async fn execute_vault_task(
                 }
                 Err(err) => {
                     tracing::warn!(backend = store.backend_name(), %err, "failed to store SSH credential");
+                    let mut st = shared.write();
+                    st.saved_credential_hints.insert(account, false);
+                    let err_text = err.to_string();
+                    st.vault_status.detail = pawsh_ssh::SshNoticeKey::credential_save_failed(
+                        store.backend_name(),
+                        &err_text,
+                    )
+                    .format_static(pawsh_core::current_locale());
+                    st.bump_ui_revision();
                 }
             }
         }
@@ -1163,6 +1174,10 @@ impl SshUiPlugin {
                 self.ui_state.reconnect_notices.remove(&session_id);
                 vec![HostAction::NotifyPluginUi]
             }
+            SshUiMessage::DismissSessionWarnings(session_id) => {
+                self.ui_state.session_warnings.remove(&session_id);
+                vec![HostAction::NotifyPluginUi]
+            }
             SshUiMessage::OpenSftpForSession { session_id, title } => {
                 vec![HostAction::OpenPluginTab {
                     plugin_id: PluginId::from(PEER_SFTP_PLUGIN_ID),
@@ -1514,10 +1529,42 @@ impl SshUiPlugin {
                             .insert(notice.session_id, notice);
                         vec![HostAction::NotifyPluginUi]
                     }
+                    SshPluginEvent::SessionWarning(warning) => {
+                        self.ui_state.push_session_warning(warning);
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                    SshPluginEvent::PromptExpired {
+                        session_id,
+                        request_id,
+                    } => {
+                        let save_default = self.save_by_default();
+                        if !self.ui_state.dismiss_expired_prompt(
+                            session_id,
+                            request_id,
+                            save_default,
+                        ) {
+                            return Vec::new();
+                        }
+                        let mut actions = Vec::new();
+                        if self.ui_state.active_host_key.is_some() {
+                            actions.push(HostAction::OpenOverlay(OverlayId::new(OVERLAY_HOST_KEY)));
+                        } else if self.ui_state.active_auth.is_some() {
+                            actions.push(HostAction::OpenOverlay(OverlayId::new(OVERLAY_AUTH)));
+                        } else if self.ui_state.active_hardware_touch.is_some() {
+                            actions.push(HostAction::OpenOverlay(OverlayId::new(
+                                OVERLAY_HARDWARE_TOUCH,
+                            )));
+                        } else {
+                            actions.push(HostAction::CloseOverlay);
+                        }
+                        actions.push(HostAction::NotifyPluginUi);
+                        actions
+                    }
                 }
             }
             HostEvent::SessionClosed { session_id } => {
-                let had_notice = self.ui_state.reconnect_notices.contains_key(session_id);
+                let had_notice = self.ui_state.reconnect_notices.contains_key(session_id)
+                    || self.ui_state.session_warnings.contains_key(session_id);
                 let save_default = self.save_by_default();
                 let (hk_changed, auth_changed, touch_cleared) = self
                     .ui_state
@@ -2233,6 +2280,29 @@ impl UiPlugin for SshUiPlugin {
         }
 
         segments
+    }
+
+    fn render_terminal_bar(
+        &self,
+        dock: TerminalBarDock,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if dock != TerminalBarDock::Top {
+            return Vec::new();
+        }
+        let Some(session) = view.active_session else {
+            return Vec::new();
+        };
+        if session.target.transport_id != SSH_TRANSPORT_ID {
+            return Vec::new();
+        }
+        let Some(warnings) = self.ui_state.session_warnings.get(&session.id) else {
+            return Vec::new();
+        };
+        render_session_warning_bar(session.id, warnings, view, sink)
+            .into_iter()
+            .collect()
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {

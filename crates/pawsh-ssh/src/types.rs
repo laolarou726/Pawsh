@@ -31,6 +31,14 @@ pub const SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED: &str = "ssh.hardware_key_touch_c
 /// [`TransportPluginEvent::kind`] emitted during seamless reconnect transitions.
 pub const SSH_EVENT_RECONNECT_NOTICE: &str = "ssh.reconnect_notice";
 
+/// [`TransportPluginEvent::kind`] emitted when an SSH channel request is denied or a credential
+/// save to the OS keychain fails (surfaced as a bilingual terminal banner & notice).
+pub const SSH_EVENT_SESSION_WARNING: &str = "ssh.session_warning";
+
+/// [`TransportPluginEvent::kind`] emitted when a pending interactive SSH prompt expires or is
+/// cancelled on the transport side so any stale UI prompt modal closes cleanly.
+pub const SSH_EVENT_PROMPT_EXPIRED: &str = "ssh.prompt_expired";
+
 /// [`TransportControl::kind`] sent back to resolve an active [`HostKeyPrompt`].
 pub const SSH_CONTROL_HOST_KEY_RESPONSE: &str = "ssh.host_key_response";
 
@@ -663,6 +671,80 @@ impl SshTransportControl {
     }
 }
 
+pawsh_core::define_catalog! {
+    /// Bilingual (`en` + `zh-CN`) translation catalog for SSH session notices & warnings.
+    pub catalog SshNoticeKey (namespace = "ssh_notice") {
+        AgentForwardingDenied => "agent_forwarding_denied" (fn agent_forwarding_denied(host)) {
+            en: "SSH server denied agent forwarding for {host}",
+            zh_cn: "SSH 服务器拒绝了 {host} 的代理转发请求",
+        },
+        X11ForwardingDenied => "x11_forwarding_denied" (fn x11_forwarding_denied(host)) {
+            en: "SSH server denied X11 forwarding for {host}",
+            zh_cn: "SSH 服务器拒绝了 {host} 的 X11 转发请求",
+        },
+        EnvVarsRejected => "env_vars_rejected" (fn env_vars_rejected(host, vars)) {
+            en: "SSH server rejected environment variables on {host}: {vars}",
+            zh_cn: "SSH 服务器拒绝了 {host} 上的环境变量：{vars}",
+        },
+        PtyAllocationDenied => "pty_allocation_denied" (fn pty_allocation_denied(host)) {
+            en: "SSH server denied PTY allocation for {host}",
+            zh_cn: "SSH 服务器拒绝了 {host} 的 PTY 分配请求",
+        },
+        CredentialSaveFailed => "credential_save_failed" (fn credential_save_failed(backend, detail)) {
+            en: "Could not save SSH credential to {backend}: {detail}",
+            zh_cn: "无法将 SSH 凭据保存到 {backend}：{detail}",
+        },
+        PromptTimedOut => "prompt_timed_out" (fn prompt_timed_out(secs)) {
+            en: "SSH interactive prompt timed out after {secs}s",
+            zh_cn: "SSH 交互式提示在 {secs} 秒后超时",
+        },
+    }
+}
+
+/// Specific non-fatal warning surfaced for an SSH session (channel request denials or OS keychain
+/// save failures).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SshSessionWarningKind {
+    AgentForwardingDenied,
+    X11ForwardingDenied,
+    EnvVarsRejected { vars: Vec<String> },
+    PtyAllocationDenied,
+    CredentialSaveFailed { backend: String, detail: String },
+}
+
+/// Session-scoped SSH warning payload carried by [`SshPluginEvent::SessionWarning`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshSessionWarning {
+    pub session_id: SessionId,
+    pub host: String,
+    pub kind: SshSessionWarningKind,
+}
+
+impl SshSessionWarning {
+    /// Formats a localized user-facing warning message for `locale` (`en` or `zh-CN`).
+    pub fn localized_message(&self, locale: pawsh_core::Locale) -> String {
+        match &self.kind {
+            SshSessionWarningKind::AgentForwardingDenied => {
+                SshNoticeKey::agent_forwarding_denied(&self.host).format_static(locale)
+            }
+            SshSessionWarningKind::X11ForwardingDenied => {
+                SshNoticeKey::x11_forwarding_denied(&self.host).format_static(locale)
+            }
+            SshSessionWarningKind::EnvVarsRejected { vars } => {
+                let joined = vars.join(", ");
+                SshNoticeKey::env_vars_rejected(&self.host, &joined).format_static(locale)
+            }
+            SshSessionWarningKind::PtyAllocationDenied => {
+                SshNoticeKey::pty_allocation_denied(&self.host).format_static(locale)
+            }
+            SshSessionWarningKind::CredentialSaveFailed { backend, detail } => {
+                SshNoticeKey::credential_save_failed(backend, detail).format_static(locale)
+            }
+        }
+    }
+}
+
 /// Typed interactive events emitted by [`crate::SshTransport`] over
 /// [`pawsh_core::SessionControlEvent::PluginEvent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -680,6 +762,11 @@ pub enum SshPluginEvent {
         session_id: SessionId,
     },
     ReconnectNotice(ReconnectNotice),
+    SessionWarning(SshSessionWarning),
+    PromptExpired {
+        session_id: SessionId,
+        request_id: u64,
+    },
 }
 
 impl SshPluginEvent {
@@ -691,6 +778,8 @@ impl SshPluginEvent {
             Self::HardwareKeyTouchRequired { .. } => SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED,
             Self::HardwareKeyTouchCleared { .. } => SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
             Self::ReconnectNotice(_) => SSH_EVENT_RECONNECT_NOTICE,
+            Self::SessionWarning(_) => SSH_EVENT_SESSION_WARNING,
+            Self::PromptExpired { .. } => SSH_EVENT_PROMPT_EXPIRED,
         };
         TransportPluginEvent::new(SSH_TRANSPORT_ID, session_id, kind, self)
     }
@@ -711,6 +800,9 @@ impl SshPluginEvent {
         }
         if let Some(notice) = event.downcast_ref::<ReconnectNotice>() {
             return Some(Self::ReconnectNotice(notice.clone()));
+        }
+        if let Some(warning) = event.downcast_ref::<SshSessionWarning>() {
+            return Some(Self::SessionWarning(warning.clone()));
         }
         None
     }

@@ -934,12 +934,25 @@ impl CloudSyncSharedState {
         let max_entries = self.config.max_history_snapshots;
         let path = (!self.config_root.as_os_str().is_empty())
             .then(|| history_file_path_for(&self.config_root, vault_id));
+        if !self.history_stores.contains_key(vault_id) {
+            let store = match path {
+                Some(p) => {
+                    match RevisionHistoryStore::load_checked(&p, vault_id, namespace, max_entries) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            tracing::error!(path = %p.display(), %err, "corrupted revision history file");
+                            self.set_raw_error(err.to_string());
+                            RevisionHistoryStore::new(vault_id, namespace, max_entries)
+                        }
+                    }
+                }
+                None => RevisionHistoryStore::new(vault_id, namespace, max_entries),
+            };
+            self.history_stores.insert(vault_id.to_string(), store);
+        }
         self.history_stores
             .entry(vault_id.to_string())
-            .or_insert_with(|| match path {
-                Some(p) => RevisionHistoryStore::load_or_new(&p, vault_id, namespace, max_entries),
-                None => RevisionHistoryStore::new(vault_id, namespace, max_entries),
-            })
+            .or_insert_with(|| RevisionHistoryStore::new(vault_id, namespace, max_entries))
     }
 
     pub fn personal_history_count(&self) -> usize {
@@ -1067,22 +1080,31 @@ impl CloudSyncCoordinator {
 
         let coord = Arc::clone(self);
         runtime.spawn_blocking(move || {
-            let loaded = match path {
+            let load_res = match path {
                 Some(p) => {
-                    RevisionHistoryStore::load_or_new(&p, &vault_id, &namespace, max_entries)
+                    RevisionHistoryStore::load_checked(&p, &vault_id, &namespace, max_entries)
                 }
-                None => RevisionHistoryStore::new(&vault_id, &namespace, max_entries),
+                None => Ok(RevisionHistoryStore::new(&vault_id, &namespace, max_entries)),
             };
             let should_notify = {
                 let mut st = coord.inner.write();
                 st.history_loading.remove(&vault_id);
-                let inserted = !st.history_stores.contains_key(&vault_id);
-                if inserted {
-                    let has_entries = !loaded.entries.is_empty();
-                    st.history_stores.insert(vault_id, loaded);
-                    has_entries
-                } else {
-                    false
+                match load_res {
+                    Ok(loaded) => {
+                        let inserted = !st.history_stores.contains_key(&vault_id);
+                        if inserted {
+                            let has_entries = !loaded.entries.is_empty();
+                            st.history_stores.insert(vault_id, loaded);
+                            has_entries
+                        } else {
+                            false
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!(vault_id = %vault_id, %err, "failed to load encrypted revision history");
+                        st.set_raw_error(err.to_string());
+                        true
+                    }
                 }
             };
             if should_notify {
@@ -1367,7 +1389,13 @@ impl CloudSyncCoordinator {
                                 error = %err,
                                 "failed to persist credentials.enc before lock; falling back to in-memory seal"
                             );
-                            seal_encrypted_credentials_bytes(&secrets, &pass).ok()
+                            match seal_encrypted_credentials_bytes(&secrets, &pass) {
+                                Ok(bytes) => Some(bytes),
+                                Err(seal_err) => {
+                                    tracing::error!(error = %seal_err, "failed to seal cloud-sync credentials in memory");
+                                    None
+                                }
+                            }
                         }
                     };
                     let mut st = coord.inner.write();
@@ -1390,7 +1418,13 @@ impl CloudSyncCoordinator {
             LockPlan::SealSession { pass, secrets } => {
                 let run = move || {
                     let hints = SavedSecretHints::from_secrets(&secrets);
-                    let sealed = seal_encrypted_credentials_bytes(&secrets, &pass).ok();
+                    let sealed = match seal_encrypted_credentials_bytes(&secrets, &pass) {
+                        Ok(bytes) => Some(bytes),
+                        Err(err) => {
+                            tracing::error!(error = %err, "failed to seal cloud-sync credentials for session lock");
+                            None
+                        }
+                    };
                     let mut st = coord.inner.write();
                     if let Some(bytes) = sealed {
                         st.sealed_session_secrets = Some(bytes);
@@ -1433,8 +1467,14 @@ impl CloudSyncCoordinator {
             st.lock_and_wipe_session();
             save
         };
-        if let Some((path, secrets, pass)) = pending_disk {
-            let _ = save_encrypted_credentials(&path, &secrets, &pass);
+        if let Some((path, secrets, pass)) = pending_disk
+            && let Err(err) = save_encrypted_credentials(&path, &secrets, &pass)
+        {
+            tracing::error!(
+                path = %path.display(),
+                %err,
+                "failed to persist encrypted cloud-sync credentials during deactivation"
+            );
         }
     }
 
@@ -1473,8 +1513,8 @@ impl CloudSyncCoordinator {
 
         let (pass, secrets, vault_path, gen_at_start, runtime) = task_data;
         let coord = Arc::clone(self);
-        let run = move || {
-            if save_encrypted_credentials(&vault_path, &secrets, &pass).is_ok() {
+        let run = move || match save_encrypted_credentials(&vault_path, &secrets, &pass) {
+            Ok(()) => {
                 let mut st = coord.inner.write();
                 st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
                 st.sealed_session_secrets = None;
@@ -1482,6 +1522,17 @@ impl CloudSyncCoordinator {
                     st.persisted_secrets_gen = gen_at_start;
                 }
                 drop(st);
+                coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %vault_path.display(),
+                    %err,
+                    "failed to persist encrypted cloud-sync credentials in background"
+                );
+                coord.inner.write().set_raw_error(format!(
+                    "Failed to save encrypted cloud-sync credentials: {err}"
+                ));
                 coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
             }
         };
@@ -2463,7 +2514,7 @@ impl CloudSyncCoordinator {
                     true,
                 )?;
                 if let Some(ref p) = hpath_clone {
-                    let _ = store_mut.save_to_disk(p);
+                    store_mut.save_to_disk(p)?;
                 }
                 Ok::<_, CryptoError>((store_mut, res))
             })
@@ -2751,9 +2802,25 @@ impl CloudSyncCoordinator {
                 .map_or_default(|p| p.current_config_table().1);
 
             let shared_creds = if team.categories.shared_credentials {
-                export_ssh_credentials_in_memory(cred_store.as_ref(), &local_table, &[], false)
-                    .await
-                    .unwrap_or_default()
+                match export_ssh_credentials_in_memory(
+                    cred_store.as_ref(),
+                    &local_table,
+                    &[],
+                    false,
+                )
+                .await
+                {
+                    Ok(creds) => creds,
+                    Err(err) => {
+                        coord
+                            .inner
+                            .write()
+                            .team_statuses
+                            .insert(vault_id, err.clone());
+                        coord.fail_sync(err);
+                        return;
+                    }
+                }
             } else {
                 Vec::new()
             };
@@ -2965,26 +3032,43 @@ impl CloudSyncCoordinator {
 
         let vid_bg = vault_id.clone();
         let ns_bg = namespace.clone();
-        let updated = tokio::task::spawn_blocking(move || {
-            let mut store = cached_store.unwrap_or_else(|| match disk_path {
-                Some(ref p) => RevisionHistoryStore::load_or_new(p, &vid_bg, &ns_bg, max_entries),
-                None => RevisionHistoryStore::new(&vid_bg, &ns_bg, max_entries),
-            });
-            if store
-                .record_snapshot(&snapshot, &passphrase, params)
-                .is_ok()
-                && let Some(ref p) = disk_path
-            {
-                let _ = store.save_to_disk(p);
-            }
-            store
-        })
-        .await;
+        let updated =
+            tokio::task::spawn_blocking(move || -> Result<RevisionHistoryStore, CryptoError> {
+                let mut store = match cached_store {
+                    Some(s) => s,
+                    None => match disk_path {
+                        Some(ref p) => {
+                            RevisionHistoryStore::load_checked(p, &vid_bg, &ns_bg, max_entries)?
+                        }
+                        None => RevisionHistoryStore::new(&vid_bg, &ns_bg, max_entries),
+                    },
+                };
+                store.record_snapshot(&snapshot, &passphrase, params)?;
+                if let Some(ref p) = disk_path {
+                    store.save_to_disk(p)?;
+                }
+                Ok(store)
+            })
+            .await;
 
-        if let Ok(store_ok) = updated {
-            let mut st = self.inner.write();
-            st.history_loading.remove(&vault_id);
-            st.history_stores.insert(vault_id, store_ok);
+        match updated {
+            Ok(Ok(store_ok)) => {
+                let mut st = self.inner.write();
+                st.history_loading.remove(&vault_id);
+                st.history_stores.insert(vault_id, store_ok);
+            }
+            Ok(Err(err)) => {
+                tracing::error!(%vault_id, %err, "failed to record encrypted revision history snapshot");
+                let mut st = self.inner.write();
+                st.history_loading.remove(&vault_id);
+                st.set_raw_error(format!("Revision history error: {err}"));
+                drop(st);
+                self.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+            }
+            Err(err) => {
+                tracing::error!(%vault_id, %err, "revision history background task failed");
+                self.inner.write().history_loading.remove(&vault_id);
+            }
         }
     }
 
@@ -3093,9 +3177,9 @@ async fn capture_local_snapshot(
                 ..crate::config::SyncScopes::default()
             },
             Timestamp::now().to_string(),
-        )
-        .ok()
-        .and_then(|p| p.custom_themes)
+        )?
+        // `custom_themes` is genuinely optional when the user has no custom themes.
+        .custom_themes
         .unwrap_or_default()
     } else {
         BTreeMap::new()
@@ -3105,9 +3189,7 @@ async fn capture_local_snapshot(
         && cfg.scopes.vault_ssh_credentials
         && let Some(store) = cred_store
     {
-        export_ssh_credentials_in_memory(store, local_table, &[], false)
-            .await
-            .unwrap_or_default()
+        export_ssh_credentials_in_memory(store, local_table, &[], false).await?
     } else {
         Vec::new()
     };
@@ -3125,7 +3207,7 @@ async fn capture_local_snapshot(
         && cfg.scopes.vault_plugin_scopes
         && let Some(reg) = contributors
     {
-        export_contributor_scopes(reg, cfg).unwrap_or_default()
+        export_contributor_scopes(reg, cfg)?
     } else {
         BTreeMap::new()
     };
@@ -3145,7 +3227,7 @@ fn decrypt_remote_to_snapshot(
     local_table: &toml::Table,
     scopes: crate::config::SyncScopes,
     enforce_production_kdf: bool,
-) -> Option<(String, String, u64, String, SyncDocumentSnapshot)> {
+) -> Result<(String, String, u64, String, SyncDocumentSnapshot), String> {
     if let Ok(bundle) = serde_json::from_slice::<EncryptedVaultBundle>(raw_json)
         && bundle.format == VAULT_BUNDLE_FORMAT
     {
@@ -3160,16 +3242,16 @@ fn decrypt_remote_to_snapshot(
             Some(PERSONAL_NAMESPACE),
             enforce_production_kdf,
         )
-        .ok()?;
+        .map_err(|e| e.to_string())?;
         let merged_tbl = if let Some(ref settings) = dec.settings {
-            merge_payload_into_config(local_table, settings, scopes)
-                .map_or_else(|_| local_table.clone(), |(t, _)| t)
+            merge_payload_into_config(local_table, settings, scopes)?.0
         } else {
             local_table.clone()
         };
         let custom_themes = dec
             .settings
             .as_ref()
+            // Optional field when no custom themes exist in settings payload.
             .and_then(|s| s.custom_themes.clone())
             .unwrap_or_default();
         let snap = SyncDocumentSnapshot::from_toml_table(
@@ -3178,34 +3260,33 @@ fn decrypt_remote_to_snapshot(
             std::mem::take(&mut dec.credentials),
             std::mem::take(&mut dec.ssh_keys),
             std::mem::take(&mut dec.contributors),
-        )
-        .ok()?;
-        return Some((dev, ts, rev, hash, snap));
+        )?;
+        return Ok((dev, ts, rev, hash, snap));
     }
 
-    if let Ok(env) = serde_json::from_slice::<EncryptedEnvelope>(raw_json) {
-        let hash = env.envelope_hash();
-        let dev = env.device_name.clone();
-        let ts = env.updated_at.clone();
-        let rev = env.revision;
-        let plain = if enforce_production_kdf {
-            decrypt_envelope(&env, passphrase).ok()?
-        } else {
-            crate::crypto::decrypt_envelope_inner(&env, passphrase, false).ok()?
-        };
-        let payload: SyncPayload = serde_json::from_slice(&plain).ok()?;
-        let (merged_tbl, _) = merge_payload_into_config(local_table, &payload, scopes).ok()?;
-        let snap = SyncDocumentSnapshot::from_toml_table(
-            &merged_tbl,
-            payload.custom_themes.unwrap_or_default(),
-            Vec::new(),
-            Vec::new(),
-            BTreeMap::new(),
-        )
-        .ok()?;
-        return Some((dev, ts, rev, hash, snap));
-    }
-    None
+    let env = serde_json::from_slice::<EncryptedEnvelope>(raw_json)
+        .map_err(|e| format!("corrupted remote sync envelope: {e}"))?;
+    let hash = env.envelope_hash();
+    let dev = env.device_name.clone();
+    let ts = env.updated_at.clone();
+    let rev = env.revision;
+    let plain = if enforce_production_kdf {
+        decrypt_envelope(&env, passphrase).map_err(|e| e.to_string())?
+    } else {
+        crate::crypto::decrypt_envelope_inner(&env, passphrase, false).map_err(|e| e.to_string())?
+    };
+    let payload: SyncPayload = serde_json::from_slice(&plain)
+        .map_err(|e| format!("corrupted decrypted sync payload: {e}"))?;
+    let (merged_tbl, _) = merge_payload_into_config(local_table, &payload, scopes)?;
+    let snap = SyncDocumentSnapshot::from_toml_table(
+        &merged_tbl,
+        // Optional field when no custom themes exist in legacy payload.
+        payload.custom_themes.unwrap_or_default(),
+        Vec::new(),
+        Vec::new(),
+        BTreeMap::new(),
+    )?;
+    Ok((dev, ts, rev, hash, snap))
 }
 
 /// Backward-compatible push helper used by tests.
@@ -3266,21 +3347,36 @@ pub(crate) async fn execute_push_full(
             serde_json::from_slice::<EncryptedVaultBundle>(&remote.envelope_json)
             && bundle.format == VAULT_BUNDLE_FORMAT
         {
-            Some((
+            Ok((
                 bundle.device_name.clone(),
                 bundle.updated_at.clone(),
                 bundle.revision,
                 bundle.bundle_hash(),
             ))
-        } else if let Ok(env) = serde_json::from_slice::<EncryptedEnvelope>(&remote.envelope_json) {
-            Some((
-                env.device_name.clone(),
-                env.updated_at.clone(),
-                env.revision,
-                env.envelope_hash(),
-            ))
         } else {
-            None
+            serde_json::from_slice::<EncryptedEnvelope>(&remote.envelope_json)
+                .map(|env| {
+                    (
+                        env.device_name.clone(),
+                        env.updated_at.clone(),
+                        env.revision,
+                        env.envelope_hash(),
+                    )
+                })
+                .map_err(|err| {
+                    format!(
+                        "remote sync payload is corrupted or unrecognized (use Force Push only to overwrite): {err}"
+                    )
+                })
+        };
+
+        let remote_meta = match remote_meta {
+            Ok(meta) => Some(meta),
+            Err(err) if !force => return PushOutcome::Error(err),
+            Err(err) => {
+                tracing::warn!(%err, "force-overwriting corrupted remote sync payload");
+                None
+            }
         };
 
         if let Some((remote_device, remote_updated_at, remote_revision, remote_hash)) = remote_meta
@@ -3288,7 +3384,7 @@ pub(crate) async fn execute_push_full(
             base_revision = base_revision.max(remote_revision);
             if !force && cfg.last_synced_hash.as_deref() != Some(remote_hash.as_str()) {
                 // Attempt to build an interactive field-level ConflictSession in memory!
-                let local_snap = capture_local_snapshot(
+                let local_snap = match capture_local_snapshot(
                     &current_table,
                     &config_root,
                     cfg,
@@ -3297,12 +3393,18 @@ pub(crate) async fn execute_push_full(
                     ssh_dir,
                 )
                 .await
-                .ok();
+                {
+                    Ok(snap) => Some(snap),
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to capture local snapshot for conflict diff");
+                        None
+                    }
+                };
                 let pass_c = passphrase.clone();
                 let raw_remote = remote.envelope_json;
                 let lt_clone = current_table.clone();
                 let scopes = cfg.scopes;
-                let remote_dec = tokio::task::spawn_blocking(move || {
+                let remote_dec = match tokio::task::spawn_blocking(move || {
                     decrypt_remote_to_snapshot(
                         &raw_remote,
                         &pass_c,
@@ -3312,8 +3414,17 @@ pub(crate) async fn execute_push_full(
                     )
                 })
                 .await
-                .ok()
-                .flatten();
+                {
+                    Ok(Ok(dec)) => Some(dec),
+                    Ok(Err(err)) => {
+                        tracing::warn!(%err, "failed to decrypt remote snapshot for conflict diff");
+                        None
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "conflict diff decryption task failed");
+                        None
+                    }
+                };
 
                 let conflict_session = match (local_snap, remote_dec) {
                     (Some(ls), Some((dev, ts, rev, hash, rs))) => {
@@ -4418,5 +4529,67 @@ username = "deploy"
             SyncNotice::from_sync_error(&err_both),
             Some(SyncNotice::MissingS3Credentials)
         );
+    }
+
+    #[tokio::test]
+    async fn corrupted_remote_payload_is_rejected_on_push_and_pull_instead_of_silent_overwrite() {
+        let sync_dir =
+            std::env::temp_dir().join(format!("pawsh-sync-corrupt-{}", uuid::Uuid::new_v4()));
+        let dev_root =
+            std::env::temp_dir().join(format!("pawsh-dev-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        std::fs::create_dir_all(&dev_root).unwrap();
+
+        // Plant a corrupted JSON file where the remote sync envelope lives.
+        let remote_file = sync_dir.join("pawsh-sync.enc.json");
+        std::fs::write(&remote_file, b"{corrupted-envelope-garbage").unwrap();
+
+        let provider =
+            LocalFolderProvider::new(&sync_dir.to_string_lossy(), "pawsh-sync.enc.json").unwrap();
+        let cfg = CloudSyncConfig {
+            provider: ProviderKind::LocalFolder,
+            folder_path: sync_dir.to_string_lossy().to_string(),
+            folder_filename: "pawsh-sync.enc.json".to_string(),
+            ..CloudSyncConfig::default()
+        };
+        let pass = Zeroizing::new("strong-sync-passphrase-123".to_string());
+        let snap = MockSnapshotProvider {
+            table: toml::from_str("[terminal]\nfont_size = 14.0\n").unwrap(),
+            root: dev_root.clone(),
+        };
+
+        // 1. Pull MUST reject corrupted remote payload with explicit Error.
+        let pull_res = execute_pull(&provider, &cfg, &pass, &snap, false).await;
+        assert!(
+            matches!(pull_res, PullOutcome::Error(ref msg) if msg.contains("invalid encrypted sync envelope")),
+            "expected explicit error on corrupted remote pull"
+        );
+
+        // 2. Non-forced push MUST reject corrupted remote payload instead of silently overwriting it!
+        let push_res =
+            execute_push(&provider, &cfg, &pass, &snap, false, KdfParams::TEST_FAST).await;
+        assert!(
+            matches!(push_res, PushOutcome::Error(ref msg) if msg.contains("corrupted")),
+            "expected explicit error on non-forced push over corrupted remote"
+        );
+        assert_eq!(
+            std::fs::read(&remote_file).unwrap(),
+            b"{corrupted-envelope-garbage",
+            "corrupted remote file must not be overwritten without force"
+        );
+
+        // 3. Decrypt helper also returns explicit Err (never silent default) on corrupted bytes.
+        let dec_err = decrypt_remote_to_snapshot(
+            b"{bad",
+            &pass,
+            &snap.current_config_table().1,
+            cfg.scopes,
+            false,
+        )
+        .expect_err("decrypt_remote_to_snapshot must error on corrupted bytes");
+        assert!(dec_err.contains("corrupted"));
+
+        let _ = std::fs::remove_dir_all(&sync_dir);
+        let _ = std::fs::remove_dir_all(&dev_root);
     }
 }

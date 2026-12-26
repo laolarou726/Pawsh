@@ -3,21 +3,25 @@
 //! streaming secret redaction before disk writes.
 
 use crate::redaction::{SecretRedactor, StreamingRedactor};
+use parking_lot::Mutex;
 use pawsh_core::{SessionId, TerminalSize, ThemePalette};
 use pawsh_term::{
     AsciinemaError, AsciinemaEvent, AsciinemaHeader, AsciinemaTheme, AsciinemaWriter,
 };
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Bounded channel capacity for non-blocking `.cast` frame writes.
 const CAST_CHANNEL_CAPACITY: usize = 2048;
+
+/// Callback invoked once on the background writer thread when a `.cast` write or flush fails.
+pub type CastRecorderErrorCallback = Arc<dyn Fn(SessionId, PathBuf, String) + Send + Sync>;
 
 /// Lifecycle phase of an active `.cast` session recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +38,20 @@ pub struct CompletedRecording {
     pub event_count: u64,
     pub duration_secs: f64,
     pub dropped_events: u64,
+    pub io_error: Option<String>,
+}
+
+/// Options used to start an [`ActiveCastRecorder`].
+pub struct CastRecorderStartOptions<'a> {
+    pub session_id: SessionId,
+    pub path: PathBuf,
+    pub size: TerminalSize,
+    pub title: Option<String>,
+    pub idle_time_limit: Option<f64>,
+    pub palette: Option<&'a ThemePalette>,
+    pub record_input: bool,
+    pub redactor: SecretRedactor,
+    pub on_error: Option<CastRecorderErrorCallback>,
 }
 
 enum CastCmd {
@@ -55,6 +73,8 @@ pub struct ActiveCastRecorder {
     tx: SyncSender<CastCmd>,
     event_count: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -74,28 +94,60 @@ impl ActiveCastRecorder {
         record_input: bool,
         redactor: SecretRedactor,
     ) -> Result<Self, AsciinemaError> {
-        if let Some(parent) = path.parent()
+        Self::start_with_options(CastRecorderStartOptions {
+            session_id,
+            path,
+            size,
+            title,
+            idle_time_limit,
+            palette,
+            record_input,
+            redactor,
+            on_error: None,
+        })
+    }
+
+    /// Starts a new `.cast` recording using structured [`CastRecorderStartOptions`], including an
+    /// optional I/O failure callback invoked once if a disk write or flush fails.
+    pub fn start_with_options(opts: CastRecorderStartOptions<'_>) -> Result<Self, AsciinemaError> {
+        if let Some(parent) = opts.path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
-        let file = File::create(&path)?;
-        let mut header = AsciinemaHeader::new(size.cols.max(2), size.rows.max(1));
+        let file = File::create(&opts.path)?;
+        Self::start_with_writer(opts, BufWriter::with_capacity(16 * 1024, file))
+    }
+
+    /// Starts a `.cast` recorder against an arbitrary `Write` sink (used by disk startup and
+    /// deterministic write/flush error regression tests).
+    pub(crate) fn start_with_writer<W: Write + Send + 'static>(
+        opts: CastRecorderStartOptions<'_>,
+        sink: W,
+    ) -> Result<Self, AsciinemaError> {
+        let mut header = AsciinemaHeader::new(opts.size.cols.max(2), opts.size.rows.max(1));
         header.timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        header.title = title;
-        header.idle_time_limit = idle_time_limit;
-        header.theme = palette.map(AsciinemaTheme::from_palette);
+        header.title = opts.title;
+        header.idle_time_limit = opts.idle_time_limit;
+        header.theme = opts.palette.map(AsciinemaTheme::from_palette);
 
-        let writer = AsciinemaWriter::create(BufWriter::with_capacity(16 * 1024, file), header)?;
+        let writer = AsciinemaWriter::create(sink, header)?;
 
         let (tx, rx) = mpsc::sync_channel::<CastCmd>(CAST_CHANNEL_CAPACITY);
         let event_count = Arc::new(AtomicU64::new(0));
         let dropped = Arc::new(AtomicU64::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let last_error = Arc::new(Mutex::new(None));
         let ev_counter = Arc::clone(&event_count);
+        let failed_worker = Arc::clone(&failed);
+        let error_worker = Arc::clone(&last_error);
+        let session_id = opts.session_id;
+        let path = opts.path;
         let cast_path = path.clone();
+        let on_error = opts.on_error;
 
         let worker = thread::Builder::new()
             .name("pawsh-recorder-cast".to_string())
@@ -103,9 +155,15 @@ impl ActiveCastRecorder {
                 run_cast_writer_loop(
                     writer,
                     &rx,
-                    StreamingRedactor::new(redactor),
-                    &ev_counter,
-                    &cast_path,
+                    StreamingRedactor::new(opts.redactor),
+                    CastWriterContext {
+                        session_id,
+                        event_count: &ev_counter,
+                        failed: &failed_worker,
+                        last_error: &error_worker,
+                        cast_path: &cast_path,
+                        on_error: on_error.as_ref(),
+                    },
                 );
             })
             .map_err(AsciinemaError::Io)?;
@@ -116,10 +174,12 @@ impl ActiveCastRecorder {
             started_at: Instant::now(),
             paused_at: None,
             paused_total: Duration::ZERO,
-            record_input,
+            record_input: opts.record_input,
             tx,
             event_count,
             dropped,
+            failed,
+            last_error,
             worker: Some(worker),
         })
     }
@@ -186,9 +246,18 @@ impl ActiveCastRecorder {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    #[inline]
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
+    }
+
     /// Non-blocking enqueue of terminal output bytes (`"o"` event).
     pub fn record_output(&self, bytes: &[u8]) {
-        if self.is_paused() || bytes.is_empty() {
+        if self.is_paused() || self.has_failed() || bytes.is_empty() {
             return;
         }
         let time = self.elapsed_secs();
@@ -200,7 +269,7 @@ impl ActiveCastRecorder {
 
     /// Non-blocking enqueue of user input bytes (`"i"` event, only when `record_input == true`).
     pub fn record_input(&self, bytes: &[u8]) {
-        if self.is_paused() || !self.record_input || bytes.is_empty() {
+        if self.is_paused() || self.has_failed() || !self.record_input || bytes.is_empty() {
             return;
         }
         let time = self.elapsed_secs();
@@ -212,7 +281,7 @@ impl ActiveCastRecorder {
 
     /// Non-blocking enqueue of terminal resize (`"r"` event).
     pub fn record_resize(&self, size: TerminalSize) {
-        if self.is_paused() {
+        if self.is_paused() || self.has_failed() {
             return;
         }
         let time = self.elapsed_secs();
@@ -225,7 +294,7 @@ impl ActiveCastRecorder {
 
     /// Non-blocking enqueue of a named timeline marker (`"m"` event).
     pub fn record_marker(&self, label: impl Into<String>) {
-        if self.is_paused() {
+        if self.is_paused() || self.has_failed() {
             return;
         }
         let time = self.elapsed_secs();
@@ -236,6 +305,9 @@ impl ActiveCastRecorder {
     }
 
     fn try_enqueue(&self, cmd: CastCmd) {
+        if self.has_failed() {
+            return;
+        }
         match self.tx.try_send(cmd) {
             Err(TrySendError::Full(_)) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -247,36 +319,79 @@ impl ActiveCastRecorder {
     /// Stops recording, flushes all queued frames to disk, and returns completion metadata.
     pub fn stop(mut self) -> CompletedRecording {
         let duration_secs = self.elapsed_secs();
-        let _ = self.tx.send(CastCmd::Finish);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
+        self.stop_inner(true);
         CompletedRecording {
             session_id: self.session_id,
             path: self.path.clone(),
             event_count: self.event_count.load(Ordering::Relaxed),
             duration_secs,
             dropped_events: self.dropped.load(Ordering::Relaxed),
+            io_error: self.last_error.lock().clone(),
+        }
+    }
+
+    fn stop_inner(&mut self, blocking_send: bool) {
+        if blocking_send {
+            let _ = self.tx.send(CastCmd::Finish);
+        } else {
+            let _ = self.tx.try_send(CastCmd::Finish);
+        }
+        if let Some(handle) = self.worker.take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
         }
     }
 }
 
 impl Drop for ActiveCastRecorder {
     fn drop(&mut self) {
-        let _ = self.tx.try_send(CastCmd::Finish);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+        self.stop_inner(false);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CastWriterContext<'a> {
+    session_id: SessionId,
+    event_count: &'a AtomicU64,
+    failed: &'a AtomicBool,
+    last_error: &'a Mutex<Option<String>>,
+    cast_path: &'a Path,
+    on_error: Option<&'a CastRecorderErrorCallback>,
+}
+
+impl CastWriterContext<'_> {
+    fn record_failure(&self, action: &str, err: &AsciinemaError) {
+        let msg = format!("{action} failed: {err}");
+        tracing::error!(
+            session_id = %self.session_id,
+            path = %self.cast_path.display(),
+            error = %msg,
+            "asciinema cast recorder I/O failure; stopping recording cleanly"
+        );
+        let notify = {
+            let mut slot = self.last_error.lock();
+            if slot.is_none() {
+                *slot = Some(msg.clone());
+                true
+            } else {
+                false
+            }
+        };
+        self.failed.store(true, Ordering::Release);
+        if notify && let Some(cb) = self.on_error {
+            cb(self.session_id, self.cast_path.to_path_buf(), msg);
         }
     }
 }
 
-fn run_cast_writer_loop(
-    mut writer: AsciinemaWriter<BufWriter<File>>,
+fn run_cast_writer_loop<W: Write>(
+    mut writer: AsciinemaWriter<W>,
     rx: &mpsc::Receiver<CastCmd>,
     mut redactor: StreamingRedactor,
-    event_count: &AtomicU64,
-    cast_path: &Path,
+    ctx: CastWriterContext<'_>,
 ) {
+    let mut had_error = false;
     while let Ok(cmd) = rx.recv() {
         let res = match cmd {
             CastCmd::Output { time, bytes } => {
@@ -292,20 +407,28 @@ fn run_cast_writer_loop(
             CastCmd::Resize { time, cols, rows } => writer.write_resize(time, cols, rows),
             CastCmd::Marker { time, label } => writer.write_marker(time, &label),
             CastCmd::Finish => {
-                let _ = writer.flush();
+                if let Err(err) = writer.flush() {
+                    ctx.record_failure("flush asciinema recording", &err);
+                    had_error = true;
+                }
                 break;
             }
         };
         match res {
             Ok(_) => {
-                event_count.store(writer.event_count(), Ordering::Relaxed);
+                ctx.event_count
+                    .store(writer.event_count(), Ordering::Relaxed);
             }
             Err(err) => {
-                tracing::warn!(path = %cast_path.display(), %err, "failed writing asciinema event");
+                ctx.record_failure("write asciinema event", &err);
+                had_error = true;
+                break;
             }
         }
     }
-    let _ = writer.flush();
+    if !had_error && let Err(err) = writer.flush() {
+        ctx.record_failure("final flush asciinema recording", &err);
+    }
 }
 
 #[cfg(test)]
@@ -369,7 +492,150 @@ mod tests {
         assert_eq!(decoded.events[3].kind, AsciinemaEventKind::Marker);
         assert_eq!(decoded.events[3].data, "post-deploy");
         assert_eq!(decoded.events[4].data, "done\r\n");
+        assert!(done.io_error.is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct FailingCastSink {
+        /// Allow header writes (`2` calls: header JSON + newline) + N event writes before failing.
+        fail_write_after: Option<u64>,
+        fail_flush: bool,
+        writes_seen: Arc<AtomicU64>,
+        flushes_seen: Arc<AtomicU64>,
+    }
+
+    impl Write for FailingCastSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = self.writes_seen.fetch_add(1, Ordering::SeqCst);
+            if let Some(limit) = self.fail_write_after
+                && n >= limit
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "simulated cast disk full",
+                ));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes_seen.fetch_add(1, Ordering::SeqCst);
+            if self.fail_flush {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "simulated cast flush failure",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cast_recorder_stops_cleanly_and_surfaces_write_error_without_looping() {
+        let writes_seen = Arc::new(AtomicU64::new(0));
+        let flushes_seen = Arc::new(AtomicU64::new(0));
+        let reported: Arc<Mutex<Vec<(SessionId, PathBuf, String)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let reported_cb = Arc::clone(&reported);
+        let sid = SessionId::new();
+
+        // Header does 2 write_all calls (line + "\n"); fail on the first event write (index 2).
+        let sink = FailingCastSink {
+            fail_write_after: Some(2),
+            fail_flush: false,
+            writes_seen: Arc::clone(&writes_seen),
+            flushes_seen: Arc::clone(&flushes_seen),
+        };
+        let rec = ActiveCastRecorder::start_with_writer(
+            CastRecorderStartOptions {
+                session_id: sid,
+                path: PathBuf::from("/tmp/fail.cast"),
+                size: TerminalSize::new(80, 24),
+                title: None,
+                idle_time_limit: None,
+                palette: None,
+                record_input: false,
+                redactor: SecretRedactor::new(false, &[]),
+                on_error: Some(Arc::new(move |s, p, msg| {
+                    reported_cb.lock().push((s, p, msg));
+                })),
+            },
+            sink,
+        )
+        .expect("start cast recorder with failing sink");
+
+        rec.record_output(b"first event fails\r\n");
+        rec.record_output(b"second event must not loop\r\n");
+
+        for _ in 0..50 {
+            if rec.has_failed() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rec.has_failed());
+        assert!(
+            rec.last_error()
+                .as_deref()
+                .is_some_and(|e| e.contains("simulated cast disk full"))
+        );
+
+        let completed = rec.stop();
+        assert!(
+            completed
+                .io_error
+                .as_deref()
+                .is_some_and(|e| e.contains("simulated cast disk full"))
+        );
+        let errs = reported.lock();
+        assert_eq!(errs.len(), 1, "cast write error callback must fire once");
+        assert_eq!(errs[0].0, sid);
+        assert_eq!(writes_seen.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn cast_recorder_surfaces_flush_error_on_finish() {
+        let writes_seen = Arc::new(AtomicU64::new(0));
+        let flushes_seen = Arc::new(AtomicU64::new(0));
+        let reported: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let reported_cb = Arc::clone(&reported);
+        let sid = SessionId::new();
+
+        let sink = FailingCastSink {
+            fail_write_after: None,
+            fail_flush: true,
+            writes_seen: Arc::clone(&writes_seen),
+            flushes_seen: Arc::clone(&flushes_seen),
+        };
+        let rec = ActiveCastRecorder::start_with_writer(
+            CastRecorderStartOptions {
+                session_id: sid,
+                path: PathBuf::from("/tmp/flush-fail.cast"),
+                size: TerminalSize::new(80, 24),
+                title: None,
+                idle_time_limit: None,
+                palette: None,
+                record_input: false,
+                redactor: SecretRedactor::new(false, &[]),
+                on_error: Some(Arc::new(move |_s, _p, msg| {
+                    reported_cb.lock().push(msg);
+                })),
+            },
+            sink,
+        )
+        .expect("start flush-failing cast recorder");
+
+        rec.record_output(b"hello before flush error\r\n");
+        let completed = rec.stop();
+        assert_eq!(completed.event_count, 1);
+        assert!(
+            completed
+                .io_error
+                .as_deref()
+                .is_some_and(|e| e.contains("simulated cast flush failure"))
+        );
+        assert_eq!(reported.lock().len(), 1);
+        assert_eq!(flushes_seen.load(Ordering::SeqCst), 1);
     }
 }

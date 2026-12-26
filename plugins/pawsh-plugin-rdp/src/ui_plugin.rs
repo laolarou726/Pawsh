@@ -1517,8 +1517,8 @@ mod tests {
         assert_eq!(received.domain.as_deref(), Some("LAB"));
         assert_eq!(received.password.expose(), "TempPass42");
 
-        // 3. Interactive TLS TOFU prompt resolves via std::sync::mpsc without panicking.
-        let (tls_tx, tls_rx) = std::sync::mpsc::channel();
+        // 3. Interactive TLS TOFU prompt resolves via async oneshot without blocking.
+        let (tls_tx, mut tls_rx) = oneshot::channel();
         shared
             .read()
             .enqueue_prompt(ActiveRdpPrompt::TlsCertificate {
@@ -1535,7 +1535,7 @@ mod tests {
             });
         let _ = ui.process_message(RdpUiMsg::ResolveTlsPrompt(TlsTrustDecision::TrustAndSave));
         assert_eq!(
-            tls_rx.recv().expect("tls decision"),
+            tls_rx.try_recv().expect("tls decision"),
             TlsTrustDecision::TrustAndSave
         );
 

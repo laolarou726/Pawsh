@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod key_manager;
 pub mod plugin;
 pub mod quick_connect;
+pub mod session_banner;
 pub mod settings_tab;
 pub mod sidebar;
 pub mod state;

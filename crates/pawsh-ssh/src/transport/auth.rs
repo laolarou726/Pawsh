@@ -18,8 +18,11 @@ use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
 use crate::transport::gssapi::{GssapiProvider, UnsupportedGssapiProvider};
 use crate::transport::handler::PawshClientHandler;
-use crate::types::{AuthPromptKind, SshAuthMethod, SshPluginEvent, SshProfile};
-use pawsh_core::{SessionControlEvent, SessionId, TransportError};
+use crate::types::{
+    AuthPromptKind, SshAuthMethod, SshPluginEvent, SshProfile, SshSessionWarning,
+    SshSessionWarningKind,
+};
+use pawsh_core::{SessionControlEvent, SessionId, SessionNotice, TransportError};
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
@@ -767,17 +770,35 @@ fn map_auth_result(res: AuthResult) -> AuthAttemptOutcome {
     }
 }
 
-async fn try_store_credential(
+pub(crate) async fn store_credential_with_warning(
+    session_id: SessionId,
+    host: &str,
     credential_store: &Arc<dyn CredentialStore>,
     key: &CredentialKey,
     secret: &SecretString,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) {
     if let Err(err) = credential_store.store(key, secret).await {
-        tracing::warn!(backend = credential_store.backend_name(), %err, "failed to save SSH credential to OS store");
-        let _ = control_tx.send(SessionControlEvent::Error(format!(
-            "Warning: could not save credential to {}: {err}",
-            credential_store.backend_name()
+        let backend = credential_store.backend_name().to_string();
+        let detail = err.to_string();
+        tracing::warn!(
+            %session_id,
+            %host,
+            %backend,
+            %detail,
+            "failed to save SSH credential to OS store"
+        );
+        let warning = SshSessionWarning {
+            session_id,
+            host: host.to_string(),
+            kind: SshSessionWarningKind::CredentialSaveFailed { backend, detail },
+        };
+        let msg = warning.localized_message(pawsh_core::current_locale());
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            SshPluginEvent::SessionWarning(warning).into_plugin_event(session_id),
+        ));
+        let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::warning(
+            msg, 6_500,
         )));
     }
 }
@@ -889,8 +910,15 @@ async fn load_private_key_with_prompt(
         match russh::keys::load_secret_key(path, Some(passphrase.expose())) {
             Ok(key) => {
                 if should_save && credential_policy.enabled {
-                    try_store_credential(credential_store, &cred_key, &passphrase, control_tx)
-                        .await;
+                    store_credential_with_warning(
+                        session_id,
+                        &profile.host,
+                        credential_store,
+                        &cred_key,
+                        &passphrase,
+                        control_tx,
+                    )
+                    .await;
                 }
                 auth_cache.set_passphrase(path.to_path_buf(), passphrase);
                 return Ok(Some(key));
@@ -1318,7 +1346,15 @@ async fn authenticate_password_or_kbi(
         match result {
             AuthResult::Success => {
                 if should_save && credential_policy.enabled {
-                    try_store_credential(credential_store, &cred_key, &password, control_tx).await;
+                    store_credential_with_warning(
+                        session_id,
+                        &profile.host,
+                        credential_store,
+                        &cred_key,
+                        &password,
+                        control_tx,
+                    )
+                    .await;
                 }
                 auth_cache.set_password(profile, password);
                 return Ok(());
@@ -1328,7 +1364,15 @@ async fn authenticate_password_or_kbi(
                 partial_success: true,
             } => {
                 if should_save && credential_policy.enabled {
-                    try_store_credential(credential_store, &cred_key, &password, control_tx).await;
+                    store_credential_with_warning(
+                        session_id,
+                        &profile.host,
+                        credential_store,
+                        &cred_key,
+                        &password,
+                        control_tx,
+                    )
+                    .await;
                 }
                 auth_cache.set_password(profile, password);
                 return complete_partial_auth(
@@ -1444,8 +1488,15 @@ async fn authenticate_keyboard_interactive(
                     if let Some(secret) = pending_save.take()
                         && credential_policy.enabled
                     {
-                        try_store_credential(credential_store, &cred_key, &secret, control_tx)
-                            .await;
+                        store_credential_with_warning(
+                            session_id,
+                            &profile.host,
+                            credential_store,
+                            &cred_key,
+                            &secret,
+                            control_tx,
+                        )
+                        .await;
                     }
                     if let Some(secret) = pending_cache.take() {
                         auth_cache.set_password(profile, secret);
@@ -1460,8 +1511,15 @@ async fn authenticate_keyboard_interactive(
                         if let Some(secret) = pending_save.take()
                             && credential_policy.enabled
                         {
-                            try_store_credential(credential_store, &cred_key, &secret, control_tx)
-                                .await;
+                            store_credential_with_warning(
+                                session_id,
+                                &profile.host,
+                                credential_store,
+                                &cred_key,
+                                &secret,
+                                control_tx,
+                            )
+                            .await;
                         }
                         if let Some(secret) = pending_cache.take() {
                             auth_cache.set_password(profile, secret);

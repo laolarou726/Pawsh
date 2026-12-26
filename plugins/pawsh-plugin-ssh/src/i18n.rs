@@ -1379,6 +1379,26 @@ define_catalog! {
             en: "Reconnect failed",
             zh_cn: "重连失败",
         },
+        WarningAgentForwardDenied => "warning.agent_forward_denied" (fn warning_agent_forward_denied(host)) {
+            en: "SSH server denied agent forwarding for {host}",
+            zh_cn: "SSH 服务器拒绝了 {host} 的代理转发请求",
+        },
+        WarningX11ForwardDenied => "warning.x11_forward_denied" (fn warning_x11_forward_denied(host)) {
+            en: "SSH server denied X11 forwarding for {host}",
+            zh_cn: "SSH 服务器拒绝了 {host} 的 X11 转发请求",
+        },
+        WarningEnvRejected => "warning.env_rejected" (fn warning_env_rejected(host, vars)) {
+            en: "SSH server rejected environment variables on {host}: {vars}",
+            zh_cn: "SSH 服务器拒绝了 {host} 上的环境变量：{vars}",
+        },
+        WarningPtyDenied => "warning.pty_denied" (fn warning_pty_denied(host)) {
+            en: "SSH server denied PTY allocation for {host}",
+            zh_cn: "SSH 服务器拒绝了 {host} 的 PTY 分配请求",
+        },
+        WarningCredSaveFailed => "warning.cred_save_failed" (fn warning_cred_save_failed(backend, detail)) {
+            en: "Could not save SSH credential to {backend}: {detail}",
+            zh_cn: "无法将 SSH 凭据保存到 {backend}：{detail}",
+        },
     }
 }
 

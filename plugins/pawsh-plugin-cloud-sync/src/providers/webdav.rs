@@ -217,16 +217,32 @@ impl SyncProvider for WebDavProvider {
     async fn put_envelope(&self, envelope_json: &[u8]) -> Result<RemotePutResult, SyncError> {
         let headers = self.auth_headers()?;
 
-        // Best-effort MKCOL for any nested parent collections (e.g. `pawsh/sync/vault.json`).
-        if let Ok(mkcol) = Method::from_bytes(b"MKCOL") {
-            for parent_url in self.parent_dir_urls() {
-                let _ = self
-                    .client
-                    .request(mkcol.clone(), parent_url)
-                    .headers(headers.clone())
-                    .send()
-                    .await;
-            }
+        // Ensure nested parent collections exist via RFC 4918 MKCOL.
+        // Accept 201 Created (or 200/204) and 405 Method Not Allowed (collection already exists);
+        // return actionable errors for auth denials, 409 conflicts, 5xx, and network failures.
+        let mkcol =
+            Method::from_bytes(b"MKCOL").map_err(|e| SyncError::InvalidConfig(e.to_string()))?;
+        for parent_url in self.parent_dir_urls() {
+            let mkcol_resp = self
+                .client
+                .request(mkcol.clone(), parent_url.clone())
+                .headers(headers.clone())
+                .send()
+                .await
+                .map_err(|e| {
+                    SyncError::Network(format!("WebDAV MKCOL {parent_url} failed: {e}"))
+                })?;
+            let status = mkcol_resp.status();
+            let detail = if status == StatusCode::CREATED
+                || status == StatusCode::OK
+                || status == StatusCode::NO_CONTENT
+                || status == StatusCode::METHOD_NOT_ALLOWED
+            {
+                String::new()
+            } else {
+                mkcol_resp.text().await.unwrap_or_default()
+            };
+            classify_mkcol_response(&parent_url, status, &detail)?;
         }
 
         let url = self.target_url()?;
@@ -262,6 +278,55 @@ impl SyncProvider for WebDavProvider {
             created_gist_id: None,
         })
     }
+}
+
+/// Validates an RFC 4918 `MKCOL` response status for a parent collection URL.
+///
+/// - `201 Created` (and `200`/`204`): collection created.
+/// - `405 Method Not Allowed`: collection already exists (RFC 4918 §9.3.1).
+/// - `401 Unauthorized` / `403 Forbidden`: returns [`SyncError::AuthFailed`].
+/// - `409 Conflict` / `5xx` / other errors: returns [`SyncError::RemoteStatus`] with context.
+pub(crate) fn classify_mkcol_response(
+    parent_url: &Url,
+    status: StatusCode,
+    detail: &str,
+) -> Result<(), SyncError> {
+    if status == StatusCode::CREATED
+        || status == StatusCode::OK
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::METHOD_NOT_ALLOWED
+    {
+        return Ok(());
+    }
+    let trimmed = detail.trim();
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        let msg = if trimmed.is_empty() {
+            format!("WebDAV MKCOL denied ({status}) for {parent_url}")
+        } else {
+            format!("WebDAV MKCOL denied ({status}) for {parent_url}: {trimmed}")
+        };
+        return Err(SyncError::AuthFailed(msg));
+    }
+    if status == StatusCode::CONFLICT {
+        let msg = if trimmed.is_empty() {
+            format!("WebDAV MKCOL conflict (missing parent collection) for {parent_url}")
+        } else {
+            format!("WebDAV MKCOL conflict for {parent_url}: {trimmed}")
+        };
+        return Err(SyncError::RemoteStatus {
+            status: status.as_u16(),
+            detail: msg,
+        });
+    }
+    let msg = if trimmed.is_empty() {
+        format!("WebDAV MKCOL failed ({status}) for {parent_url}")
+    } else {
+        format!("WebDAV MKCOL failed ({status}) for {parent_url}: {trimmed}")
+    };
+    Err(SyncError::RemoteStatus {
+        status: status.as_u16(),
+        detail: msg,
+    })
 }
 
 #[cfg(test)]
@@ -370,5 +435,115 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    async fn spawn_mkcol_status_server(mkcol_status: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let method = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let (status, body) = match method {
+                        "MKCOL" => (mkcol_status, format!("mkcol-{mkcol_status}")),
+                        "PUT" => ("201 Created", String::new()),
+                        _ => ("200 OK", String::new()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nETag: \"e1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}/dav")
+    }
+
+    #[tokio::test]
+    async fn webdav_mkcol_accepts_201_and_405_and_surfaces_403_409_500_errors() {
+        // 201 Created -> succeeds
+        let base_201 = spawn_mkcol_status_server("201 Created").await;
+        let p201 = WebDavProvider::new(
+            &base_201,
+            "pawsh/vault.json",
+            "u",
+            "p".into(),
+            WebDavAuthMode::Basic,
+            false,
+        )
+        .unwrap();
+        p201.put_envelope(br#"{"ok":201}"#).await.expect("201 ok");
+
+        // 405 Method Not Allowed (already exists) -> succeeds
+        let base_405 = spawn_mkcol_status_server("405 Method Not Allowed").await;
+        let p405 = WebDavProvider::new(
+            &base_405,
+            "pawsh/vault.json",
+            "u",
+            "p".into(),
+            WebDavAuthMode::Basic,
+            false,
+        )
+        .unwrap();
+        p405.put_envelope(br#"{"ok":405}"#).await.expect("405 ok");
+
+        // 403 Forbidden -> SyncError::AuthFailed
+        let base_403 = spawn_mkcol_status_server("403 Forbidden").await;
+        let p403 = WebDavProvider::new(
+            &base_403,
+            "pawsh/vault.json",
+            "u",
+            "p".into(),
+            WebDavAuthMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            p403.put_envelope(br#"{"ok":403}"#).await,
+            Err(SyncError::AuthFailed(ref msg)) if msg.contains("403")
+        ));
+
+        // 409 Conflict -> SyncError::RemoteStatus { status: 409, .. }
+        let base_409 = spawn_mkcol_status_server("409 Conflict").await;
+        let p409 = WebDavProvider::new(
+            &base_409,
+            "pawsh/vault.json",
+            "u",
+            "p".into(),
+            WebDavAuthMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            p409.put_envelope(br#"{"ok":409}"#).await,
+            Err(SyncError::RemoteStatus { status: 409, ref detail }) if detail.contains("conflict")
+        ));
+
+        // 500 Internal Server Error -> SyncError::RemoteStatus { status: 500, .. }
+        let base_500 = spawn_mkcol_status_server("500 Internal Server Error").await;
+        let p500 = WebDavProvider::new(
+            &base_500,
+            "pawsh/vault.json",
+            "u",
+            "p".into(),
+            WebDavAuthMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            p500.put_envelope(br#"{"ok":500}"#).await,
+            Err(SyncError::RemoteStatus { status: 500, .. })
+        ));
     }
 }
