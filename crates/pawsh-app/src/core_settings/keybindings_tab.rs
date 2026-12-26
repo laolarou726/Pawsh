@@ -13,7 +13,7 @@
 use crate::i18n::AppSettingsKey;
 use crate::workbench::actions::{CoreActionDefault, core_default_keybindings};
 use gpui_kit::{
-    AnyElement, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, div, px,
+    AnyElement, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, div,
 };
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, SearchInput,
@@ -384,7 +384,7 @@ pub fn render_keybindings_tab(
         })
         .collect();
 
-    let mut root = div().w_full().flex().flex_col().gap(px(10.0)).child(
+    let mut root = div().w_full().flex().flex_col().gap(ui_rem(10.0)).child(
         SectionHeader::new(i18n.msg_shared(AppSettingsKey::KeybindingsSection), ct)
             .icon(IconName::Command)
             .trailing_element(
@@ -537,7 +537,7 @@ pub fn render_keybindings_tab(
             ),
         );
     } else {
-        let mut list = div().w_full().flex().flex_col().gap(px(5.0));
+        let mut list = div().w_full().flex().flex_col().gap(ui_rem(5.0));
         for row in filtered {
             let is_recording = ui_state
                 .recording_action_id
@@ -578,11 +578,11 @@ fn render_keybinding_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
-        .min_w(px(0.0))
+        .gap(ui_rem(5.0))
+        .min_w(ui_rem(0.0))
         .child(
             div()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
@@ -635,11 +635,11 @@ fn render_keybinding_row(
         .min_w(ui_rem(140.0))
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(ui_rem(1.5))
         .child(title_line)
         .child(
             div()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
                 .whitespace_nowrap()
@@ -652,7 +652,7 @@ fn render_keybinding_row(
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .flex_shrink_0();
 
     if is_recording {
@@ -665,9 +665,9 @@ fn render_keybinding_row(
     } else if row.effective_chords.is_empty() {
         chords_box = chords_box.child(
             div()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(ui_rem(6.0))
+                .py(ui_rem(2.0))
+                .rounded(ui_rem(ct.radius_xs))
                 .text_size(ui_rem(10.5))
                 .text_color(ct.text_muted)
                 .child(i18n.msg_shared(AppSettingsKey::KeybindingsUnboundLabel)),
@@ -727,7 +727,7 @@ fn render_keybinding_row(
         .flex_wrap()
         .justify_end()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(chords_box)
         .child(record_btn);
 
@@ -780,10 +780,10 @@ fn render_keybinding_row(
 
     div()
         .w_full()
-        .min_w(px(0.0))
-        .px(px(10.0))
-        .py(px(7.5))
-        .rounded(px(ct.radius_md))
+        .min_w(ui_rem(0.0))
+        .px(ui_rem(ct.metrics.row_pad_x))
+        .py(ui_rem(ct.metrics.row_pad_y))
+        .rounded(ui_rem(ct.radius_md))
         .bg(if is_recording {
             ct.accent_subtle
         } else {
@@ -802,7 +802,7 @@ fn render_keybinding_row(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(left)
         .child(controls)
         .into_any_element()

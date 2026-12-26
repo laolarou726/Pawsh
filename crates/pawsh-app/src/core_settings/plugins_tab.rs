@@ -9,7 +9,7 @@ use crate::i18n::{
     AppSettingsKey, PluginDisplayCategory, classify_plugin_category, localized_plugin_desc,
     localized_plugin_name, plugin_meta,
 };
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState,
     SearchInput, SectionHeader, Switch, TextEditState, Tone,
@@ -255,7 +255,7 @@ pub fn render_plugins_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
                 .trailing(summary_text),
@@ -325,7 +325,7 @@ fn render_category_filter_bar(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0))
+        .gap(ui_rem(5.0))
         .child(
             Chip::new(
                 "plugins-cat-all",
@@ -392,7 +392,7 @@ fn render_quick_actions(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new(
                 "plugins-enable-all",
@@ -457,7 +457,7 @@ fn render_grouped_plugin_list(
     sink: &HostActionSink,
 ) -> AnyElement {
     let comp = &theme.components;
-    let mut groups = div().w_full().flex().flex_col().gap(px(14.0));
+    let mut groups = div().w_full().flex().flex_col().gap(ui_rem(14.0));
 
     for cat in PluginDisplayCategory::ALL {
         if let Some(selected) = effective_category
@@ -474,7 +474,7 @@ fn render_grouped_plugin_list(
             .filter(|d| d.state == PluginState::Active)
             .count();
 
-        let mut list = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut list = div().w_full().flex().flex_col().gap(ui_rem(8.0));
         for desc in items {
             list = list.child(render_plugin_card(desc, i18n, theme, motion, sink));
         }
@@ -484,7 +484,7 @@ fn render_grouped_plugin_list(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     SectionHeader::new(i18n.msg_shared(cat.i18n_key()), comp)
                         .icon(cat.icon())
@@ -545,11 +545,11 @@ fn render_plugin_card(
 
     let mut title_row = div()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .w(ui_rem(6.0))
@@ -560,7 +560,7 @@ fn render_plugin_card(
         )
         .child(
             div()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if desc.enabled || is_faulted {
@@ -605,9 +605,9 @@ fn render_plugin_card(
     let icon_badge = div()
         .w(ui_rem(26.0))
         .h(ui_rem(26.0))
-        .mt(px(1.0))
+        .mt(ui_rem(1.0))
         .flex_shrink_0()
-        .rounded(px(6.0))
+        .rounded(ui_rem(comp.radius_sm))
         .bg(icon_bg)
         .border_1()
         .border_color(icon_border)
@@ -616,34 +616,34 @@ fn render_plugin_card(
         .justify_center()
         .child(render_icon(plugin_icon, ICON_INLINE, icon_fg));
 
-    let mut card_body = div().w_full().flex().flex_col().gap(px(6.0)).child(
+    let mut card_body = div().w_full().flex().flex_col().gap(ui_rem(6.0)).child(
         div()
             .w_full()
             .flex()
             .items_start()
-            .gap(px(10.0))
+            .gap(ui_rem(10.0))
             .child(icon_badge)
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
+                    .gap(ui_rem(3.0))
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(10.0))
+                            .gap(ui_rem(10.0))
                             .child(title_row)
                             .child(div().flex_shrink_0().child(toggle)),
                     )
                     .child(
                         div()
                             .w_full()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.0))
                             .text_color(if desc.enabled || is_faulted {
                                 theme.text_muted
@@ -683,6 +683,7 @@ fn render_plugin_card(
 mod tests {
     use super::*;
     use crate::i18n::test_snapshot_for_locale;
+    use gpui_kit::px;
     use gpui_kit::{AppContext as _, Context, Render, TestAppContext, Window, size};
     use pawsh_core::{PluginId, SurfaceStyle, ThemePalette};
     use pawsh_plugin_api::{PluginCapabilities, PluginCategory, PluginManifest};

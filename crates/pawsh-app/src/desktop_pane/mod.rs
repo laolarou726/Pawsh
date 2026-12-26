@@ -39,8 +39,8 @@ use std::time::Duration;
 use tiles::{DesktopCursorTextureCache, DesktopTileAtlasCache, DesktopViewportTransform};
 use tokio::sync::Notify;
 use toolbar::{
-    DESKTOP_TOOLBAR_HEIGHT, DesktopActionCallback, DesktopToolbarProps, DesktopUiAction,
-    render_connection_overlay, render_desktop_toolbar, render_special_keys_bar,
+    DesktopActionCallback, DesktopToolbarProps, DesktopUiAction, render_connection_overlay,
+    render_desktop_toolbar, render_special_keys_bar,
 };
 
 /// Debounce delay before forwarding pane viewport resizes to remote desktop (`DISP` / `SetDesktopSize`).
@@ -938,13 +938,14 @@ impl Render for DesktopPaneView {
 
         // Subtle focus border when multi-pane or capturing all keys
         if self.live_settings.capture_all_keys && self.focused && !self.live_settings.view_only {
+            let toolbar_h = self.theme.components.metrics.desktop_toolbar_h;
             root = root.child(
                 div()
                     .absolute()
-                    .top(px(if self.toolbar_collapsed {
+                    .top(pawsh_ui::ui_rem(if self.toolbar_collapsed {
                         0.0
                     } else {
-                        DESKTOP_TOOLBAR_HEIGHT
+                        toolbar_h
                     }))
                     .left_0()
                     .right_0()

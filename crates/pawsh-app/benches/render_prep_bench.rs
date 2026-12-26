@@ -16,10 +16,14 @@ use pawsh_app::terminal_pane::prep::{FramePrepStats, is_pua_or_icon_glyph};
 use pawsh_app::terminal_pane::vector_glyphs::{
     VectorPrimitive, build_vector_glyph_primitives, horizontal_coalesce_strips,
 };
+use pawsh_components::acrylic::{
+    AcrylicBlurScratch, fill_rgb_rect, fill_rgb_vertical_gradient,
+};
 use pawsh_core::{
-    CellFlags, ColorSpec, CompactCell, CursorState, HighlightSpan, HighlightStyle, PackedColor,
-    RgbColor, RowFlags, RowHighlighter, SelectionPoint, TerminalModeFlags, TerminalRow,
-    TerminalSelection, TerminalSize, TerminalSnapshot,
+    BackdropMode, CellFlags, ColorSpec, CompactCell, CursorState, HighlightSpan, HighlightStyle,
+    PackedColor, RgbColor, RowFlags, RowHighlighter, SelectionPoint, SurfaceStyle,
+    TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize, TerminalSnapshot,
+    ThemePalette, resolve_xterm_256,
 };
 use pawsh_ui::ResolvedTheme;
 use rustc_hash::FxHasher;
@@ -994,10 +998,204 @@ fn bench_vector_glyphs_and_graphics(c: &mut Criterion) {
     gfx_group.finish();
 }
 
+fn rasterize_4pane_backdrop_rgb(
+    scratch: &mut AcrylicBlurScratch,
+    buf_w: u32,
+    buf_h: u32,
+    panes: &[TerminalSnapshot; 4],
+    theme: &ResolvedTheme,
+) {
+    let bw = buf_w as usize;
+    let bh = buf_h as usize;
+    let c = &theme.palette.colors;
+    let ansi_rgb = &theme.ansi_rgb;
+    let base_bg = c.bg;
+    let term_bg = c.term_bg;
+    let term_fg = c.term_fg;
+
+    let Some(rgb) = scratch.prepare_rgb(buf_w, buf_h) else {
+        return;
+    };
+    let top_wash = base_bg.lerp(c.surface, 0.035);
+    fill_rgb_vertical_gradient(
+        rgb,
+        bw,
+        bh,
+        0,
+        0,
+        bw,
+        bh,
+        [top_wash.r, top_wash.g, top_wash.b],
+        [base_bg.r, base_bg.g, base_bg.b],
+    );
+
+    let half_w = bw / 2;
+    let half_h = bh / 2;
+    for (idx, snap) in panes.iter().enumerate() {
+        let px0 = (idx % 2) * half_w;
+        let py0 = (idx / 2) * half_h;
+        let px1 = if idx % 2 == 0 { half_w } else { bw };
+        let py1 = if idx < 2 { half_h } else { bh };
+        let pane_w = px1.saturating_sub(px0).max(1);
+        let pane_h = py1.saturating_sub(py0).max(1);
+        let rows = snap.rows.len().max(1);
+        let cols = usize::from(snap.size.cols).max(1);
+
+        for (r_idx, row) in snap.rows.iter().enumerate() {
+            let ry0 = py0 + (r_idx * pane_h) / rows;
+            let ry1 = (py0 + ((r_idx + 1) * pane_h) / rows)
+                .max(ry0 + 1)
+                .min(py1);
+            let visible_end = row
+                .last_visible_col
+                .map_or(0, |last| (usize::from(last) + 1).min(row.cells.len()));
+            for (c_idx, cell) in row.cells[..visible_end].iter().enumerate() {
+                let cx0 = px0 + (c_idx * pane_w) / cols;
+                let cx1 = (px0 + ((c_idx + 1) * pane_w) / cols)
+                    .max(cx0 + 1)
+                    .min(px1);
+                let fg = match cell.fg.tag() {
+                    PackedColor::TAG_RGB => RgbColor::from_u32(cell.fg.raw_bits() & 0x00FF_FFFF),
+                    PackedColor::TAG_INDEXED => {
+                        resolve_xterm_256((cell.fg.raw_bits() & 0xFF) as u8, ansi_rgb)
+                    }
+                    _ => term_fg,
+                };
+                let bg = match cell.bg.tag() {
+                    PackedColor::TAG_RGB => RgbColor::from_u32(cell.bg.raw_bits() & 0x00FF_FFFF),
+                    PackedColor::TAG_INDEXED => {
+                        resolve_xterm_256((cell.bg.raw_bits() & 0xFF) as u8, ansi_rgb)
+                    }
+                    _ => term_bg,
+                };
+                let painted = if cell.ch == ' ' {
+                    bg
+                } else {
+                    bg.lerp(fg, 0.48)
+                };
+                fill_rgb_rect(
+                    rgb,
+                    bw,
+                    bh,
+                    cx0,
+                    ry0,
+                    cx1,
+                    ry1,
+                    [painted.r, painted.g, painted.b],
+                );
+            }
+        }
+    }
+}
+
+fn bench_backdrop_and_theme_cache(c: &mut Criterion) {
+    let palette = ThemePalette::core_default();
+    let acrylic_style = SurfaceStyle::acrylic_default();
+    let theme = ResolvedTheme::resolve(&palette, &acrylic_style);
+
+    let panes_4: [TerminalSnapshot; 4] = std::array::from_fn(|p| {
+        build_snapshot(WorkloadKind::HeavyTruecolorBg, 100, 30, 1 + (p as u64) * 500)
+    });
+
+    if !std::env::args().any(|a| a == "--list") {
+        eprintln!("\n=== Backdrop Pipeline & Theme-Gen Invalidation Report ===");
+        for (label, bw, bh, scale) in [("640x400_2x", 640u32, 400u32, 2.0f32), ("320x200_4x", 320, 200, 4.0)] {
+            let mut scratch = AcrylicBlurScratch::new();
+            rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
+            let _ = scratch.build_vibrant_from_rgb_padded(24.0, scale, false);
+            let (_, allocs, bytes) = measure_allocs(|| {
+                rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
+                scratch.build_vibrant_from_rgb_padded(24.0, scale, false)
+            });
+            eprintln!("backdrop_pipeline/{label:<12} allocs/rebuild={allocs:>4}  bytes/rebuild={bytes:>9}");
+        }
+        // Check current behavior: changing ONLY chrome_opacity bumps theme_gen and invalidates all rows.
+        let snap_200x60 = build_snapshot(WorkloadKind::OneRowDirtyAscii, 200, 60, 1);
+        let mut prep = HeadlessPanePrep::new();
+        let _ = prep.prepare_frame(&snap_200x60, &theme, true);
+        let dragged_style = SurfaceStyle {
+            chrome_opacity: 0.72,
+            backdrop_mode: BackdropMode::Acrylic,
+            ..SurfaceStyle::acrylic_default()
+        };
+        let next_theme = ResolvedTheme::resolve(&palette, &dragged_style);
+        let (stats, allocs, bytes) =
+            measure_allocs(|| prep.prepare_frame(&snap_200x60, &next_theme, true));
+        eprintln!(
+            "theme_gen_invalidation/chrome_opacity_drag_200x60 slot_hits={} tier1_builds={} allocs={} bytes={}",
+            stats.slot_hits, stats.tier1_builds, allocs, bytes
+        );
+        assert_eq!(stats.slot_hits, 60, "chrome_opacity drag must hit all 60 cached row slots");
+        assert_eq!(stats.tier1_builds, 0, "chrome_opacity drag must trigger 0 row rebuilds");
+        assert_eq!(allocs, 0, "chrome_opacity drag must allocate 0 bytes in terminal prep");
+        eprintln!("=========================================================\n");
+    }
+
+    let mut bd_group = c.benchmark_group("backdrop_pipeline");
+    for (label, bw, bh, downscale) in [
+        ("640x400_2x", 640u32, 400u32, 2.0_f32),
+        ("320x200_4x", 320u32, 200u32, 4.0_f32),
+    ] {
+        let mut scratch = AcrylicBlurScratch::new();
+        rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
+        let _ = scratch.build_vibrant_from_rgb_padded(24.0, downscale, false);
+
+        bd_group.bench_function(BenchmarkId::new("raster_plus_blur_4pane_dense", label), |b| {
+            b.iter(|| {
+                rasterize_4pane_backdrop_rgb(
+                    &mut scratch,
+                    bw,
+                    bh,
+                    black_box(&panes_4),
+                    black_box(&theme),
+                );
+                black_box(scratch.build_vibrant_from_rgb_padded(24.0, downscale, false))
+            });
+        });
+
+        rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
+        bd_group.bench_function(BenchmarkId::new("blur_only_reused_scratch", label), |b| {
+            b.iter(|| {
+                black_box(scratch.build_vibrant_from_rgb_padded(
+                    black_box(24.0),
+                    downscale,
+                    false,
+                ))
+            });
+        });
+    }
+    bd_group.finish();
+
+    let mut tg_group = c.benchmark_group("theme_gen_invalidation");
+    {
+        let snap = build_snapshot(WorkloadKind::OneRowDirtyAscii, 200, 60, 1);
+        let mut prep = HeadlessPanePrep::new();
+        let _ = prep.prepare_frame(&snap, &theme, true);
+        let mut tick: u32 = 0;
+
+        tg_group.bench_function("chrome_opacity_drag_200x60", |b| {
+            b.iter_batched(
+                || {
+                    tick = tick.wrapping_add(1);
+                    let mut style = acrylic_style.clone();
+                    style.chrome_opacity = 0.55 + ((tick % 30) as f32) * 0.01;
+                    ResolvedTheme::resolve(&palette, &style)
+                },
+                |next_theme| {
+                    black_box(prep.prepare_frame(black_box(&snap), black_box(&next_theme), true))
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    tg_group.finish();
+}
+
 criterion_group!(
     benches,
     bench_canvas_prep,
     bench_canvas_prep_highlight,
-    bench_vector_glyphs_and_graphics
+    bench_vector_glyphs_and_graphics,
+    bench_backdrop_and_theme_cache
 );
 criterion_main!(benches);

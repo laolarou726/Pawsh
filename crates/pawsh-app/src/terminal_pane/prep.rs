@@ -837,12 +837,13 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let row_count = visible_rows.min(snapshot.rows.len());
 
         // 0. O(1) whole-frame hit: skip row loop and all Arc refcount churn on unchanged frames
-        // (e.g. cursor blink ticks, mouse hovers, overlay animations).
+        // (e.g. cursor blink ticks, mouse hovers, overlay animations, chrome opacity drags).
+        let term_theme_gen = theme.terminal_theme_gen;
         if let Some((prev_key, prev_stats)) = &self.last_frame
             && prev_key.matches(
                 snapshot,
                 row_count,
-                theme.theme_gen,
+                term_theme_gen,
                 font_gen,
                 highlight_gen,
                 bold_as_bright,
@@ -861,11 +862,11 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             self.last_frame = None;
             self.last_font_gen = font_gen;
         }
-        if self.last_theme_gen != theme.theme_gen {
+        if self.last_theme_gen != term_theme_gen {
             self.shaped_row_lru.clear();
             self.row_slots.clear();
             self.last_frame = None;
-            self.last_theme_gen = theme.theme_gen;
+            self.last_theme_gen = term_theme_gen;
         }
         if self.last_highlight_gen != highlight_gen {
             self.shaped_row_lru.clear();
@@ -911,7 +912,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
 
             let slot_key = RowSlotKey {
                 sel_range,
-                theme_gen: theme.theme_gen,
+                theme_gen: term_theme_gen,
                 font_gen,
                 highlight_gen,
                 bold_as_bright,
@@ -936,7 +937,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 row_flags: row.row_flags.bits(),
                 cols: usize_to_u16_sat(row.cells.len()),
                 sel_range,
-                theme_gen: theme.theme_gen,
+                theme_gen: term_theme_gen,
                 font_gen,
                 highlight_gen,
                 bold_as_bright,
@@ -1013,7 +1014,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 cols: snapshot.size.cols,
                 display_offset,
                 selection,
-                theme_gen: theme.theme_gen,
+                theme_gen: term_theme_gen,
                 font_gen,
                 highlight_gen,
                 bold_as_bright,
@@ -1064,7 +1065,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             row_flags: row.row_flags.bits(),
             cols: usize_to_u16_sat(row.cells.len()),
             sel_range,
-            theme_gen: theme.theme_gen,
+            theme_gen: theme.terminal_theme_gen,
             font_gen,
             highlight_gen,
             bold_as_bright,

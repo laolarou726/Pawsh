@@ -12,7 +12,7 @@ use crate::updater::{
 use gpui_kit::{
     AnyElement, App, Bounds, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
     ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledText, Window, div, px,
+    StyledText, Window, div,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, ProgressBar, SectionHeader,
@@ -145,7 +145,7 @@ pub(crate) fn render_about_tab_with_highlight(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(ui_rem(14.0))
         .child(wrap(
             "hero",
             render_hero_card(snapshot, settings, i18n, theme, motion, on_action),
@@ -206,13 +206,13 @@ fn render_hero_card(
         .w_full()
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(ui_rem(12.0))
         .child(
             div()
                 .w(ui_rem(44.0))
                 .h(ui_rem(44.0))
                 .flex_shrink_0()
-                .rounded(px(comp.radius_lg))
+                .rounded(ui_rem(comp.radius_lg))
                 .bg(theme.accent_subtle_bg)
                 .border_1()
                 .border_color(rgb_to_hsla(theme.palette.colors.accent, 0.30))
@@ -224,13 +224,13 @@ fn render_hero_card(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(ui_rem(2.0))
                 .child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -249,11 +249,11 @@ fn render_hero_card(
     // 2. Version pill + platform caption (+ Check for Updates action when auto-updater is enabled)
     let version_info = div()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             Badge::new(format!("v{}", snapshot.current_version), comp)
                 .tone(Tone::Accent)
@@ -262,7 +262,7 @@ fn render_hero_card(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
@@ -287,7 +287,7 @@ fn render_hero_card(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(ui_rem(10.0))
                     .child(version_info),
             )
             .into_any_element();
@@ -373,7 +373,7 @@ fn render_hero_card(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(version_info);
     if let Some(action_el) = version_action {
         version_row = version_row.child(div().flex_shrink_0().child(action_el));
@@ -414,7 +414,7 @@ fn render_hero_card(
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
                     .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
@@ -455,7 +455,7 @@ fn render_hero_card(
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .text_size(ui_rem(12.0))
                     .text_color(theme.text)
                     .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
@@ -478,11 +478,11 @@ fn render_hero_card(
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(ui_rem(10.0))
                         .child(
                             div()
                                 .w_full()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(11.5))
                                 .text_color(err_fg)
                                 .child(
@@ -495,7 +495,7 @@ fn render_hero_card(
                                 .flex()
                                 .items_center()
                                 .flex_wrap()
-                                .gap(px(8.0))
+                                .gap(ui_rem(8.0))
                                 .child(
                                     Button::new(
                                         "updates-retry-btn",
@@ -573,12 +573,12 @@ fn render_idle_or_up_to_date(
         .items_center()
         .justify_between()
         .flex_wrap()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(render_icon(
                     if latest_version.is_some() {
                         IconName::Check
@@ -637,7 +637,7 @@ fn render_available_body(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .text_size(ui_rem(12.5))
@@ -663,7 +663,7 @@ fn render_available_body(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(title_row);
 
     if let Some(asset) = matched_asset {
@@ -677,7 +677,7 @@ fn render_available_body(
         col = col.child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .child(meta_line),
@@ -688,9 +688,9 @@ fn render_available_body(
         col = col.child(
             div()
                 .w_full()
-                .min_w(px(0.0))
-                .p(px(10.0))
-                .rounded(px(comp.radius_sm))
+                .min_w(ui_rem(0.0))
+                .p(ui_rem(10.0))
+                .rounded(ui_rem(comp.radius_sm))
                 .bg(theme.control_bg)
                 .border_1()
                 .border_color(theme.subtle_border)
@@ -708,7 +708,7 @@ fn render_available_body(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(8.0));
+        .gap(ui_rem(8.0));
 
     if matched_asset.is_some() {
         buttons = buttons.child(
@@ -792,18 +792,18 @@ fn render_downloading_body(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(9.0))
+        .gap(ui_rem(9.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
@@ -868,17 +868,17 @@ fn render_ready_body(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(render_icon(IconName::Check, ICON_SM, comp.success))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -890,7 +890,7 @@ fn render_ready_body(
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
@@ -903,21 +903,21 @@ fn render_ready_body(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(8.0));
+        .gap(ui_rem(8.0));
 
     if let Some(notice) = &prepared.manual_notice {
         col = col.child(
             div()
                 .w_full()
-                .min_w(px(0.0))
-                .p(px(9.0))
-                .rounded(px(comp.radius_sm))
+                .min_w(ui_rem(0.0))
+                .p(ui_rem(9.0))
+                .rounded(ui_rem(comp.radius_sm))
                 .bg(theme.control_bg)
                 .border_1()
                 .border_color(theme.subtle_border)
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     div()
                         .text_size(ui_rem(11.0))
@@ -931,10 +931,10 @@ fn render_ready_body(
             col = col.child(
                 div()
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .overflow_hidden()
-                    .p(px(8.0))
-                    .rounded(px(comp.radius_sm))
+                    .p(ui_rem(8.0))
+                    .rounded(ui_rem(comp.radius_sm))
                     .bg(theme.control_bg)
                     .border_1()
                     .border_color(theme.subtle_border)
@@ -1063,7 +1063,7 @@ fn render_current_release_notes_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(header)
         .child(Card::new(comp).padding(10.0).motion(*motion).child(body))
         .into_any_element()
@@ -1079,25 +1079,25 @@ fn render_release_notes_markdown(
     let mut scroll = div()
         .id(id)
         .w_full()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .max_h(ui_rem(max_height_px))
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
 
     for (idx, block) in blocks.into_iter().enumerate() {
         match block {
             ReleaseNoteBlock::Heading { title, .. } => {
                 let mut el = div()
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(title);
                 if idx > 0 {
-                    el = el.pt(px(4.0));
+                    el = el.pt(ui_rem(4.0));
                 }
                 scroll = scroll.child(el);
             }
@@ -1105,15 +1105,15 @@ fn render_release_notes_markdown(
                 scroll = scroll.child(
                     div()
                         .w_full()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .items_start()
-                        .gap(px(7.0))
+                        .gap(ui_rem(7.0))
                         .child(
                             div()
                                 .w(ui_rem(4.5))
                                 .h(ui_rem(4.5))
-                                .mt(px(6.0))
+                                .mt(ui_rem(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .bg(theme.accent),
@@ -1121,7 +1121,7 @@ fn render_release_notes_markdown(
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(11.5))
                                 .text_color(theme.text_muted)
                                 .child(build_styled_inline_text(&spans, theme)),
@@ -1132,7 +1132,7 @@ fn render_release_notes_markdown(
                 scroll = scroll.child(
                     div()
                         .w_full()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.5))
                         .text_color(theme.text_muted)
                         .child(build_styled_inline_text(&spans, theme)),
@@ -1230,7 +1230,7 @@ fn render_preferences_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for (idx, (hours, key)) in presets.into_iter().enumerate() {
         let cb = on_action.clone();
         interval_chips = interval_chips.child(
@@ -1301,11 +1301,11 @@ fn render_skipped_version_banner(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(ui_rem(10.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(i18n.fmt_shared(AppSettingsKey::updates_skipped_hint(skipped))),
@@ -1404,13 +1404,13 @@ fn render_build_info_section(
     for (label, value) in rows {
         let row = div()
             .w_full()
-            .min_w(px(0.0))
-            .px(px(12.0))
-            .py(px(8.0))
+            .min_w(ui_rem(0.0))
+            .px(ui_rem(comp.metrics.row_pad_x))
+            .py(ui_rem(comp.metrics.row_pad_y))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(ui_rem(12.0))
             .child(
                 div()
                     .flex_shrink_0()
@@ -1420,7 +1420,7 @@ fn render_build_info_section(
             )
             .child(
                 div()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
@@ -1435,7 +1435,7 @@ fn render_build_info_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(header)
         .child(group)
         .into_any_element()
@@ -1481,7 +1481,7 @@ fn render_links_row(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(8.0));
+        .gap(ui_rem(8.0));
     for (id, icon, label_key, url) in links {
         let cb = on_action.clone();
         row = row.child(

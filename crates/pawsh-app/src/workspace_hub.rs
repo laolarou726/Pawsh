@@ -13,9 +13,11 @@ use gpui_kit::Global;
 use parking_lot::RwLock;
 use pawsh_config::{
     AppConfig, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle, PersistedWindowState,
-    RecentWorkspacesState, WORKSPACE_STATE_VERSION, WorkspaceState,
+    RecentWorkspacesState, UiDensity, WORKSPACE_STATE_VERSION, WorkspaceState,
 };
-use pawsh_core::{PaneId, RgbColor, SessionControlEvent, SessionId, TabId, WindowId};
+use pawsh_core::{
+    PaneId, RgbColor, SessionControlEvent, SessionId, SystemHighContrast, TabId, WindowId,
+};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{
     AdoptedTabOrgMetadata, BroadcastTargetInfo, TabDragVisualMode, TabSlotRect,
@@ -604,7 +606,9 @@ pub struct AppSharedContext {
     pub shared_motion_policy: Option<MotionPolicy>,
     pub ui_reduce_motion: Option<bool>,
     pub shared_ui_scale: f32,
+    pub shared_ui_density: UiDensity,
     pub shared_system_accent: Option<RgbColor>,
+    pub shared_system_high_contrast: SystemHighContrast,
     pub shared_plugin_configs: HashMap<String, toml::Value>,
     pub runtime: Arc<Runtime>,
     pub workspace_hub: Arc<WorkspaceHubState>,
@@ -663,17 +667,35 @@ impl AppSharedContext {
         self.revision = self.revision.saturating_add(1);
     }
 
+    /// Returns the shared overall UI scale wrapped in a sanitized [`pawsh_ui::UiScale`].
+    #[inline]
+    #[must_use]
+    pub fn ui_scale(&self) -> pawsh_ui::UiScale {
+        pawsh_ui::UiScale::new(self.shared_ui_scale)
+    }
+
+    /// Returns the shared UI density converted to standalone [`pawsh_ui::DensityMode`].
+    #[inline]
+    #[must_use]
+    pub const fn density_mode(&self) -> pawsh_ui::DensityMode {
+        pawsh_ui::DensityMode::from_compact(self.shared_ui_density.is_compact())
+    }
+
     pub fn bump_appearance_revision(
         &mut self,
         motion: MotionPolicy,
         ui_reduce_motion: Option<bool>,
         ui_scale: f32,
+        ui_density: UiDensity,
         system_accent: Option<RgbColor>,
+        system_high_contrast: SystemHighContrast,
     ) {
         self.shared_motion_policy = Some(motion);
         self.ui_reduce_motion = ui_reduce_motion;
-        self.shared_ui_scale = pawsh_config::UiSettings::clamp_ui_scale(ui_scale);
+        self.shared_ui_scale = pawsh_ui::UiScale::new(ui_scale).factor();
+        self.shared_ui_density = ui_density;
         self.shared_system_accent = system_accent;
+        self.shared_system_high_contrast = system_high_contrast;
         self.appearance_revision = self.appearance_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
@@ -1046,7 +1068,9 @@ mod tests {
             shared_motion_policy: None,
             ui_reduce_motion: None,
             shared_ui_scale: 1.0,
+            shared_ui_density: UiDensity::Comfortable,
             shared_system_accent: None,
+            shared_system_high_contrast: SystemHighContrast::inactive(),
             shared_plugin_configs: HashMap::new(),
             runtime,
             workspace_hub: Arc::new(WorkspaceHubState::new()),
@@ -1064,10 +1088,23 @@ mod tests {
         };
 
         let accent = RgbColor::from_u32(0xA3671E);
-        shared.bump_appearance_revision(MotionPolicy::instant(), Some(false), 1.0, Some(accent));
+        let hc = SystemHighContrast {
+            active: true,
+            preferred_tone: Some(pawsh_core::ThemeTone::Dark),
+        };
+        shared.bump_appearance_revision(
+            MotionPolicy::instant(),
+            Some(false),
+            1.0,
+            UiDensity::Compact,
+            Some(accent),
+            hc,
+        );
         assert_eq!(shared.appearance_revision, 2);
         assert_eq!(shared.revision, 2);
+        assert_eq!(shared.shared_ui_density, UiDensity::Compact);
         assert_eq!(shared.shared_system_accent, Some(accent));
+        assert_eq!(shared.shared_system_high_contrast, hc);
         assert_eq!(shared.ui_reduce_motion, Some(false));
     }
 }

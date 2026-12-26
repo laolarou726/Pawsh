@@ -169,6 +169,10 @@ struct IndexedSettingRecord {
     section_lower: String,
     title: String,
     title_lower: String,
+    /// `(display_text, lowercase_text)` pairs for the record's official localized title in
+    /// other locales so bilingual queries (e.g. English query in `zh-CN` UI) rank at title tier
+    /// rather than losing to untranslated substring matches.
+    alt_titles: Vec<(String, String)>,
     description: Option<String>,
     description_lower: String,
     /// `(display_text, lowercase_text)` pairs for options, keywords, presets, bilingual aliases,
@@ -647,9 +651,11 @@ fn make_record(
     };
     let description_lower = description.as_deref().map_or_default(str::to_lowercase);
 
+    let mut alt_titles = Vec::new();
     let mut alt_texts = Vec::new();
     for v in title_all {
         if v.to_lowercase() != title_lower {
+            push_alt_unique(&mut alt_titles, &v);
             push_alt_unique(&mut alt_texts, &v);
         }
     }
@@ -704,6 +710,7 @@ fn make_record(
         section_lower,
         title: title_display,
         title_lower,
+        alt_titles,
         description,
         description_lower,
         alt_texts,
@@ -1135,6 +1142,26 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         Some(AppSettingsKey::WorkspaceUiScaleDesc),
         &[
             "dpi", "scale", "zoom", "75%", "100%", "125%", "150%", "200%",
+        ],
+    );
+    push_ws(
+        &mut out,
+        "ui_scale",
+        AppSettingsKey::WorkspaceSectionUiScale,
+        AppSettingsKey::WorkspaceUiDensityTitle,
+        Some(AppSettingsKey::WorkspaceUiDensityDesc),
+        &[
+            AppSettingsKey::WorkspaceUiDensityComfortable.key(),
+            AppSettingsKey::WorkspaceUiDensityCompact.key(),
+            "compact",
+            "comfortable",
+            "density",
+            "ui style",
+            "chrome",
+            "紧凑",
+            "标准",
+            "紧凑模式",
+            "界面风格",
         ],
     );
     push_ws(
@@ -1759,6 +1786,7 @@ fn score_record(
     }
 
     let mut score = 0i32;
+    let mut best_alt: Option<(i32, &str)> = None;
     if rec.title_lower == full_query_lower {
         score += 1200;
     } else if rec.title_lower.starts_with(full_query_lower) {
@@ -1770,11 +1798,40 @@ fn score_record(
             } else {
                 0
             };
+    } else {
+        // Bilingual title match: keep alternate-locale official titles at title tier
+        // (slightly below active-locale title) so localized settings are not outranked by
+        // untranslated substring matches when searching in another language.
+        let mut best_full_alt_title: Option<(i32, &str)> = None;
+        for (disp, low) in &rec.alt_titles {
+            let s = if low == full_query_lower {
+                Some(1150)
+            } else if low.starts_with(full_query_lower) {
+                Some(620)
+            } else {
+                low.find(full_query_lower).map(|pos| {
+                    400 + if is_word_boundary_byte(low, pos) {
+                        75
+                    } else {
+                        0
+                    }
+                })
+            };
+            if let Some(s) = s
+                && best_full_alt_title.is_none_or(|(b, _)| s > b)
+            {
+                best_full_alt_title = Some((s, disp.as_str()));
+            }
+        }
+        if let Some((s, disp)) = best_full_alt_title {
+            score += s;
+            best_alt = Some((s, disp));
+        }
     }
 
     let mut title_hits = 0usize;
+    let mut alt_title_hits = 0usize;
     let mut desc_hits = 0usize;
-    let mut best_alt: Option<(i32, &str)> = None;
 
     for tok in tokens {
         let t = tok.as_str();
@@ -1786,6 +1843,24 @@ fn score_record(
             } else if is_word_boundary_byte(&rec.title_lower, pos) {
                 score += 35;
             }
+        } else if let Some((alt_s, alt_disp)) = rec.alt_titles.iter().filter_map(|(disp, low)| {
+            low.find(t).map(|pos| {
+                let s = 210
+                    + if pos == 0 {
+                        55
+                    } else if is_word_boundary_byte(low, pos) {
+                        30
+                    } else {
+                        0
+                    };
+                (s, disp.as_str())
+            })
+        }).max_by_key(|(s, _)| *s) {
+            alt_title_hits += 1;
+            score += alt_s;
+            if best_alt.is_none_or(|(b, _)| alt_s > b) {
+                best_alt = Some((alt_s, alt_disp));
+            }
         } else if !rec.section_lower.is_empty() && rec.section_lower.contains(t) {
             score += 110;
         } else if rec.tab_label_lower.contains(t) {
@@ -1795,6 +1870,7 @@ fn score_record(
             score += 85;
         } else {
             score += 70;
+            let mut token_alt_best = 0i32;
             for (disp, low) in &rec.alt_texts {
                 if let Some(pos) = low.find(t) {
                     let alt_score = if low == t {
@@ -1806,11 +1882,15 @@ fn score_record(
                     } else {
                         30
                     };
+                    if alt_score > token_alt_best {
+                        token_alt_best = alt_score;
+                    }
                     if best_alt.is_none_or(|(b, _)| alt_score > b) {
                         best_alt = Some((alt_score, disp.as_str()));
                     }
                 }
             }
+            score += token_alt_best;
         }
     }
 
@@ -1820,6 +1900,8 @@ fn score_record(
     }
     if title_hits == tokens.len() {
         score += 90;
+    } else if title_hits + alt_title_hits == tokens.len() {
+        score += 80;
     }
     score -= i32::try_from(rec.title_lower.len().min(60)).unwrap_or(60) / 3;
 
@@ -2014,7 +2096,7 @@ fn render_highlighted_text(
     let ranges = compute_highlight_ranges(text.as_ref(), tokens);
     if ranges.is_empty() {
         return div()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .text_size(ui_rem(font_size_px))
             .font_weight(weight)
             .text_color(base_color)
@@ -2032,7 +2114,7 @@ fn render_highlighted_text(
     let highlights: Vec<(Range<usize>, HighlightStyle)> =
         ranges.into_iter().map(|r| (r, style)).collect();
     div()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .text_size(ui_rem(font_size_px))
         .font_weight(weight)
         .text_color(base_color)
@@ -2072,11 +2154,11 @@ pub fn render_settings_search_pane(
         .mx_auto()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(14.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
@@ -2100,7 +2182,7 @@ pub fn render_settings_search_pane(
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(px(5.0));
+            .gap(ui_rem(5.0));
         for scope in SettingsSearchScope::ALL {
             let cnt = results.scope_count(scope);
             if scope != SettingsSearchScope::All && cnt == 0 {
@@ -2129,9 +2211,9 @@ pub fn render_settings_search_pane(
     let pinned_header = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(content_px))
-        .pt(px(16.0))
-        .pb(px(10.0))
+        .px(ui_rem(content_px))
+        .pt(ui_rem(16.0))
+        .pb(ui_rem(10.0))
         .border_b_1()
         .border_color(theme.divider_hairline)
         .child(header_inner);
@@ -2141,7 +2223,7 @@ pub fn render_settings_search_pane(
         return div()
             .relative()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .h_full()
             .flex()
             .flex_col()
@@ -2150,10 +2232,10 @@ pub fn render_settings_search_pane(
             .child(
                 div()
                     .flex_1()
-                    .min_h(px(0.0))
+                    .min_h(ui_rem(0.0))
                     .w_full()
-                    .px(px(content_px))
-                    .py(px(16.0))
+                    .px(ui_rem(content_px))
+                    .py(ui_rem(16.0))
                     .child(
                         div()
                             .w_full()
@@ -2196,15 +2278,15 @@ pub fn render_settings_search_pane(
     let mut scroll_list = div()
         .id("settings-search-results-scroll")
         .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
+        .min_h(ui_rem(0.0))
+        .min_w(ui_rem(0.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(content_px))
-        .py(px(10.0))
+        .px(ui_rem(content_px))
+        .py(ui_rem(10.0))
         .flex()
         .flex_col()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
 
     let highlight_bg = theme.accent.alpha(if ct.is_light { 0.20 } else { 0.26 });
 
@@ -2231,10 +2313,10 @@ pub fn render_settings_search_pane(
             Some(
                 div()
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(ui_rem(4.0))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -2242,7 +2324,7 @@ pub fn render_settings_search_pane(
                             .text_color(theme.text_muted.alpha(0.80))
                             .child(i18n.msg_shared(AppSettingsKey::SettingsSearchMatchedPrefix)),
                     )
-                    .child(div().flex_1().min_w(px(0.0)).child(render_highlighted_text(
+                    .child(div().flex_1().min_w(ui_rem(0.0)).child(render_highlighted_text(
                         snippet.clone(),
                         tokens,
                         theme.text_muted,
@@ -2330,6 +2412,9 @@ pub fn render_settings_search_pane(
         };
 
         let radius_md = ct.radius_md;
+        let radius_sm = ct.radius_sm;
+        let card_px = ct.metrics.row_pad_x;
+        let card_py = ct.metrics.row_pad_y;
         let card = with_hover_motion(
             ElementId::from(("settings-search-hit-hover", idx)),
             true,
@@ -2338,17 +2423,17 @@ pub fn render_settings_search_pane(
                 let mut row = div()
                     .id(ElementId::from(("settings-search-hit", idx)))
                     .w_full()
-                    .min_w(px(0.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(radius_md))
+                    .min_w(ui_rem(0.0))
+                    .px(ui_rem(card_px))
+                    .py(ui_rem(card_py))
+                    .rounded(ui_rem(radius_md))
                     .bg(lerp_hsla(base_bg, hover_bg, hover_t))
                     .border_1()
                     .border_color(lerp_hsla(base_border, hover_border, hover_t))
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(ui_rem(10.0))
                     .on_click(move |_, window, cx| {
                         cb_click(
                             CoreSettingsSearchAction::ActivateResult(jump.clone()),
@@ -2361,7 +2446,7 @@ pub fn render_settings_search_pane(
                             .w(ui_rem(26.0))
                             .h(ui_rem(26.0))
                             .flex_shrink_0()
-                            .rounded(px(6.0))
+                            .rounded(ui_rem(radius_sm))
                             .bg(icon_bg)
                             .flex()
                             .items_center()
@@ -2371,10 +2456,10 @@ pub fn render_settings_search_pane(
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .flex()
                             .flex_col()
-                            .gap(px(1.5))
+                            .gap(ui_rem(1.5))
                             .child(title_el)
                             .child(breadcrumb_el)
                             .children(subtitle_el),
@@ -2409,8 +2494,8 @@ pub fn render_settings_search_pane(
                 .max_w(ui_rem(content_max_width))
                 .mx_auto()
                 .flex_shrink_0()
-                .pt(px(6.0))
-                .pb(px(4.0))
+                .pt(ui_rem(6.0))
+                .pb(ui_rem(4.0))
                 .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
                 .child(
@@ -2425,7 +2510,7 @@ pub fn render_settings_search_pane(
     div()
         .relative()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .h_full()
         .flex()
         .flex_col()
@@ -2452,24 +2537,24 @@ pub fn render_search_context_banner(
 
     let mut row = div()
         .w_full()
-        .min_w(px(0.0))
-        .mb(px(12.0))
-        .px(px(10.0))
-        .py(px(7.0))
-        .rounded(px(ct.radius_md))
+        .min_w(ui_rem(0.0))
+        .mb(ui_rem(12.0))
+        .px(ui_rem(ct.metrics.row_pad_x))
+        .py(ui_rem(ct.metrics.row_pad_y))
+        .rounded(ui_rem(ct.radius_md))
         .bg(theme.accent_subtle_bg)
         .border_1()
         .border_color(theme.accent.alpha(0.32))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     Button::new(
                         "settings-search-back-btn",
@@ -2507,7 +2592,7 @@ pub fn render_search_context_banner(
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(px(4.0));
+            .gap(ui_rem(4.0));
         for (idx, (anchor_id, label)) in anchors.into_iter().take(6).enumerate() {
             let is_cur = active_highlight
                 .is_some_and(|h| h.tab_id == active_tab && h.anchor_id == anchor_id);
@@ -2562,8 +2647,8 @@ pub(crate) fn wrap_highlighted_section(
     let mut box_el = div()
         .relative()
         .w_full()
-        .min_w(px(0.0))
-        .rounded(px(theme.components.radius_md + 2.0))
+        .min_w(ui_rem(0.0))
+        .rounded(ui_rem(theme.components.radius_md + 2.0))
         .bg(theme.accent.alpha(if theme.components.is_light {
             0.05
         } else {
@@ -2571,14 +2656,14 @@ pub(crate) fn wrap_highlighted_section(
         }))
         .border_1()
         .border_color(theme.accent.alpha(0.55))
-        .p(px(8.0))
+        .p(ui_rem(8.0))
         .child(
             div()
                 .absolute()
-                .left(px(0.0))
-                .top(px(8.0))
-                .bottom(px(8.0))
-                .w(px(3.0))
+                .left(ui_rem(0.0))
+                .top(ui_rem(8.0))
+                .bottom(ui_rem(8.0))
+                .w(ui_rem(3.0))
                 .rounded_full()
                 .bg(theme.accent),
         )
@@ -2889,6 +2974,50 @@ mod tests {
                 .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("typography")),
             "expected Chinese query '连字' to hit typography in EN locale"
         );
+
+        // Bilingual ranking parity: English query "scrollback" must rank Terminal -> Scrollback
+        // #1 over the "Clear Scrollback" keybinding in BOTH English and Chinese locales.
+        let mut sb_commands = CommandRegistry::new();
+        sb_commands.register(
+            CommandSpec::new("terminal.clear_scrollback", "pawsh.core", "Clear Scrollback")
+                .with_description("Clear scrollback buffer")
+                .with_category("Terminal"),
+        );
+        for locale in [Locale::En, Locale::ZhCn] {
+            let i18n_loc = test_snapshot_for_locale(locale);
+            let loc_view = WorkspaceRenderView {
+                i18n: &i18n_loc,
+                commands: &sb_commands,
+                ..view
+            };
+            let loc_ctx = make_search_context(
+                &loc_view,
+                &ui_ext,
+                &kb_cfg,
+                &[],
+                &ws_cfg,
+                &win_cfg,
+                &ui_cfg,
+                &log_cfg,
+                log_dir,
+                &profiles,
+                &upd_snap,
+                &upd_cfg,
+            );
+            let mut loc_search = CoreSettingsSearchUiState::default();
+            loc_search.search_input.set_text("scrollback");
+            let r_sb = loc_search.evaluate(&loc_ctx);
+            let top = r_sb
+                .displayed
+                .first()
+                .expect("scrollback search should return hits");
+            assert_eq!(
+                top.tab_id, TAB_TERMINAL,
+                "expected 'scrollback' top hit to be terminal tab in {locale:?}, got {:?}",
+                r_sb.displayed.iter().take(3).collect::<Vec<_>>()
+            );
+            assert_eq!(top.anchor_id.as_deref(), Some("scrollback"));
+        }
 
         // Inactive plugin match
         search_ui.search_input.set_text("sftp");

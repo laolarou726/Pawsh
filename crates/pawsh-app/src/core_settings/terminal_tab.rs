@@ -10,7 +10,7 @@ use crate::terminal_pane::font_plan::{
 use gpui_kit::{
     AnyElement, App, BorrowAppContext, Bounds, Font, FontWeight, Global, InteractiveElement,
     IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Styled, Window, div,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, NumericStepper, SectionHeader,
@@ -488,7 +488,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(ui_rem(16.0))
         .child(wrap(
             "language",
             render_language_section(ui_settings, i18n, theme, motion, on_action),
@@ -519,7 +519,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(SectionHeader::new(
                     i18n.msg_shared(AppSettingsKey::CursorSection),
                     comp,
@@ -780,7 +780,7 @@ fn render_clipboard_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             i18n.msg_shared(AppSettingsKey::ClipboardSection),
             comp,
@@ -804,7 +804,7 @@ fn render_font_ligatures_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for (idx, &(tag, label_key)) in OPENTYPE_FEATURE_CHIPS.iter().enumerate() {
         let active = terminal.font_features.iter().any(|f| f == tag);
         let current_features = terminal.font_features.clone();
@@ -889,14 +889,14 @@ fn render_font_ligatures_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_stretch()
-                .gap(px(6.0))
-                .child(div().flex_1().min_w(px(0.0)).child(features_input))
+                .gap(ui_rem(6.0))
+                .child(div().flex_1().min_w(ui_rem(0.0)).child(features_input))
                 .child(div().flex_shrink_0().child(apply_features_btn)),
         )
         .child(feature_chips);
@@ -968,7 +968,7 @@ fn render_paste_safety_section(
 
     let threshold_disabled = !safety.confirm_multiline;
     let threshold_presets: [usize; 4] = [2, 3, 5, 10];
-    let mut preset_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut preset_chips = div().flex().items_center().flex_wrap().gap(ui_rem(5.0));
     for (idx, lines) in threshold_presets.into_iter().enumerate() {
         let label = i18n.fmt_shared(AppSettingsKey::paste_safety_lines(lines));
         preset_chips = preset_chips.child(
@@ -1010,25 +1010,25 @@ fn render_paste_safety_section(
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
-                .pl(px(26.0))
-                .pr(px(12.0))
-                .py(px(9.0))
+                .min_w(ui_rem(0.0))
+                .pl(ui_rem(comp.metrics.row_indent_pl))
+                .pr(ui_rem(comp.metrics.row_pad_x))
+                .py(ui_rem(comp.metrics.row_pad_y))
                 .flex()
                 .flex_col()
-                .gap(px(7.0))
+                .gap(ui_rem(7.0))
                 .child(
                     div()
                         .w_full()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .gap(ui_rem(12.0))
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if threshold_disabled {
@@ -1123,7 +1123,7 @@ fn render_paste_safety_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             i18n.msg_shared(AppSettingsKey::PasteSafetySection),
             comp,
@@ -1263,8 +1263,8 @@ fn render_audio_bell_section(
                     .w_full()
                     .flex()
                     .items_stretch()
-                    .gap(px(6.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(path_input))
+                    .gap(ui_rem(6.0))
+                    .child(div().flex_1().min_w(ui_rem(0.0)).child(path_input))
                     .child(div().flex_shrink_0().child(apply_path_btn)),
             )
             .motion(*motion),
@@ -1275,7 +1275,7 @@ fn render_audio_bell_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             i18n.msg_shared(AppSettingsKey::AudioBellSection),
             comp,
@@ -1357,7 +1357,7 @@ fn render_window_and_title_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             i18n.msg_shared(AppSettingsKey::WindowSection),
             comp,
@@ -1407,15 +1407,19 @@ fn render_language_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::LanguageSection), comp)
                 .trailing(badge),
         )
         .child(
-            SettingsGroup::new(comp)
-                .motion(*motion)
-                .child(div().w_full().px(px(12.0)).py(px(10.0)).child(segmented)),
+            SettingsGroup::new(comp).motion(*motion).child(
+                div()
+                    .w_full()
+                    .px(ui_rem(comp.metrics.row_pad_x))
+                    .py(ui_rem(comp.metrics.row_pad_y + 2.0))
+                    .child(segmented),
+            ),
         )
         .into_any_element()
 }
@@ -1459,7 +1463,7 @@ fn render_default_profile_section(
         .w_full()
         .max_h(ui_rem(220.0))
         .overflow_y_scroll()
-        .rounded(px(comp.radius_md))
+        .rounded(ui_rem(comp.radius_md))
         .bg(theme.control_bg)
         .border_1()
         .border_color(theme.subtle_border)
@@ -1492,12 +1496,12 @@ fn render_default_profile_section(
                 .id("profile-default-auto")
                 .w_full()
                 .min_h(ui_rem(34.0))
-                .px(px(9.0))
-                .py(px(6.0))
+                .px(ui_rem(9.0))
+                .py(ui_rem(6.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .bg(lerp_hsla(auto_base_bg, auto_hover_bg, hover_t))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
@@ -1508,8 +1512,8 @@ fn render_default_profile_section(
                         .flex_1()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
-                        .min_w(px(0.0))
+                        .gap(ui_rem(7.0))
+                        .min_w(ui_rem(0.0))
                         .child(render_icon(
                             IconName::Terminal,
                             13.0,
@@ -1518,7 +1522,7 @@ fn render_default_profile_section(
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(11.5))
                                 .font_weight(if is_auto {
                                     FontWeight::SEMIBOLD
@@ -1547,8 +1551,8 @@ fn render_default_profile_section(
         list = list.child(
             div()
                 .w_full()
-                .px(px(9.0))
-                .py(px(8.0))
+                .px(ui_rem(9.0))
+                .py(ui_rem(8.0))
                 .border_t_1()
                 .border_color(theme.divider_hairline)
                 .text_size(ui_rem(11.0))
@@ -1602,14 +1606,14 @@ fn render_default_profile_section(
                         .id(("profile-default-row", idx))
                         .w_full()
                         .min_h(ui_rem(34.0))
-                        .px(px(9.0))
-                        .py(px(6.0))
+                        .px(ui_rem(9.0))
+                        .py(ui_rem(6.0))
                         .border_t_1()
                         .border_color(divider_hairline)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(ui_rem(8.0))
                         .bg(lerp_hsla(row_base_bg, row_hover_bg, hover_t))
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
@@ -1623,9 +1627,9 @@ fn render_default_profile_section(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
+                                .gap(ui_rem(7.0))
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .child(render_icon(
                                     crate::workbench::titlebar::local_profile_icon(profile_kind),
                                     13.0,
@@ -1634,7 +1638,7 @@ fn render_default_profile_section(
                                 .child(
                                     div()
                                         .flex_1()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .text_size(ui_rem(11.5))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
@@ -1670,7 +1674,7 @@ fn render_default_profile_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(header)
         .child(list.smooth_scroll())
         .into_any_element()
@@ -1819,7 +1823,7 @@ fn render_working_dir_section(
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(browse_btn);
 
         if has_saved {
@@ -1844,14 +1848,14 @@ fn render_working_dir_section(
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
                     .w_full()
                     .flex()
                     .items_stretch()
-                    .gap(px(6.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(dir_input))
+                    .gap(ui_rem(6.0))
+                    .child(div().flex_1().min_w(ui_rem(0.0)).child(dir_input))
                     .child(div().flex_shrink_0().child(apply_btn)),
             )
             .child(action_row);
@@ -1862,16 +1866,16 @@ fn render_working_dir_section(
                 div()
                     .id("working-dir-error-hint")
                     .w_full()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(comp.radius_sm))
+                    .px(ui_rem(8.0))
+                    .py(ui_rem(6.0))
+                    .rounded(ui_rem(comp.radius_sm))
                     .bg(bg)
                     .border_1()
                     .border_color(border)
                     .flex()
                     .items_start()
-                    .gap(px(6.0))
-                    .child(div().flex_shrink_0().pt(px(1.0)).child(render_icon(
+                    .gap(ui_rem(6.0))
+                    .child(div().flex_shrink_0().pt(ui_rem(1.0)).child(render_icon(
                         IconName::AlertCircle,
                         ICON_SM,
                         fg,
@@ -1879,7 +1883,7 @@ fn render_working_dir_section(
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.0))
                             .text_color(fg)
                             .child(err_msg.clone()),
@@ -1893,7 +1897,7 @@ fn render_working_dir_section(
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(ui_rem(5.0))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1902,7 +1906,7 @@ fn render_working_dir_section(
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.0))
                             .text_color(fg)
                             .child(status_msg.clone()),
@@ -1929,7 +1933,7 @@ fn render_working_dir_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             i18n.msg_shared(AppSettingsKey::WorkingDirSection),
             comp,
@@ -1970,7 +1974,7 @@ fn render_font_fallback_section(
     let chain_len = chain.len();
     let mut chain_list = div()
         .w_full()
-        .rounded(px(8.0))
+        .rounded(ui_rem(comp.radius_md))
         .bg(theme.control_bg)
         .border_1()
         .border_color(theme.subtle_border)
@@ -2011,8 +2015,8 @@ fn render_font_fallback_section(
                 let mut row = div()
                     .id(("font-chain-row", idx))
                     .w_full()
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .px(ui_rem(8.0))
+                    .py(ui_rem(6.0))
                     .bg(lerp_hsla(
                         gpui_kit::transparent_black(),
                         font_row_hover_bg,
@@ -2021,19 +2025,19 @@ fn render_font_fallback_section(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .child(
                                 div()
                                     .w(ui_rem(18.0))
                                     .h(ui_rem(18.0))
-                                    .rounded(px(5.0))
+                                    .rounded(ui_rem(5.0))
                                     .flex_shrink_0()
                                     .bg(if is_primary {
                                         row_bg_primary
@@ -2051,14 +2055,14 @@ fn render_font_fallback_section(
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.0))
+                                    .min_w(ui_rem(0.0))
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(ui_rem(6.0))
                                     .child(
                                         div()
-                                            .min_w(px(0.0))
+                                            .min_w(ui_rem(0.0))
                                             .text_size(ui_rem(12.0))
                                             .font_weight(if is_primary {
                                                 FontWeight::SEMIBOLD
@@ -2083,7 +2087,7 @@ fn render_font_fallback_section(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(2.0))
+                            .gap(ui_rem(2.0))
                             .flex_shrink_0()
                             .child(
                                 IconButton::new(
@@ -2211,15 +2215,15 @@ fn render_font_fallback_section(
         .w_full()
         .flex()
         .items_stretch()
-        .gap(px(6.0))
-        .child(div().flex_1().min_w(px(0.0)).child(font_input_field))
+        .gap(ui_rem(6.0))
+        .child(div().flex_1().min_w(ui_rem(0.0)).child(font_input_field))
         .child(div().flex_shrink_0().child(add_btn));
 
     let preset_groups = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(render_preset_group(
             0,
             i18n.msg_shared(AppSettingsKey::FontGroupIcon),
@@ -2254,7 +2258,7 @@ fn render_font_fallback_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(header)
         .child(chain_list)
         .child(add_row)
@@ -2273,7 +2277,7 @@ fn render_preset_group(
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let mut chips = div().w_full().flex().flex_wrap().gap(px(5.0));
+    let mut chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
     for (idx, &preset) in presets.iter().enumerate() {
         let already_added = active_chain.iter().any(|f| f.eq_ignore_ascii_case(preset));
         let cb = on_action.clone();
@@ -2306,7 +2310,7 @@ fn render_preset_group(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             div()
                 .text_size(ui_rem(10.5))
@@ -2344,22 +2348,22 @@ fn render_multi_script_specimen(
 
     div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
+        .p(ui_rem(10.0))
+        .rounded(ui_rem(theme.components.radius_md))
         .overflow_hidden()
         .bg(rgb_to_hsla(c.term_bg, 0.92))
         .border_1()
         .border_color(theme.subtle_border)
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(ui_rem(5.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2371,7 +2375,7 @@ fn render_multi_script_specimen(
                 )
                 .child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(10.0))
                         .text_color(rgb_to_hsla(c.term_fg, 0.52))
                         .whitespace_nowrap()
@@ -2387,7 +2391,7 @@ fn render_multi_script_specimen(
                 .text_size(ui_rem(preview_px))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2404,7 +2408,7 @@ fn render_multi_script_specimen(
                 )
                 .child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .whitespace_nowrap()
                         .truncate()
                         .text_color(rgb_to_hsla(c.term_fg, 1.0))
@@ -2419,7 +2423,7 @@ fn render_multi_script_specimen(
                 .text_size(ui_rem(preview_px))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2448,7 +2452,7 @@ fn render_multi_script_specimen(
                 )
                 .child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .whitespace_nowrap()
                         .truncate()
                         .text_color(rgb_to_hsla(ansi.yellow, 1.0))
@@ -2514,7 +2518,7 @@ fn render_font_size_section(
 ) -> AnyElement {
     let comp = &theme.components;
     let presets: [f32; 5] = [11.0, 12.5, 13.5, 15.0, 18.0];
-    let mut chips = div().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut chips = div().flex().items_center().flex_wrap().gap(ui_rem(5.0));
     for (idx, sz) in presets.into_iter().enumerate() {
         let active = (terminal.font_size - sz).abs() < 0.2;
         let cb = on_action.clone();
@@ -2534,24 +2538,24 @@ fn render_font_size_section(
 
     div()
         .w_full()
-        .min_w(px(0.0))
-        .px(ui_rem(12.0))
-        .py(ui_rem(9.0))
+        .min_w(ui_rem(0.0))
+        .px(ui_rem(comp.metrics.row_pad_x))
+        .py(ui_rem(comp.metrics.row_pad_y))
         .flex()
         .flex_col()
-        .gap(px(7.0))
+        .gap(ui_rem(7.0))
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(ui_rem(12.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
@@ -2597,7 +2601,7 @@ fn render_line_height_section(
 ) -> AnyElement {
     let comp = &theme.components;
     let presets: [f32; 5] = [1.10, 1.20, 1.28, 1.45, 1.65];
-    let mut chips = div().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut chips = div().flex().items_center().flex_wrap().gap(ui_rem(5.0));
     for (idx, lh) in presets.into_iter().enumerate() {
         let active = (terminal.line_height - lh).abs() < 0.025;
         let cb = on_action.clone();
@@ -2617,24 +2621,24 @@ fn render_line_height_section(
 
     div()
         .w_full()
-        .min_w(px(0.0))
-        .px(ui_rem(12.0))
-        .py(ui_rem(9.0))
+        .min_w(ui_rem(0.0))
+        .px(ui_rem(comp.metrics.row_pad_x))
+        .py(ui_rem(comp.metrics.row_pad_y))
         .flex()
         .flex_col()
-        .gap(px(7.0))
+        .gap(ui_rem(7.0))
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(ui_rem(12.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
@@ -2706,26 +2710,26 @@ fn render_cursor_style_section(
             };
             let geometric_glyph: AnyElement = match shape {
                 CursorShape::Block => div()
-                    .w(px(7.0))
-                    .h(px(12.0))
+                    .w(ui_rem(7.0))
+                    .h(ui_rem(12.0))
                     .flex_shrink_0()
-                    .rounded(px(1.5))
+                    .rounded(ui_rem(1.5))
                     .bg(glyph_color)
                     .into_any_element(),
                 CursorShape::Beam => div()
-                    .w(px(2.0))
-                    .h(px(13.0))
+                    .w(ui_rem(2.0))
+                    .h(ui_rem(13.0))
                     .flex_shrink_0()
-                    .rounded(px(1.0))
+                    .rounded(ui_rem(1.0))
                     .bg(glyph_color)
                     .into_any_element(),
                 _ => div()
-                    .w(px(9.0))
-                    .h(px(12.0))
+                    .w(ui_rem(9.0))
+                    .h(ui_rem(12.0))
                     .flex_shrink_0()
                     .flex()
                     .items_end()
-                    .child(div().w_full().h(px(2.0)).rounded(px(1.0)).bg(glyph_color))
+                    .child(div().w_full().h(ui_rem(2.0)).rounded(ui_rem(1.0)).bg(glyph_color))
                     .into_any_element(),
             };
             SegmentedItem::new(label).leading(geometric_glyph)
@@ -2797,7 +2801,7 @@ fn render_cursor_blink_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for (idx, ms) in rate_presets.into_iter().enumerate() {
         let cb = on_action.clone();
         rate_chips = rate_chips.child(
@@ -2871,7 +2875,7 @@ fn render_scrollback_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for (idx, (lines, label)) in presets.into_iter().enumerate() {
         let cb = on_action.clone();
         chips = chips.child(
@@ -2889,16 +2893,20 @@ fn render_scrollback_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::ScrollbackSection), comp).trailing(
                 i18n.fmt_shared(AppSettingsKey::scrollback_lines(terminal.scrollback_lines)),
             ),
         )
         .child(
-            SettingsGroup::new(comp)
-                .motion(*motion)
-                .child(div().w_full().px(px(12.0)).py(px(10.0)).child(chips)),
+            SettingsGroup::new(comp).motion(*motion).child(
+                div()
+                    .w_full()
+                    .px(ui_rem(comp.metrics.row_pad_x))
+                    .py(ui_rem(comp.metrics.row_pad_y + 2.0))
+                    .child(chips),
+            ),
         )
         .into_any_element()
 }
@@ -2929,7 +2937,7 @@ fn render_logging_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for (idx, (lvl, key)) in levels.into_iter().enumerate() {
         let cb = on_action.clone();
         level_chips = level_chips.child(
@@ -3041,7 +3049,7 @@ fn render_logging_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(browse_btn)
         .child(open_btn);
 
@@ -3067,14 +3075,14 @@ fn render_logging_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_stretch()
-                .gap(px(6.0))
-                .child(div().flex_1().min_w(px(0.0)).child(log_dir_input))
+                .gap(ui_rem(6.0))
+                .child(div().flex_1().min_w(ui_rem(0.0)).child(log_dir_input))
                 .child(div().flex_shrink_0().child(apply_btn)),
         )
         .child(action_row);
@@ -3085,16 +3093,16 @@ fn render_logging_section(
             div()
                 .id("log-dir-error-hint")
                 .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(comp.radius_sm))
+                .px(ui_rem(8.0))
+                .py(ui_rem(6.0))
+                .rounded(ui_rem(comp.radius_sm))
                 .bg(bg)
                 .border_1()
                 .border_color(border)
                 .flex()
                 .items_start()
-                .gap(px(6.0))
-                .child(div().flex_shrink_0().pt(px(1.0)).child(render_icon(
+                .gap(ui_rem(6.0))
+                .child(div().flex_shrink_0().pt(ui_rem(1.0)).child(render_icon(
                     IconName::AlertCircle,
                     ICON_SM,
                     fg,
@@ -3102,7 +3110,7 @@ fn render_logging_section(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .text_color(fg)
                         .child(err_msg.clone()),
@@ -3116,7 +3124,7 @@ fn render_logging_section(
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -3125,7 +3133,7 @@ fn render_logging_section(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .text_color(fg)
                         .child(status_msg.clone()),
@@ -3191,7 +3199,7 @@ fn render_logging_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::LoggingSection), comp)
                 .trailing(i18n.msg_shared(active_level_key)),
@@ -3212,7 +3220,7 @@ fn render_setup_wizard_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::OobeSection), comp)
                 .trailing_element(

@@ -4,7 +4,7 @@
 use crate::i18n::DesktopKey;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, IconButton, SectionHeader,
@@ -109,6 +109,9 @@ pub fn render_desktop_toolbar(
 ) -> AnyElement {
     let theme = props.theme;
     let comp = &theme.components;
+    let m = comp.metrics;
+    let toolbar_h = m.desktop_toolbar_h;
+    let btn_box = m.desktop_toolbar_btn;
     let i18n = props.i18n;
     let motion = props.motion;
 
@@ -116,8 +119,8 @@ pub fn render_desktop_toolbar(
         let expand_cb = Rc::clone(on_action);
         return div()
             .absolute()
-            .top(px(6.0))
-            .right(px(8.0))
+            .top(ui_rem(6.0))
+            .right(ui_rem(8.0))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -127,7 +130,7 @@ pub fn render_desktop_toolbar(
                     comp,
                 )
                 .variant(ButtonVariant::Secondary)
-                .box_size(24.0)
+                .box_size(btn_box)
                 .icon_size(ICON_SM)
                 .tooltip(i18n.msg_shared(DesktopKey::ToolbarExpand))
                 .motion(motion)
@@ -195,9 +198,9 @@ pub fn render_desktop_toolbar(
     if !hud_text.is_empty() {
         left = left.child(
             div()
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
+                .px(ui_rem(6.0))
+                .py(ui_rem(1.0))
+                .rounded(ui_rem(comp.radius_xs))
                 .bg(theme.control_bg)
                 .text_size(ui_rem(10.5))
                 .text_color(theme.text_muted)
@@ -242,7 +245,7 @@ pub fn render_desktop_toolbar(
         comp,
     )
     .variant(ButtonVariant::Ghost)
-    .box_size(24.0)
+    .box_size(btn_box)
     .icon_size(ICON_SM)
     .active(props.live.view_only)
     .tooltip(i18n.msg_shared(DesktopKey::ToolbarViewOnly))
@@ -261,7 +264,7 @@ pub fn render_desktop_toolbar(
     let cap_cb = Rc::clone(on_action);
     let cap_btn = IconButton::new(("desktop-tb-cap", sid_u64), IconName::Keyboard, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(24.0)
+        .box_size(btn_box)
         .icon_size(ICON_SM)
         .active(props.live.capture_all_keys)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarCaptureKeys))
@@ -294,7 +297,7 @@ pub fn render_desktop_toolbar(
     let clip_cb = Rc::clone(on_action);
     let clip_btn = IconButton::new(("desktop-tb-clip", sid_u64), IconName::ClipboardPaste, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(24.0)
+        .box_size(btn_box)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarClipboardType))
         .motion(motion)
@@ -304,7 +307,7 @@ pub fn render_desktop_toolbar(
     let refresh_cb = Rc::clone(on_action);
     let refresh_btn = IconButton::new(("desktop-tb-refresh", sid_u64), IconName::RefreshCw, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(24.0)
+        .box_size(btn_box)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarRefresh))
         .motion(motion)
@@ -314,7 +317,7 @@ pub fn render_desktop_toolbar(
     let reconnect_cb = Rc::clone(on_action);
     let reconnect_btn = IconButton::new(("desktop-tb-reconn", sid_u64), IconName::RotateCcw, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(24.0)
+        .box_size(btn_box)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarReconnect))
         .motion(motion)
@@ -324,7 +327,7 @@ pub fn render_desktop_toolbar(
     let drawer_cb = Rc::clone(on_action);
     let drawer_btn = IconButton::new(("desktop-tb-drawer", sid_u64), IconName::Sliders, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(24.0)
+        .box_size(btn_box)
         .icon_size(ICON_SM)
         .active(props.settings_open)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarLiveSettings))
@@ -335,7 +338,7 @@ pub fn render_desktop_toolbar(
     let collapse_cb = Rc::clone(on_action);
     let collapse_btn = IconButton::new(("desktop-tb-hide", sid_u64), IconName::ChevronUp, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(24.0)
+        .box_size(btn_box)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarCollapse))
         .motion(motion)
@@ -346,7 +349,7 @@ pub fn render_desktop_toolbar(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(3.0))
+        .gap(ui_rem(3.0))
         .child(scale_btn)
         .child(vo_btn)
         .child(cap_btn)
@@ -359,9 +362,9 @@ pub fn render_desktop_toolbar(
 
     div()
         .w_full()
-        .h(ui_rem(DESKTOP_TOOLBAR_HEIGHT))
+        .h(ui_rem(toolbar_h))
         .flex_shrink_0()
-        .px(px(10.0))
+        .px(ui_rem(10.0))
         .bg(theme.elevated)
         .border_b_1()
         .border_color(theme.divider_hairline)
@@ -369,7 +372,7 @@ pub fn render_desktop_toolbar(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(left)
@@ -385,6 +388,7 @@ pub fn render_special_keys_bar(
     on_action: &DesktopActionCallback,
 ) -> AnyElement {
     let comp = &theme.components;
+    let toolbar_h = comp.metrics.desktop_toolbar_h;
     let combos: [(&str, DesktopSpecialKeyCombo); 6] = [
         ("Ctrl+Alt+Del", DesktopSpecialKeyCombo::CtrlAltDel),
         ("Ctrl+Alt+End", DesktopSpecialKeyCombo::CtrlAltEnd),
@@ -395,12 +399,12 @@ pub fn render_special_keys_bar(
     ];
     let mut row = div()
         .absolute()
-        .top(ui_rem(DESKTOP_TOOLBAR_HEIGHT + 4.0))
+        .top(ui_rem(toolbar_h + 4.0))
         .left(ui_rem(10.0))
         .right(ui_rem(10.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(8.0))
+        .px(ui_rem(8.0))
+        .py(ui_rem(6.0))
+        .rounded(ui_rem(comp.radius_md))
         .bg(theme.modal_bg)
         .border_1()
         .border_color(theme.overlay_border)
@@ -409,7 +413,7 @@ pub fn render_special_keys_bar(
         .flex_row()
         .flex_wrap()
         .justify_end()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -486,7 +490,7 @@ pub fn render_connection_overlay(
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(render_icon(
             IconName::for_transport(&target.transport_id),
             22.0,
@@ -517,7 +521,7 @@ pub fn render_connection_overlay(
     if show_reconnect {
         let cb = Rc::clone(on_action);
         card_body = card_body.child(
-            div().pt(px(4.0)).child(
+            div().pt(ui_rem(4.0)).child(
                 Button::new(
                     ("desktop-ov-reconn", session_id.as_u64()),
                     i18n.msg_shared(DesktopKey::ToolbarReconnect),
@@ -585,21 +589,22 @@ pub fn render_live_settings_drawer(
     };
 
     // Header
+    let m = comp.metrics;
     let header = div()
         .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
+        .px(ui_rem(m.row_pad_x))
+        .py(ui_rem(m.row_pad_y))
         .border_b_1()
         .border_color(theme.divider_hairline)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
@@ -608,7 +613,7 @@ pub fn render_live_settings_drawer(
         .child(
             IconButton::new(("desktop-drawer-close", sid_u64), IconName::Close, comp)
                 .variant(ButtonVariant::Ghost)
-                .box_size(24.0)
+                .box_size(m.desktop_toolbar_btn)
                 .icon_size(ICON_SM)
                 .motion(motion)
                 .on_click(on_close),
@@ -1025,14 +1030,14 @@ pub fn render_live_settings_drawer(
     let mut body = div()
         .id(("desktop-drawer-scroll", sid_u64))
         .flex_1()
-        .min_h(px(0.0))
+        .min_h(ui_rem(0.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(12.0))
-        .py(px(10.0))
+        .px(ui_rem(m.row_pad_x))
+        .py(ui_rem(m.row_pad_y))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(m.row_gap_h))
         .child(SectionHeader::new(
             i18n.msg_shared(DesktopKey::SectionDisplay),
             comp,
@@ -1066,7 +1071,7 @@ pub fn render_live_settings_drawer(
         .top(ui_rem(if props.toolbar_collapsed {
             0.0
         } else {
-            DESKTOP_TOOLBAR_HEIGHT
+            m.desktop_toolbar_h
         }))
         .right_0()
         .bottom_0()

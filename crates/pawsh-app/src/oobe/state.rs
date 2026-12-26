@@ -8,7 +8,8 @@
 use crate::oobe::i18n::{OobeKey, ensure_oobe_i18n_registered};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
-    CursorBlinkStyle, Locale, RgbColor, SurfaceStyle, ThemePalette, ThemeTone, set_global_locale,
+    CursorBlinkStyle, Locale, RgbColor, SurfaceStyle, SystemHighContrast, ThemePalette, ThemeTone,
+    set_global_locale,
 };
 use pawsh_ui::motion::{
     MotionPolicy, MotionPreset, MotionSettings, ReducedMotionMode, detect_os_reduce_motion,
@@ -798,6 +799,8 @@ pub fn default_theme_options() -> Vec<OobeThemeOption> {
         vec![
             OobeThemeOption::from_palette(ThemePalette::core_default()),
             OobeThemeOption::from_palette(ThemePalette::core_light_default()),
+            OobeThemeOption::from_palette(ThemePalette::core_high_contrast_dark()),
+            OobeThemeOption::from_palette(ThemePalette::core_high_contrast_light()),
         ]
     }
 }
@@ -1216,6 +1219,8 @@ pub struct OobeLaunchConfig {
     pub system_tone: ThemeTone,
     /// Detected OS system accent color (when available on the host OS).
     pub system_accent: Option<RgbColor>,
+    /// Detected OS High Contrast accessibility state (when active on the host OS).
+    pub system_high_contrast: SystemHighContrast,
     /// Pre-loaded `[plugins.settings."pawsh.themes"].use_system_accent` flag.
     pub initial_use_system_accent: bool,
     /// Optional explicit theme catalog; defaults to [`default_theme_options`] when empty.
@@ -1241,6 +1246,7 @@ impl Default for OobeLaunchConfig {
             initial_locale: None,
             system_tone: ThemeTone::Dark,
             system_accent: None,
+            system_high_contrast: SystemHighContrast::inactive(),
             initial_use_system_accent: false,
             themes: default_theme_options(),
             plugins: None,
@@ -1272,6 +1278,7 @@ impl OobeLaunchConfig {
             initial_locale: config.ui.locale,
             system_tone,
             system_accent: pawsh_ui::detect_system_accent(),
+            system_high_contrast: pawsh_ui::detect_system_high_contrast_cached(),
             initial_use_system_accent,
             themes: default_theme_options(),
             plugins: None,
@@ -1362,16 +1369,46 @@ impl OobeState {
         } else {
             config.themes
         };
-        let dark_theme_id = themes
-            .iter()
-            .find(|t| t.tone == ThemeTone::Dark)
-            .or_else(|| themes.first())
-            .map_or_else(|| ThemePalette::core_default().id, |t| t.id.clone());
-        let light_theme_id = themes
-            .iter()
-            .find(|t| t.tone == ThemeTone::Light)
-            .or_else(|| themes.first())
-            .map_or_else(|| ThemePalette::core_light_default().id, |t| t.id.clone());
+        let prefer_hc = config.system_high_contrast.active;
+        let effective_tone = config
+            .system_high_contrast
+            .effective_tone(config.system_tone);
+        let dark_theme_id = if prefer_hc {
+            themes
+                .iter()
+                .find(|t| t.tone == ThemeTone::Dark && t.palette.high_contrast)
+                .or_else(|| themes.iter().find(|t| t.tone == ThemeTone::Dark))
+                .or_else(|| themes.first())
+                .map_or_else(
+                    || ThemePalette::core_high_contrast_dark().id,
+                    |t| t.id.clone(),
+                )
+        } else {
+            themes
+                .iter()
+                .find(|t| t.tone == ThemeTone::Dark && !t.palette.high_contrast)
+                .or_else(|| themes.iter().find(|t| t.tone == ThemeTone::Dark))
+                .or_else(|| themes.first())
+                .map_or_else(|| ThemePalette::core_default().id, |t| t.id.clone())
+        };
+        let light_theme_id = if prefer_hc {
+            themes
+                .iter()
+                .find(|t| t.tone == ThemeTone::Light && t.palette.high_contrast)
+                .or_else(|| themes.iter().find(|t| t.tone == ThemeTone::Light))
+                .or_else(|| themes.first())
+                .map_or_else(
+                    || ThemePalette::core_high_contrast_light().id,
+                    |t| t.id.clone(),
+                )
+        } else {
+            themes
+                .iter()
+                .find(|t| t.tone == ThemeTone::Light && !t.palette.high_contrast)
+                .or_else(|| themes.iter().find(|t| t.tone == ThemeTone::Light))
+                .or_else(|| themes.first())
+                .map_or_else(|| ThemePalette::core_light_default().id, |t| t.id.clone())
+        };
 
         let plugins = config.plugins.unwrap_or_else(compiled_plugin_options);
 
@@ -1379,7 +1416,7 @@ impl OobeState {
             step: OobeStep::Language,
             locale: config.initial_locale,
             appearance_mode: OobeAppearanceMode::FollowSystem,
-            system_tone: config.system_tone,
+            system_tone: effective_tone,
             system_accent: config.system_accent,
             follow_preview_tone: None,
             themes,
@@ -1631,6 +1668,7 @@ impl OobeState {
     pub fn preview_palette(&self) -> ThemePalette {
         let mut base = self.active_base_palette();
         if self.use_system_accent
+            && !base.high_contrast
             && let Some(sys_accent) = self.system_accent
         {
             base = base.with_accent(sys_accent);
@@ -1787,6 +1825,7 @@ mod tests {
             initial_locale: None,
             system_tone: ThemeTone::Dark,
             system_accent: Some(RgbColor::from_u32(0x0078D4)),
+            system_high_contrast: SystemHighContrast::inactive(),
             initial_use_system_accent: false,
             themes: default_theme_options(),
             plugins: Some(full_catalog_plugin_options()),
@@ -2026,6 +2065,7 @@ mod tests {
                 window_close_behavior: pawsh_config::WindowCloseBehavior::default(),
                 active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
                 ui_scale: 1.0,
+                ui_density: pawsh_config::UiDensity::default(),
             },
             ..AppConfig::default()
         };
@@ -2361,5 +2401,55 @@ mod tests {
         assert!(!off_ctrl.is_transitioning());
         assert!(off_ctrl.outgoing().is_none());
         assert_eq!(*off_ctrl.current(), OobeStep::Ready);
+    }
+
+    #[test]
+    fn oobe_seeds_high_contrast_themes_when_system_high_contrast_is_active() {
+        let hc_dark_launch = OobeLaunchConfig {
+            system_high_contrast: SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Dark),
+            },
+            ..OobeLaunchConfig::default()
+        };
+        let state_dark = OobeState::new(hc_dark_launch);
+        assert_eq!(state_dark.system_tone, ThemeTone::Dark);
+        assert!(
+            state_dark
+                .find_theme(&state_dark.dark_theme_id)
+                .is_some_and(|t| t.palette.high_contrast)
+        );
+        assert!(
+            state_dark
+                .find_theme(&state_dark.light_theme_id)
+                .is_some_and(|t| t.palette.high_contrast)
+        );
+        assert!(state_dark.preview_palette().high_contrast);
+
+        let hc_light_launch = OobeLaunchConfig {
+            system_tone: ThemeTone::Dark,
+            system_high_contrast: SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Light),
+            },
+            ..OobeLaunchConfig::default()
+        };
+        let state_light = OobeState::new(hc_light_launch);
+        assert_eq!(state_light.system_tone, ThemeTone::Light);
+        assert!(state_light.preview_palette().high_contrast);
+        assert!(state_light.preview_palette().is_light);
+
+        // Inactive OS HC prefers non-HC defaults even if HC themes exist in catalog.
+        let normal_state = OobeState::new(OobeLaunchConfig::default());
+        assert!(
+            normal_state
+                .find_theme(&normal_state.dark_theme_id)
+                .is_some_and(|t| !t.palette.high_contrast)
+        );
+        assert!(
+            normal_state
+                .find_theme(&normal_state.light_theme_id)
+                .is_some_and(|t| !t.palette.high_contrast)
+        );
     }
 }

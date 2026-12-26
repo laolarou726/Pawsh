@@ -210,6 +210,30 @@ pawsh_core::define_catalog! {
             en: "Reset overall interface scaling back to 100%",
             zh_cn: "将整体界面缩放重置为 100%",
         },
+        CoreUiDensityToggleTitle => "core.ui_density_toggle.title" {
+            en: "Toggle Compact UI Density",
+            zh_cn: "切换紧凑界面风格",
+        },
+        CoreUiDensityToggleDesc => "core.ui_density_toggle.desc" {
+            en: "Switch between Comfortable and Compact UI density",
+            zh_cn: "在标准与紧凑界面风格之间切换",
+        },
+        CoreUiDensityComfortableTitle => "core.ui_density_comfortable.title" {
+            en: "Switch to Comfortable UI",
+            zh_cn: "切换为标准界面风格",
+        },
+        CoreUiDensityComfortableDesc => "core.ui_density_comfortable.desc" {
+            en: "Use generous Comfortable spacing for bars, controls, and dialogs",
+            zh_cn: "在顶栏、状态栏、控件与弹窗中使用舒适的标准间距",
+        },
+        CoreUiDensityCompactTitle => "core.ui_density_compact.title" {
+            en: "Switch to Compact UI",
+            zh_cn: "切换为紧凑界面风格",
+        },
+        CoreUiDensityCompactDesc => "core.ui_density_compact.desc" {
+            en: "Use tighter Compact spacing for bars, controls, and dialogs",
+            zh_cn: "在顶栏、状态栏、控件与弹窗中使用更紧凑的间距",
+        },
         CoreNextTabTitle => "core.next_tab.title" {
             en: "Next Tab",
             zh_cn: "下一个标签页",

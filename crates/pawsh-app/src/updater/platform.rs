@@ -8,7 +8,6 @@ use crate::updater::github::{
 use flate2::read::GzDecoder;
 use reqwest::Client;
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -463,7 +462,7 @@ where
             });
         }
 
-        let actual_sha = bytes_to_lower_hex(&hasher.finalize());
+        let actual_sha = hex::encode(hasher.finalize());
         if actual_sha != expected_sha {
             return Err(UpdateError::ChecksumMismatch {
                 expected: expected_sha,
@@ -503,14 +502,6 @@ fn sanitize_filename(name: &str) -> Option<String> {
         }
         _ => None,
     }
-}
-
-fn bytes_to_lower_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 /// Safely extracts `expected_filename` from a ZIP archive, rejecting traversal and symlinks.
@@ -996,36 +987,16 @@ pub fn reveal_file_in_manager(path: &Path) {
     }
 }
 
-/// Formats a byte count into a compact human-readable string (`B`, `KB`, `MB`).
+/// Formats a byte count into a compact human-readable string (`B`, `KB`, `MB`, `GB`, `TB`).
+#[inline]
 pub fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
+    pawsh_core::format_bytes(bytes)
 }
 
 /// Formats Unix epoch seconds into `YYYY-MM-DD HH:MM UTC` (zero external date crates).
+#[inline]
 pub fn format_epoch_utc(epoch_secs: u64) -> String {
-    let days = (epoch_secs / 86_400).cast_signed();
-    let secs_of_day = epoch_secs % 86_400;
-    let hour = secs_of_day / 3600;
-    let minute = (secs_of_day % 3600) / 60;
-
-    // Howard Hinnant's civil-from-days algorithm
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned();
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02} {hour:02}:{minute:02} UTC")
+    pawsh_core::format_epoch_utc_hm(epoch_secs)
 }
 
 #[cfg(test)]
@@ -1052,9 +1023,7 @@ mod tests {
     }
 
     fn sha256_hex(data: &[u8]) -> String {
-        let mut h = Sha256::new();
-        h.update(data);
-        bytes_to_lower_hex(&h.finalize())
+        hex::encode(Sha256::digest(data))
     }
 
     #[test]
@@ -1426,7 +1395,8 @@ mod tests {
     fn format_bytes_and_epoch_utc_produce_expected_strings() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(2 * 1024 * 1024), "2.00 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
         assert_eq!(format_epoch_utc(0), "1970-01-01 00:00 UTC");
         assert_eq!(format_epoch_utc(1_700_000_000), "2023-11-14 22:13 UTC");
     }

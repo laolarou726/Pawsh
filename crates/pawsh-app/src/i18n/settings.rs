@@ -1095,8 +1095,8 @@ pawsh_core::define_catalog! {
         // Workspace & Window settings tab
         // Workspace & Window tab
         WorkspaceSectionUiScale => "workspace.section.ui_scale" {
-            en: "INTERFACE SCALING",
-            zh_cn: "界面缩放",
+            en: "INTERFACE SCALING & DENSITY",
+            zh_cn: "界面缩放与风格",
         },
         WorkspaceUiScaleTitle => "workspace.ui_scale.title" {
             en: "Overall UI Scale",
@@ -1109,6 +1109,22 @@ pawsh_core::define_catalog! {
         WorkspaceUiScaleReset => "workspace.ui_scale.reset" {
             en: "Reset (100%)",
             zh_cn: "重置 (100%)",
+        },
+        WorkspaceUiDensityTitle => "workspace.ui_density.title" {
+            en: "Interface Density",
+            zh_cn: "界面紧凑风格",
+        },
+        WorkspaceUiDensityDesc => "workspace.ui_density.desc" {
+            en: "Choose Comfortable for generous spacing or Compact for tighter bars, controls, and dialogs",
+            zh_cn: "标准模式提供舒适留白；紧凑模式减小顶栏、状态栏、控件与弹窗间距",
+        },
+        WorkspaceUiDensityComfortable => "workspace.ui_density.comfortable" {
+            en: "Comfortable",
+            zh_cn: "标准",
+        },
+        WorkspaceUiDensityCompact => "workspace.ui_density.compact" {
+            en: "Compact",
+            zh_cn: "紧凑",
         },
         WorkspaceSectionSession => "workspace.section.session" {
             en: "WORKSPACE RESTORATION",

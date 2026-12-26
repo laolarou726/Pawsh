@@ -40,8 +40,8 @@ use pawsh_plugin_api::{HostAction, PluginState, SettingsTabDescriptor};
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::icons::{ICON_TOOLBAR, IconName};
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, UiExtensionRegistry, WhenExt,
-    WorkspaceRenderView,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, UiExtensionRegistry,
+    ViewportScaleMetrics, WhenExt, WorkspaceRenderView,
 };
 pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
 use rustc_hash::FxHasher;
@@ -168,49 +168,46 @@ pub fn ordered_settings_tabs(ui_extensions: &UiExtensionRegistry) -> Vec<&str> {
     out
 }
 
-/// Computes responsive `(modal_width, modal_height, nav_rail_width)` from window viewport size.
+/// Computes responsive `(modal_width, modal_height, nav_rail_width)` in logical viewport pixels
+/// from [`ViewportScaleMetrics`] while clamping cleanly inside the window viewport.
 #[must_use]
-pub fn compute_settings_modal_geometry(viewport_w: f32, viewport_h: f32) -> (f32, f32, f32) {
-    compute_settings_modal_geometry_scaled(viewport_w, viewport_h, 1.0)
-}
-
-/// Computes responsive `(modal_width, modal_height, nav_rail_width)` scaled by `ui_scale`
-/// (`0.75..=2.0`) while clamping cleanly inside the window viewport.
-#[must_use]
-pub fn compute_settings_modal_geometry_scaled(
-    viewport_w: f32,
-    viewport_h: f32,
-    ui_scale: f32,
-) -> (f32, f32, f32) {
-    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
-        ui_scale.clamp(0.75, 2.0)
-    } else {
-        1.0
-    };
-    let modal_w = if viewport_w.is_finite() && viewport_w > 1.0 {
-        let max_fit = (viewport_w - 24.0).max(320.0);
-        (viewport_w - 64.0)
-            .clamp(SETTINGS_MODAL_MIN_WIDTH * s, SETTINGS_MODAL_MAX_WIDTH * s)
+pub fn compute_settings_modal_geometry(metrics: ViewportScaleMetrics) -> (f32, f32, f32) {
+    let scale = metrics.scale;
+    let modal_w = if metrics.has_valid_width() {
+        let vw = metrics.viewport_width_px();
+        let max_fit = (vw - 24.0).max(320.0);
+        (vw - 64.0)
+            .clamp(
+                scale.to_px_f32(SETTINGS_MODAL_MIN_WIDTH),
+                scale.to_px_f32(SETTINGS_MODAL_MAX_WIDTH),
+            )
             .min(max_fit)
     } else {
-        SETTINGS_PANEL_WIDTH * s
+        scale.to_px_f32(SETTINGS_PANEL_WIDTH)
     };
-    let modal_h = if viewport_h.is_finite() && viewport_h > 1.0 {
-        let max_fit = (viewport_h - 24.0).max(280.0);
-        (viewport_h - 72.0)
-            .clamp(SETTINGS_MODAL_MIN_HEIGHT * s, SETTINGS_MODAL_MAX_HEIGHT * s)
+    let modal_h = if metrics.has_valid_height() {
+        let vh = metrics.viewport_height_px();
+        let max_fit = (vh - 24.0).max(280.0);
+        (vh - 72.0)
+            .clamp(
+                scale.to_px_f32(SETTINGS_MODAL_MIN_HEIGHT),
+                scale.to_px_f32(SETTINGS_MODAL_MAX_HEIGHT),
+            )
             .min(max_fit)
     } else {
-        SETTINGS_MODAL_DEFAULT_HEIGHT * s
+        scale.to_px_f32(SETTINGS_MODAL_DEFAULT_HEIGHT)
     };
-    let nav_w = if modal_w < 640.0 * s {
-        SETTINGS_NAV_NARROW_WIDTH * s
-    } else if modal_w < 700.0 * s {
-        SETTINGS_NAV_COMPACT_WIDTH * s
+    let modal_design_w = scale.to_design(modal_w);
+    let nav_design_w = if modal_design_w < 640.0 {
+        SETTINGS_NAV_NARROW_WIDTH
+    } else if modal_design_w < 700.0 {
+        SETTINGS_NAV_COMPACT_WIDTH
     } else {
-        SETTINGS_NAV_WIDTH * s
-    }
-    .min((modal_w * 0.34).max(120.0));
+        SETTINGS_NAV_WIDTH
+    };
+    let nav_w = scale
+        .to_px_f32(nav_design_w)
+        .min((modal_w * 0.34).max(120.0));
     (modal_w, modal_h, nav_w)
 }
 
@@ -308,11 +305,9 @@ pub fn render_core_settings_modal(
     });
     let showing_search_results = has_search_query && settings_search_ui.showing_results;
 
-    let (modal_w, modal_h, nav_w) = compute_settings_modal_geometry_scaled(
-        f32::from(view.viewport_size.width),
-        f32::from(view.viewport_size.height),
-        view.ui_scale(),
-    );
+    let vp_metrics = view.viewport_metrics();
+    let (modal_w, modal_h, nav_w) = compute_settings_modal_geometry(vp_metrics);
+    let dm = comp.metrics;
 
     let search_hint = search_results.as_ref().map_or_else(
         || {
@@ -364,14 +359,14 @@ pub fn render_core_settings_modal(
     let header = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(18.0))
-        .py(px(10.0))
+        .px(ui_rem(dm.settings_header_px))
+        .py(ui_rem(dm.settings_header_py))
         .border_b_1()
         .border_color(theme.divider_hairline)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(ui_rem(12.0))
         .child(
             div()
                 .flex_shrink_0()
@@ -384,7 +379,7 @@ pub fn render_core_settings_modal(
         .child(
             div()
                 .flex_1()
-                .min_w(px(140.0))
+                .min_w(ui_rem(140.0))
                 .max_w(ui_rem(340.0))
                 .child(header_search),
         )
@@ -416,16 +411,16 @@ pub fn render_core_settings_modal(
     let mut nav_scroll = div()
         .id("settings-nav-scroll")
         .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
+        .min_w(ui_rem(0.0))
+        .min_h(ui_rem(0.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(8.0))
-        .pt(px(6.0))
-        .pb(px(12.0))
+        .px(ui_rem(8.0))
+        .pt(ui_rem(6.0))
+        .pb(ui_rem(12.0))
         .flex()
         .flex_col()
-        .gap(px(6.0));
+        .gap(ui_rem(6.0));
 
     // General group (Core built-in Terminal, Keybindings, Workspace & Window tabs)
     let tab_badge_override = |tab_id: &str, default_badge: Option<String>| -> Option<String> {
@@ -514,7 +509,7 @@ pub fn render_core_settings_modal(
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(ui_rem(2.0))
                 .child(NavGroupHeader::new(
                     i18n.msg_shared(AppSettingsKey::PrefsGroupGeneral),
                     comp,
@@ -541,7 +536,7 @@ pub fn render_core_settings_modal(
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .child(NavGroupHeader::new(i18n.msg_shared(group.i18n_key()), comp));
         for ptab in visible_items {
             let icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
@@ -582,12 +577,12 @@ pub fn render_core_settings_modal(
     let nav_footer = div()
         .w_full()
         .flex_shrink_0()
-        .p(px(8.0))
+        .p(ui_rem(dm.settings_footer_pad))
         .border_t_1()
         .border_color(theme.divider_hairline)
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .child(
             div()
                 .w_full()
@@ -682,6 +677,7 @@ pub fn render_core_settings_modal(
                 current_window_size,
                 ui_settings.active_sessions_display,
                 ui_settings.resolved_ui_scale(),
+                ui_settings.ui_density,
                 &view.terminal_settings.audio_bell,
                 i18n,
                 theme,
@@ -734,7 +730,7 @@ pub fn render_core_settings_modal(
         }
     };
 
-    let content_px = if modal_w < 640.0 * view.ui_scale() {
+    let content_px = if vp_metrics.scale.to_design(modal_w) < 640.0 {
         16.0
     } else {
         22.0
@@ -743,21 +739,21 @@ pub fn render_core_settings_modal(
         let (page_icon, page_title) = resolve_settings_page_header(slug, ui_extensions, i18n);
         let mut page_header = div()
             .w_full()
-            .min_w(px(0.0))
-            .pb(px(10.0))
-            .mb(px(14.0))
+            .min_w(ui_rem(0.0))
+            .pb(ui_rem(dm.settings_page_hdr_pb))
+            .mb(ui_rem(dm.settings_page_hdr_mb))
             .border_b_1()
             .border_color(theme.divider_hairline)
             .flex()
             .items_center()
-            .gap(px(8.0));
+            .gap(ui_rem(8.0));
         if let Some(ic) = page_icon {
             page_header = page_header.child(Icon::new(ic, 15.0, theme.accent));
         }
         page_header = page_header.child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
@@ -797,16 +793,16 @@ pub fn render_core_settings_modal(
             .id(scroll_id)
             .relative()
             .size_full()
-            .min_h(px(0.0))
-            .min_w(px(0.0))
+            .min_h(ui_rem(0.0))
+            .min_w(ui_rem(0.0))
             .overflow_y_scroll()
-            .px(px(content_px))
-            .py(px(18.0))
+            .px(ui_rem(content_px))
+            .py(ui_rem(dm.settings_content_py))
             .children(vp_probe)
             .child(
                 div()
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .max_w(ui_rem(SETTINGS_CONTENT_MAX_WIDTH))
                     .mx_auto()
                     .child(page_header)
@@ -899,7 +895,7 @@ pub fn render_core_settings_modal(
         .relative()
         .w(px(modal_w))
         .h(px(modal_h))
-        .rounded(px(12.0))
+        .rounded(ui_rem(comp.radius_lg))
         .when(!comp.acrylic_blur, |d| d.bg(theme.modal_bg))
         .border_1()
         .border_color(theme.overlay_border)
@@ -910,7 +906,7 @@ pub fn render_core_settings_modal(
         .text_color(theme.text)
         .child(
             AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingModal, theme.modal_bg, comp)
-                .radius(12.0),
+                .radius(comp.radius_lg),
         )
         .when(!comp.acrylic_blur, |d| {
             d.child(
@@ -1206,7 +1202,9 @@ fn render_nav_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::size;
     use pawsh_core::PluginId;
+    use pawsh_ui::UiScale;
 
     fn sample_tab(id: &str, priority: i32) -> SettingsTabDescriptor {
         SettingsTabDescriptor {
@@ -1220,30 +1218,35 @@ mod tests {
 
     #[test]
     fn modal_geometry_adapts_cleanly_from_min_window_to_desktop() {
-        let (w_min, h_min, nav_min) = compute_settings_modal_geometry(720.0, 480.0);
+        let m = |w: f32, h: f32, s: f32| {
+            compute_settings_modal_geometry(ViewportScaleMetrics::new(
+                size(px(w), px(h)),
+                UiScale::new(s),
+            ))
+        };
+        let (w_min, h_min, nav_min) = m(720.0, 480.0, 1.0);
         assert_eq!(w_min, 656.0);
         assert_eq!(h_min, 408.0);
         assert_eq!(nav_min, SETTINGS_NAV_COMPACT_WIDTH);
 
-        let (w_desk, h_desk, nav_desk) = compute_settings_modal_geometry(1280.0, 820.0);
+        let (w_desk, h_desk, nav_desk) = m(1280.0, 820.0, 1.0);
         assert_eq!(w_desk, SETTINGS_MODAL_MAX_WIDTH);
         assert_eq!(h_desk, SETTINGS_MODAL_MAX_HEIGHT);
         assert_eq!(nav_desk, SETTINGS_NAV_WIDTH);
 
         // Zero viewport falls back cleanly to defaults.
-        let (w_def, h_def, nav_def) = compute_settings_modal_geometry(0.0, 0.0);
+        let (w_def, h_def, nav_def) = m(0.0, 0.0, 1.0);
         assert_eq!(w_def, SETTINGS_PANEL_WIDTH);
         assert_eq!(h_def, SETTINGS_MODAL_DEFAULT_HEIGHT);
         assert_eq!(nav_def, SETTINGS_NAV_WIDTH);
 
         // Scaled geometry grows proportionally and stays clamped inside smaller viewports.
-        let (w_big, h_big, nav_big) = compute_settings_modal_geometry_scaled(1920.0, 1200.0, 1.5);
+        let (w_big, h_big, nav_big) = m(1920.0, 1200.0, 1.5);
         assert_eq!(w_big, SETTINGS_MODAL_MAX_WIDTH * 1.5);
         assert_eq!(h_big, SETTINGS_MODAL_MAX_HEIGHT * 1.5);
         assert_eq!(nav_big, SETTINGS_NAV_WIDTH * 1.5);
 
-        let (w_clamped, h_clamped, nav_clamped) =
-            compute_settings_modal_geometry_scaled(1000.0, 700.0, 1.5);
+        let (w_clamped, h_clamped, nav_clamped) = m(1000.0, 700.0, 1.5);
         assert_eq!(w_clamped, 960.0);
         assert_eq!(h_clamped, 628.0);
         assert!(nav_clamped <= w_clamped * 0.34 + 0.01);

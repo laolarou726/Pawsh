@@ -8,7 +8,7 @@
 
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{
-    AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div, px,
+    AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div,
 };
 use pawsh_components::{
     Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
@@ -16,14 +16,13 @@ use pawsh_components::{
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
-    QuakeStatusBarMode, QuakeTabBarMode, UiSettings, WindowSettings, WindowStartupSizeMode,
+    QuakeStatusBarMode, QuakeTabBarMode, UiDensity, WindowSettings, WindowStartupSizeMode,
     WorkspaceSettings,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_ui::icons::IconName;
-use pawsh_ui::ui_rem;
-use pawsh_ui::{I18nUiExt, ResolvedTheme};
+use pawsh_ui::{I18nUiExt, ResolvedTheme, UiScale, ui_rem};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -127,6 +126,7 @@ const QUAKE_MARGIN_PRESETS: [u8; 4] = [0, 8, 16, 24];
 pub enum CoreWorkspaceAction {
     SetUiScale(f32),
     ResetUiScale,
+    SetUiDensity(UiDensity),
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
     SetMaxClosedTabHistory(usize),
@@ -203,6 +203,7 @@ pub fn render_workspace_tab(
     current_window_size: (u16, u16),
     active_sessions_display: ActiveSessionsDisplay,
     ui_scale: f32,
+    ui_density: UiDensity,
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -216,6 +217,7 @@ pub fn render_workspace_tab(
         current_window_size,
         active_sessions_display,
         ui_scale,
+        ui_density,
         audio_bell,
         i18n,
         theme,
@@ -240,6 +242,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
     current_window_size: (u16, u16),
     active_sessions_display: ActiveSessionsDisplay,
     ui_scale: f32,
+    ui_density: UiDensity,
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -264,34 +267,24 @@ pub(crate) fn render_workspace_tab_with_highlight(
     };
 
     // 0. Overall UI Scaling section
-    let resolved_ui_scale = UiSettings::clamp_ui_scale(ui_scale);
-    let ui_scale_pct = {
-        let pct = (resolved_ui_scale * 100.0).round().clamp(75.0, 200.0);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped finite percentage in 75.0..=200.0 fits cleanly in u16"
-        )]
-        {
-            pct as u16
-        }
-    };
-    let scale_span = UiSettings::MAX_UI_SCALE - UiSettings::MIN_UI_SCALE;
-    let normalized_scale =
-        ((resolved_ui_scale - UiSettings::MIN_UI_SCALE) / scale_span).clamp(0.0, 1.0);
+    let resolved_scale = UiScale::new(ui_scale);
+    let resolved_ui_scale = resolved_scale.factor();
+    let ui_scale_pct = resolved_scale.percent();
+    let scale_span = UiScale::MAX - UiScale::MIN;
+    let normalized_scale = ((resolved_ui_scale - UiScale::MIN) / scale_span).clamp(0.0, 1.0);
     let ui_scale_slider_cb = Rc::clone(on_action);
     let ui_scale_reset_cb = Rc::clone(on_action);
-    let is_default_scale = (resolved_ui_scale - UiSettings::DEFAULT_UI_SCALE).abs() < 0.005;
+    let is_default_scale = (resolved_ui_scale - UiScale::DEFAULT).abs() < 0.005;
     let ui_scale_slider = div().w(ui_rem(160.0)).flex_shrink_0().child(
         Slider::new(
             "ws-ui-scale-slider",
             normalized_scale,
             ct,
             Rc::new(move |t, window, cx| {
-                let raw = UiSettings::MIN_UI_SCALE + t.clamp(0.0, 1.0) * scale_span;
-                let snapped = (raw / UiSettings::UI_SCALE_STEP).round() * UiSettings::UI_SCALE_STEP;
+                let raw = UiScale::MIN + t.clamp(0.0, 1.0) * scale_span;
+                let snapped = (raw / UiScale::STEP).round() * UiScale::STEP;
                 ui_scale_slider_cb(
-                    CoreWorkspaceAction::SetUiScale(UiSettings::clamp_ui_scale(snapped)),
+                    CoreWorkspaceAction::SetUiScale(UiScale::new(snapped).factor()),
                     window,
                     cx,
                 );
@@ -305,34 +298,19 @@ pub(crate) fn render_workspace_tab_with_highlight(
         .flex_row()
         .flex_wrap()
         .gap(ui_rem(6.0))
-        .children(
-            UiSettings::UI_SCALE_PRESETS
-                .into_iter()
-                .enumerate()
-                .map(|(idx, preset)| {
-                    let cb = Rc::clone(on_action);
-                    let pct = {
-                        let v = (preset * 100.0).round().clamp(75.0, 200.0);
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "preset percentage in 75.0..=200.0 fits cleanly in u16"
-                        )]
-                        {
-                            v as u16
-                        }
-                    };
-                    let active = (resolved_ui_scale - preset).abs() < 0.005;
-                    Chip::new(("ws-ui-scale-preset", idx), format!("{pct}%"), ct)
-                        .size(ControlSize::Xs)
-                        .bordered(true)
-                        .active(active)
-                        .motion(*motion)
-                        .on_click(move |window, cx| {
-                            cb(CoreWorkspaceAction::SetUiScale(preset), window, cx);
-                        })
-                }),
-        );
+        .children(UiScale::PRESETS.into_iter().enumerate().map(|(idx, preset)| {
+            let cb = Rc::clone(on_action);
+            let pct = UiScale::new(preset).percent();
+            let active = (resolved_ui_scale - preset).abs() < 0.005;
+            Chip::new(("ws-ui-scale-preset", idx), format!("{pct}%"), ct)
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .active(active)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb(CoreWorkspaceAction::SetUiScale(preset), window, cx);
+                })
+        }));
     let mut ui_scale_controls = div()
         .flex()
         .flex_row()
@@ -363,25 +341,58 @@ pub(crate) fn render_workspace_tab_with_highlight(
             }),
         );
     }
-    let ui_scale_group = SettingsGroup::new(ct).motion(*motion).child(
-        SettingRow::new(
-            "ws-ui-scale-row",
-            i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleTitle),
-            ct,
+    let ui_density_cb = Rc::clone(on_action);
+    let ui_density_seg = SegmentedControl::new(
+        "ws-ui-density-seg",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceUiDensityComfortable)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceUiDensityCompact)),
+        ],
+        usize::from(ui_density.is_compact()),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .compact()
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        let next = if idx == 1 {
+            UiDensity::Compact
+        } else {
+            UiDensity::Comfortable
+        };
+        ui_density_cb(CoreWorkspaceAction::SetUiDensity(next), window, cx);
+    });
+    let ui_density_row = SettingRow::new(
+        "ws-ui-density-row",
+        i18n.msg_shared(AppSettingsKey::WorkspaceUiDensityTitle),
+        ct,
+    )
+    .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceUiDensityDesc))
+    .control(ui_density_seg)
+    .motion(*motion);
+    let ui_scale_group = SettingsGroup::new(ct)
+        .motion(*motion)
+        .child(
+            SettingRow::new(
+                "ws-ui-scale-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleTitle),
+                ct,
+            )
+            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleDesc))
+            .stacked(true)
+            .control(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(8.0))
+                    .child(ui_scale_controls)
+                    .child(ui_scale_presets),
+            )
+            .motion(*motion),
         )
-        .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceUiScaleDesc))
-        .stacked(true)
-        .control(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(8.0))
-                .child(ui_scale_controls)
-                .child(ui_scale_presets),
-        )
-        .motion(*motion),
-    );
+        .child(ui_density_row);
 
     // 1. Workspace Restoration section
     let restore_ws = workspace.restore_workspace;
@@ -547,7 +558,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
         .flex()
         .flex_row()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .children(
             WindowSettings::STARTUP_SIZE_PRESETS
                 .into_iter()
@@ -581,7 +592,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
         .flex()
         .flex_row()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new(
                 "ws-startup-use-current-btn",
@@ -626,14 +637,14 @@ pub(crate) fn render_workspace_tab_with_highlight(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(div().flex_1().min_w(ui_rem(64.0)).child(width_input))
                 .child(
                     div()
@@ -866,7 +877,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
         .flex()
         .flex_row()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .children(QuakeLayoutPreset::ALL.into_iter().map(|preset| {
             let label = match preset {
                 QuakeLayoutPreset::Standard => {
@@ -1311,7 +1322,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     SectionHeader::new(
                         i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession),
@@ -1328,7 +1339,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     SectionHeader::new(
                         i18n.msg_shared(AppSettingsKey::WorkspaceSectionStartupSize),
@@ -1345,7 +1356,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
                         .icon(IconName::AppWindow),
@@ -1359,7 +1370,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
                         .icon(IconName::PanelTopOpen),
@@ -1373,7 +1384,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     SectionHeader::new(
                         i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuakeLayout),

@@ -2,9 +2,7 @@
 //! (`880 × 620`, calm custom drag titlebar, single quiet top step indicator, live locale &
 //! side-by-side theme preview, directional zero-reflow step transitions, and low-end PC presets).
 
-#[cfg(not(target_os = "macos"))]
-use crate::i18n::WorkbenchKey;
-use crate::i18n::plugins_meta;
+use crate::i18n::{WorkbenchKey, plugins_meta};
 use crate::oobe::i18n::{OobeKey, ensure_oobe_i18n_registered};
 use crate::oobe::state::{
     OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_MOTION_PRESETS,
@@ -28,7 +26,7 @@ use gpui_kit::{Pixels, WindowHandle};
 use pawsh_config::default_font_fallbacks;
 use pawsh_core::{
     BackdropMode, CursorBlinkStyle, I18nSnapshot, Locale, RgbColor, ThemePalette, ThemeTone,
-    global_i18n, relative_luminance,
+    global_i18n,
 };
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, CardRow, ControlSize, EmptyState, Icon, SectionHeader,
@@ -46,16 +44,17 @@ use pawsh_ui::motion::{
 };
 #[cfg(not(test))]
 use pawsh_ui::spawn_system_accent_watcher;
-use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme, rgb_to_hsla};
-use pawsh_ui::ui_rem;
-use pawsh_ui::widgets::WhenExt;
+use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla, swatch_dot_border};
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 use pawsh_ui::window_chrome::{
-    appearance_tone, handle_titlebar_drag_mouse_down, pawsh_window_options,
+    WindowControls, appearance_tone, handle_titlebar_drag_mouse_down, pawsh_window_options,
     render_client_resize_handles,
 };
-use pawsh_ui::{I18nUiExt, SystemAccentWatcher, detect_system_accent};
+use pawsh_ui::{
+    I18nUiExt, SystemAccentWatcher, UiScale, ViewportScaleMetrics, WhenExt, detect_system_accent,
+    ui_rem,
+};
 #[cfg(test)]
 use std::cell::RefCell;
 #[cfg(test)]
@@ -991,22 +990,22 @@ impl OobeWindowView {
         }
     }
 
-    fn render_titlebar(&self, i18n: &I18nSnapshot, glass: &GlassTokens) -> AnyElement {
+    fn render_titlebar(&self, i18n: &I18nSnapshot) -> AnyElement {
         let theme = self.theme.as_ref();
 
         let mut bar = div()
             .id("oobe-titlebar")
             .relative()
-            .h(px(OOBE_TITLEBAR_HEIGHT))
+            .h(ui_rem(OOBE_TITLEBAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
-            .bg(glass.titlebar_bg)
+            .bg(theme.titlebar_bg)
             .border_b_1()
-            .border_color(glass.divider)
+            .border_color(theme.divider_hairline)
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 handle_titlebar_drag_mouse_down(ev, window);
             });
@@ -1029,11 +1028,11 @@ impl OobeWindowView {
                 .min_w_0()
                 .flex_shrink(1.0)
                 .overflow_hidden()
-                .pl(px(if cfg!(target_os = "macos") { 6.0 } else { 14.0 }))
-                .pr(px(10.0))
+                .pl(ui_rem(if cfg!(target_os = "macos") { 6.0 } else { 14.0 }))
+                .pr(ui_rem(10.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .window_control_area(WindowControlArea::Drag)
                 .child(render_icon(IconName::Pawsh, ICON_INLINE, theme.accent))
                 .child(
@@ -1052,63 +1051,20 @@ impl OobeWindowView {
             div()
                 .id("oobe-titlebar-drag-spacer")
                 .flex_1()
-                .min_w(px(24.0))
+                .min_w(ui_rem(24.0))
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // Non-macOS Window Close button
-        #[cfg(not(target_os = "macos"))]
-        {
-            let ct = &theme.components;
-            let policy = self.motion;
-            let close_hover_bg: Hsla = if cfg!(target_os = "windows") {
-                rgba(0xE81123FF).into()
-            } else {
-                rgb_to_hsla(theme.palette.colors.danger, 0.88)
-            };
-            let close_active_bg: Hsla = if cfg!(target_os = "windows") {
-                rgba(0xC50F1FFF).into()
-            } else {
-                rgb_to_hsla(theme.palette.colors.danger, 1.0)
-            };
-            let close_hover_fg = rgb_to_hsla(RgbColor::WHITE, 0.98);
-            let ctrl_w = if cfg!(target_os = "windows") {
-                ui_rem(46.0)
-            } else {
-                ui_rem(30.0)
-            };
-            let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
-            let comp_copy = *ct;
-            let text_muted = theme.text_muted;
-            let close_btn =
-                with_hover_motion("oobe-win-close-hover", true, &policy, move |hover_t| {
-                    let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                    let fg = lerp_hsla(text_muted, close_hover_fg, hover_t);
-                    div()
-                        .id("oobe-win-close")
-                        .w(ctrl_w)
-                        .when(cfg!(target_os = "windows"), Styled::h_full)
-                        .when(!cfg!(target_os = "windows"), |d| {
-                            d.h(ui_rem(26.0)).mr(ui_rem(8.0)).rounded(ui_rem(6.0))
-                        })
-                        .bg(bg)
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Close)
-                        .tooltip(pawsh_ui::components::TooltipView::for_text(
-                            close_tip, &comp_copy, policy,
-                        ))
-                        .active(move |s| s.bg(close_active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.remove_window())
-                        .child(render_icon(IconName::Close, ICON_SM, fg))
-                });
-            bar = bar.child(close_btn);
-        }
+        // Platform-aware window close control (no-op on macOS, native close glyph on Windows/Linux)
+        bar = bar.child(
+            WindowControls::new("oobe-win", theme)
+                .show_minimize(false)
+                .show_maximize(false)
+                .show_divider(false)
+                .close_tooltip(i18n.msg_shared(WorkbenchKey::TooltipCloseWindow))
+                .motion(self.motion),
+        );
 
         if let Some(probe) = self.probe_layer("titlebar") {
             bar = bar.child(probe);
@@ -1152,8 +1108,8 @@ impl OobeWindowView {
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .px(px(24.0))
-            .py(px(10.0))
+            .px(ui_rem(24.0))
+            .py(ui_rem(10.0))
             .bg(theme.window_bg)
             .border_b_1()
             .border_color(theme.divider_hairline)
@@ -1167,14 +1123,14 @@ impl OobeWindowView {
 
         div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .child(
                 div()
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(20.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
@@ -1208,15 +1164,15 @@ impl OobeWindowView {
             let mut row = div()
                 .id(SharedString::from(format!("{id}-btn")))
                 .w_full()
-                .min_w(px(0.0))
-                .px(px(6.0))
-                .py(px(7.0))
-                .rounded(px(radius_sm))
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(6.0))
+                .py(ui_rem(7.0))
+                .rounded(ui_rem(radius_sm))
                 .bg(bg)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
+                .gap(ui_rem(7.0))
                 .child(
                     with_motion_value(
                         SharedString::from(format!("{id}-chevron")),
@@ -1234,7 +1190,7 @@ impl OobeWindowView {
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
@@ -1284,10 +1240,10 @@ impl OobeWindowView {
                     (ctx.epoch << 3) | (step.index() as u64) | (u64::from(!ctx.interactive) << 7);
                 let inner = div()
                     .w_full()
-                    .max_w(px(max_w))
+                    .max_w(ui_rem(max_w))
                     .mx_auto()
-                    .px(px(24.0))
-                    .py(px(24.0))
+                    .px(ui_rem(24.0))
+                    .py(ui_rem(24.0))
                     .child(body);
                 if ctx.interactive {
                     div()
@@ -1336,7 +1292,7 @@ impl OobeWindowView {
             ),
         ];
 
-        let mut list = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut list = div().w_full().flex().flex_col().gap(ui_rem(8.0));
 
         for (idx, (choice, slug, title)) in options.into_iter().enumerate() {
             let selected = self.state.locale == choice;
@@ -1384,17 +1340,17 @@ impl OobeWindowView {
                         .id(SharedString::from(format!("oobe-lang-card-{slug}")))
                         .relative()
                         .w_full()
-                        .min_w(px(0.0))
-                        .px(px(16.0))
-                        .py(px(13.0))
-                        .rounded(px(10.0))
+                        .min_w(ui_rem(0.0))
+                        .px(ui_rem(16.0))
+                        .py(ui_rem(13.0))
+                        .rounded(ui_rem(10.0))
                         .bg(bg)
                         .border_1()
                         .border_color(border_color)
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(14.0))
+                        .gap(ui_rem(14.0))
                         .child(
                             div()
                                 .w(ui_rem(28.0))
@@ -1423,14 +1379,14 @@ impl OobeWindowView {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(ui_rem(2.0))
                                 .child(
                                     div()
                                         .w_full()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .text_size(ui_rem(13.5))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
@@ -1483,7 +1439,7 @@ impl OobeWindowView {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(10.0))
+            .gap(ui_rem(10.0))
             .child(render_icon(IconName::Pawsh, 28.0, theme.accent))
             .child(
                 div().w_full().flex().flex_col().items_center().child(
@@ -1498,10 +1454,10 @@ impl OobeWindowView {
         div()
             .relative()
             .w_full()
-            .pt(px(24.0))
+            .pt(ui_rem(24.0))
             .flex()
             .flex_col()
-            .gap(px(28.0))
+            .gap(ui_rem(28.0))
             .when_some(self.probe_layer("s1-column"), ParentElement::child)
             .child(self.wrap_stagger(ctx.stagger_id("oobe-s1-hero", 0), 0, 6.0, ctx, header))
             .child(list)
@@ -1521,11 +1477,13 @@ impl OobeWindowView {
         let policy = self.motion;
         let preview_tone = self.state.preview_tone();
 
-        let vp_w = f32::from(window.viewport_size().width);
-        let is_narrow = vp_w < 790.0;
+        let vp_metrics = ViewportScaleMetrics::from_window(window);
+        let design_w = vp_metrics.design_width();
+        let is_narrow = design_w < 790.0;
         let outer_px = if is_narrow { 20.0 } else { 24.0 };
         let col_gap = if is_narrow { 16.0 } else { 22.0 };
-        let preview_w = if is_narrow { 264.0 } else { 324.0 };
+        let preview_w = (if is_narrow { 264.0_f32 } else { 324.0_f32 })
+            .min(((design_w - outer_px * 2.0 - col_gap) * 0.44).max(180.0));
 
         // 1. Compact Appearance Mode segmented control
         let mode_items: Vec<SegmentedItem> = OobeAppearanceMode::ALL
@@ -1554,13 +1512,13 @@ impl OobeWindowView {
         let mode_row = div()
             .relative()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .when_some(self.probe_layer("s2-mode-ctrl"), ParentElement::child)
             .child(mode_ctrl);
 
@@ -1580,12 +1538,12 @@ impl OobeWindowView {
 
             let pair_row = div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(self.render_pair_preview_pill(
                     "oobe-preview-dark-pair",
                     format!("{}: {}", i18n.msg(OobeKey::ThemePairDarkLabel), dark_name),
@@ -1624,7 +1582,7 @@ impl OobeWindowView {
             })
             .collect();
 
-        let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut grid = div().w_full().flex().flex_col().gap(ui_rem(8.0));
         for (row_idx, chunk) in visible_themes.chunks(2).enumerate() {
             let mut row = CardRow::new().gap(8.0);
             for (col_idx, opt) in chunk.iter().enumerate() {
@@ -1655,8 +1613,8 @@ impl OobeWindowView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .pt(px(4.0))
+            .gap(ui_rem(8.0))
+            .pt(ui_rem(4.0))
             .border_t_1()
             .border_color(theme.divider_hairline)
             .when_some(
@@ -1675,10 +1633,10 @@ impl OobeWindowView {
 
         let mut left_content = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(ui_rem(12.0))
             .child(self.render_step_heading(OobeStep::ThemeAndColors, i18n))
             .child(mode_row);
         if let Some(strip) = follow_pair_strip {
@@ -1694,11 +1652,11 @@ impl OobeWindowView {
                 .id(ElementId::from(("oobe-s2-left-scroll", left_scroll_key)))
                 .relative()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .h_full()
                 .overflow_y_scroll()
-                .pr(px(4.0))
-                .pb(px(18.0))
+                .pr(ui_rem(4.0))
+                .pb(ui_rem(18.0))
                 .when_some(self.probe_layer("s2-left"), ParentElement::child)
                 .child(left_content)
                 .smooth_scroll()
@@ -1707,10 +1665,10 @@ impl OobeWindowView {
             div()
                 .relative()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .h_full()
                 .overflow_hidden()
-                .pr(px(4.0))
+                .pr(ui_rem(4.0))
                 .when_some(self.probe_layer("s2-left"), ParentElement::child)
                 .child(left_content)
                 .into_any_element()
@@ -1719,12 +1677,12 @@ impl OobeWindowView {
         // 5. Sticky always-visible mini Pawsh terminal preview on the right
         let preview_col = div()
             .relative()
-            .w(px(preview_w))
+            .w(ui_rem(preview_w))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .when_some(self.probe_layer("s2-preview"), ParentElement::child)
             .child(
                 div()
@@ -1737,16 +1695,16 @@ impl OobeWindowView {
 
         div()
             .w_full()
-            .max_w(px(840.0))
+            .max_w(ui_rem(840.0))
             .mx_auto()
             .h_full()
             .min_h_0()
-            .px(px(outer_px))
-            .pt(px(18.0))
+            .px(ui_rem(outer_px))
+            .pt(ui_rem(18.0))
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(col_gap))
+            .gap(ui_rem(col_gap))
             .child(left_col)
             .child(preview_col)
             .into_any_element()
@@ -1778,10 +1736,10 @@ impl OobeWindowView {
 
         let mut el = div()
             .id(id)
-            .max_w(px(220.0))
-            .px(px(9.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
+            .max_w(ui_rem(220.0))
+            .px(ui_rem(9.0))
+            .py(ui_rem(4.0))
+            .rounded(ui_rem(6.0))
             .bg(bg)
             .border_1()
             .border_color(border)
@@ -1836,13 +1794,13 @@ impl OobeWindowView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .flex_shrink_0();
         for rgb in dot_colors {
             dots = dots.child(
                 div()
-                    .w(px(8.0))
-                    .h(px(8.0))
+                    .w(ui_rem(8.0))
+                    .h(ui_rem(8.0))
                     .rounded_full()
                     .flex_shrink_0()
                     .bg(rgb_to_hsla(rgb, 1.0))
@@ -1854,8 +1812,8 @@ impl OobeWindowView {
         // Crisp miniature color thumbnail
         let thumbnail = div()
             .w_full()
-            .h(px(30.0))
-            .rounded(px(6.0))
+            .h(ui_rem(30.0))
+            .rounded(ui_rem(6.0))
             .overflow_hidden()
             .border_1()
             .border_color(rgb_to_hsla(c.border, 0.7))
@@ -1865,32 +1823,32 @@ impl OobeWindowView {
             .child(
                 div()
                     .w_full()
-                    .h(px(8.0))
+                    .h(ui_rem(8.0))
                     .bg(rgb_to_hsla(c.surface, 0.9))
                     .border_b_1()
                     .border_color(rgb_to_hsla(c.border, 0.45))
-                    .px(px(6.0))
+                    .px(ui_rem(6.0))
                     .flex()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(ui_rem(3.0))
                     .child(
                         div()
-                            .w(px(3.5))
-                            .h(px(3.5))
+                            .w(ui_rem(3.5))
+                            .h(ui_rem(3.5))
                             .rounded_full()
                             .bg(rgb_to_hsla(a.red, 0.75)),
                     )
                     .child(
                         div()
-                            .w(px(3.5))
-                            .h(px(3.5))
+                            .w(ui_rem(3.5))
+                            .h(ui_rem(3.5))
                             .rounded_full()
                             .bg(rgb_to_hsla(a.yellow, 0.75)),
                     )
                     .child(
                         div()
-                            .w(px(3.5))
-                            .h(px(3.5))
+                            .w(ui_rem(3.5))
+                            .h(ui_rem(3.5))
                             .rounded_full()
                             .bg(rgb_to_hsla(a.green, 0.75)),
                     ),
@@ -1899,17 +1857,17 @@ impl OobeWindowView {
                 div()
                     .flex_1()
                     .w_full()
-                    .px(px(7.0))
+                    .px(ui_rem(7.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(dots)
                     .child(
                         div()
-                            .w(px(14.0))
-                            .h(px(3.5))
+                            .w(ui_rem(14.0))
+                            .h(ui_rem(3.5))
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(rgb_to_hsla(c.accent, 0.95)),
@@ -1946,29 +1904,29 @@ impl OobeWindowView {
                     .id(ElementId::from(("oobe-theme-card", card_idx)))
                     .relative()
                     .w_full()
-                    .min_w(px(0.0))
-                    .p(px(8.0))
-                    .rounded(px(9.0))
+                    .min_w(ui_rem(0.0))
+                    .p(ui_rem(8.0))
+                    .rounded(ui_rem(9.0))
                     .bg(bg)
                     .border_1()
                     .border_color(border_color)
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(thumbnail)
                     .child(
                         div()
                             .w_full()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.0))
+                                    .min_w(ui_rem(0.0))
                                     .text_size(ui_rem(11.5))
                                     .font_weight(if is_selected {
                                         FontWeight::SEMIBOLD
@@ -2025,7 +1983,7 @@ impl OobeWindowView {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(5.0));
+            .gap(ui_rem(5.0));
         if let Some(sys_rgb) = self.state.system_accent {
             let active = self.state.use_system_accent;
             let label = format!(
@@ -2096,7 +2054,7 @@ impl OobeWindowView {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(5.0));
+            .gap(ui_rem(5.0));
         for swatch in OOBE_BG_PRESETS {
             let active = self.state.bg_override == swatch.color;
             let dot_rgb = swatch
@@ -2129,7 +2087,7 @@ impl OobeWindowView {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(5.0));
+            .gap(ui_rem(5.0));
         for swatch in OOBE_CURSOR_PRESETS {
             let active = self.state.cursor_color_override == swatch.color;
             let dot_rgb = swatch
@@ -2350,7 +2308,7 @@ impl OobeWindowView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(ui_rem(16.0))
                 .child(self.render_step_heading(OobeStep::Plugins, i18n))
                 .child(
                     SettingsGroup::new(ct).motion(policy).child(
@@ -2438,16 +2396,16 @@ impl OobeWindowView {
                         .id(SharedString::from(format!("oobe-preset-{preset:?}")))
                         .relative()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .h_full()
-                        .p(px(14.0))
-                        .rounded(px(10.0))
+                        .p(ui_rem(14.0))
+                        .rounded(ui_rem(10.0))
                         .bg(bg)
                         .border_1()
                         .border_color(border_color)
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(ui_rem(10.0))
                         .child(
                             div()
                                 .w_full()
@@ -2455,7 +2413,7 @@ impl OobeWindowView {
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(8.0))
+                                .gap(ui_rem(8.0))
                                 .child(render_icon(icon, ICON_INLINE, icon_color))
                                 .child(
                                     div()
@@ -2473,14 +2431,14 @@ impl OobeWindowView {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(3.0))
+                                .gap(ui_rem(3.0))
                                 .child(
                                     div()
                                         .w_full()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .text_size(ui_rem(13.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(title_color)
@@ -2491,7 +2449,7 @@ impl OobeWindowView {
                                 .child(
                                     div()
                                         .w_full()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .text_size(ui_rem(11.5))
                                         .text_color(muted_color)
                                         .child(desc.clone()),
@@ -2516,7 +2474,7 @@ impl OobeWindowView {
                     div()
                         .w_full()
                         .h_full()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .flex_row()
                         .items_stretch()
@@ -2529,7 +2487,7 @@ impl OobeWindowView {
                 idx,
                 8.0,
                 ctx,
-                div().w_full().h_full().min_w(px(0.0)).child(card),
+                div().w_full().h_full().min_w(ui_rem(0.0)).child(card),
             ));
         }
 
@@ -2549,14 +2507,14 @@ impl OobeWindowView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .pt(px(4.0))
+            .gap(ui_rem(10.0))
+            .pt(ui_rem(4.0))
             .border_t_1()
             .border_color(theme.divider_hairline)
             .child(disclosure_header);
 
         if self.customize_plugins_open {
-            let mut categories_col = div().w_full().flex().flex_col().gap(px(14.0));
+            let mut categories_col = div().w_full().flex().flex_col().gap(ui_rem(14.0));
             let mut first_row_probed = false;
             for category in OobePluginCategory::ALL {
                 let items: Vec<(usize, &OobePluginOption)> = self
@@ -2591,7 +2549,7 @@ impl OobeWindowView {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             SectionHeader::new(i18n.msg_shared(category.label_msg()), ct)
                                 .icon(category.icon())
@@ -2611,7 +2569,7 @@ impl OobeWindowView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(ui_rem(18.0))
             .child(self.render_step_heading(OobeStep::Plugins, i18n))
             .child(
                 div()
@@ -2669,15 +2627,15 @@ impl OobeWindowView {
 
         let mut title_line = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
@@ -2697,22 +2655,22 @@ impl OobeWindowView {
             .id(ElementId::from(("oobe-plugin-card", idx)))
             .relative()
             .w_full()
-            .min_w(px(0.0))
-            .px(px(12.0))
-            .py(px(9.0))
+            .min_w(ui_rem(0.0))
+            .px(ui_rem(12.0))
+            .py(ui_rem(9.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(14.0))
+            .gap(ui_rem(14.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(ui_rem(10.0))
                     .child(render_icon(
                         plugin.icon(),
                         ICON_SM,
@@ -2725,15 +2683,15 @@ impl OobeWindowView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(ui_rem(2.0))
                             .child(title_line)
                             .child(
                                 div()
                                     .w_full()
-                                    .min_w(px(0.0))
+                                    .min_w(ui_rem(0.0))
                                     .text_size(ui_rem(11.0))
                                     .text_color(theme.text_muted)
                                     .child(plugin_desc),
@@ -2800,27 +2758,27 @@ impl OobeWindowView {
             .id(id)
             .relative()
             .w_full()
-            .min_w(px(0.0))
-            .px(px(14.0))
-            .py(px(12.0))
+            .min_w(ui_rem(0.0))
+            .px(ui_rem(14.0))
+            .py(ui_rem(12.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(14.0))
+            .gap(ui_rem(14.0))
             .when_some(self.probe_layer(probe_key), ParentElement::child)
             .child(
                 div()
-                    .w(px(116.0))
+                    .w(ui_rem(116.0))
                     .flex_shrink_0()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(render_icon(icon, ICON_SM, theme.text_muted))
                     .child(
                         div()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
@@ -2829,7 +2787,7 @@ impl OobeWindowView {
                             .child(label),
                     ),
             )
-            .child(div().flex_1().min_w(px(0.0)).child(value))
+            .child(div().flex_1().min_w(ui_rem(0.0)).child(value))
             .child(div().flex_shrink_0().child(btn))
             .into_any_element()
     }
@@ -2882,7 +2840,7 @@ impl OobeWindowView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .flex_shrink_0();
         for rgb in [
             preview.colors.accent,
@@ -2893,8 +2851,8 @@ impl OobeWindowView {
         ] {
             swatch_dots = swatch_dots.child(
                 div()
-                    .w(px(8.0))
-                    .h(px(8.0))
+                    .w(ui_rem(8.0))
+                    .h(ui_rem(8.0))
                     .rounded_full()
                     .flex_shrink_0()
                     .bg(rgb_to_hsla(rgb, 1.0))
@@ -2904,15 +2862,15 @@ impl OobeWindowView {
         }
         let appearance_val = div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(ui_rem(10.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
@@ -3033,7 +2991,7 @@ impl OobeWindowView {
             );
         }
 
-        let header = div().w_full().flex().flex_col().gap(px(4.0)).child(
+        let header = div().w_full().flex().flex_col().gap(ui_rem(4.0)).child(
             div()
                 .text_size(ui_rem(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -3044,10 +3002,10 @@ impl OobeWindowView {
         div()
             .relative()
             .w_full()
-            .pt(px(28.0))
+            .pt(ui_rem(28.0))
             .flex()
             .flex_col()
-            .gap(px(20.0))
+            .gap(ui_rem(20.0))
             .when_some(self.probe_layer("s4-column"), ParentElement::child)
             .child(self.wrap_stagger(ctx.stagger_id("oobe-s4-head", 0), 0, 6.0, ctx, header))
             .child(
@@ -3127,7 +3085,7 @@ impl OobeWindowView {
             .flex_row()
             .items_center()
             .justify_end()
-            .gap(px(8.0));
+            .gap(ui_rem(8.0));
 
         if !is_last {
             let weak_skip = cx.weak_entity();
@@ -3150,7 +3108,7 @@ impl OobeWindowView {
             .w_full()
             .h(ui_rem(56.0))
             .flex_shrink_0()
-            .px(px(24.0))
+            .px(ui_rem(24.0))
             .bg(theme.window_bg)
             .border_t_1()
             .border_color(theme.divider_hairline)
@@ -3158,7 +3116,7 @@ impl OobeWindowView {
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(ui_rem(12.0))
             .when_some(self.probe_layer("footer"), ParentElement::child)
             .child(left_slot)
             .child(right_slot)
@@ -3174,16 +3132,12 @@ impl Focusable for OobeWindowView {
 
 impl Render for OobeWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui_scale = cx.try_global::<AppSharedContext>().map_or(1.0, |s| {
-            pawsh_config::UiSettings::clamp_ui_scale(s.shared_ui_scale)
-        });
-        let target_rem = px(pawsh_ui::BASE_UI_REM_PX * ui_scale);
-        if window.rem_size() != target_rem {
-            window.set_rem_size(target_rem);
-        }
+        let ui_scale = cx
+            .try_global::<AppSharedContext>()
+            .map_or_else(UiScale::default, AppSharedContext::ui_scale);
+        ui_scale.apply_to_window(window);
         let policy = self.motion;
         let i18n = global_i18n().snapshot();
-        let glass = GlassTokens::from_theme(&self.theme);
 
         // Advance stateful motion controllers deterministically with FPS-cap awareness.
         self.page_transition.tick_with_cx(window, cx, &policy);
@@ -3211,7 +3165,7 @@ impl Render for OobeWindowView {
             (1.0, 0.0)
         };
 
-        let titlebar = self.render_titlebar(&i18n, &glass);
+        let titlebar = self.render_titlebar(&i18n);
         let stepper = self.render_stepper(&i18n, cx);
         let footer = self.render_footer(&i18n, cx);
 
@@ -3319,19 +3273,6 @@ impl Render for OobeWindowView {
     }
 }
 
-/// Computes a contrast-aware border ring for circular color swatches so white swatches stay
-/// crisp on Light surfaces and near-black swatches stay crisp on Dark surfaces.
-fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> Hsla {
-    let lum = relative_luminance(swatch_rgb);
-    if theme.palette.is_light {
-        let alpha = if lum > 0.65 { 0.34 } else { 0.16 };
-        rgb_to_hsla(RgbColor::new(15, 23, 42), alpha)
-    } else {
-        let alpha = if lum < 0.08 { 0.30 } else { 0.16 };
-        rgb_to_hsla(RgbColor::WHITE, alpha)
-    }
-}
-
 fn preview_mono_font(window: &Window) -> Font {
     let chain = default_font_fallbacks();
     let plan = resolve_window_font_plan(&chain, window.text_system());
@@ -3353,11 +3294,11 @@ fn render_mini_terminal_box(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .w_full()
-                .rounded(px(10.0))
+                .rounded(ui_rem(10.0))
                 .overflow_hidden()
                 .border_1()
                 .border_color(colors.border.alpha(0.75))
@@ -3369,7 +3310,7 @@ fn render_mini_terminal_box(
                     div()
                         .w_full()
                         .h(ui_rem(28.0))
-                        .px(px(10.0))
+                        .px(ui_rem(10.0))
                         .bg(colors.surface)
                         .border_b_1()
                         .border_color(colors.border.alpha(0.5))
@@ -3377,39 +3318,39 @@ fn render_mini_terminal_box(
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(ui_rem(8.0))
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(7.0))
+                                .gap(ui_rem(7.0))
                                 .min_w_0()
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(4.5))
+                                        .gap(ui_rem(4.5))
                                         .flex_shrink_0()
                                         .child(
                                             div()
-                                                .w(px(7.5))
-                                                .h(px(7.5))
+                                                .w(ui_rem(7.5))
+                                                .h(ui_rem(7.5))
                                                 .rounded_full()
                                                 .bg(rgb_to_hsla(a.red, 0.85)),
                                         )
                                         .child(
                                             div()
-                                                .w(px(7.5))
-                                                .h(px(7.5))
+                                                .w(ui_rem(7.5))
+                                                .h(ui_rem(7.5))
                                                 .rounded_full()
                                                 .bg(rgb_to_hsla(a.yellow, 0.85)),
                                         )
                                         .child(
                                             div()
-                                                .w(px(7.5))
-                                                .h(px(7.5))
+                                                .w(ui_rem(7.5))
+                                                .h(ui_rem(7.5))
                                                 .rounded_full()
                                                 .bg(rgb_to_hsla(a.green, 0.85)),
                                         ),
@@ -3437,13 +3378,13 @@ fn render_mini_terminal_box(
                 .child(
                     div()
                         .w_full()
-                        .px(px(12.0))
-                        .py(px(12.0))
+                        .px(ui_rem(12.0))
+                        .py(ui_rem(12.0))
                         .font(mono)
                         .text_size(ui_rem(11.5))
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .child(
                             div()
                                 .w_full()
@@ -3452,7 +3393,7 @@ fn render_mini_terminal_box(
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(ui_rem(6.0))
                                 .child(
                                     div()
                                         .text_color(colors.accent)
@@ -3498,7 +3439,7 @@ fn render_mini_terminal_box(
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(ui_rem(6.0))
                                 .child(
                                     div()
                                         .text_color(rgb_to_hsla(a.green, 1.0))
@@ -3516,7 +3457,7 @@ fn render_mini_terminal_box(
                                         ),
                                 ),
                         )
-                        .child(div().h(px(6.0)))
+                        .child(div().h(ui_rem(6.0)))
                         .child(
                             div()
                                 .w_full()
@@ -3525,7 +3466,7 @@ fn render_mini_terminal_box(
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(ui_rem(6.0))
                                 .child(
                                     div()
                                         .text_color(colors.accent)
@@ -3548,7 +3489,7 @@ fn render_mini_terminal_box(
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(12.0))
+                                .gap(ui_rem(12.0))
                                 .child(
                                     div()
                                         .text_color(rgb_to_hsla(a.blue, 1.0))
@@ -3568,7 +3509,7 @@ fn render_mini_terminal_box(
                                         .child("README.md"),
                                 ),
                         )
-                        .child(div().h(px(6.0)))
+                        .child(div().h(ui_rem(6.0)))
                         .child(
                             div()
                                 .w_full()
@@ -3576,7 +3517,7 @@ fn render_mini_terminal_box(
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(ui_rem(6.0))
                                 .child(
                                     div()
                                         .text_color(colors.accent)
@@ -3592,9 +3533,9 @@ fn render_mini_terminal_box(
                                 )
                                 .child(
                                     div()
-                                        .w(px(7.0))
-                                        .h(px(14.0))
-                                        .rounded(px(1.5))
+                                        .w(ui_rem(7.0))
+                                        .h(ui_rem(14.0))
+                                        .rounded(ui_rem(1.5))
                                         .flex_shrink_0()
                                         .bg(colors.cursor.alpha(cursor_opacity)),
                                 ),
@@ -3697,6 +3638,7 @@ mod tests {
             initial_locale: Some(Locale::En),
             system_tone: ThemeTone::Dark,
             system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+            system_high_contrast: pawsh_core::SystemHighContrast::inactive(),
             initial_use_system_accent: false,
             themes: default_theme_options(),
             plugins: Some(full_catalog_plugin_options()),
@@ -3851,6 +3793,7 @@ mod tests {
                     initial_locale: Some(locale),
                     system_tone: ThemeTone::Dark,
                     system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    system_high_contrast: pawsh_core::SystemHighContrast::inactive(),
                     initial_use_system_accent: false,
                     themes: default_theme_options(),
                     plugins: Some(full_catalog_plugin_options()),

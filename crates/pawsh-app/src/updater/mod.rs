@@ -26,7 +26,7 @@ use platform::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::{Notify, oneshot, watch};
 
@@ -700,27 +700,18 @@ impl UpdateManager {
 }
 
 fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    pawsh_core::unix_epoch_secs()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     fn sha256_hex(data: &[u8]) -> String {
-        let mut h = Sha256::new();
-        h.update(data);
-        let mut out = String::with_capacity(64);
-        for b in h.finalize() {
-            let _ = write!(&mut out, "{b:02x}");
-        }
-        out
+        hex::encode(Sha256::digest(data))
     }
 
     #[test]
