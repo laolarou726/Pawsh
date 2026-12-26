@@ -42,6 +42,9 @@ use pawsh_app::workbench::close_confirm::{
 use pawsh_app::workbench::command_guard::{
     CommandGuardCallback, PendingCommandGuard, render_command_guard_modal,
 };
+use pawsh_app::workbench::config_recovery_banner::{
+    ConfigRecoveryBannerProps, ConfigRecoveryCallback, render_config_recovery_banner,
+};
 use pawsh_components::{
     ControlSize, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
     TextEditState,
@@ -2789,6 +2792,105 @@ mod tests {
                 comp_h < comf_h - 1.0,
                 "@{pct}% expected Compact TextInput ({comp_h:.2}) < Comfortable ({comf_h:.2})"
             );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn config_recovery_banner_renders_cleanly_across_themes_locales_densities_and_widths(
+        cx: &mut TestAppContext,
+    ) {
+        struct BannerHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            recovery: pawsh_config::ConfigRecoveryState,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for BannerHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let on_action: ConfigRecoveryCallback = Rc::new(|_, _, _| {});
+                let props = ConfigRecoveryBannerProps {
+                    recovery: &self.recovery,
+                    busy: false,
+                    focused_a11y_node: None,
+                    i18n: &i18n,
+                    theme: &self.theme,
+                    motion,
+                };
+                let banner = render_config_recovery_banner(&props, &on_action);
+                let b_slot = Rc::clone(&self.bounds);
+                div().w(px(self.vp_w)).flex().flex_col().child(
+                    div().relative().w_full().child(banner).child(
+                        canvas(
+                            move |bounds, _, _| *b_slot.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+                )
+            }
+        }
+
+        let recovery = pawsh_config::ConfigRecoveryState {
+            config_path: PathBuf::from("/Users/alice/.config/pawsh/config.toml"),
+            backup_path: Some(PathBuf::from(
+                "/Users/alice/.config/pawsh/config.toml.broken-20261226-120105",
+            )),
+            error_message: format!(
+                "invalid type: string \"{}\", expected f32 while deserializing [terminal].font_size",
+                "bad-token-".repeat(30)
+            ),
+            error_line: Some(14),
+            error_column: Some(13),
+        };
+
+        for (theme_name, base_theme) in make_all_themes() {
+            for compact in [false, true] {
+                let theme = Arc::new((*base_theme).clone().with_ui_preferences(1.0, compact));
+                for locale in [Locale::En, Locale::ZhCn] {
+                    for vp_w in [640.0_f32, 1100.0_f32] {
+                        let bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(400.0)), {
+                            let theme = Arc::clone(&theme);
+                            let recovery = recovery.clone();
+                            let bounds = Rc::clone(&bounds);
+                            move |_, _| BannerHarness {
+                                locale,
+                                theme,
+                                vp_w,
+                                recovery,
+                                bounds,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+
+                        let got = bounds
+                            .borrow()
+                            .expect("config recovery banner should prepaint");
+                        let w = f32::from(got.size.width);
+                        let h = f32::from(got.size.height);
+                        assert!(
+                            w <= vp_w + 1.0,
+                            "[{theme_name} compact={compact} {locale:?} w={vp_w}] banner overflowed width: {w:.1}px"
+                        );
+                        let max_h = if vp_w <= 640.0 { 136.0 } else { 88.0 };
+                        assert!(
+                            (34.0..=max_h).contains(&h),
+                            "[{theme_name} compact={compact} {locale:?} w={vp_w}] banner height out of bounds: {h:.1}px (max {max_h:.1}px)"
+                        );
+                    }
+                }
+            }
         }
     }
 }

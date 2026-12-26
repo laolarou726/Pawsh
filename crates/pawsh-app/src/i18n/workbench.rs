@@ -306,7 +306,7 @@ pawsh_core::define_catalog! {
             zh_cn: "仍然执行",
         },
 
-        // External configuration hot-reload toasts (P0.7)
+        // External configuration hot-reload toasts (P0.7) & read-only recovery banner (P1.2)
         ConfigReloadReloaded => "config_reload.reloaded" {
             en: "Reloaded external configuration changes",
             zh_cn: "已热重载外部配置文件变更",
@@ -314,6 +314,66 @@ pawsh_core::define_catalog! {
         ConfigReloadFailed => "config_reload.failed" (fn config_reload_failed(file, error)) {
             en: "Config reload failed ({file}): {error}",
             zh_cn: "配置重新加载失败（{file}）：{error}",
+        },
+        ConfigRecoveryTitle => "config_recovery.title" {
+            en: "Configuration error — read-only recovery mode",
+            zh_cn: "配置文件错误 — 只读恢复模式",
+        },
+        ConfigRecoveryLocation => "config_recovery.location" (fn config_recovery_location(line, col)) {
+            en: "Line {line}, Col {col}",
+            zh_cn: "第 {line} 行，第 {col} 列",
+        },
+        ConfigRecoveryDetailWithBackup => "config_recovery.detail_with_backup" (fn config_recovery_detail_with_backup(error, backup)) {
+            en: "{error} · Backup saved to {backup}",
+            zh_cn: "{error} · 备份已保存至 {backup}",
+        },
+        ConfigRecoveryDetailNoBackup => "config_recovery.detail_no_backup" (fn config_recovery_detail_no_backup(error)) {
+            en: "{error} · Auto-save paused until fixed or reset",
+            zh_cn: "{error} · 在修复或重置前已暂停自动保存",
+        },
+        ConfigRecoveryOpenFile => "config_recovery.open_file" {
+            en: "Open file",
+            zh_cn: "打开文件",
+        },
+        ConfigRecoveryReload => "config_recovery.reload" {
+            en: "Reload",
+            zh_cn: "重新加载",
+        },
+        ConfigRecoveryReset => "config_recovery.reset" {
+            en: "Reset to defaults",
+            zh_cn: "恢复默认",
+        },
+        ConfigRecoveryReloadSuccess => "config_recovery.reload_success" {
+            en: "Configuration reloaded successfully",
+            zh_cn: "配置文件已成功重新加载",
+        },
+        ConfigRecoveryReloadFailed => "config_recovery.reload_failed" (fn config_recovery_reload_failed(error)) {
+            en: "Config still has errors: {error}",
+            zh_cn: "配置文件仍有错误：{error}",
+        },
+        ConfigRecoveryReloadFailedLoc => "config_recovery.reload_failed_loc" (fn config_recovery_reload_failed_loc(line, col, error)) {
+            en: "Config error at line {line}, col {col}: {error}",
+            zh_cn: "第 {line} 行第 {col} 列配置错误：{error}",
+        },
+        ConfigRecoveryResetSuccess => "config_recovery.reset_success" {
+            en: "Configuration reset to defaults",
+            zh_cn: "已恢复默认配置",
+        },
+        ConfigRecoveryResetSuccessWithBackup => "config_recovery.reset_success_with_backup" (fn config_recovery_reset_success_with_backup(backup)) {
+            en: "Reset to defaults · Backup preserved as {backup}",
+            zh_cn: "已恢复默认配置 · 备份文件保留为 {backup}",
+        },
+        ConfigRecoveryResetFailed => "config_recovery.reset_failed" (fn config_recovery_reset_failed(error)) {
+            en: "Failed to reset configuration: {error}",
+            zh_cn: "恢复默认配置失败：{error}",
+        },
+        ConfigRecoveryOpenFailed => "config_recovery.open_failed" (fn config_recovery_open_failed(error)) {
+            en: "Unable to open config file: {error}",
+            zh_cn: "无法打开配置文件：{error}",
+        },
+        ConfigRecoveryBannerA11y => "config_recovery.banner_a11y" (fn config_recovery_banner_a11y(detail)) {
+            en: "Configuration recovery alert: {detail}",
+            zh_cn: "配置恢复警告：{detail}",
         },
 
         // Session recorder export feedback

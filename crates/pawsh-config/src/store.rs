@@ -1,5 +1,8 @@
 use crate::app_config::{AppConfig, migrate_legacy_v0_table};
 use crate::recent_workspaces::{RecentWorkspacesState, RecentWorkspacesStore};
+use crate::recovery::{
+    ConfigRecoveryState, RecoveryTracker, extract_toml_error_details, extract_utf8_error_details,
+};
 use crate::workspace::{WorkspaceState, WorkspaceStore};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +65,12 @@ pub enum ConfigError {
     TomlSerialize(#[from] toml::ser::Error),
     #[error("failed to parse/serialize JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("config.toml is in read-only recovery mode ({path}): {reason}")]
+    ReadOnlyRecovery {
+        path: PathBuf,
+        backup_path: Option<PathBuf>,
+        reason: String,
+    },
 }
 
 /// Events emitted by Pawsh's external configuration & theme hot-reload watcher.
@@ -74,8 +83,12 @@ pub enum ConfigWatchEvent {
     /// `config.toml` changed externally and parsed into a valid, clamped [`AppConfig`].
     ConfigReloaded(AppConfig),
     /// `config.toml` changed externally but failed to read or parse; the watcher preserves
-    /// the last-known-good [`AppConfig`].
-    ReloadFailed { path: PathBuf, error: String },
+    /// the last-known-good [`AppConfig`], backs up the broken file, and enters recovery mode.
+    ReloadFailed {
+        path: PathBuf,
+        error: String,
+        recovery: ConfigRecoveryState,
+    },
     /// One or more `themes/*.toml` files were added, modified, or removed externally.
     ThemesChanged(Vec<PathBuf>),
 }
@@ -111,11 +124,13 @@ struct SelfWriteTracker {
 }
 
 /// Manages disk persistence for `config.toml`, `workspace.json`, `themes/*.toml`,
-/// plugin-scoped data directories, and self-write-aware external hot-reload watching.
+/// plugin-scoped data directories, read-only recovery protection, and self-write-aware
+/// external hot-reload watching.
 #[derive(Clone, Debug)]
 pub struct ConfigStore {
     root_dir: PathBuf,
     self_writes: Arc<Mutex<SelfWriteTracker>>,
+    recovery: RecoveryTracker,
 }
 
 impl ConfigStore {
@@ -127,6 +142,7 @@ impl ConfigStore {
         Self {
             root_dir: base.join("pawsh"),
             self_writes: Arc::new(Mutex::new(SelfWriteTracker::default())),
+            recovery: RecoveryTracker::default(),
         }
     }
 
@@ -135,7 +151,51 @@ impl ConfigStore {
         Self {
             root_dir: root_dir.into(),
             self_writes: Arc::new(Mutex::new(SelfWriteTracker::default())),
+            recovery: RecoveryTracker::default(),
         }
+    }
+
+    /// Returns the active read-only recovery diagnostic state if `config.toml` failed to load.
+    #[must_use]
+    pub fn recovery_state(&self) -> Option<ConfigRecoveryState> {
+        self.recovery.state()
+    }
+
+    /// Returns `true` while the store is in read-only recovery mode and refusing saves.
+    #[must_use]
+    pub fn is_in_recovery(&self) -> bool {
+        self.recovery.is_active()
+    }
+
+    /// Exits read-only recovery mode without touching any preserved backup files on disk.
+    pub fn clear_recovery_state(&self) {
+        self.recovery.clear();
+    }
+
+    pub(crate) fn enter_recovery_from_bytes(
+        &self,
+        config_path: &Path,
+        raw_bytes: &[u8],
+        error_message: String,
+        error_line: Option<usize>,
+        error_column: Option<usize>,
+    ) -> ConfigRecoveryState {
+        self.recovery.enter_from_bytes(
+            &self.root_dir,
+            config_path,
+            raw_bytes,
+            sha256_bytes(raw_bytes),
+            (error_message, error_line, error_column),
+        )
+    }
+
+    pub(crate) fn enter_recovery_without_bytes(
+        &self,
+        config_path: &Path,
+        error_message: String,
+    ) -> ConfigRecoveryState {
+        self.recovery
+            .enter_without_bytes(config_path, error_message)
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -214,10 +274,23 @@ impl ConfigStore {
     }
 
     /// Loads `config.toml` if present, automatically migrating any legacy v0 top-level fields
-    /// into `[plugins.settings.*]`. If missing, initializes it cleanly with [`AppConfig::default()`].
+    /// into `[plugins.settings.*]`. If missing (and not in recovery mode), initializes it cleanly
+    /// with [`AppConfig::default()`].
+    ///
+    /// On a parse or UTF-8 failure, copies the broken file to `config.toml.broken-<UTC>`
+    /// (retaining the latest 5 backups) and places this store into read-only recovery mode so
+    /// subsequent [`Self::save_config`] calls refuse to clobber the user's file.
     pub fn load_config(&self) -> Result<AppConfig, ConfigError> {
         let path = self.config_path();
         if !path.exists() {
+            if self.is_in_recovery() {
+                let source = std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "config.toml was removed while in recovery mode",
+                );
+                let _ = self.enter_recovery_without_bytes(&path, source.to_string());
+                return Err(ConfigError::Io { path, source });
+            }
             let defaults = AppConfig::default();
             match self.save_config(&defaults) {
                 Ok(()) => {
@@ -237,19 +310,86 @@ impl ConfigStore {
             return Ok(defaults);
         }
 
-        let (clamped, migrated) = parse_config_file(&path)?;
+        self.load_existing_config_with_recovery(&path, false)
+    }
 
-        if migrated {
-            tracing::info!(
-                path = %path.display(),
-                "migrated legacy v0 config.toml keys into [plugins.settings.*]"
-            );
-            if let Err(err) = self.save_config(&clamped) {
-                tracing::warn!(?err, "failed to persist migrated config.toml");
+    /// Re-reads and parses `config.toml` after the user edits it to resolve a recovery error.
+    ///
+    /// If valid, exits read-only recovery mode, synchronizes the self-write tracker so active
+    /// hot-reload watchers stay aligned, and returns the clamped [`AppConfig`]. If still invalid,
+    /// remains in recovery mode with updated error line/column metadata.
+    pub fn reload_after_fix(&self) -> Result<AppConfig, ConfigError> {
+        let path = self.config_path();
+        self.load_existing_config_with_recovery(&path, true)
+    }
+
+    /// Explicitly resets `config.toml` to clean [`AppConfig::default()`] via atomic write,
+    /// exits read-only recovery mode, and preserves all `config.toml.broken-*` backup files.
+    pub fn reset_to_defaults(&self) -> Result<AppConfig, ConfigError> {
+        let defaults = AppConfig::default();
+        self.write_config_unchecked(&defaults)?;
+        self.clear_recovery_state();
+        tracing::info!(
+            path = %self.config_path().display(),
+            "reset config.toml to defaults and exited recovery mode"
+        );
+        Ok(defaults)
+    }
+
+    fn load_existing_config_with_recovery(
+        &self,
+        path: &Path,
+        sync_watcher_on_success: bool,
+    ) -> Result<AppConfig, ConfigError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                let _ = self.enter_recovery_without_bytes(path, source.to_string());
+                return Err(ConfigError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+
+        let raw = match std::str::from_utf8(&bytes) {
+            Ok(raw) => raw,
+            Err(utf8_err) => {
+                let (msg, line, col) = extract_utf8_error_details(&bytes, &utf8_err);
+                let _ = self.enter_recovery_from_bytes(path, &bytes, msg, line, col);
+                return Err(ConfigError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, utf8_err),
+                });
+            }
+        };
+
+        match parse_config_str(raw) {
+            Ok((clamped, migrated)) => {
+                self.clear_recovery_state();
+                if migrated {
+                    tracing::info!(
+                        path = %path.display(),
+                        "migrated legacy v0 config.toml keys into [plugins.settings.*]"
+                    );
+                    if let Err(err) = self.save_config(&clamped) {
+                        tracing::warn!(?err, "failed to persist migrated config.toml");
+                    }
+                } else if sync_watcher_on_success {
+                    self.record_internal_config_bytes(&bytes);
+                }
+                Ok(clamped)
+            }
+            Err(ConfigError::TomlDeserialize(toml_err)) => {
+                let (msg, line, col) = extract_toml_error_details(raw, &toml_err);
+                let _ = self.enter_recovery_from_bytes(path, &bytes, msg, line, col);
+                Err(ConfigError::TomlDeserialize(toml_err))
+            }
+            Err(other) => {
+                let _ = self.enter_recovery_from_bytes(path, &bytes, other.to_string(), None, None);
+                Err(other)
             }
         }
-
-        Ok(clamped)
     }
 
     /// Loads and validates `config.toml` without creating or rewriting the file on disk.
@@ -278,7 +418,21 @@ impl ConfigStore {
 
     /// Atomically persists `config.toml` using write-temp-and-rename and records the content
     /// SHA-256 hash so any active hot-reload watcher ignores Pawsh's own write.
+    ///
+    /// Returns [`ConfigError::ReadOnlyRecovery`] without modifying disk while this store is in
+    /// read-only recovery mode.
     pub fn save_config(&self, config: &AppConfig) -> Result<(), ConfigError> {
+        if let Some(state) = self.recovery.state() {
+            return Err(ConfigError::ReadOnlyRecovery {
+                path: state.config_path,
+                backup_path: state.backup_path,
+                reason: state.error_message,
+            });
+        }
+        self.write_config_unchecked(config)
+    }
+
+    fn write_config_unchecked(&self, config: &AppConfig) -> Result<(), ConfigError> {
         let path = self.config_path();
         let sanitized = config.clamped();
         let serialized = toml::to_string_pretty(&sanitized)?;
@@ -419,7 +573,11 @@ fn parse_config_file(path: &Path) -> Result<(AppConfig, bool), ConfigError> {
 fn parse_config_str(raw: &str) -> Result<(AppConfig, bool), ConfigError> {
     let mut table: toml::Table = toml::from_str(raw)?;
     let migrated = migrate_legacy_v0_table(&mut table);
-    let cfg: AppConfig = toml::Value::Table(table).try_into()?;
+    let cfg: AppConfig = if migrated {
+        toml::Value::Table(table).try_into()?
+    } else {
+        toml::from_str(raw)?
+    };
     Ok((cfg.clamped(), migrated))
 }
 
@@ -621,6 +779,7 @@ impl ConfigWatchState {
                             path = %path.display(),
                             "detected external config.toml change; reloading"
                         );
+                        self.store.clear_recovery_state();
                         self.last_known_good = cfg.clone();
                         self.last_known_good_revision =
                             self.last_known_good_revision.wrapping_add(1);
@@ -631,12 +790,26 @@ impl ConfigWatchState {
                         tracing::error!(
                             path = %path.display(),
                             %err,
-                            "external config.toml reload failed to parse"
+                            "external config.toml reload failed to parse; entering recovery mode"
+                        );
+                        let (msg, line, col) = match &err {
+                            ConfigError::TomlDeserialize(toml_err) => {
+                                extract_toml_error_details(raw, toml_err)
+                            }
+                            other => (other.to_string(), None, None),
+                        };
+                        let recovery = self.store.enter_recovery_from_bytes(
+                            &path,
+                            &bytes,
+                            msg.clone(),
+                            line,
+                            col,
                         );
                         self.last_seen_config_hash = pending_hash;
                         events.push(ConfigWatchEvent::ReloadFailed {
                             path,
-                            error: err.to_string(),
+                            error: msg,
+                            recovery,
                         });
                     }
                 },
@@ -644,24 +817,32 @@ impl ConfigWatchState {
                     tracing::error!(
                         path = %path.display(),
                         %err,
-                        "external config.toml contains invalid UTF-8"
+                        "external config.toml contains invalid UTF-8; entering recovery mode"
                     );
+                    let (msg, line, col) = extract_utf8_error_details(&bytes, &err);
+                    let recovery =
+                        self.store
+                            .enter_recovery_from_bytes(&path, &bytes, msg.clone(), line, col);
                     self.last_seen_config_hash = pending_hash;
                     events.push(ConfigWatchEvent::ReloadFailed {
                         path,
-                        error: format!("invalid UTF-8 in config.toml: {err}"),
+                        error: msg,
+                        recovery,
                     });
                 }
             }
         } else {
             tracing::error!(
                 path = %path.display(),
-                "external config.toml could not be read or was removed"
+                "external config.toml could not be read or was removed; entering recovery mode"
             );
+            let msg = "config.toml could not be read or was removed".to_string();
+            let recovery = self.store.enter_recovery_without_bytes(&path, msg.clone());
             self.last_seen_config_hash = None;
             events.push(ConfigWatchEvent::ReloadFailed {
                 path,
-                error: "config.toml could not be read or was removed".to_string(),
+                error: msg,
+                recovery,
             });
         }
     }
@@ -1262,7 +1443,7 @@ font_size = 13.5
         }
         assert_eq!(watcher.last_known_good().terminal.font_size, 18.0);
 
-        // 3. Invalid external TOML emits ReloadFailed and preserves last-known-good (18.0).
+        // 3. Invalid external TOML emits ReloadFailed, enters recovery, creates backup, and preserves last-known-good (18.0).
         std::fs::write(store.config_path(), "[terminal\nbroken = [[\n").unwrap();
         let t2 = t1 + Duration::from_secs(1);
         assert_eq!(watcher.poll_once(t2), Vec::new());
@@ -1270,9 +1451,13 @@ font_size = 13.5
         assert_eq!(bad_events.len(), 1);
         assert!(matches!(
             &bad_events[0],
-            ConfigWatchEvent::ReloadFailed { path, error }
-            if path == &store.config_path() && !error.is_empty()
+            ConfigWatchEvent::ReloadFailed { path, error, recovery }
+            if path == &store.config_path()
+                && !error.is_empty()
+                && recovery.backup_path.as_ref().is_some_and(|p| p.exists())
+                && recovery.error_line.is_some()
         ));
+        assert!(store.is_in_recovery());
         assert_eq!(watcher.last_known_good().terminal.font_size, 18.0);
 
         // Subsequent polls while broken file is unchanged must NOT spam ReloadFailed.
@@ -1281,7 +1466,8 @@ font_size = 13.5
             Vec::new()
         );
 
-        // 4. Fixing the file externally triggers ConfigReloaded cleanly (even reverting to 15.0!).
+        // 4. Fixing the file externally triggers ConfigReloaded cleanly (even reverting to 15.0!)
+        //    and automatically exits recovery mode.
         let revert_toml = toml::to_string_pretty(&internal_cfg).unwrap();
         std::fs::write(store.config_path(), revert_toml).unwrap();
         let t3 = t2 + Duration::from_secs(1);
@@ -1294,6 +1480,7 @@ font_size = 13.5
             }
             other => panic!("expected ConfigReloaded after fix, got {other:?}"),
         }
+        assert!(!store.is_in_recovery());
     }
 
     #[test]

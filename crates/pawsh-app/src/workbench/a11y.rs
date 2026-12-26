@@ -7,8 +7,8 @@
 
 use pawsh_core::{Locale, PaneId};
 use pawsh_ui::a11y::{
-    A11yController, A11yKey, A11yNode, A11yNodeId, A11yRole, A11yState, FocusEntry,
-    FocusMoveOutcome, FocusScopeId,
+    A11yAnnouncement, A11yController, A11yKey, A11yLivePoliteness, A11yNode, A11yNodeId, A11yRole,
+    A11yState, FocusEntry, FocusMoveOutcome, FocusScopeId,
 };
 
 /// Synthetic owner ID under which [`pawsh_ui::a11y::A11Y_BUNDLES`] are registered in
@@ -26,6 +26,13 @@ pub fn ensure_a11y_i18n_registered() {
 pub const A11Y_NODE_TITLEBAR_TABS: A11yNodeId = A11yNodeId(10);
 pub const A11Y_NODE_NEW_TAB_BTN: A11yNodeId = A11yNodeId(11);
 pub const A11Y_NODE_SETTINGS_BTN: A11yNodeId = A11yNodeId(12);
+
+// --- Deterministic persistent config recovery banner node IDs ---
+
+pub const A11Y_NODE_CONFIG_RECOVERY_BANNER: A11yNodeId = A11yNodeId(20);
+pub const A11Y_NODE_CONFIG_RECOVERY_OPEN: A11yNodeId = A11yNodeId(21);
+pub const A11Y_NODE_CONFIG_RECOVERY_RELOAD: A11yNodeId = A11yNodeId(22);
+pub const A11Y_NODE_CONFIG_RECOVERY_RESET: A11yNodeId = A11yNodeId(23);
 
 // --- Deterministic modal focus-scope & dialog/control node IDs ---
 
@@ -139,6 +146,91 @@ pub fn remove_pane_a11y_node(ctrl: &mut A11yController, pane_id: PaneId) {
     if ctrl.tree().node(node_id).is_some() {
         let _ = ctrl.tree_mut().remove_subtree(node_id);
     }
+}
+
+/// Accessible label set for the persistent configuration recovery alert banner.
+#[derive(Clone, Copy, Debug)]
+pub struct ConfigRecoveryA11yLabels<'a> {
+    pub banner_label: &'a str,
+    pub open_file_label: &'a str,
+    pub reload_label: &'a str,
+    pub reset_label: &'a str,
+    pub busy: bool,
+}
+
+/// Synchronizes the persistent config recovery alert banner and its 3 interactive buttons into
+/// `ctrl`'s accessibility tree (`A11yRole::Alert` + child `A11yRole::Button`s), or removes the
+/// subtree cleanly once recovery mode exits.
+pub fn sync_config_recovery_a11y(
+    ctrl: &mut A11yController,
+    labels: Option<ConfigRecoveryA11yLabels<'_>>,
+) {
+    let Some(labels) = labels else {
+        if ctrl.tree().node(A11Y_NODE_CONFIG_RECOVERY_BANNER).is_some() {
+            let _ = ctrl
+                .tree_mut()
+                .remove_subtree(A11Y_NODE_CONFIG_RECOVERY_BANNER);
+        }
+        return;
+    };
+
+    let banner = A11yNode::new(
+        A11Y_NODE_CONFIG_RECOVERY_BANNER,
+        A11yRole::Alert,
+        labels.banner_label,
+    );
+    let _ = ctrl.tree_mut().upsert_node(A11yNodeId::ROOT, banner);
+
+    let open_btn = A11yNode::new(
+        A11Y_NODE_CONFIG_RECOVERY_OPEN,
+        A11yRole::Button,
+        labels.open_file_label,
+    );
+    let reload_btn = A11yNode::new(
+        A11Y_NODE_CONFIG_RECOVERY_RELOAD,
+        A11yRole::Button,
+        labels.reload_label,
+    )
+    .with_state(A11yState::new().with_disabled(labels.busy));
+    let reset_btn = A11yNode::new(
+        A11Y_NODE_CONFIG_RECOVERY_RESET,
+        A11yRole::Button,
+        labels.reset_label,
+    )
+    .with_state(A11yState::new().with_disabled(labels.busy));
+
+    for child in [open_btn, reload_btn, reset_btn] {
+        let _ = ctrl
+            .tree_mut()
+            .upsert_node(A11Y_NODE_CONFIG_RECOVERY_BANNER, child);
+    }
+
+    if ctrl.is_active() {
+        ctrl.bridge()
+            .notify_name_changed(A11Y_NODE_CONFIG_RECOVERY_BANNER, labels.banner_label);
+    }
+}
+
+/// Announces a configuration recovery status update to an active screen reader (zero-overhead
+/// no-op when no assistive technology client is active).
+pub fn announce_config_recovery(ctrl: &A11yController, message: &str, assertive: bool) {
+    if !ctrl.is_active() {
+        return;
+    }
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let announcement = A11yAnnouncement {
+        message: trimmed.to_string(),
+        politeness: if assertive {
+            A11yLivePoliteness::Assertive
+        } else {
+            A11yLivePoliteness::Polite
+        },
+        timestamp_ms: pawsh_core::unix_epoch_ms(),
+    };
+    ctrl.bridge().announce(&announcement);
 }
 
 /// Formats a concise bilingual-safe summary for [`pawsh_ui::a11y::TerminalA11yAdapter::announce_danger_confirmation`].

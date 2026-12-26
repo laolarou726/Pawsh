@@ -12,8 +12,9 @@ use crate::workbench::state::{CoreSessionMeta, WorkspaceTab};
 use gpui_kit::Global;
 use parking_lot::RwLock;
 use pawsh_config::{
-    AppConfig, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle, PersistedWindowState,
-    RecentWorkspacesState, UiDensity, WORKSPACE_STATE_VERSION, WorkspaceState,
+    AppConfig, ConfigRecoveryState, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle,
+    PersistedWindowState, RecentWorkspacesState, UiDensity, WORKSPACE_STATE_VERSION,
+    WorkspaceState,
 };
 use pawsh_core::{
     PaneId, RgbColor, SessionControlEvent, SessionId, SystemHighContrast, TabId, WindowId,
@@ -128,6 +129,7 @@ pub enum SharedConfigWatchEvent {
     ReloadFailed {
         path: PathBuf,
         error: String,
+        recovery: ConfigRecoveryState,
     },
 }
 
@@ -139,7 +141,15 @@ impl SharedConfigWatchEvent {
                 config: Box::new(config),
             },
             ConfigWatchEvent::ThemesChanged(paths) => Self::ThemesChanged { paths },
-            ConfigWatchEvent::ReloadFailed { path, error } => Self::ReloadFailed { path, error },
+            ConfigWatchEvent::ReloadFailed {
+                path,
+                error,
+                recovery,
+            } => Self::ReloadFailed {
+                path,
+                error,
+                recovery,
+            },
         }
     }
 }

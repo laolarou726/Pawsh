@@ -653,10 +653,14 @@ fn main() {
     pawsh_app::crash_handler::install_native_crash_handler(&log_runtime.log_dir(), "pawsh");
 
     if let Some(err) = config_load_err {
+        let recovery = config_store.recovery_state();
         tracing::error!(
             path = %config_store.config_path().display(),
+            backup = ?recovery.as_ref().and_then(|r| r.backup_path.as_ref()),
+            line = ?recovery.as_ref().and_then(|r| r.error_line),
+            column = ?recovery.as_ref().and_then(|r| r.error_column),
             %err,
-            "failed to load config.toml on startup; using default configuration"
+            "failed to load config.toml on startup; entered read-only recovery mode with default configuration"
         );
     } else {
         tracing::info!(
@@ -992,7 +996,7 @@ fn main() {
             .detach();
         }
 
-        if cli_opts.should_show_oobe(config.is_first_run()) {
+        if cli_opts.should_show_oobe(config.is_first_run() && !config_store.is_in_recovery()) {
             tracing::info!("launching first-run OOBE setup wizard");
             let launch = OobeLaunchConfig::from_app_config(&config, ThemeTone::Dark);
             let available_themes = launch.themes.clone();

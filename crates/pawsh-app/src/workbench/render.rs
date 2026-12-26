@@ -8,6 +8,7 @@ use super::actions::{
 };
 use super::close_confirm::render_close_confirm_modal;
 use super::command_guard::render_command_guard_modal;
+use super::config_recovery_banner::{ConfigRecoveryBannerProps, render_config_recovery_banner};
 use super::services::resolve_titlebar_update_badge;
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
@@ -654,6 +655,19 @@ impl Render for PawshWorkbench {
         });
 
         let focused_a11y_node = self.a11y.focus_manager().focused();
+
+        let config_recovery_banner = self.config_recovery.as_ref().map(|recovery| {
+            let cb = Self::make_config_recovery_callback(cx);
+            let props = ConfigRecoveryBannerProps {
+                recovery,
+                busy: self.config_recovery_busy,
+                focused_a11y_node,
+                i18n,
+                theme: &self.theme,
+                motion: self.motion,
+            };
+            render_config_recovery_banner(&props, &cb)
+        });
         // Match CSS `:focus-visible` for button/checkbox confirmation dialogs so opening the modal
         // via mouse click does not immediately draw a keyboard focus ring on the first control.
         let close_confirm_focused_node = window
@@ -1037,6 +1051,9 @@ impl Render for PawshWorkbench {
             if let Some(bar) = bottom_bar {
                 root = root.child(bar);
             }
+            if let Some(banner) = config_recovery_banner {
+                root = root.child(banner);
+            }
             root = root.child(workspace_row);
             if let Some(tb) = titlebar {
                 root = root.child(tb);
@@ -1044,6 +1061,9 @@ impl Render for PawshWorkbench {
         } else {
             if let Some(tb) = titlebar {
                 root = root.child(tb);
+            }
+            if let Some(banner) = config_recovery_banner {
+                root = root.child(banner);
             }
             root = root.child(workspace_row);
             if let Some(bar) = bottom_bar {

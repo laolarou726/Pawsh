@@ -9,6 +9,7 @@ pub mod keybindings;
 pub mod logging;
 pub mod plugins;
 pub mod recent_workspaces;
+pub mod recovery;
 pub mod store;
 pub mod terminal;
 pub mod ui;
@@ -27,6 +28,11 @@ pub use recent_workspaces::{
     MAX_PINNED_WORKSPACE_FOLDERS, MAX_RECENT_WORKSPACE_FOLDERS, RECENT_WORKSPACES_VERSION,
     RecentWorkspacesState, RecentWorkspacesStore, WorkspaceFolderEntry,
     normalize_workspace_folder_path, workspace_folder_comparison_key,
+};
+pub use recovery::{
+    CONFIG_BACKUP_PREFIX, ConfigRecoveryState, MAX_BROKEN_CONFIG_BACKUPS, byte_offset_to_line_col,
+    extract_toml_error_details, extract_utf8_error_details, list_broken_config_backups,
+    prune_broken_config_backups,
 };
 pub use store::{
     ConfigError, ConfigStore, ConfigWatchEvent, ConfigWatchOptions, ConfigWatchState,

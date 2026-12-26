@@ -483,6 +483,7 @@ impl PawshWorkbench {
         let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
         let cached_i18n_rev = global_i18n().revision();
         let cached_i18n = global_i18n().snapshot();
+        let initial_config_recovery = state.config_store.recovery_state();
 
         let mut wb = Self {
             state,
@@ -577,6 +578,9 @@ impl PawshWorkbench {
             window_active: true,
             plugin_window_revision: 0,
             fg_cmd_poll_notify: Arc::new(Notify::new()),
+            config_recovery: initial_config_recovery,
+            config_recovery_busy: false,
+            config_recovery_task: None,
             save_debounce_task: None,
             window_size_save_task: None,
             window_size_dirty: false,
@@ -1247,6 +1251,7 @@ impl PawshWorkbench {
         let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
         let cached_i18n_rev = global_i18n().revision();
         let cached_i18n = global_i18n().snapshot();
+        let initial_config_recovery = state.config_store.recovery_state();
 
         let mut wb = Self {
             state,
@@ -1341,6 +1346,9 @@ impl PawshWorkbench {
             window_active: true,
             plugin_window_revision: 0,
             fg_cmd_poll_notify: Arc::new(Notify::new()),
+            config_recovery: initial_config_recovery,
+            config_recovery_busy: false,
+            config_recovery_task: None,
             save_debounce_task: None,
             window_size_save_task: None,
             window_size_dirty: false,
@@ -3619,4 +3627,161 @@ fn adaptive_fg_process_poller_pauses_when_unfocused_or_idle_and_backs_off() {
         next_fg_poll_delay(10, true, true, false),
         Some(Duration::from_secs(5))
     );
+}
+
+#[gpui_kit::test]
+fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use super::a11y::A11Y_NODE_CONFIG_RECOVERY_BANNER;
+    use super::config_recovery_banner::ConfigRecoveryAction;
+    use crate::workspace_hub::SharedConfigWatchEvent;
+    use pawsh_config::{
+        ConfigError, ConfigStore, ConfigWatchEvent, ConfigWatchOptions, ConfigWatchState,
+    };
+
+    let dir = std::env::temp_dir().join(format!(
+        "pawsh-wb-recovery-test-{}-{}",
+        std::process::id(),
+        pawsh_core::unix_epoch_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp config dir");
+
+    let store = ConfigStore::at_dir(&dir);
+    let mut good_cfg = AppConfig::default();
+    good_cfg.terminal.font_size = 18.0;
+    store
+        .save_config(&good_cfg)
+        .expect("save good initial config");
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), {
+        let store = store.clone();
+        let good_cfg = good_cfg.clone();
+        move |window, cx| {
+            let (mut wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.state.config_store = store;
+            wb.state.config = good_cfg;
+            wb.state.base_font_size = wb.state.config.terminal.font_size;
+            wb.focus_handle.focus(window, cx);
+            wb
+        }
+    });
+    cx.run_until_parked();
+
+    // 1. Corrupt edit via hot-reload watcher -> enters recovery, preserves 18.0 in memory,
+    //    blocks save_config, mounts persistent recovery banner & a11y alert node.
+    let mut watcher = ConfigWatchState::new(
+        store.clone(),
+        &good_cfg,
+        ConfigWatchOptions {
+            poll_interval: Duration::from_millis(20),
+            debounce: Duration::from_millis(50),
+            watch_themes: false,
+        },
+    );
+    let broken_v1 = "[terminal]\nfont_size = 18.0\nbroken = [[\n";
+    std::fs::write(store.config_path(), broken_v1).expect("write broken config");
+    let t0 = Instant::now();
+    let _ = watcher.poll_once(t0);
+    let watch_events = watcher.poll_once(t0 + Duration::from_millis(100));
+    assert_eq!(watch_events.len(), 1);
+    let shared_fail = SharedConfigWatchEvent::from_watch_event(watch_events[0].clone(), 1);
+
+    win.update(cx, |wb, window, cx| {
+        wb.apply_external_config_watch_event(&shared_fail, window, cx);
+        assert_eq!(wb.state.config.terminal.font_size, 18.0);
+        assert!(wb.state.config_store.is_in_recovery());
+        let rec = wb.config_recovery.as_ref().expect("recovery banner active");
+        assert_eq!(rec.error_line, Some(3));
+        assert!(rec.backup_path.as_ref().is_some_and(|p| p.exists()));
+        assert!(
+            wb.a11y
+                .tree()
+                .node(A11Y_NODE_CONFIG_RECOVERY_BANNER)
+                .is_some()
+        );
+        assert!(matches!(
+            wb.state.config_store.save_config(&wb.state.config),
+            Err(ConfigError::ReadOnlyRecovery { .. })
+        ));
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    // 2. Clicking Reload while file is still broken on line 2 updates line/column and stays in recovery.
+    std::fs::write(store.config_path(), "[terminal]\nfont_size = \"nan\"\n")
+        .expect("write second broken config");
+    win.update(cx, |wb, window, cx| {
+        wb.handle_config_recovery_action(ConfigRecoveryAction::Reload, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    win.update(cx, |wb, _, _| {
+        assert!(wb.state.config_store.is_in_recovery());
+        let rec = wb.config_recovery.as_ref().expect("still in recovery");
+        assert_eq!(rec.error_line, Some(2));
+        assert_eq!(rec.error_column, Some(13));
+        assert_eq!(wb.state.config.terminal.font_size, 18.0);
+    })
+    .unwrap();
+
+    // 3. Fixing config.toml and clicking Reload exits recovery, removes banner, and applies 20.5.
+    std::fs::write(store.config_path(), "[terminal]\nfont_size = 20.5\n").expect("write fix");
+    win.update(cx, |wb, window, cx| {
+        wb.handle_config_recovery_action(ConfigRecoveryAction::Reload, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    win.update(cx, |wb, _, _| {
+        assert!(!wb.state.config_store.is_in_recovery());
+        assert!(wb.config_recovery.is_none());
+        assert_eq!(wb.state.config.terminal.font_size, 20.5);
+        assert!(
+            wb.a11y
+                .tree()
+                .node(A11Y_NODE_CONFIG_RECOVERY_BANNER)
+                .is_none()
+        );
+    })
+    .unwrap();
+
+    // 4. Re-entering recovery and clicking Reset to defaults keeps the backup, exits recovery,
+    //    and writes clean defaults.
+    let broken_v2 = "[terminal\ncorrupt = !!\n";
+    std::fs::write(store.config_path(), broken_v2).expect("write broken v2");
+    let _ = store.load_config().expect_err("re-enter recovery");
+    let rec_v2 = store.recovery_state().expect("recovery v2");
+    let preserved_backup = rec_v2.backup_path.clone().expect("backup v2 path");
+    let fail_v2 = SharedConfigWatchEvent::from_watch_event(
+        ConfigWatchEvent::ReloadFailed {
+            path: store.config_path(),
+            error: rec_v2.error_message.clone(),
+            recovery: rec_v2,
+        },
+        2,
+    );
+    win.update(cx, |wb, window, cx| {
+        wb.apply_external_config_watch_event(&fail_v2, window, cx);
+        assert!(wb.config_recovery.is_some());
+        wb.handle_config_recovery_action(ConfigRecoveryAction::ResetToDefaults, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    win.update(cx, |wb, _, _| {
+        assert!(!wb.state.config_store.is_in_recovery());
+        assert!(wb.config_recovery.is_none());
+        assert_eq!(
+            wb.state.config.terminal.font_size,
+            AppConfig::default().terminal.font_size
+        );
+        assert!(preserved_backup.exists());
+        wb.sessions.close_all();
+    })
+    .unwrap();
+
+    let reloaded_disk = store.load_config().expect("clean defaults persisted");
+    assert_eq!(reloaded_disk, AppConfig::default());
+    let _ = std::fs::remove_dir_all(&dir);
 }

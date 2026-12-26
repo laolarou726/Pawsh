@@ -1342,6 +1342,7 @@ impl PawshWorkbench {
         let cached_i18n_rev = global_i18n().revision();
         let cached_i18n = global_i18n().snapshot();
 
+        let initial_config_recovery = state.config_store.recovery_state();
         let mut wb = Self {
             state,
             sessions,
@@ -1427,6 +1428,9 @@ impl PawshWorkbench {
             window_active: window.is_window_active(),
             plugin_window_revision: 0,
             fg_cmd_poll_notify,
+            config_recovery: initial_config_recovery,
+            config_recovery_busy: false,
+            config_recovery_task: None,
             save_debounce_task: None,
             window_size_save_task: None,
             window_size_dirty: false,
@@ -1704,6 +1708,9 @@ impl PawshWorkbench {
         );
         wb.sync_window_title(window);
         wb.sync_root_a11y_focus_scope();
+        if wb.config_recovery.is_some() {
+            wb.announce_config_recovery_alert();
+        }
         if wb.state.settings_open {
             a11y::push_settings_modal_scope(&mut wb.a11y, wb.cached_i18n.locale());
         }

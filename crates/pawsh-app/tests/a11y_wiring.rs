@@ -8,17 +8,20 @@ use pawsh_app::workbench::a11y::{
     A11Y_I18N_OWNER, A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
     A11Y_NODE_CLOSE_CONFIRM_DIALOG, A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
     A11Y_NODE_COMMAND_GUARD_CANCEL, A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_DIALOG,
-    A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT, A11Y_NODE_PASTE_CONFIRM_CANCEL,
-    A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
-    A11Y_NODE_PLUGIN_OVERLAY_CLOSE, A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
-    A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST, A11Y_NODE_SETTINGS_CLOSE,
-    A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV,
-    FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_PASTE_CONFIRM,
-    FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_SETTINGS, ensure_a11y_i18n_registered,
+    A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT,
+    A11Y_NODE_CONFIG_RECOVERY_BANNER, A11Y_NODE_CONFIG_RECOVERY_OPEN,
+    A11Y_NODE_CONFIG_RECOVERY_RELOAD, A11Y_NODE_CONFIG_RECOVERY_RESET,
+    A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE,
+    A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_PLUGIN_OVERLAY_CLOSE,
+    A11Y_NODE_PLUGIN_OVERLAY_DIALOG, A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST,
+    A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG,
+    A11Y_NODE_SETTINGS_NAV, ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLOSE_CONFIRM,
+    FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY,
+    FOCUS_SCOPE_SETTINGS, announce_config_recovery, ensure_a11y_i18n_registered,
     format_danger_guard_summary, pane_a11y_node_id, pop_modal_scope_with_nodes,
     push_close_confirm_modal_scope, push_command_guard_modal_scope, push_paste_confirm_modal_scope,
-    push_plugin_overlay_modal_scope, push_settings_modal_scope, sync_root_focus_scope,
-    sync_window_root_title, update_command_guard_modal_entries,
+    push_plugin_overlay_modal_scope, push_settings_modal_scope, sync_config_recovery_a11y,
+    sync_root_focus_scope, sync_window_root_title, update_command_guard_modal_entries,
 };
 use pawsh_core::{
     CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
@@ -475,5 +478,103 @@ mod tests {
         ctrl.tree()
             .validate()
             .expect("A11yTree invariants remain valid");
+    }
+
+    #[test]
+    fn a11y_wiring_syncs_and_clears_config_recovery_banner_alert_and_buttons() {
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local"), Locale::En);
+
+        probe.clear();
+        sync_config_recovery_a11y(
+            &mut ctrl,
+            Some(ConfigRecoveryA11yLabels {
+                banner_label: "Configuration recovery alert: invalid TOML at line 3",
+                open_file_label: "Open file",
+                reload_label: "Reload",
+                reset_label: "Reset to defaults",
+                busy: false,
+            }),
+        );
+        announce_config_recovery(
+            &ctrl,
+            "Configuration recovery alert: invalid TOML at line 3",
+            true,
+        );
+
+        let banner = ctrl
+            .tree()
+            .node(A11Y_NODE_CONFIG_RECOVERY_BANNER)
+            .expect("config recovery alert node registered");
+        assert_eq!(banner.role, pawsh_ui::a11y::A11yRole::Alert);
+        assert!(banner.label.contains("invalid TOML"));
+        assert!(ctrl.tree().node(A11Y_NODE_CONFIG_RECOVERY_OPEN).is_some());
+        assert!(
+            !ctrl
+                .tree()
+                .node(A11Y_NODE_CONFIG_RECOVERY_RELOAD)
+                .expect("reload button node")
+                .state
+                .disabled
+        );
+        assert!(
+            !ctrl
+                .tree()
+                .node(A11Y_NODE_CONFIG_RECOVERY_RESET)
+                .expect("reset button node")
+                .state
+                .disabled
+        );
+        assert!(probe.announcements().iter().any(|a| {
+            a.politeness == A11yLivePoliteness::Assertive && a.message.contains("line 3")
+        }));
+        ctrl.tree()
+            .validate()
+            .expect("tree valid with recovery banner mounted");
+
+        // Busy state marks Reload & Reset buttons disabled in the a11y tree.
+        sync_config_recovery_a11y(
+            &mut ctrl,
+            Some(ConfigRecoveryA11yLabels {
+                banner_label: "配置恢复警告：第 3 行语法错误",
+                open_file_label: "打开文件",
+                reload_label: "重新加载",
+                reset_label: "恢复默认",
+                busy: true,
+            }),
+        );
+        assert!(
+            ctrl.tree()
+                .node(A11Y_NODE_CONFIG_RECOVERY_RELOAD)
+                .expect("reload button while busy")
+                .state
+                .disabled
+        );
+        assert!(
+            ctrl.tree()
+                .node(A11Y_NODE_CONFIG_RECOVERY_RESET)
+                .expect("reset button while busy")
+                .state
+                .disabled
+        );
+
+        // Exiting recovery removes the alert banner subtree cleanly.
+        probe.clear();
+        sync_config_recovery_a11y(&mut ctrl, None);
+        announce_config_recovery(&ctrl, "Configuration reloaded successfully", false);
+        assert!(ctrl.tree().node(A11Y_NODE_CONFIG_RECOVERY_BANNER).is_none());
+        assert!(ctrl.tree().node(A11Y_NODE_CONFIG_RECOVERY_OPEN).is_none());
+        assert!(probe.announcements().iter().any(|a| {
+            a.politeness == A11yLivePoliteness::Polite && a.message.contains("reloaded")
+        }));
+        ctrl.tree()
+            .validate()
+            .expect("tree valid after removing recovery banner");
     }
 }

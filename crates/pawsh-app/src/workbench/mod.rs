@@ -11,6 +11,7 @@ pub mod actions;
 pub mod backdrop_blur;
 pub mod close_confirm;
 pub mod command_guard;
+pub mod config_recovery_banner;
 pub mod input;
 pub mod ipc_handler;
 pub mod local_profiles_popover;
@@ -278,6 +279,9 @@ pub struct PawshWorkbench {
     pub(super) window_active: bool,
     pub(super) plugin_window_revision: u64,
     pub(super) fg_cmd_poll_notify: Arc<Notify>,
+    pub(super) config_recovery: Option<pawsh_config::ConfigRecoveryState>,
+    pub(super) config_recovery_busy: bool,
+    config_recovery_task: Option<Task<()>>,
     save_debounce_task: Option<Task<()>>,
     window_size_save_task: Option<Task<()>>,
     window_size_dirty: bool,
@@ -591,6 +595,7 @@ impl PawshWorkbench {
             session_label.as_deref(),
             global_i18n().locale(),
         );
+        self.sync_config_recovery_a11y();
     }
 
     /// Synchronizes the currently active terminal pane's snapshot, cursor, selection, interactive

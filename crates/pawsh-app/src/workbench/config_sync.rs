@@ -2,6 +2,10 @@
 //! cloud-sync live config application, and window close-confirmation lifecycle.
 
 use super::close_confirm::{CloseConfirmAction, CloseConfirmCallback, CloseConfirmIntent};
+use super::config_recovery_banner::{
+    ConfigRecoveryAction, ConfigRecoveryCallback, format_recovery_detail,
+    format_recovery_reload_error, open_config_file_in_os_editor,
+};
 use super::workspace_persistence::{capture_window_snapshot, persisted_bounds_from_window};
 use super::{
     PawshWorkbench, a11y, any_other_workbench_visor_active, backdrop_blur, other_workbench_windows,
@@ -10,8 +14,8 @@ use super::{
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
 use crate::workspace_hub::{AppSharedContext, SharedConfigWatchEvent};
 use gpui_kit::{AnyWindowHandle, BorrowAppContext, Context, Entity, Window};
-use pawsh_config::{AppConfig, KeybindingPlatform, WindowCloseBehavior};
-use pawsh_core::{PluginId, SessionId, SessionNotice};
+use pawsh_config::{AppConfig, ConfigWatchEvent, KeybindingPlatform, WindowCloseBehavior};
+use pawsh_core::{NoticeLevel, PluginId, SessionId, SessionNotice};
 use pawsh_plugin_api::{HostEvent, TabOrganizationProvider, TerminalProgressUpdate};
 use pawsh_ui::ModifierCancelReason;
 use std::collections::VecDeque;
@@ -210,7 +214,216 @@ impl PawshWorkbench {
         }
     }
 
-    // --- P0.7 External Configuration Hot-Reload ---
+    // --- P0.7 External Configuration Hot-Reload & P1.2 Config Recovery ---
+
+    pub(crate) fn sync_config_recovery_a11y(&mut self) {
+        let Some(recovery) = self.config_recovery.clone() else {
+            a11y::sync_config_recovery_a11y(&mut self.a11y, None);
+            return;
+        };
+        let i18n = self.i18n_snapshot();
+        let detail = format_recovery_detail(&recovery, &i18n);
+        let banner_label = i18n.fmt(WorkbenchKey::config_recovery_banner_a11y(detail.as_str()));
+        let open_label = i18n.msg(WorkbenchKey::ConfigRecoveryOpenFile);
+        let reload_label = i18n.msg(WorkbenchKey::ConfigRecoveryReload);
+        let reset_label = i18n.msg(WorkbenchKey::ConfigRecoveryReset);
+        a11y::sync_config_recovery_a11y(
+            &mut self.a11y,
+            Some(a11y::ConfigRecoveryA11yLabels {
+                banner_label: banner_label.as_str(),
+                open_file_label: open_label.as_str(),
+                reload_label: reload_label.as_str(),
+                reset_label: reset_label.as_str(),
+                busy: self.config_recovery_busy,
+            }),
+        );
+    }
+
+    pub(crate) fn announce_config_recovery_alert(&mut self) {
+        if let Some(recovery) = self.config_recovery.clone() {
+            let i18n = self.i18n_snapshot();
+            let detail = format_recovery_detail(&recovery, &i18n);
+            let msg = i18n.fmt(WorkbenchKey::config_recovery_banner_a11y(detail.as_str()));
+            a11y::announce_config_recovery(&self.a11y, msg.as_str(), true);
+        }
+    }
+
+    fn publish_config_watch_event_to_siblings(
+        &mut self,
+        event: ConfigWatchEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.has_global::<AppSharedContext>() {
+            let mut next_watch_rev = self.last_seen_config_watch_rev;
+            let mut next_shared_rev = self.last_seen_shared_rev;
+            cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                shared.publish_config_watch_event(event);
+                next_watch_rev = shared.config_watch_revision;
+                next_shared_rev = shared.revision;
+            });
+            self.last_seen_config_watch_rev = next_watch_rev;
+            self.last_seen_shared_rev = next_shared_rev;
+        }
+    }
+
+    pub(super) fn apply_reloaded_config(
+        &mut self,
+        next_cfg: &AppConfig,
+        revision: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next_cfg = next_cfg.clamped();
+        let prev_locale = self.state.config.ui.locale;
+        let prev_plugins = self.state.config.plugins.clone();
+        let prev_always_on_top = self.state.config.window.always_on_top;
+        let prev_quake = self.state.config.window.quake.clone();
+
+        self.suppress_config_saved_event = true;
+        self.state.config = next_cfg;
+        self.state.base_font_size = self.state.config.terminal.font_size;
+        self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
+        self.state
+            .terminal_ui
+            .sync_inputs_from_terminal(&self.state.config.terminal);
+        self.state.always_on_top = self.state.config.window.always_on_top;
+
+        self.last_sync_config_hash = None;
+        self.last_sync_baseline_config = Some(self.state.config.clone());
+        let _ = self
+            .settings_snapshot_mirror
+            .write()
+            .update_lazy(self.state.config.clone());
+
+        // Live-apply logging & updater preferences.
+        self.log_runtime
+            .set_enabled(self.state.config.logging.enabled);
+        self.log_runtime.set_level(self.state.config.logging.level);
+        self.log_runtime.update_rotation(&self.state.config.logging);
+        match self.log_runtime.set_log_dir(
+            &self.state.config.logging,
+            self.state.config_store.root_dir(),
+        ) {
+            Ok(_) => {
+                self.state.terminal_ui.log_dir_error = None;
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to switch log directory on config reload");
+                let i18n = self.i18n_snapshot();
+                let err_msg = err.to_string();
+                self.state.terminal_ui.log_dir_error =
+                    Some(i18n.fmt(AppSettingsKey::logging_dir_invalid(err_msg.as_str())));
+            }
+        }
+        self.state
+            .terminal_ui
+            .sync_inputs_from_logging(&self.state.config.logging);
+        self.updater.update_settings(&self.state.config.update);
+
+        let mut follow = VecDeque::new();
+        if self.state.config.ui.locale != prev_locale {
+            let resolved = self.state.config.ui.resolved_locale();
+            self.sync_active_locale(resolved, true, &mut follow, window, cx);
+        }
+        if self.should_poll_foreground_process() {
+            self.fg_cmd_poll_notify.notify_one();
+        }
+
+        // Apply plugin enable/disable diffs and per-plugin config updates.
+        let descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+        for desc in descriptors {
+            let pid_str = desc.manifest.id.as_str();
+            let was_enabled = prev_plugins.is_enabled(pid_str, desc.manifest.enabled_by_default);
+            let now_enabled = self
+                .state
+                .config
+                .plugins
+                .is_enabled(pid_str, desc.manifest.enabled_by_default);
+            if was_enabled != now_enabled {
+                self.set_plugin_enabled_live(
+                    desc.manifest.id.clone(),
+                    now_enabled,
+                    &mut follow,
+                    window,
+                    cx,
+                );
+            }
+        }
+        let updated_settings: Vec<(String, toml::Value)> = self
+            .state
+            .config
+            .plugins
+            .settings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (pid_str, val) in updated_settings {
+            if prev_plugins.raw_settings(&pid_str) != Some(&val) {
+                self.plugin_host
+                    .notify_config_changed(&PluginId::from(pid_str.as_str()), &val);
+            }
+        }
+
+        self.state
+            .workspace_ui
+            .sync_inputs_from_window(&self.state.config.window);
+        if self.state.always_on_top != prev_always_on_top {
+            window_modes::apply_always_on_top(
+                window,
+                self.state.always_on_top,
+                &self.window_alive,
+                cx,
+            );
+        }
+        if self.state.config.window.quake != prev_quake {
+            let now_enabled = self.state.config.window.quake.enabled;
+            if now_enabled != prev_quake.enabled {
+                if now_enabled {
+                    if self.quake_controller.visor_active
+                        || !any_other_workbench_visor_active(window.window_handle(), cx)
+                    {
+                        self.set_quake_enabled(true, window, cx);
+                    }
+                } else {
+                    self.set_quake_enabled(false, window, cx);
+                }
+            } else if self.quake_controller.visor_active {
+                self.sync_quake_global_hotkey(window, cx);
+                let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
+                    || self.state.config.window.quake.height_percent != prev_quake.height_percent
+                    || self.state.config.window.quake.width_percent != prev_quake.width_percent
+                    || self.state.config.window.quake.edge_margin_px != prev_quake.edge_margin_px
+                    || self.state.config.window.quake.monitor != prev_quake.monitor;
+                if geom_changed && self.quake_controller.visible {
+                    self.quake_controller.mark_shown(Instant::now());
+                    self.apply_quake_layout(window, true, cx);
+                }
+            }
+        } else if self.quake_controller.visor_active {
+            self.sync_quake_global_hotkey(window, cx);
+        }
+        self.sessions
+            .set_scrollback_all(self.state.config.terminal.scrollback_lines);
+        self.resync_keybindings(cx);
+        self.refresh_appearance(window, cx);
+        self.refresh_highlighter(cx);
+        self.refresh_environment_styles(cx);
+        self.sync_all_session_watermarks(cx);
+        self.sync_all_pane_scrollbars(cx);
+        self.sync_window_title(window);
+        self.broadcast_host_event(
+            &HostEvent::ConfigReloadedExternally { revision },
+            &mut follow,
+            window,
+            cx,
+        );
+        self.broadcast_host_event(&HostEvent::AppearanceChanged, &mut follow, window, cx);
+        self.broadcast_host_event(&HostEvent::TerminalConfigChanged, &mut follow, window, cx);
+        if !follow.is_empty() {
+            self.dispatch_host_actions(follow.into(), window, cx);
+        }
+        self.suppress_config_saved_event = false;
+    }
 
     pub(super) fn apply_external_config_watch_event(
         &mut self,
@@ -220,169 +433,23 @@ impl PawshWorkbench {
     ) {
         match event {
             SharedConfigWatchEvent::ConfigReloaded { revision, config } => {
-                let next_cfg = config.clamped();
-                let prev_locale = self.state.config.ui.locale;
-                let prev_plugins = self.state.config.plugins.clone();
-                let prev_always_on_top = self.state.config.window.always_on_top;
-                let prev_quake = self.state.config.window.quake.clone();
-
-                self.suppress_config_saved_event = true;
-                self.state.config = next_cfg;
-                self.state.base_font_size = self.state.config.terminal.font_size;
-                self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
-                self.state
-                    .terminal_ui
-                    .sync_inputs_from_terminal(&self.state.config.terminal);
-                self.state.always_on_top = self.state.config.window.always_on_top;
-
-                self.last_sync_config_hash = None;
-                self.last_sync_baseline_config = Some(self.state.config.clone());
-                let _ = self
-                    .settings_snapshot_mirror
-                    .write()
-                    .update_lazy(self.state.config.clone());
-
-                // Live-apply logging & updater preferences.
-                self.log_runtime
-                    .set_enabled(self.state.config.logging.enabled);
-                self.log_runtime.set_level(self.state.config.logging.level);
-                self.log_runtime.update_rotation(&self.state.config.logging);
-                match self.log_runtime.set_log_dir(
-                    &self.state.config.logging,
-                    self.state.config_store.root_dir(),
-                ) {
-                    Ok(_) => {
-                        self.state.terminal_ui.log_dir_error = None;
-                    }
-                    Err(err) => {
-                        tracing::warn!(%err, "failed to switch log directory on config reload");
-                        let i18n = self.i18n_snapshot();
-                        let err_msg = err.to_string();
-                        self.state.terminal_ui.log_dir_error =
-                            Some(i18n.fmt(AppSettingsKey::logging_dir_invalid(err_msg.as_str())));
-                    }
-                }
-                self.state
-                    .terminal_ui
-                    .sync_inputs_from_logging(&self.state.config.logging);
-                self.updater.update_settings(&self.state.config.update);
-
-                let mut follow = VecDeque::new();
-                if self.state.config.ui.locale != prev_locale {
-                    let resolved = self.state.config.ui.resolved_locale();
-                    self.sync_active_locale(resolved, true, &mut follow, window, cx);
-                }
-                if self.should_poll_foreground_process() {
-                    self.fg_cmd_poll_notify.notify_one();
-                }
-
-                // Apply plugin enable/disable diffs and per-plugin config updates.
-                let descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
-                for desc in descriptors {
-                    let pid_str = desc.manifest.id.as_str();
-                    let was_enabled =
-                        prev_plugins.is_enabled(pid_str, desc.manifest.enabled_by_default);
-                    let now_enabled = self
+                let was_in_recovery = self.config_recovery.is_some();
+                self.config_recovery = self.state.config_store.recovery_state();
+                self.apply_reloaded_config(config.as_ref(), *revision, window, cx);
+                self.sync_config_recovery_a11y();
+                if was_in_recovery && self.config_recovery.is_none() {
+                    let i18n = self.i18n_snapshot();
+                    let msg = i18n.msg(WorkbenchKey::ConfigRecoveryReloadSuccess);
+                    a11y::announce_config_recovery(&self.a11y, msg.as_str(), false);
+                    let notice_sid = self
                         .state
-                        .config
-                        .plugins
-                        .is_enabled(pid_str, desc.manifest.enabled_by_default);
-                    if was_enabled != now_enabled {
-                        self.set_plugin_enabled_live(
-                            desc.manifest.id.clone(),
-                            now_enabled,
-                            &mut follow,
-                            window,
-                            cx,
-                        );
-                    }
+                        .active_pane_and_session()
+                        .map_or_else(SessionId::new, |(_, sid)| sid);
+                    self.show_session_notice(notice_sid, SessionNotice::success(msg, 4000), cx);
                 }
-                let updated_settings: Vec<(String, toml::Value)> = self
-                    .state
-                    .config
-                    .plugins
-                    .settings
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                for (pid_str, val) in updated_settings {
-                    if prev_plugins.raw_settings(&pid_str) != Some(&val) {
-                        self.plugin_host
-                            .notify_config_changed(&PluginId::from(pid_str.as_str()), &val);
-                    }
-                }
-
-                self.state
-                    .workspace_ui
-                    .sync_inputs_from_window(&self.state.config.window);
-                if self.state.always_on_top != prev_always_on_top {
-                    window_modes::apply_always_on_top(
-                        window,
-                        self.state.always_on_top,
-                        &self.window_alive,
-                        cx,
-                    );
-                }
-                if self.state.config.window.quake != prev_quake {
-                    let now_enabled = self.state.config.window.quake.enabled;
-                    if now_enabled != prev_quake.enabled {
-                        if now_enabled {
-                            if self.quake_controller.visor_active
-                                || !any_other_workbench_visor_active(window.window_handle(), cx)
-                            {
-                                self.set_quake_enabled(true, window, cx);
-                            }
-                        } else {
-                            self.set_quake_enabled(false, window, cx);
-                        }
-                    } else if self.quake_controller.visor_active {
-                        self.sync_quake_global_hotkey(window, cx);
-                        let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
-                            || self.state.config.window.quake.height_percent
-                                != prev_quake.height_percent
-                            || self.state.config.window.quake.width_percent
-                                != prev_quake.width_percent
-                            || self.state.config.window.quake.edge_margin_px
-                                != prev_quake.edge_margin_px
-                            || self.state.config.window.quake.monitor != prev_quake.monitor;
-                        if geom_changed && self.quake_controller.visible {
-                            self.quake_controller.mark_shown(Instant::now());
-                            self.apply_quake_layout(window, true, cx);
-                        }
-                    }
-                } else if self.quake_controller.visor_active {
-                    self.sync_quake_global_hotkey(window, cx);
-                }
-                self.sessions
-                    .set_scrollback_all(self.state.config.terminal.scrollback_lines);
-                self.resync_keybindings(cx);
-                self.refresh_appearance(window, cx);
-                self.refresh_highlighter(cx);
-                self.refresh_environment_styles(cx);
-                self.sync_all_session_watermarks(cx);
-                self.sync_all_pane_scrollbars(cx);
-                self.sync_window_title(window);
-                self.broadcast_host_event(
-                    &HostEvent::ConfigReloadedExternally {
-                        revision: *revision,
-                    },
-                    &mut follow,
-                    window,
-                    cx,
-                );
-                self.broadcast_host_event(&HostEvent::AppearanceChanged, &mut follow, window, cx);
-                self.broadcast_host_event(
-                    &HostEvent::TerminalConfigChanged,
-                    &mut follow,
-                    window,
-                    cx,
-                );
-                if !follow.is_empty() {
-                    self.dispatch_host_actions(follow.into(), window, cx);
-                }
-                self.suppress_config_saved_event = false;
                 tracing::info!(
                     revision = *revision,
+                    recovered = was_in_recovery && self.config_recovery.is_none(),
                     "applied external config.toml hot-reload"
                 );
                 cx.notify();
@@ -414,28 +481,290 @@ impl PawshWorkbench {
                 }
                 cx.notify();
             }
-            SharedConfigWatchEvent::ReloadFailed { path, error } => {
+            SharedConfigWatchEvent::ReloadFailed {
+                path,
+                error,
+                recovery,
+            } => {
                 tracing::error!(
                     path = %path.display(),
+                    backup = ?recovery.backup_path,
+                    line = ?recovery.error_line,
+                    column = ?recovery.error_column,
                     %error,
-                    "external configuration hot-reload failed; keeping active settings"
+                    "external configuration hot-reload failed; keeping active settings and entering recovery mode"
                 );
+                self.config_recovery = Some(recovery.clone());
+                self.sync_config_recovery_a11y();
+                self.announce_config_recovery_alert();
                 let i18n = self.i18n_snapshot();
-                let file_name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("config.toml");
-                let msg = i18n.fmt(WorkbenchKey::config_reload_failed(
-                    file_name,
-                    error.as_str(),
-                ));
+                let msg = format_recovery_reload_error(recovery, &i18n);
                 let notice_sid = self
                     .state
                     .active_pane_and_session()
                     .map_or_else(SessionId::new, |(_, sid)| sid);
                 self.show_session_notice(notice_sid, SessionNotice::warning(msg, 6500), cx);
+                cx.notify();
             }
         }
+    }
+
+    /// Executes an interactive recovery banner action (`Open file`, `Reload`, or `Reset to defaults`)
+    /// with all filesystem and OS-launcher I/O offloaded to the background executor.
+    pub(crate) fn handle_config_recovery_action(
+        &mut self,
+        action: ConfigRecoveryAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.state.config_store.clone();
+        match action {
+            ConfigRecoveryAction::OpenFile => {
+                let target_path = self
+                    .config_recovery
+                    .as_ref()
+                    .map_or_else(|| store.config_path(), |r| r.config_path.clone());
+                cx.spawn(async move |this, cx| {
+                    let open_res = cx
+                        .background_executor()
+                        .spawn(async move { open_config_file_in_os_editor(&target_path) })
+                        .await;
+                    if let Err(err_msg) = open_res
+                        && let Err(update_err) = this.update(cx, |wb, cx| {
+                            tracing::warn!(error = %err_msg, "failed to open config.toml in OS editor");
+                            let i18n = wb.i18n_snapshot();
+                            let msg = i18n.fmt(WorkbenchKey::config_recovery_open_failed(
+                                err_msg.as_str(),
+                            ));
+                            let sid = wb
+                                .state
+                                .active_pane_and_session()
+                                .map_or_else(SessionId::new, |(_, sid)| sid);
+                            wb.show_session_notice(
+                                sid,
+                                SessionNotice {
+                                    level: NoticeLevel::Error,
+                                    message: msg,
+                                    transient_ms: 6500,
+                                },
+                                cx,
+                            );
+                        })
+                    {
+                        tracing::debug!(error = %update_err, "workbench dropped before reporting open-config error");
+                    }
+                })
+                .detach();
+            }
+            ConfigRecoveryAction::Reload => {
+                if self.config_recovery_busy {
+                    return;
+                }
+                self.config_recovery_busy = true;
+                self.sync_config_recovery_a11y();
+                cx.notify();
+
+                let win_handle = window.window_handle();
+                self.config_recovery_task = Some(cx.spawn(async move |this, cx| {
+                    let reload_res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let res = store.reload_after_fix();
+                            let next_recovery = store.recovery_state();
+                            (res, next_recovery)
+                        })
+                        .await;
+
+                    if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
+                        if let Err(ent_err) = this.update(cx, |wb, cx| {
+                            wb.config_recovery_busy = false;
+                            match reload_res {
+                                (Ok(cfg), next_recovery) => {
+                                    wb.config_recovery = next_recovery;
+                                    let rev = wb.last_seen_config_watch_rev.saturating_add(1);
+                                    wb.apply_reloaded_config(&cfg, rev, window, cx);
+                                    wb.sync_config_recovery_a11y();
+                                    wb.publish_config_watch_event_to_siblings(
+                                        ConfigWatchEvent::ConfigReloaded(cfg),
+                                        cx,
+                                    );
+                                    let i18n = wb.i18n_snapshot();
+                                    let msg =
+                                        i18n.msg(WorkbenchKey::ConfigRecoveryReloadSuccess);
+                                    a11y::announce_config_recovery(
+                                        &wb.a11y,
+                                        msg.as_str(),
+                                        false,
+                                    );
+                                    let sid = wb
+                                        .state
+                                        .active_pane_and_session()
+                                        .map_or_else(SessionId::new, |(_, sid)| sid);
+                                    wb.show_session_notice(
+                                        sid,
+                                        SessionNotice::success(msg, 4000),
+                                        cx,
+                                    );
+                                }
+                                (Err(err), next_recovery) => {
+                                    tracing::warn!(%err, "manual config.toml recovery reload failed");
+                                    wb.config_recovery = next_recovery;
+                                    wb.sync_config_recovery_a11y();
+                                    let i18n = wb.i18n_snapshot();
+                                    let msg = if let Some(ref rec) = wb.config_recovery {
+                                        format_recovery_reload_error(rec, &i18n)
+                                    } else {
+                                        let err_text = err.to_string();
+                                        i18n.fmt(WorkbenchKey::config_recovery_reload_failed(
+                                            err_text.as_str(),
+                                        ))
+                                    };
+                                    if let Some(rec) = wb.config_recovery.clone() {
+                                        wb.publish_config_watch_event_to_siblings(
+                                            ConfigWatchEvent::ReloadFailed {
+                                                path: rec.config_path.clone(),
+                                                error: rec.error_message.clone(),
+                                                recovery: rec,
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    let sid = wb
+                                        .state
+                                        .active_pane_and_session()
+                                        .map_or_else(SessionId::new, |(_, sid)| sid);
+                                    wb.show_session_notice(
+                                        sid,
+                                        SessionNotice {
+                                            level: NoticeLevel::Error,
+                                            message: msg,
+                                            transient_ms: 6500,
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        }) {
+                            tracing::debug!(error = %ent_err, "workbench dropped before applying reload result");
+                        }
+                    }) {
+                        tracing::debug!(error = %win_err, "window closed before applying config reload result");
+                    }
+                }));
+            }
+            ConfigRecoveryAction::ResetToDefaults => {
+                if self.config_recovery_busy {
+                    return;
+                }
+                let preserved_backup = self
+                    .config_recovery
+                    .as_ref()
+                    .and_then(|r| r.backup_file_name().map(str::to_string));
+                self.config_recovery_busy = true;
+                self.sync_config_recovery_a11y();
+                cx.notify();
+
+                let win_handle = window.window_handle();
+                self.config_recovery_task = Some(cx.spawn(async move |this, cx| {
+                    let reset_res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let res = store.reset_to_defaults();
+                            let next_recovery = store.recovery_state();
+                            (res, next_recovery)
+                        })
+                        .await;
+
+                    if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
+                        if let Err(ent_err) = this.update(cx, |wb, cx| {
+                            wb.config_recovery_busy = false;
+                            match reset_res {
+                                (Ok(defaults), next_recovery) => {
+                                    wb.config_recovery = next_recovery;
+                                    let rev = wb.last_seen_config_watch_rev.saturating_add(1);
+                                    wb.apply_reloaded_config(&defaults, rev, window, cx);
+                                    wb.sync_config_recovery_a11y();
+                                    wb.publish_config_watch_event_to_siblings(
+                                        ConfigWatchEvent::ConfigReloaded(defaults),
+                                        cx,
+                                    );
+                                    let i18n = wb.i18n_snapshot();
+                                    let msg = if let Some(ref backup) = preserved_backup {
+                                        i18n.fmt(
+                                            WorkbenchKey::config_recovery_reset_success_with_backup(
+                                                backup.as_str(),
+                                            ),
+                                        )
+                                    } else {
+                                        i18n.msg(WorkbenchKey::ConfigRecoveryResetSuccess)
+                                            .into_owned()
+                                    };
+                                    a11y::announce_config_recovery(
+                                        &wb.a11y,
+                                        msg.as_str(),
+                                        false,
+                                    );
+                                    let sid = wb
+                                        .state
+                                        .active_pane_and_session()
+                                        .map_or_else(SessionId::new, |(_, sid)| sid);
+                                    wb.show_session_notice(
+                                        sid,
+                                        SessionNotice::success(msg, 5000),
+                                        cx,
+                                    );
+                                }
+                                (Err(err), next_recovery) => {
+                                    tracing::error!(%err, "failed to reset config.toml to defaults");
+                                    wb.config_recovery = next_recovery;
+                                    wb.sync_config_recovery_a11y();
+                                    let i18n = wb.i18n_snapshot();
+                                    let err_text = err.to_string();
+                                    let msg = i18n.fmt(WorkbenchKey::config_recovery_reset_failed(
+                                        err_text.as_str(),
+                                    ));
+                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    let sid = wb
+                                        .state
+                                        .active_pane_and_session()
+                                        .map_or_else(SessionId::new, |(_, sid)| sid);
+                                    wb.show_session_notice(
+                                        sid,
+                                        SessionNotice {
+                                            level: NoticeLevel::Error,
+                                            message: msg,
+                                            transient_ms: 6500,
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        }) {
+                            tracing::debug!(error = %ent_err, "workbench dropped before applying reset result");
+                        }
+                    }) {
+                        tracing::debug!(error = %win_err, "window closed before applying config reset result");
+                    }
+                }));
+            }
+        }
+    }
+
+    pub(super) fn make_config_recovery_callback(cx: &mut Context<Self>) -> ConfigRecoveryCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, app| {
+            let weak = weak.clone();
+            window.defer(app, move |window, app| {
+                if let Err(err) = weak.update(app, |wb, cx| {
+                    wb.handle_config_recovery_action(action, window, cx);
+                }) {
+                    tracing::debug!(error = %err, "workbench dropped before config recovery callback ran");
+                }
+            });
+        })
     }
 
     pub(super) fn handle_window_should_close(
