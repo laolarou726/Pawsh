@@ -12,6 +12,10 @@ use std::collections::BTreeMap;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 45;
 /// Default max characters of terminal output context attached to Explain & Fix / Summarize requests.
 pub const DEFAULT_MAX_OUTPUT_CONTEXT_CHARS: usize = 8_000;
+/// Maximum number of user-configured regex entries stored in a redaction list.
+pub const MAX_REDACTION_PATTERNS: usize = 64;
+/// Maximum byte length of a single user-configured redaction regex pattern.
+pub const MAX_REDACTION_PATTERN_LEN: usize = 512;
 
 /// Supported BYOK AI provider profiles.
 #[derive(
@@ -169,6 +173,10 @@ pub struct AiConfig {
     pub show_failed_command_badge: bool,
     /// Maximum characters of recent terminal output sent for diagnosis or summarization.
     pub max_output_context_chars: usize,
+    /// Extra user-defined regex patterns whose matches are redacted before AI requests.
+    pub redaction_denylist: Vec<String>,
+    /// User-defined regex patterns whose matched spans are exempted from redaction.
+    pub redaction_allowlist: Vec<String>,
 }
 
 impl Default for AiConfig {
@@ -189,6 +197,8 @@ impl Default for AiConfig {
             include_cwd_context: true,
             show_failed_command_badge: true,
             max_output_context_chars: DEFAULT_MAX_OUTPUT_CONTEXT_CHARS,
+            redaction_denylist: Vec::new(),
+            redaction_allowlist: Vec::new(),
         }
     }
 }
@@ -221,6 +231,21 @@ impl AiConfig {
                 entry.model = kind.default_model().to_string();
             }
         }
+        sanitize_pattern_list(&mut self.redaction_denylist);
+        sanitize_pattern_list(&mut self.redaction_allowlist);
+    }
+
+    /// Builds the active [`pawsh_core::SecretRedactor`] combining built-in secret rules with
+    /// user-configured denylist and allowlist regexes.
+    ///
+    /// Outbound AI redaction is always enabled; users exempt safe false-positive patterns via
+    /// [`Self::redaction_allowlist`].
+    pub fn build_redactor(&self) -> pawsh_core::SecretRedactor {
+        pawsh_core::SecretRedactor::with_lists_lossy(
+            true,
+            &self.redaction_denylist,
+            &self.redaction_allowlist,
+        )
     }
 
     /// Returns the active provider's non-secret profile (`base_url` and `model`).
@@ -240,6 +265,23 @@ impl AiConfig {
             .entry(kind.slug().to_string())
             .or_insert_with(|| ProviderProfileConfig::for_provider(kind))
     }
+}
+
+fn sanitize_pattern_list(patterns: &mut Vec<String>) {
+    let mut cleaned = Vec::with_capacity(patterns.len().min(MAX_REDACTION_PATTERNS));
+    for pat in patterns.drain(..) {
+        let trimmed = pat.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_REDACTION_PATTERN_LEN {
+            continue;
+        }
+        if !cleaned.iter().any(|existing: &String| existing == trimmed) {
+            cleaned.push(trimmed.to_string());
+            if cleaned.len() >= MAX_REDACTION_PATTERNS {
+                break;
+            }
+        }
+    }
+    *patterns = cleaned;
 }
 
 /// Active shell dialect passed as context to command synthesis & diagnosis prompts.
@@ -485,5 +527,38 @@ mod tests {
         assert!(AiProviderKind::OpenAiCompatible.supports_api_key());
         assert!(!AiProviderKind::Ollama.requires_api_key());
         assert!(!AiProviderKind::Ollama.supports_api_key());
+    }
+
+    #[test]
+    fn redaction_lists_roundtrip_sanitize_and_default_cleanly() {
+        // Legacy TOML without redaction fields deserializes with empty lists
+        let legacy: toml::Value = toml::from_str(
+            r#"
+            provider = "ollama"
+            timeout_secs = 30
+            "#,
+        )
+        .expect("parse legacy toml");
+        let parsed = AiConfig::from_toml(Some(&legacy));
+        assert_eq!(parsed.provider, AiProviderKind::Ollama);
+        assert_eq!(parsed.redaction_denylist, Vec::<String>::new());
+        assert_eq!(parsed.redaction_allowlist, Vec::<String>::new());
+
+        let mut cfg = AiConfig {
+            redaction_denylist: vec![
+                "  CORP_[0-9]+  ".to_string(),
+                String::new(),
+                "CORP_[0-9]+".to_string(),
+            ],
+            redaction_allowlist: vec!["AKIAIOSFODNN7EXAMPLE".to_string()],
+            ..AiConfig::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.redaction_denylist, vec!["CORP_[0-9]+"]);
+        assert_eq!(cfg.redaction_allowlist, vec!["AKIAIOSFODNN7EXAMPLE"]);
+
+        let roundtrip = AiConfig::from_toml(Some(&cfg.to_toml()));
+        assert_eq!(roundtrip.redaction_denylist, cfg.redaction_denylist);
+        assert_eq!(roundtrip.redaction_allowlist, cfg.redaction_allowlist);
     }
 }

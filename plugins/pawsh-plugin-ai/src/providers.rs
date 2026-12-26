@@ -378,6 +378,10 @@ fn extract_error_detail(raw_body: &str) -> String {
 }
 
 /// Executes a [`PreparedHttpRequest`] using a lazy pure-Rust `reqwest` + `rustls` client.
+///
+/// Applies a final defense-in-depth secret redaction pass to `user_prompt` using
+/// [`AiConfig::build_redactor`] so raw credentials can never be transmitted even if a caller
+/// bypasses [`crate::service`] payload preparation.
 pub async fn execute_chat_request(
     config: &AiConfig,
     api_key: Option<&Zeroizing<String>>,
@@ -385,6 +389,7 @@ pub async fn execute_chat_request(
     user_prompt: &str,
 ) -> Result<String, AiError> {
     let profile = config.active_profile();
+    let safe_user_prompt = config.build_redactor().redact(user_prompt);
     let prepared = build_chat_request(
         config.provider,
         &profile.base_url,
@@ -392,7 +397,7 @@ pub async fn execute_chat_request(
         api_key,
         config.allow_insecure_http,
         system_prompt,
-        user_prompt,
+        &safe_user_prompt,
     )?;
 
     let is_loopback = Url::parse(&prepared.url)

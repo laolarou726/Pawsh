@@ -7,9 +7,12 @@ use crate::providers::{FailedCommandDiagnosis, OutputSummary, is_loopback_host};
 use crate::safety::{
     AiCommandProposal, PreparedCommandAction, UserCommandIntent, evaluate_command_action,
 };
-use crate::service::{AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest};
+use crate::service::{
+    AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest, RedactedAiPayload,
+    prepare_explain_failed_payload, prepare_summarize_payload, prepare_synthesis_payload,
+};
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::{PaneId, SessionId};
+use pawsh_core::{PaneId, RedactionResult, SessionId, validate_redaction_pattern};
 use pawsh_plugin_api::{
     AsyncRuntimeService, HostAction, ObserverInterest, ServiceRegistry, TerminalLineEvent,
     TerminalOutputObserver, TerminalOutputObserverRegistry,
@@ -43,12 +46,22 @@ pub enum AiInputFocus {
     SettingsModel,
     SettingsBaseUrl,
     SettingsApiKey,
+    SettingsRedactionDenylist,
+    SettingsRedactionAllowlist,
 }
 
 impl AiInputFocus {
     #[inline]
     pub const fn is_secret(self) -> bool {
         matches!(self, Self::SettingsApiKey)
+    }
+
+    #[inline]
+    pub const fn is_redaction_pattern(self) -> bool {
+        matches!(
+            self,
+            Self::SettingsRedactionDenylist | Self::SettingsRedactionAllowlist
+        )
     }
 }
 
@@ -110,6 +123,10 @@ pub enum AiMessage {
     ToggleRequireOsVerification,
     ToggleIncludeCwd,
     ToggleFailedCommandBadge,
+    AddDenylistPattern,
+    RemoveDenylistPattern(usize),
+    AddAllowlistPattern,
+    RemoveAllowlistPattern(usize),
     SaveApiKeyToKeychain,
     ClearApiKeyFromKeychain,
     TestConnection,
@@ -122,6 +139,7 @@ pub enum AiMessage {
     CloseOverlay,
     OpenSettings,
     SetMode(AiOverlayMode),
+    TogglePayloadPreview,
     UseExamplePrompt(String),
     SubmitGenerate,
     SubmitExplainFailed,
@@ -142,6 +160,10 @@ pub struct AiInputs {
     pub settings_model: TextEditState,
     pub settings_base_url: TextEditState,
     pub settings_api_key: TextEditState,
+    pub settings_denylist_pattern: TextEditState,
+    pub settings_allowlist_pattern: TextEditState,
+    pub denylist_error: Option<String>,
+    pub allowlist_error: Option<String>,
     pub reveal_api_key: bool,
 }
 
@@ -157,6 +179,21 @@ impl AiInputs {
         self.reveal_api_key = false;
     }
 
+    pub fn clear_redaction_inputs(&mut self) {
+        self.settings_denylist_pattern = TextEditState::default();
+        self.settings_allowlist_pattern = TextEditState::default();
+        self.denylist_error = None;
+        self.allowlist_error = None;
+    }
+
+    pub fn clear_error_for(&mut self, focus: AiInputFocus) {
+        match focus {
+            AiInputFocus::SettingsRedactionDenylist => self.denylist_error = None,
+            AiInputFocus::SettingsRedactionAllowlist => self.allowlist_error = None,
+            _ => {}
+        }
+    }
+
     pub fn field(&self, focus: AiInputFocus) -> &TextEditState {
         match focus {
             AiInputFocus::Prompt => &self.prompt,
@@ -164,6 +201,8 @@ impl AiInputs {
             AiInputFocus::SettingsModel => &self.settings_model,
             AiInputFocus::SettingsBaseUrl => &self.settings_base_url,
             AiInputFocus::SettingsApiKey => &self.settings_api_key,
+            AiInputFocus::SettingsRedactionDenylist => &self.settings_denylist_pattern,
+            AiInputFocus::SettingsRedactionAllowlist => &self.settings_allowlist_pattern,
         }
     }
 
@@ -174,6 +213,8 @@ impl AiInputs {
             AiInputFocus::SettingsModel => &mut self.settings_model,
             AiInputFocus::SettingsBaseUrl => &mut self.settings_base_url,
             AiInputFocus::SettingsApiKey => &mut self.settings_api_key,
+            AiInputFocus::SettingsRedactionDenylist => &mut self.settings_denylist_pattern,
+            AiInputFocus::SettingsRedactionAllowlist => &mut self.settings_allowlist_pattern,
         }
     }
 
@@ -206,12 +247,14 @@ pub struct AiUiState {
     pub keychain_has_key: HashMap<AiProviderKind, bool>,
     pub vault_backend_name: String,
     pub session_cwds: HashMap<SessionId, String>,
-    pub session_output_tails: HashMap<SessionId, VecDeque<String>>,
+    pub session_output_tails: HashMap<SessionId, VecDeque<Zeroizing<String>>>,
     pub failed_commands: HashMap<SessionId, FailedCommandRecord>,
     pub active_context: ActiveSessionContext,
     pub proposal: Option<AiCommandProposal>,
     pub diagnosis: Option<FailedCommandDiagnosis>,
     pub summary: Option<OutputSummary>,
+    pub preview_payload_open: bool,
+    pub last_sent_payload: Option<RedactedAiPayload>,
     pub elevated_confirmed: bool,
     pub run_confirmation_armed: bool,
     pub feedback: Option<AiFeedback>,
@@ -235,6 +278,8 @@ impl Default for AiUiState {
             proposal: None,
             diagnosis: None,
             summary: None,
+            preview_payload_open: false,
+            last_sent_payload: None,
             elevated_confirmed: false,
             run_confirmation_armed: false,
             feedback: None,
@@ -248,13 +293,81 @@ impl AiUiState {
         while queue.len() >= MAX_OUTPUT_TAIL_LINES {
             queue.pop_front();
         }
-        queue.push_back(line.to_string());
+        queue.push_back(Zeroizing::new(line.to_string()));
     }
 
     pub fn recent_output_for(&self, session_id: SessionId) -> String {
         self.session_output_tails
             .get(&session_id)
-            .map_or_default(|q| q.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .map_or_default(|q| {
+                q.iter()
+                    .map(|line| line.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+    }
+
+    /// Returns the redacted recent terminal output tail for `session_id` using `cfg`'s active
+    /// built-in + denylist + allowlist redactor, zeroizing the intermediate joined buffer.
+    pub fn recent_output_redacted(&self, session_id: SessionId, cfg: &AiConfig) -> RedactionResult {
+        let raw = Zeroizing::new(self.recent_output_for(session_id));
+        cfg.build_redactor().redact_detailed(&raw)
+    }
+
+    /// Computes the exact live redacted payload that will be sent to the AI provider for the
+    /// active overlay mode, driving both the redaction counter badge and the collapsible
+    /// **"Preview what will be sent"** disclosure.
+    pub fn preview_outbound_payload(&self, cfg: &AiConfig) -> Option<RedactedAiPayload> {
+        match self.mode {
+            AiOverlayMode::GenerateCommand => {
+                let prompt = self.inputs.prompt.text().trim();
+                if prompt.is_empty() {
+                    return None;
+                }
+                let req = CommandSynthesisRequest {
+                    prompt: prompt.to_string(),
+                    selection: None,
+                    shell: self.active_context.shell.clone(),
+                    os: self.active_context.os,
+                    cwd: self.active_context.cwd.clone(),
+                    env_tier: self.active_context.env_tier,
+                };
+                prepare_synthesis_payload(cfg, &req).ok()
+            }
+            AiOverlayMode::ExplainFailed => {
+                let rec = self
+                    .active_context
+                    .session_id
+                    .and_then(|sid| self.failed_commands.get(&sid))?;
+                let req = ExplainFailedRequest {
+                    command: rec.command.clone(),
+                    exit_code: rec.exit_code,
+                    output_tail: rec.output_tail.clone(),
+                    env_tier: self.active_context.env_tier,
+                    shell: self.active_context.shell.clone(),
+                    os: self.active_context.os,
+                    cwd: rec.cwd.clone().or_else(|| self.active_context.cwd.clone()),
+                };
+                prepare_explain_failed_payload(cfg, &req)
+                    .ok()
+                    .map(|(payload, _)| payload)
+            }
+            AiOverlayMode::SummarizeOutput => {
+                let manual = self.inputs.output_text.text().trim();
+                let source = Zeroizing::new(if !manual.is_empty() {
+                    manual.to_string()
+                } else if let Some(sid) = self.active_context.session_id {
+                    self.recent_output_for(sid)
+                } else {
+                    String::new()
+                });
+                if source.trim().is_empty() {
+                    return None;
+                }
+                let hint = format!("Environment: {}", self.active_context.env_tier.label());
+                prepare_summarize_payload(cfg, &source, Some(&hint)).ok()
+            }
+        }
     }
 
     pub fn recent_output_line_count(&self, session_id: SessionId) -> usize {
@@ -558,8 +671,101 @@ impl AiCoordinator {
         actions
     }
 
+    pub fn add_denylist_pattern(&self) -> Vec<HostAction> {
+        let pattern = self
+            .ui
+            .read()
+            .inputs
+            .settings_denylist_pattern
+            .text()
+            .trim()
+            .to_string();
+        if pattern.is_empty() {
+            self.ui.write().inputs.denylist_error = Some(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::RedactionEmptyRegex)
+                    .into_owned(),
+            );
+            return vec![HostAction::NotifyPluginUi];
+        }
+        if let Err(err) = validate_redaction_pattern(&pattern) {
+            self.ui.write().inputs.denylist_error = Some(
+                pawsh_core::global_i18n().fmt(AiKey::redaction_invalid_regex(&err.to_string())),
+            );
+            return vec![HostAction::NotifyPluginUi];
+        }
+        let toml_cfg = {
+            let mut cfg = self.config.write();
+            cfg.redaction_denylist.push(pattern);
+            cfg.sanitize();
+            cfg.to_toml()
+        };
+        {
+            let mut ui = self.ui.write();
+            ui.inputs.settings_denylist_pattern = TextEditState::default();
+            ui.inputs.denylist_error = None;
+        }
+        HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, toml_cfg)
+    }
+
+    pub fn remove_denylist_pattern(&self, idx: usize) -> Vec<HostAction> {
+        let mut cfg = self.config.write();
+        if idx < cfg.redaction_denylist.len() {
+            cfg.redaction_denylist.remove(idx);
+            return HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, cfg.to_toml());
+        }
+        Vec::new()
+    }
+
+    pub fn add_allowlist_pattern(&self) -> Vec<HostAction> {
+        let pattern = self
+            .ui
+            .read()
+            .inputs
+            .settings_allowlist_pattern
+            .text()
+            .trim()
+            .to_string();
+        if pattern.is_empty() {
+            self.ui.write().inputs.allowlist_error = Some(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::RedactionEmptyRegex)
+                    .into_owned(),
+            );
+            return vec![HostAction::NotifyPluginUi];
+        }
+        if let Err(err) = validate_redaction_pattern(&pattern) {
+            self.ui.write().inputs.allowlist_error = Some(
+                pawsh_core::global_i18n().fmt(AiKey::redaction_invalid_regex(&err.to_string())),
+            );
+            return vec![HostAction::NotifyPluginUi];
+        }
+        let toml_cfg = {
+            let mut cfg = self.config.write();
+            cfg.redaction_allowlist.push(pattern);
+            cfg.sanitize();
+            cfg.to_toml()
+        };
+        {
+            let mut ui = self.ui.write();
+            ui.inputs.settings_allowlist_pattern = TextEditState::default();
+            ui.inputs.allowlist_error = None;
+        }
+        HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, toml_cfg)
+    }
+
+    pub fn remove_allowlist_pattern(&self, idx: usize) -> Vec<HostAction> {
+        let mut cfg = self.config.write();
+        if idx < cfg.redaction_allowlist.len() {
+            cfg.redaction_allowlist.remove(idx);
+            return HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, cfg.to_toml());
+        }
+        Vec::new()
+    }
+
     pub fn submit_generate_async(self: &Arc<Self>) -> Vec<HostAction> {
-        let (prompt, ctx) = {
+        let req = {
+            let cfg = self.config.read();
             let mut ui = self.ui.write();
             if ui.busy {
                 return Vec::new();
@@ -573,10 +779,20 @@ impl AiCoordinator {
                 ));
                 return vec![HostAction::NotifyPluginUi];
             }
+            let ctx = ui.active_context.clone();
+            let req = CommandSynthesisRequest {
+                prompt,
+                selection: None,
+                shell: ctx.shell,
+                os: ctx.os,
+                cwd: ctx.cwd,
+                env_tier: ctx.env_tier,
+            };
+            ui.last_sent_payload = prepare_synthesis_payload(&cfg, &req).ok();
             ui.busy = true;
             ui.feedback = None;
             ui.clear_proposal_confirmations();
-            (prompt, ui.active_context.clone())
+            req
         };
         let Some(rt) = self.runtime.read().clone() else {
             let mut ui = self.ui.write();
@@ -590,22 +806,14 @@ impl AiCoordinator {
         };
         let this = Arc::clone(self);
         rt.spawn(async move {
-            let res = this
-                .service
-                .synthesize_command(CommandSynthesisRequest {
-                    prompt,
-                    shell: ctx.shell,
-                    os: ctx.os,
-                    cwd: ctx.cwd,
-                    env_tier: ctx.env_tier,
-                })
-                .await;
+            let res = this.service.synthesize_command_with_redaction(req).await;
             {
                 let mut ui = this.ui.write();
                 ui.busy = false;
                 match res {
-                    Ok(prop) => {
+                    Ok((prop, payload)) => {
                         ui.proposal = Some(prop);
+                        ui.last_sent_payload = Some(payload);
                         ui.clear_proposal_confirmations();
                     }
                     Err(err) => {
@@ -619,7 +827,8 @@ impl AiCoordinator {
     }
 
     pub fn submit_explain_failed_async(self: &Arc<Self>) -> Vec<HostAction> {
-        let (record, ctx) = {
+        let req = {
+            let cfg = self.config.read();
             let mut ui = self.ui.write();
             if ui.busy {
                 return Vec::new();
@@ -636,10 +845,22 @@ impl AiCoordinator {
                 ));
                 return vec![HostAction::NotifyPluginUi];
             };
+            let req = ExplainFailedRequest {
+                command: rec.command,
+                exit_code: rec.exit_code,
+                output_tail: rec.output_tail,
+                env_tier: ctx.env_tier,
+                shell: ctx.shell,
+                os: ctx.os,
+                cwd: rec.cwd.or(ctx.cwd),
+            };
+            ui.last_sent_payload = prepare_explain_failed_payload(&cfg, &req)
+                .ok()
+                .map(|(payload, _)| payload);
             ui.busy = true;
             ui.feedback = None;
             ui.clear_proposal_confirmations();
-            (rec, ctx)
+            req
         };
 
         let Some(rt) = self.runtime.read().clone() else {
@@ -656,22 +877,15 @@ impl AiCoordinator {
         rt.spawn(async move {
             let res = this
                 .service
-                .explain_failed_command_with_context(ExplainFailedRequest {
-                    command: record.command,
-                    exit_code: record.exit_code,
-                    output_tail: record.output_tail,
-                    env_tier: ctx.env_tier,
-                    shell: ctx.shell,
-                    os: ctx.os,
-                    cwd: record.cwd.or(ctx.cwd),
-                })
+                .explain_failed_command_with_redaction(req)
                 .await;
             {
                 let mut ui = this.ui.write();
                 ui.busy = false;
                 match res {
-                    Ok(diag) => {
+                    Ok((diag, payload)) => {
                         ui.diagnosis = Some(diag);
+                        ui.last_sent_payload = Some(payload);
                         ui.clear_proposal_confirmations();
                     }
                     Err(err) => {
@@ -686,18 +900,19 @@ impl AiCoordinator {
 
     pub fn submit_summarize_async(self: &Arc<Self>) -> Vec<HostAction> {
         let (text, env_tier) = {
+            let cfg = self.config.read();
             let mut ui = self.ui.write();
             if ui.busy {
                 return Vec::new();
             }
             let manual = ui.inputs.output_text.text().trim().to_string();
-            let source = if !manual.is_empty() {
+            let source = Zeroizing::new(if !manual.is_empty() {
                 manual
             } else if let Some(sid) = ui.active_context.session_id {
                 ui.recent_output_for(sid)
             } else {
                 String::new()
-            };
+            });
             if source.trim().is_empty() {
                 ui.feedback = Some(AiFeedback::Info(
                     pawsh_core::global_i18n()
@@ -706,6 +921,8 @@ impl AiCoordinator {
                 ));
                 return vec![HostAction::NotifyPluginUi];
             }
+            let hint = format!("Environment: {}", ui.active_context.env_tier.label());
+            ui.last_sent_payload = prepare_summarize_payload(&cfg, &source, Some(&hint)).ok();
             ui.busy = true;
             ui.feedback = None;
             (source, ui.active_context.env_tier)
@@ -724,12 +941,18 @@ impl AiCoordinator {
         let this = Arc::clone(self);
         rt.spawn(async move {
             let hint = format!("Environment: {}", env_tier.label());
-            let res = this.service.summarize_output(&text, Some(&hint)).await;
+            let res = this
+                .service
+                .summarize_output_with_redaction(&text, Some(&hint))
+                .await;
             {
                 let mut ui = this.ui.write();
                 ui.busy = false;
                 match res {
-                    Ok(sum) => ui.summary = Some(sum),
+                    Ok((sum, payload)) => {
+                        ui.summary = Some(sum);
+                        ui.last_sent_payload = Some(payload);
+                    }
                     Err(err) => ui.feedback = Some(AiFeedback::Error(err.to_string())),
                 }
             }
@@ -820,5 +1043,215 @@ impl TerminalOutputObserver for AiOutputObserver {
             .write()
             .record_output_line(event.session_id, &event.text);
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::AiCredentialVault;
+    use pawsh_core::RedactionCategory;
+    use pawsh_ssh::credentials::{CredentialStore, InMemoryCredentialStore};
+
+    fn make_coordinator() -> Arc<AiCoordinator> {
+        let active = Arc::new(RwLock::new(true));
+        let config = Arc::new(RwLock::new(AiConfig::default()));
+        let store = Arc::new(InMemoryCredentialStore::new());
+        let service = Arc::new(AiAssistantService::new(
+            Arc::clone(&active),
+            Arc::clone(&config),
+            AiCredentialVault::with_store(store as Arc<dyn CredentialStore>),
+        ));
+        Arc::new(AiCoordinator::new(service, active, config))
+    }
+
+    #[test]
+    fn outbound_preview_redacts_live_across_all_three_modes_and_respects_lists() {
+        let coord = make_coordinator();
+        let sid = SessionId::new();
+
+        {
+            let mut ui = coord.ui.write();
+            ui.active_context.session_id = Some(sid);
+            ui.mode = AiOverlayMode::GenerateCommand;
+            ui.inputs.prompt = TextEditState::new(
+                "connect with password=TopSecret123 and AKIAIOSFODNN7EXAMPLE".to_string(),
+            );
+        }
+
+        let cfg = coord.config.read().clone();
+        let gen_preview = coord
+            .ui
+            .read()
+            .preview_outbound_payload(&cfg)
+            .expect("generate preview");
+        assert_eq!(gen_preview.redacted_count, 2);
+        assert!(!gen_preview.user_prompt.contains("TopSecret123"));
+        assert!(!gen_preview.user_prompt.contains("AKIAIOSFODNN7EXAMPLE"));
+
+        // Explain & Fix mode preview scrubs failed command + output tail
+        {
+            let mut ui = coord.ui.write();
+            ui.mode = AiOverlayMode::ExplainFailed;
+            ui.failed_commands.insert(
+                sid,
+                FailedCommandRecord {
+                    session_id: sid,
+                    block_id: 1,
+                    command: "curl -H 'Authorization: Bearer tok_live_987654' https://api.test"
+                        .to_string(),
+                    exit_code: 22,
+                    cwd: Some("/srv/app".to_string()),
+                    output_tail: "postgres://u:DbPass99@db.local:5432/app".to_string(),
+                },
+            );
+        }
+        let explain_preview = coord
+            .ui
+            .read()
+            .preview_outbound_payload(&cfg)
+            .expect("explain preview");
+        assert_eq!(explain_preview.redacted_count, 2);
+        assert!(!explain_preview.user_prompt.contains("tok_live_987654"));
+        assert!(!explain_preview.user_prompt.contains("DbPass99"));
+
+        // Summarize mode uses recent output tail when manual input is blank
+        {
+            let mut ui = coord.ui.write();
+            ui.mode = AiOverlayMode::SummarizeOutput;
+            ui.record_output_line(sid, "token=ghp_1234567890abcdefghij1234567890");
+            ui.record_output_line(sid, "CORP_SECRET_424242");
+        }
+        let redacted_tail = coord.ui.read().recent_output_redacted(sid, &cfg);
+        assert_eq!(redacted_tail.redacted_count, 1);
+        assert!(!redacted_tail.text.contains("ghp_1234567890"));
+
+        // Adding a valid denylist regex via coordinator immediately updates preview & persists config
+        coord.ui.write().inputs.settings_denylist_pattern =
+            TextEditState::new(r"CORP_SECRET_[0-9]+".to_string());
+        let actions = coord.add_denylist_pattern();
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(coord.ui.read().inputs.denylist_error.is_none());
+
+        let updated_cfg = coord.config.read().clone();
+        let sum_preview = coord
+            .ui
+            .read()
+            .preview_outbound_payload(&updated_cfg)
+            .expect("summarize preview");
+        assert_eq!(sum_preview.redacted_count, 2);
+        assert!(!sum_preview.user_prompt.contains("CORP_SECRET_424242"));
+        assert_eq!(
+            sum_preview.categories.get(&RedactionCategory::Custom),
+            Some(&1)
+        );
+    }
+
+    #[test]
+    fn settings_redaction_pattern_validation_rejects_invalid_regex_without_panicking() {
+        let coord = make_coordinator();
+
+        // Invalid denylist regex surfaces inline error and does not mutate config
+        coord.ui.write().inputs.settings_denylist_pattern =
+            TextEditState::new("[unclosed".to_string());
+        let actions = coord.add_denylist_pattern();
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(coord.ui.read().inputs.denylist_error.is_some());
+        assert_eq!(coord.config.read().redaction_denylist, Vec::<String>::new());
+
+        // Invalid allowlist regex surfaces inline error and does not mutate config
+        coord.ui.write().inputs.settings_allowlist_pattern =
+            TextEditState::new("(unclosed".to_string());
+        let actions = coord.add_allowlist_pattern();
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(coord.ui.read().inputs.allowlist_error.is_some());
+        assert_eq!(
+            coord.config.read().redaction_allowlist,
+            Vec::<String>::new()
+        );
+
+        // Valid allowlist regex saves and can be removed cleanly
+        coord.ui.write().inputs.settings_allowlist_pattern =
+            TextEditState::new("AKIAIOSFODNN7EXAMPLE".to_string());
+        let add_actions = coord.add_allowlist_pattern();
+        assert!(
+            add_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(coord.ui.read().inputs.allowlist_error.is_none());
+        assert_eq!(
+            coord.config.read().redaction_allowlist,
+            vec!["AKIAIOSFODNN7EXAMPLE"]
+        );
+
+        let rm_actions = coord.remove_allowlist_pattern(0);
+        assert!(
+            rm_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(
+            coord.config.read().redaction_allowlist,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn overlay_snapshot_reports_redaction_count_and_bilingual_labels() {
+        use crate::overlay::AiOverlaySnapshot;
+        use pawsh_core::{I18nRegistry, Locale};
+
+        let coord = make_coordinator();
+        {
+            let mut ui = coord.ui.write();
+            ui.mode = AiOverlayMode::GenerateCommand;
+            ui.inputs.prompt = TextEditState::new(
+                "run with AKIAIOSFODNN7EXAMPLE password=s3cr3t xoxb-111111111111-abcdefghij"
+                    .to_string(),
+            );
+            ui.preview_payload_open = true;
+        }
+
+        let cfg = coord.config.read().clone();
+        let snap = AiOverlaySnapshot::capture(&cfg, &coord.ui.read());
+        assert!(snap.preview_payload_open);
+        let preview = snap.outbound_preview.expect("outbound preview populated");
+        assert_eq!(preview.redacted_count, 3);
+        assert!(!preview.user_prompt.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(!preview.user_prompt.contains("s3cr3t"));
+        assert!(!preview.user_prompt.contains("xoxb-111111111111"));
+
+        let i18n = I18nRegistry::new();
+        i18n.register_bundles(
+            &pawsh_core::PluginId::from(crate::PLUGIN_ID),
+            crate::i18n::BUNDLES,
+        );
+        assert_eq!(
+            i18n.fmt(AiKey::redacted_count_many(preview.redacted_count)),
+            "3 secrets redacted"
+        );
+        assert_eq!(
+            i18n.msg(AiKey::PayloadPreviewTitle),
+            "Preview what will be sent"
+        );
+        i18n.set_locale(Locale::ZhCn);
+        assert_eq!(
+            i18n.fmt(AiKey::redacted_count_many(preview.redacted_count)),
+            "已脱敏 3 处敏感信息"
+        );
+        assert_eq!(i18n.msg(AiKey::PayloadPreviewTitle), "预览即将发送的内容");
     }
 }

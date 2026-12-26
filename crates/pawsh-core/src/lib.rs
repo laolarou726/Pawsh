@@ -24,6 +24,7 @@ pub mod layout;
 pub mod logging;
 pub mod num;
 pub mod palette;
+pub mod redaction;
 pub mod session;
 pub mod terminal;
 pub mod time;
@@ -97,6 +98,11 @@ pub use palette::{
     AnsiPalette, BackdropMode, DARK_ACCENT_LUMINANCE_FLOOR, LIGHT_ACCENT_LUMINANCE_CEILING,
     SurfaceStyle, SystemHighContrast, ThemeColorGroup, ThemeColorSlot, ThemeColors, ThemePalette,
     ThemeTone, adapt_accent_for_tone, is_valid_theme_id, slugify_theme_id,
+};
+pub use redaction::{
+    REDACTED_PEM_PLACEHOLDER, REDACTED_PLACEHOLDER, RedactionCategory, RedactionPatternError,
+    RedactionResult, SecretRedactor, StreamingRedactor, validate_custom_pattern,
+    validate_redaction_pattern,
 };
 pub use session::{
     CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,

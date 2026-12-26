@@ -6595,6 +6595,7 @@ dependencies = [
  "bytes",
  "criterion",
  "parking_lot 0.13.0",
+ "regex",
  "rustc-hash 2.1.5",
  "serde",
  "serde_json",

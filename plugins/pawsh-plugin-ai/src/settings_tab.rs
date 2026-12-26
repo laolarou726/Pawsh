@@ -13,11 +13,13 @@ use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode,
 use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, SecretInput, SectionHeader,
-    SettingsGroup, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider,
+    IconButton, SecretInput, SectionHeader, SettingsGroup, TextInput, ToggleRow, Tone,
 };
-use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, labeled_field, labeled_input};
+use pawsh_ui::{
+    DensityMetrics, FormField, HostActionSink, ICON_SM, IconName, MotionPolicy,
+    WorkspaceRenderView, labeled_field, labeled_input, render_icon, ui_rem,
+};
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
@@ -395,6 +397,8 @@ pub fn render_settings_tab(
                     .on_toggle(dispatch(sink, AiMessage::ToggleAllowHttp)),
                 ),
         )
+        .child(SectionHeader::new(view.msg(AiKey::SectionRedaction), ct))
+        .child(render_redaction_settings_card(snap, view, ct, motion, sink))
         .child(
             div().w_full().flex().justify_end().child(
                 Button::new("ai-btn-reset", view.msg(AiKey::ActionResetDefaults), ct)
@@ -407,4 +411,243 @@ pub fn render_settings_tab(
         );
 
     root.into_any_element()
+}
+
+fn render_redaction_settings_card(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let m = view.density();
+    let cfg = &snap.config;
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
+    let denylist_field = build_regex_list_field(
+        RegexListFieldSpec {
+            input_id: "ai-settings-denylist-input",
+            add_btn_id: "ai-btn-add-denylist",
+            row_id_prefix: "ai-denylist-del",
+            focus: AiInputFocus::SettingsRedactionDenylist,
+            label: view.msg(AiKey::FieldRedactionDenylist),
+            description: view.msg(AiKey::DescRedactionDenylist),
+            placeholder: view.msg(AiKey::PlaceholderRedactionDenylist),
+            empty_label: view.msg(AiKey::EmptyRedactionDenylist),
+            add_label: view.msg(AiKey::ActionAddPattern),
+            remove_tooltip: view.msg(AiKey::ActionRemovePattern),
+            patterns: &cfg.redaction_denylist,
+            error: snap.inputs.denylist_error.as_deref(),
+            add_msg: AiMessage::AddDenylistPattern,
+            remove_msg: AiMessage::RemoveDenylistPattern,
+        },
+        &snap.inputs,
+        m,
+        ct,
+        motion,
+        sink,
+    );
+
+    let allowlist_field = build_regex_list_field(
+        RegexListFieldSpec {
+            input_id: "ai-settings-allowlist-input",
+            add_btn_id: "ai-btn-add-allowlist",
+            row_id_prefix: "ai-allowlist-del",
+            focus: AiInputFocus::SettingsRedactionAllowlist,
+            label: view.msg(AiKey::FieldRedactionAllowlist),
+            description: view.msg(AiKey::DescRedactionAllowlist),
+            placeholder: view.msg(AiKey::PlaceholderRedactionAllowlist),
+            empty_label: view.msg(AiKey::EmptyRedactionAllowlist),
+            add_label: view.msg(AiKey::ActionAddPattern),
+            remove_tooltip: view.msg(AiKey::ActionRemovePattern),
+            patterns: &cfg.redaction_allowlist,
+            error: snap.inputs.allowlist_error.as_deref(),
+            add_msg: AiMessage::AddAllowlistPattern,
+            remove_msg: AiMessage::RemoveAllowlistPattern,
+        },
+        &snap.inputs,
+        m,
+        ct,
+        motion,
+        sink,
+    );
+
+    Card::new(ct)
+        .gap(m.card_pad)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(ui_rem(m.input_gap))
+                .child(render_icon(IconName::ShieldCheck, ICON_SM, ct.success))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(11.5))
+                        .text_color(muted_color)
+                        .child(view.msg(AiKey::RedactionOverview)),
+                ),
+        )
+        .child(denylist_field)
+        .child(Divider::horizontal(ct))
+        .child(allowlist_field)
+        .into_any_element()
+}
+
+struct RegexListFieldSpec<'a> {
+    input_id: &'static str,
+    add_btn_id: &'static str,
+    row_id_prefix: &'static str,
+    focus: AiInputFocus,
+    label: SharedString,
+    description: SharedString,
+    placeholder: SharedString,
+    empty_label: SharedString,
+    add_label: SharedString,
+    remove_tooltip: SharedString,
+    patterns: &'a [String],
+    error: Option<&'a str>,
+    add_msg: AiMessage,
+    remove_msg: fn(usize) -> AiMessage,
+}
+
+fn build_regex_list_field(
+    spec: RegexListFieldSpec<'_>,
+    inputs: &AiInputs,
+    m: &DensityMetrics,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let field = inputs.field(spec.focus);
+    let sink_sel = Rc::clone(sink);
+    let focus = spec.focus;
+    let row_border = if ct.high_contrast {
+        ct.border_overlay
+    } else {
+        ct.border_subtle
+    };
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
+    let text_input = TextInput::new(spec.input_id, field.text().to_string(), ct)
+        .placeholder(spec.placeholder)
+        .focused(inputs.focused == Some(focus))
+        .selection(field.selection_anchor(), field.cursor())
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_focus(dispatch(sink, AiMessage::FocusInput(Some(focus))))
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sink_sel(
+                ACTIONS.message(AiMessage::SetSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                }),
+                window,
+                cx,
+            );
+        });
+
+    let input_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .gap(ui_rem(m.input_gap))
+        .child(div().flex_1().min_w(ui_rem(0.0)).child(text_input))
+        .child(
+            Button::new(spec.add_btn_id, spec.add_label, ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Plus)
+                .motion(motion)
+                .on_click(dispatch(sink, spec.add_msg)),
+        );
+
+    let mut form = FormField::new(spec.label, ct)
+        .description(spec.description)
+        .child(input_row);
+    if let Some(err) = spec.error {
+        form = form.error(err.to_string());
+    }
+
+    let mut list_col = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap));
+    if spec.patterns.is_empty() {
+        list_col = list_col.child(
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(muted_color)
+                .child(spec.empty_label),
+        );
+    } else {
+        for (idx, pat) in spec.patterns.iter().enumerate() {
+            list_col = list_col.child(
+                div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .px(ui_rem(m.list_row_px))
+                    .py(ui_rem(m.list_row_py))
+                    .rounded(ui_rem(m.radius_sm))
+                    .bg(ct.control_bg)
+                    .border_1()
+                    .border_color(row_border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui_rem(m.input_gap))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
+                            .text_size(ui_rem(11.5))
+                            .font_family("monospace")
+                            .text_color(ct.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(pat.clone()),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            IconButton::new(
+                                SharedString::from(format!("{}-{idx}", spec.row_id_prefix)),
+                                IconName::Trash,
+                                ct,
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .icon_size(ICON_SM)
+                            .box_size(22.0)
+                            .tooltip(spec.remove_tooltip.clone())
+                            .motion(motion)
+                            .on_click(dispatch(sink, (spec.remove_msg)(idx))),
+                        ),
+                    ),
+            );
+        }
+    }
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap + 2.0))
+        .child(form)
+        .child(list_col)
+        .into_any_element()
 }

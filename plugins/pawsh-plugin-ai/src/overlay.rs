@@ -17,6 +17,7 @@ use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
 use crate::providers::{FailedCommandDiagnosis, OutputSummary};
 use crate::safety::{AiCommandProposal, ElevatedWarningBanner, UserCommandIntent};
+use crate::service::RedactedAiPayload;
 use crate::state::{
     ActiveSessionContext, AiFeedback, AiInputFocus, AiMessage, AiOverlayMode, AiUiState,
     FailedCommandRecord,
@@ -25,12 +26,12 @@ use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::CoreKey;
+use pawsh_core::{CoreKey, RedactionCategory};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ComponentTheme, ControlSize,
-    Divider, DrawerContainer, DrawerDock, EmptyState, IconButton, Modal, SegmentedControl,
-    SegmentedItem, TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, CollapsibleSection, ComponentTheme,
+    ControlSize, Divider, DrawerContainer, DrawerDock, EmptyState, IconButton, Modal,
+    SegmentedControl, SegmentedItem, TextInput, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
@@ -74,6 +75,8 @@ pub struct AiOverlaySnapshot {
     pub proposal: Option<AiCommandProposal>,
     pub diagnosis: Option<FailedCommandDiagnosis>,
     pub summary: Option<OutputSummary>,
+    pub outbound_preview: Option<RedactedAiPayload>,
+    pub preview_payload_open: bool,
     pub elevated_confirmed: bool,
     pub run_confirmation_armed: bool,
     pub feedback: Option<AiFeedback>,
@@ -89,6 +92,9 @@ impl AiOverlaySnapshot {
             .active_context
             .session_id
             .map_or(0, |sid| ui.recent_output_line_count(sid));
+        let outbound_preview = ui
+            .preview_outbound_payload(config)
+            .or_else(|| ui.last_sent_payload.clone());
         Self {
             provider: config.provider,
             model: config.active_profile().model,
@@ -110,6 +116,8 @@ impl AiOverlaySnapshot {
             proposal: ui.proposal.clone(),
             diagnosis: ui.diagnosis.clone(),
             summary: ui.summary.clone(),
+            outbound_preview,
+            preview_payload_open: ui.preview_payload_open,
             elevated_confirmed: ui.elevated_confirmed,
             run_confirmation_armed: ui.run_confirmation_armed,
             feedback: ui.feedback.clone(),
@@ -382,6 +390,17 @@ fn render_ai_panel_body(
                 .size(ControlSize::Xs),
         );
     }
+    if let Some(preview) = snap
+        .outbound_preview
+        .as_ref()
+        .filter(|p| p.redacted_count > 0)
+    {
+        ctx_bar = ctx_bar.child(
+            Badge::new(format_redacted_count(preview.redacted_count, view), ct)
+                .tone(Tone::Success)
+                .size(ControlSize::Xs),
+        );
+    }
 
     let mut body = div()
         .w_full()
@@ -428,6 +447,16 @@ fn render_ai_panel_body(
     match snap.mode {
         AiOverlayMode::GenerateCommand => {
             body = body.child(render_generate_section(snap, view, ct, motion, sink));
+            if let Some(preview) = &snap.outbound_preview {
+                body = body.child(render_outbound_preview_disclosure(
+                    preview,
+                    snap.preview_payload_open,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            }
             if let Some(proposal) = &snap.proposal {
                 body = body.child(render_command_preview_card(
                     proposal,
@@ -444,6 +473,16 @@ fn render_ai_panel_body(
         }
         AiOverlayMode::ExplainFailed => {
             body = body.child(render_explain_failed_section(snap, view, ct, motion, sink));
+            if let Some(preview) = &snap.outbound_preview {
+                body = body.child(render_outbound_preview_disclosure(
+                    preview,
+                    snap.preview_payload_open,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            }
             if let Some(diag) = &snap.diagnosis {
                 body = body.child(
                     Card::new(ct)
@@ -478,6 +517,16 @@ fn render_ai_panel_body(
         }
         AiOverlayMode::SummarizeOutput => {
             body = body.child(render_summarize_section(snap, view, ct, motion, sink));
+            if let Some(preview) = &snap.outbound_preview {
+                body = body.child(render_outbound_preview_disclosure(
+                    preview,
+                    snap.preview_payload_open,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            }
             if let Some(summary) = &snap.summary {
                 body = body.child(render_summary_card(summary, view, ct, motion));
             } else {
@@ -487,6 +536,157 @@ fn render_ai_panel_body(
     }
 
     body.into_any_element()
+}
+
+fn format_redacted_count(count: usize, view: &WorkspaceRenderView<'_>) -> SharedString {
+    match count {
+        0 => view.msg(AiKey::RedactedNone),
+        1 => view.msg(AiKey::RedactedCountOne),
+        n => view.fmt(AiKey::redacted_count_many(n)),
+    }
+}
+
+const fn redaction_category_key(category: RedactionCategory) -> AiKey {
+    match category {
+        RedactionCategory::PemPrivateKey => AiKey::RedactionCatPem,
+        RedactionCategory::AwsKey => AiKey::RedactionCatAws,
+        RedactionCategory::GitHubToken => AiKey::RedactionCatGitHub,
+        RedactionCategory::GitLabToken => AiKey::RedactionCatGitLab,
+        RedactionCategory::SlackToken => AiKey::RedactionCatSlack,
+        RedactionCategory::ApiKey => AiKey::RedactionCatApiKey,
+        RedactionCategory::HttpAuthHeader => AiKey::RedactionCatHttpAuth,
+        RedactionCategory::Jwt => AiKey::RedactionCatJwt,
+        RedactionCategory::ConnectionString => AiKey::RedactionCatConnStr,
+        RedactionCategory::GenericSecret => AiKey::RedactionCatGeneric,
+        RedactionCategory::Custom => AiKey::RedactionCatCustom,
+    }
+}
+
+fn render_outbound_preview_disclosure(
+    preview: &RedactedAiPayload,
+    open: bool,
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let m = view.density();
+    let count_label = format_redacted_count(preview.redacted_count, view);
+    let border_col = if ct.high_contrast {
+        ct.border_overlay
+    } else {
+        ct.border_subtle
+    };
+    let note_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
+    let mut content = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .pt(ui_rem(m.form_field_gap))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(ui_rem(m.input_gap))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(5.0))
+                        .child(render_icon(
+                            IconName::ShieldCheck,
+                            ICON_SM,
+                            if preview.redacted_count > 0 {
+                                ct.success
+                            } else {
+                                note_color
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(ui_rem(11.0))
+                                .text_color(note_color)
+                                .child(view.msg(AiKey::PayloadPreviewNote)),
+                        ),
+                )
+                .child(
+                    Button::new(
+                        "ai-preview-edit-redaction-rules",
+                        view.msg(AiKey::PayloadPreviewCustomize),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(dispatch(sink, AiMessage::OpenSettings)),
+                ),
+        );
+
+    if !preview.categories.is_empty() {
+        let mut cat_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(ui_rem(4.0));
+        for (&category, &count) in &preview.categories {
+            let label = format!("{} ×{count}", view.msg(redaction_category_key(category)));
+            cat_row = cat_row.child(
+                Badge::new(label, ct)
+                    .tone(Tone::Success)
+                    .size(ControlSize::Xs),
+            );
+        }
+        content = content.child(cat_row);
+    }
+
+    content = content.child(
+        div()
+            .id("ai-outbound-payload-scroll")
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .max_h(ui_rem(180.0))
+            .p(ui_rem(m.card_pad.min(10.0)))
+            .rounded(ui_rem(m.radius_sm))
+            .bg(view.theme.term_bg)
+            .border_1()
+            .border_color(border_col)
+            .overflow_y_scroll()
+            .font_family("monospace")
+            .text_size(ui_rem(11.0))
+            .text_color(view.theme.term_fg)
+            .child(preview.user_prompt.clone())
+            .smooth_scroll(),
+    );
+
+    Card::new(ct)
+        .padding(m.card_pad.min(10.0))
+        .gap(m.form_field_gap)
+        .motion(motion)
+        .child(
+            CollapsibleSection::new(
+                "ai-outbound-payload-disclosure",
+                view.msg(AiKey::PayloadPreviewTitle),
+                open,
+                IconName::ChevronRight,
+                ct,
+            )
+            .trailing(count_label)
+            .motion(motion)
+            .on_toggle(dispatch(sink, AiMessage::TogglePayloadPreview))
+            .child(content),
+        )
+        .into_any_element()
 }
 
 fn truncate_cwd_tail(cwd: &str, max_chars: usize) -> String {

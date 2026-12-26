@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **AI 助手敏感信息自动脱敏（`pawsh-core`、`pawsh.ai`、`pawsh.recorder`）**：将 `SecretRedactor` 抽取至 `pawsh-core` 并与会话录制插件共享，在发送任何 AI 请求前自动脱敏 AWS 密钥、JWT、密码/令牌（命令行/JSON/YAML）、PEM 私钥、GitHub/GitLab/Slack/API 密钥、HTTP 认证头及数据库连接凭据；AI 面板新增实时脱敏计数徽标与可折叠的「预览即将发送的内容」检查区，并在 AI 偏好设置中支持持久化配置黑名单/白名单正则表达式。
+
 ### 修复
 
 - **VNC 优先使用 TLS VeNCrypt 并拦截明文密码回退（`pawsh.vnc`）**：在 `Auto` 安全模式下严格优先协商加密的 VeNCrypt TLS 子类型（`X509Vnc`/`X509Plain`/`X509None` 优先于 `TLSVnc`/`TLSPlain`/`TLSNone`），新增单主机配置级「允许不安全的身份验证」开关（默认关闭，兼容旧版配置），并在服务器仅提供未加密的 `VncAuth` 或 `VeNCrypt Plain` 时于发送任何凭据前弹出带超时的双语风险确认弹窗。

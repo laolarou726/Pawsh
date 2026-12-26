@@ -33,6 +33,130 @@ pawsh_core::define_catalog! {
             en: "Context & Safety",
             zh_cn: "上下文与安全",
         },
+        SectionRedaction => "section.redaction" {
+            en: "Secret Redaction",
+            zh_cn: "敏感信息脱敏",
+        },
+        RedactionOverview => "redaction.overview" {
+            en: "Built-in rules automatically scrub AWS keys, JWTs, passwords, PEM private keys, GitHub/Slack/API tokens, auth headers, and database credentials before any AI request.",
+            zh_cn: "在发送任何 AI 请求前，内置规则会自动脱敏 AWS 密钥、JWT、密码、PEM 私钥、GitHub/Slack/API 令牌、认证头及数据库连接凭据。",
+        },
+        FieldRedactionDenylist => "redaction.denylist.label" {
+            en: "Additional Redaction Patterns (Denylist Regex)",
+            zh_cn: "附加脱敏规则（黑名单正则）",
+        },
+        DescRedactionDenylist => "redaction.denylist.desc" {
+            en: "Extra regular expressions whose matches are replaced with [REDACTED].",
+            zh_cn: "附加的正则表达式，匹配到的内容将被替换为 [REDACTED]。",
+        },
+        PlaceholderRedactionDenylist => "redaction.denylist.placeholder" {
+            en: "e.g. CORP_TOKEN_[A-Z0-9]+",
+            zh_cn: "例如：CORP_TOKEN_[A-Z0-9]+",
+        },
+        EmptyRedactionDenylist => "redaction.denylist.empty" {
+            en: "No custom denylist patterns configured.",
+            zh_cn: "暂未配置自定义脱敏规则。",
+        },
+        FieldRedactionAllowlist => "redaction.allowlist.label" {
+            en: "Exempted Patterns (Allowlist Regex)",
+            zh_cn: "豁免规则（白名单正则）",
+        },
+        DescRedactionAllowlist => "redaction.allowlist.desc" {
+            en: "Regular expressions for safe strings that should skip redaction.",
+            zh_cn: "用于放行已知安全的误报内容，匹配范围内的文本将跳过脱敏。",
+        },
+        PlaceholderRedactionAllowlist => "redaction.allowlist.placeholder" {
+            en: "e.g. AKIAIOSFODNN7EXAMPLE",
+            zh_cn: "例如：AKIAIOSFODNN7EXAMPLE",
+        },
+        EmptyRedactionAllowlist => "redaction.allowlist.empty" {
+            en: "No allowlist exemptions configured.",
+            zh_cn: "暂未配置脱敏白名单。",
+        },
+        ActionAddPattern => "redaction.action.add" {
+            en: "Add",
+            zh_cn: "添加",
+        },
+        ActionRemovePattern => "redaction.action.remove" {
+            en: "Remove pattern",
+            zh_cn: "移除规则",
+        },
+        RedactionInvalidRegex => "redaction.error.invalid_regex" (fn redaction_invalid_regex(error)) {
+            en: "Invalid regex: {error}",
+            zh_cn: "正则表达式无效：{error}",
+        },
+        RedactionEmptyRegex => "redaction.error.empty_regex" {
+            en: "Enter a regular expression pattern first.",
+            zh_cn: "请先输入正则表达式。",
+        },
+        RedactedCountOne => "redaction.count_one" {
+            en: "1 secret redacted",
+            zh_cn: "已脱敏 1 处敏感信息",
+        },
+        RedactedCountMany => "redaction.count_many" (fn redacted_count_many(count)) {
+            en: "{count} secrets redacted",
+            zh_cn: "已脱敏 {count} 处敏感信息",
+        },
+        RedactedNone => "redaction.none" {
+            en: "No secrets detected",
+            zh_cn: "未检测到敏感信息",
+        },
+        PayloadPreviewTitle => "redaction.preview_title" {
+            en: "Preview what will be sent",
+            zh_cn: "预览即将发送的内容",
+        },
+        PayloadPreviewNote => "redaction.preview_note" {
+            en: "Exact redacted payload that will be sent to the AI provider:",
+            zh_cn: "以下为脱敏后将发送给 AI 服务商的完整内容：",
+        },
+        PayloadPreviewCustomize => "redaction.preview_customize" {
+            en: "Edit rules",
+            zh_cn: "编辑规则",
+        },
+        RedactionCatPem => "redaction.cat.pem" {
+            en: "PEM Key",
+            zh_cn: "PEM 私钥",
+        },
+        RedactionCatAws => "redaction.cat.aws" {
+            en: "AWS Key",
+            zh_cn: "AWS 密钥",
+        },
+        RedactionCatGitHub => "redaction.cat.github" {
+            en: "GitHub Token",
+            zh_cn: "GitHub 令牌",
+        },
+        RedactionCatGitLab => "redaction.cat.gitlab" {
+            en: "GitLab Token",
+            zh_cn: "GitLab 令牌",
+        },
+        RedactionCatSlack => "redaction.cat.slack" {
+            en: "Slack Token",
+            zh_cn: "Slack 令牌",
+        },
+        RedactionCatApiKey => "redaction.cat.api_key" {
+            en: "API Key",
+            zh_cn: "API 密钥",
+        },
+        RedactionCatHttpAuth => "redaction.cat.http_auth" {
+            en: "Auth Header",
+            zh_cn: "认证头",
+        },
+        RedactionCatJwt => "redaction.cat.jwt" {
+            en: "JWT",
+            zh_cn: "JWT",
+        },
+        RedactionCatConnStr => "redaction.cat.conn_str" {
+            en: "DB Credentials",
+            zh_cn: "连接凭据",
+        },
+        RedactionCatGeneric => "redaction.cat.generic" {
+            en: "Secret Field",
+            zh_cn: "敏感字段",
+        },
+        RedactionCatCustom => "redaction.cat.custom" {
+            en: "Custom Rule",
+            zh_cn: "自定义规则",
+        },
         ProviderOpenAi => "provider.openai" {
             en: "OpenAI",
             zh_cn: "OpenAI",

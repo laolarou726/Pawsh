@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **AI Assistant Secret Redaction (`pawsh-core`, `pawsh.ai`, `pawsh.recorder`)**: Extracted shared `SecretRedactor` into `pawsh-core` (reused by Session Recorder) to automatically scrub AWS keys, JWTs, passwords/tokens (CLI/JSON/YAML), PEM private keys, GitHub/GitLab/Slack/API tokens, HTTP `Authorization` headers, and database credentials before any outbound AI request, with a live redaction counter badge, collapsible **"Preview what will be sent"** payload disclosure, and persisted allowlist/denylist regex rules in AI Preferences.
+
 ### Fixed
 
 - **VNC TLS VeNCrypt Preference & Cleartext-Auth Guard (`pawsh.vnc`)**: Prioritized encrypted VeNCrypt TLS subtypes (`X509Vnc`/`X509Plain`/`X509None` over `TLSVnc`/`TLSPlain`/`TLSNone`) ahead of unencrypted fallbacks in `Auto` mode, added a per-profile `allow_insecure_auth` toggle (default off, backward-compatible with existing profiles), and gated unencrypted `VncAuth` / `VeNCrypt Plain` connections behind a timed bilingual confirmation modal before any credentials are transmitted.

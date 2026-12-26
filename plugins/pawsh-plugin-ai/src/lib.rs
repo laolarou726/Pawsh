@@ -39,7 +39,11 @@ pub use safety::{
     UserCommandIntent, detect_command_risk_warnings, evaluate_command_action,
     sanitize_proposed_command,
 };
-pub use service::{AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest};
+pub use service::{
+    AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest, RedactedAiPayload,
+    build_redacted_http_request, prepare_explain_failed_payload, prepare_summarize_payload,
+    prepare_synthesis_payload,
+};
 pub use state::{
     ActiveSessionContext, AiCoordinator, AiFeedback, AiInputFocus, AiMessage, AiOutputObserver,
     AiOverlayMode, AiUiState, FailedCommandRecord,
@@ -245,11 +249,14 @@ impl PawshPlugin for AiPlugin {
         ui.drawer_open = false;
         ui.inputs.focused = None;
         ui.inputs.clear_secret_input();
+        ui.inputs.clear_redaction_inputs();
         ui.busy = false;
         ui.testing_connection = false;
         ui.proposal = None;
         ui.diagnosis = None;
         ui.summary = None;
+        ui.preview_payload_open = false;
+        ui.last_sent_payload = None;
         ui.clear_proposal_confirmations();
         ui.session_output_tails.clear();
         ui.failed_commands.clear();
@@ -465,6 +472,10 @@ impl AiUiPlugin {
         if focus.is_secret() {
             return vec![HostAction::NotifyPluginUi];
         }
+        if focus.is_redaction_pattern() {
+            self.coordinator.ui.write().inputs.clear_error_for(focus);
+            return vec![HostAction::NotifyPluginUi];
+        }
         let mut cfg = self.coordinator.config.write();
         let changed = self
             .coordinator
@@ -537,6 +548,12 @@ impl AiUiPlugin {
                 cfg.show_failed_command_badge = !cfg.show_failed_command_badge;
                 HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
+            AiMessage::AddDenylistPattern => self.coordinator.add_denylist_pattern(),
+            AiMessage::RemoveDenylistPattern(idx) => self.coordinator.remove_denylist_pattern(idx),
+            AiMessage::AddAllowlistPattern => self.coordinator.add_allowlist_pattern(),
+            AiMessage::RemoveAllowlistPattern(idx) => {
+                self.coordinator.remove_allowlist_pattern(idx)
+            }
             AiMessage::SaveApiKeyToKeychain => self.coordinator.save_api_key_async(),
             AiMessage::ClearApiKeyFromKeychain => self.coordinator.clear_api_key_async(),
             AiMessage::TestConnection => self.coordinator.test_connection_async(),
@@ -546,6 +563,7 @@ impl AiUiPlugin {
                 let mut ui = self.coordinator.ui.write();
                 ui.inputs.sync_from_config(&cfg);
                 ui.inputs.clear_secret_input();
+                ui.inputs.clear_redaction_inputs();
                 ui.feedback = None;
                 HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
@@ -630,12 +648,18 @@ impl AiUiPlugin {
             AiMessage::SetMode(mode) => {
                 let mut ui = self.coordinator.ui.write();
                 ui.mode = mode;
+                ui.last_sent_payload = None;
                 ui.clear_proposal_confirmations();
                 ui.inputs.focused = match mode {
                     AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
                     AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
                     AiOverlayMode::ExplainFailed => None,
                 };
+                vec![HostAction::NotifyPluginUi]
+            }
+            AiMessage::TogglePayloadPreview => {
+                let mut ui = self.coordinator.ui.write();
+                ui.preview_payload_open = !ui.preview_payload_open;
                 vec![HostAction::NotifyPluginUi]
             }
             AiMessage::UseExamplePrompt(example) => {
@@ -729,6 +753,9 @@ impl UiPlugin for AiUiPlugin {
             ui.drawer_open = false;
             ui.inputs.focused = None;
             ui.inputs.clear_secret_input();
+            ui.inputs.clear_redaction_inputs();
+            ui.preview_payload_open = false;
+            ui.last_sent_payload = None;
         }
         self.coordinator.result_notify.notify_waiters();
         Vec::new()
@@ -851,6 +878,12 @@ impl UiPlugin for AiUiPlugin {
                     AiInputFocus::Prompt => self.coordinator.submit_generate_async(),
                     AiInputFocus::OutputText => self.coordinator.submit_summarize_async(),
                     AiInputFocus::SettingsApiKey => self.coordinator.save_api_key_async(),
+                    AiInputFocus::SettingsRedactionDenylist => {
+                        self.coordinator.add_denylist_pattern()
+                    }
+                    AiInputFocus::SettingsRedactionAllowlist => {
+                        self.coordinator.add_allowlist_pattern()
+                    }
                     AiInputFocus::SettingsModel | AiInputFocus::SettingsBaseUrl => {
                         self.flush_non_secret_settings(focus)
                     }
@@ -1108,6 +1141,14 @@ impl UiPlugin for AiUiPlugin {
                 .with_section(K::SectionContext.key()),
             SettingsSearchItem::new(TAB_AI, K::ToggleFailedBadge.key())
                 .with_section(K::SectionContext.key()),
+            SettingsSearchItem::new(TAB_AI, K::FieldRedactionDenylist.key())
+                .with_section(K::SectionRedaction.key())
+                .with_description(K::DescRedactionDenylist.key())
+                .with_keywords(["redact", "secret", "denylist", "regex", "mask"]),
+            SettingsSearchItem::new(TAB_AI, K::FieldRedactionAllowlist.key())
+                .with_section(K::SectionRedaction.key())
+                .with_description(K::DescRedactionAllowlist.key())
+                .with_keywords(["redact", "allowlist", "exempt", "regex"]),
         ];
         if let Some(cfg) = self.coordinator.config.try_read() {
             let prof = cfg.active_profile();
@@ -1282,6 +1323,7 @@ mod tests {
         let proposal = svc
             .synthesize_command(CommandSynthesisRequest {
                 prompt: "find log files modified in last day".to_string(),
+                selection: None,
                 shell: ShellKind::Bash,
                 os: TargetOs::Linux,
                 cwd: Some("/var/log".to_string()),
