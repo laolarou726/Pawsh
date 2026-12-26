@@ -315,7 +315,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         let channel = match open_interactive_shell(
             &active_gen.handle,
             &profile,
-            active_gen.x11_forwarding.as_ref(),
+            active_gen.x11_forwarding.as_deref(),
             current_size,
             is_first_connect,
         )
@@ -589,15 +589,31 @@ async fn open_interactive_shell(
     }
 
     if let Some(x11) = x11_forwarding {
-        let _ = channel
+        tracing::debug!(
+            display = %x11.display,
+            screen = x11.screen,
+            trusted = x11.trusted,
+            has_real_cookie = x11.real_cookie.is_some(),
+            has_expiry = x11.expires_at.is_some(),
+            "requesting SSH X11 forwarding"
+        );
+        if let Err(err) = channel
             .request_x11(
                 false,
                 false,
                 &x11.auth_protocol,
-                &x11.auth_cookie_hex,
+                x11.auth_cookie_hex.as_str(),
                 x11.screen,
             )
-            .await;
+            .await
+        {
+            tracing::warn!(
+                display = %x11.display,
+                screen = x11.screen,
+                %err,
+                "failed to send SSH x11-req channel request"
+            );
+        }
     }
 
     // Transmit OpenSSH `SetEnv` / `SendEnv` plus safe UTF-8 locale and pager charset defaults
@@ -1464,10 +1480,22 @@ pub(crate) async fn establish_authenticated_generation(
         }
     };
 
-    let x11_forwarding = profile
-        .forward_x11
-        .then(|| X11ForwardingConfig::from_display(None, profile.forward_x11_trusted))
-        .flatten();
+    let x11_forwarding = if profile.forward_x11 {
+        let resolved = tokio::select! {
+            cfg = X11ForwardingConfig::resolve_async(
+                None,
+                profile.forward_x11_trusted,
+                profile.forward_x11_timeout,
+            ) => cfg,
+            () = wait_cancelled(cancel_rx) => {
+                disconnect_handles_lifo(&jump_handles).await;
+                return Err(TransportError::Closed);
+            }
+        };
+        resolved.map(Arc::new)
+    } else {
+        None
+    };
 
     let target_handler = PawshClientHandler {
         session_id,

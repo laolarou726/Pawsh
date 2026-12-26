@@ -1,17 +1,41 @@
-//! OpenSSH X11 forwarding (`ForwardX11` / `ForwardX11Trusted`) local display resolution,
+//! OpenSSH X11 forwarding (`ForwardX11` / `ForwardX11Trusted` / `ForwardX11Timeout`)
+//! local display resolution, X11 connection-setup packet validation & cookie substitution,
 //! incoming X11 channel proxy stream, and `SetEnv` / `SendEnv` environment variable resolution.
 
 use crate::ssh_config::glob_match_ci;
+use crate::transport::x11_auth::resolve_x11_cookie_for_mode;
+pub use crate::transport::x11_auth::{
+    XAuthorityEntry, default_xauthority_path, find_xauthority_cookie, parse_xauth_list_output,
+    parse_xauthority_bytes, read_xauthority_file_async,
+};
+pub(crate) use crate::transport::x11_proto::{
+    MAX_X11_AUTH_DATA_LEN, MAX_X11_AUTH_NAME_LEN, decode_hex_zeroizing, encode_hex_zeroizing,
+};
+pub use crate::transport::x11_proto::{
+    X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE, X11ByteOrder, X11Error, X11SetupPacket,
+    constant_time_cookie_eq, x11_pad4,
+};
 use russh::keys::key::safe_rng;
 use russh::keys::ssh_key::rand_core::Rng;
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::TcpStream;
+use zeroize::Zeroizing;
+
+/// Default OpenSSH `ForwardX11Timeout` in seconds for untrusted X11 forwarding (20 minutes).
+pub const DEFAULT_FORWARD_X11_TIMEOUT_SECS: u64 = 1200;
+
+/// Default timeout for reading the initial X11 connection-setup packet on an incoming channel.
+pub const X11_SETUP_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default timeout for connecting to the local X11 display server after cookie validation.
+pub const X11_LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Local X11 display server target resolved from `$DISPLAY`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,47 +46,265 @@ pub enum X11DisplayTarget {
     UnixSocket { path: PathBuf },
 }
 
-/// Active X11 forwarding parameters attached to an SSH session & channel.
+/// Detailed components parsed from an X11 `DISPLAY` specification.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedX11Display {
+    pub host: Option<String>,
+    pub display_number: String,
+    pub screen: u32,
+    pub target: X11DisplayTarget,
+    pub is_local: bool,
+    pub unix_socket_path: Option<PathBuf>,
+}
+
+/// Active X11 forwarding parameters attached to an SSH session & channel.
+///
+/// Fake and real `MIT-MAGIC-COOKIE-1` buffers are stored inside [`Zeroizing`] containers
+/// and redacted from [`fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
 pub struct X11ForwardingConfig {
     pub display: String,
     pub screen: u32,
     pub target: X11DisplayTarget,
     pub auth_protocol: String,
-    pub auth_cookie_hex: String,
+    /// Hex-encoded random fake cookie sent to the remote SSH server in `x11-req`.
+    pub auth_cookie_hex: Zeroizing<String>,
+    /// Raw binary bytes of the random fake cookie expected in incoming X11 setup packets.
+    pub fake_cookie: Zeroizing<Vec<u8>>,
+    /// Real (or untrusted `xauth generate`) local X11 cookie substituted before forwarding
+    /// to the local X11 display. `None` if no local cookie was found (fake auth is stripped).
+    pub real_cookie: Option<Zeroizing<Vec<u8>>>,
     pub trusted: bool,
+    /// Expiry deadline for untrusted X11 forwarding (`ForwardX11Timeout`).
+    /// `None` when `trusted == true` or when `ForwardX11Timeout` is explicitly `0`.
+    pub expires_at: Option<Instant>,
+}
+
+impl fmt::Debug for X11ForwardingConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("X11ForwardingConfig")
+            .field("display", &self.display)
+            .field("screen", &self.screen)
+            .field("target", &self.target)
+            .field("auth_protocol", &self.auth_protocol)
+            .field("auth_cookie_hex", &"[REDACTED]")
+            .field("fake_cookie_len", &self.fake_cookie.len())
+            .field(
+                "real_cookie",
+                &self
+                    .real_cookie
+                    .as_ref()
+                    .map(|c| format!("[REDACTED {}B]", c.len())),
+            )
+            .field("trusted", &self.trusted)
+            .field("has_expiry", &self.expires_at.is_some())
+            .finish()
+    }
 }
 
 impl X11ForwardingConfig {
-    /// Resolves X11 forwarding configuration from `display` (or `$DISPLAY`, falling back to `:0`).
-    pub fn from_display(display: Option<&str>, trusted: bool) -> Option<Self> {
-        let raw = display
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                std::env::var("DISPLAY")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or_else(|| ":0".to_string());
+    /// Computes the `ForwardX11Timeout` expiry deadline for an X11 forwarding session.
+    ///
+    /// - Trusted mode (`trusted == true`): never expires (`None`).
+    /// - Untrusted mode with `timeout_secs == Some(0)`: timeout disabled (`None`).
+    /// - Untrusted mode with `timeout_secs == Some(n)`: `now + n` seconds.
+    /// - Untrusted mode with `timeout_secs == None`: `now + 1200` seconds (OpenSSH 20-minute default).
+    pub fn compute_expiry_deadline(
+        trusted: bool,
+        timeout_secs: Option<u64>,
+        now: Instant,
+    ) -> Option<Instant> {
+        if trusted {
+            return None;
+        }
+        let secs = timeout_secs.unwrap_or(DEFAULT_FORWARD_X11_TIMEOUT_SECS);
+        if secs == 0 {
+            return None;
+        }
+        now.checked_add(Duration::from_secs(secs))
+    }
 
+    /// Returns `true` when untrusted `ForwardX11Timeout` has elapsed at the current instant.
+    #[inline]
+    pub fn is_expired(&self) -> bool {
+        self.is_expired_at(Instant::now())
+    }
+
+    /// Returns `true` when untrusted `ForwardX11Timeout` has elapsed at `now`.
+    #[inline]
+    pub fn is_expired_at(&self, now: Instant) -> bool {
+        self.expires_at.is_some_and(|deadline| now >= deadline)
+    }
+
+    /// Resolves a local [`X11ForwardingConfig`] synchronously without invoking external `xauth`
+    /// (useful for deterministic construction/tests; production SSH sessions use [`Self::resolve_async`]).
+    pub fn from_display(display: Option<&str>, trusted: bool) -> Option<Self> {
+        Self::from_display_with_options(display, trusted, None, None)
+    }
+
+    /// Constructs an [`X11ForwardingConfig`] with explicit `timeout_secs` and optional `real_cookie`.
+    pub fn from_display_with_options(
+        display: Option<&str>,
+        trusted: bool,
+        timeout_secs: Option<u64>,
+        real_cookie: Option<Zeroizing<Vec<u8>>>,
+    ) -> Option<Self> {
+        let raw = resolve_display_string(display);
         let (target, screen) = parse_x11_display(&raw)?;
+        let (fake_cookie, auth_cookie_hex) = generate_x11_cookie_pair();
+        let expires_at = Self::compute_expiry_deadline(trusted, timeout_secs, Instant::now());
         Some(Self {
             display: raw,
             screen,
             target,
-            auth_protocol: "MIT-MAGIC-COOKIE-1".to_string(),
-            auth_cookie_hex: generate_x11_cookie_hex(),
+            auth_protocol: X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.to_string(),
+            auth_cookie_hex,
+            fake_cookie,
+            real_cookie,
             trusted,
+            expires_at,
         })
     }
+
+    /// Asynchronously resolves X11 forwarding configuration including the local real/untrusted
+    /// `MIT-MAGIC-COOKIE-1` cookie (via pure-Rust `.Xauthority` parsing, `xauth generate` in
+    /// untrusted mode, and `xauth list` fallback) without blocking the UI thread.
+    pub async fn resolve_async(
+        display: Option<&str>,
+        trusted: bool,
+        timeout_secs: Option<u64>,
+    ) -> Option<Self> {
+        let raw = resolve_display_string(display);
+        let (target, screen) = parse_x11_display(&raw)?;
+        let (fake_cookie, auth_cookie_hex) = generate_x11_cookie_pair();
+        let real_cookie = resolve_x11_cookie_for_mode(&raw, trusted, timeout_secs).await;
+        if real_cookie.is_none() {
+            tracing::warn!(
+                display = %raw,
+                trusted,
+                "no local MIT-MAGIC-COOKIE-1 X11 cookie found; incoming X11 channels will require fake cookie verification and forward without local auth data"
+            );
+        }
+        let expires_at = Self::compute_expiry_deadline(trusted, timeout_secs, Instant::now());
+        Some(Self {
+            display: raw,
+            screen,
+            target,
+            auth_protocol: X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.to_string(),
+            auth_cookie_hex,
+            fake_cookie,
+            real_cookie,
+            trusted,
+            expires_at,
+        })
+    }
+}
+
+fn resolve_display_string(display: Option<&str>) -> String {
+    display
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("DISPLAY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| ":0".to_string())
+}
+
+/// Validates the incoming X11 connection-setup packet from `remote_stream`, verifies the
+/// fake cookie in constant time, and returns the rebuilt setup packet containing the real
+/// local cookie (or stripped empty auth if no local cookie exists).
+pub async fn validate_and_rewrite_x11_setup<R>(
+    remote_stream: &mut R,
+    config: &X11ForwardingConfig,
+    setup_read_timeout: Duration,
+) -> Result<Zeroizing<Vec<u8>>, X11Error>
+where
+    R: AsyncRead + Unpin,
+{
+    if config.is_expired() {
+        return Err(X11Error::Expired);
+    }
+
+    let packet = X11SetupPacket::read_from_async(remote_stream, setup_read_timeout).await?;
+    packet.verify_mit_magic_cookie(&config.fake_cookie)?;
+
+    match config.real_cookie.as_deref() {
+        Some(real_cookie) if !real_cookie.is_empty() => {
+            packet.encode_with_auth(X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.as_bytes(), real_cookie)
+        }
+        _ => packet.encode_with_auth(&[], &[]),
+    }
+}
+
+/// Performs X11 connection-setup cookie validation & substitution between `remote_stream` and an
+/// already-connected `local_stream`, then bidirectionally relays all remaining stream bytes.
+pub async fn relay_x11_streams<R, L>(
+    remote_stream: &mut R,
+    local_stream: &mut L,
+    config: &X11ForwardingConfig,
+    setup_read_timeout: Duration,
+) -> Result<(u64, u64), X11Error>
+where
+    R: AsyncRead + AsyncWrite + Unpin,
+    L: AsyncRead + AsyncWrite + Unpin,
+{
+    let rewritten_setup =
+        validate_and_rewrite_x11_setup(remote_stream, config, setup_read_timeout).await?;
+    local_stream.write_all(&rewritten_setup).await?;
+    local_stream.flush().await?;
+    drop(rewritten_setup);
+
+    let counts = tokio::io::copy_bidirectional(remote_stream, local_stream).await?;
+    Ok(counts)
+}
+
+/// Validates an incoming forwarded X11 SSH channel's fake cookie BEFORE dialing the local X11
+/// display server, writes the rebuilt setup packet containing the real cookie, and proxies all
+/// subsequent bytes bidirectionally.
+pub async fn proxy_x11_channel<R>(
+    remote_stream: &mut R,
+    config: &X11ForwardingConfig,
+    setup_read_timeout: Duration,
+    connect_timeout: Duration,
+) -> Result<(u64, u64), X11Error>
+where
+    R: AsyncRead + AsyncWrite + Unpin,
+{
+    let rewritten_setup =
+        validate_and_rewrite_x11_setup(remote_stream, config, setup_read_timeout).await?;
+
+    let mut local_x11 = tokio::time::timeout(connect_timeout, connect_x11_target(&config.target))
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "timed out connecting to local X11 display '{}' after {}ms",
+                    config.display,
+                    connect_timeout.as_millis()
+                ),
+            )
+        })??;
+
+    local_x11.write_all(&rewritten_setup).await?;
+    local_x11.flush().await?;
+    drop(rewritten_setup);
+
+    let counts = tokio::io::copy_bidirectional(remote_stream, &mut local_x11).await?;
+    Ok(counts)
 }
 
 /// Parses an X11 `DISPLAY` string (`:0`, `:0.1`, `unix:0`, `localhost:10.0`, `[::1]:0.0`, or
 /// macOS launchd `/private/tmp/...:0`) into a local [`X11DisplayTarget`] and screen number.
 pub fn parse_x11_display(display: &str) -> Option<(X11DisplayTarget, u32)> {
+    parse_x11_display_details(display).map(|d| (d.target, d.screen))
+}
+
+pub(crate) fn parse_x11_display_details(display: &str) -> Option<ParsedX11Display> {
     let trimmed = display.trim();
     if trimmed.is_empty() {
         return None;
@@ -71,22 +313,26 @@ pub fn parse_x11_display(display: &str) -> Option<(X11DisplayTarget, u32)> {
     // macOS XQuartz launchd socket paths look like `/private/tmp/com.apple.launchd.../org.xquartz:0`
     // (or with an optional `.screen` suffix such as `:0.1`, where the socket path itself omits `.1`).
     if trimmed.starts_with('/') {
-        let (path_part, screen) = if let Some((base, suffix)) = trimmed.rsplit_once(':') {
-            if let Some((disp, scr)) = suffix.split_once('.') {
-                let scr_num = scr.parse::<u32>().ok()?;
-                (format!("{base}:{disp}"), scr_num)
+        let (path_part, display_number, screen) =
+            if let Some((base, suffix)) = trimmed.rsplit_once(':') {
+                if let Some((disp, scr)) = suffix.split_once('.') {
+                    let scr_num = scr.parse::<u32>().ok()?;
+                    (format!("{base}:{disp}"), disp.to_string(), scr_num)
+                } else {
+                    (trimmed.to_string(), suffix.to_string(), 0)
+                }
             } else {
-                (trimmed.to_string(), 0)
-            }
-        } else {
-            (trimmed.to_string(), 0)
-        };
-        return Some((
-            X11DisplayTarget::UnixSocket {
-                path: PathBuf::from(path_part),
-            },
+                (trimmed.to_string(), String::new(), 0)
+            };
+        let path = PathBuf::from(path_part);
+        return Some(ParsedX11Display {
+            host: None,
+            display_number,
             screen,
-        ));
+            target: X11DisplayTarget::UnixSocket { path: path.clone() },
+            is_local: true,
+            unix_socket_path: Some(path),
+        });
     }
 
     let (host_part, display_and_screen) = if let Some(rest) = trimmed.strip_prefix('[') {
@@ -112,46 +358,70 @@ pub fn parse_x11_display(display: &str) -> Option<(X11DisplayTarget, u32)> {
     if host_clean.is_empty() || host_clean.eq_ignore_ascii_case("unix") {
         #[cfg(unix)]
         {
-            return Some((
-                X11DisplayTarget::UnixSocket {
-                    path: PathBuf::from(format!("/tmp/.X11-unix/X{display_num}")),
-                },
+            let path = PathBuf::from(format!("/tmp/.X11-unix/X{display_num}"));
+            return Some(ParsedX11Display {
+                host: None,
+                display_number: display_num.to_string(),
                 screen,
-            ));
+                target: X11DisplayTarget::UnixSocket { path: path.clone() },
+                is_local: true,
+                unix_socket_path: Some(path),
+            });
         }
         #[cfg(not(unix))]
         {
-            return Some((
-                X11DisplayTarget::Tcp {
+            return Some(ParsedX11Display {
+                host: None,
+                display_number: display_num.to_string(),
+                screen,
+                target: X11DisplayTarget::Tcp {
                     host: "127.0.0.1".to_string(),
                     port,
                 },
-                screen,
-            ));
+                is_local: true,
+                unix_socket_path: None,
+            });
         }
     }
 
+    let is_local = host_clean.eq_ignore_ascii_case("localhost")
+        || host_clean == "127.0.0.1"
+        || host_clean == "::1";
     let tcp_host = if host_clean.eq_ignore_ascii_case("localhost") {
         "127.0.0.1".to_string()
     } else {
         host_clean.to_string()
     };
-    Some((
-        X11DisplayTarget::Tcp {
+    Some(ParsedX11Display {
+        host: Some(host_clean.to_string()),
+        display_number: display_num.to_string(),
+        screen,
+        target: X11DisplayTarget::Tcp {
             host: tcp_host,
             port,
         },
-        screen,
-    ))
+        is_local,
+        unix_socket_path: None,
+    })
+}
+
+/// Generates a cryptographically random 128-bit MIT-MAGIC-COOKIE-1 as `(raw_bytes, hex_string)`
+/// stored in zeroizing buffers.
+fn generate_x11_cookie_pair() -> (Zeroizing<Vec<u8>>, Zeroizing<String>) {
+    let mut bytes = Zeroizing::new(vec![0u8; 16]);
+    let mut rng = safe_rng();
+    rng.fill_bytes(&mut bytes);
+    let hex = encode_hex_zeroizing(&bytes);
+    (bytes, hex)
 }
 
 /// Generates a cryptographically random 128-bit MIT-MAGIC-COOKIE-1 encoded as 32 lowercase hex chars.
 pub fn generate_x11_cookie_hex() -> String {
-    let mut bytes = [0u8; 16];
+    let mut bytes = Zeroizing::new([0u8; 16]);
     let mut rng = safe_rng();
-    rng.fill_bytes(&mut bytes);
+    rng.fill_bytes(&mut *bytes);
     let mut out = String::with_capacity(32);
-    for byte in bytes {
+    for byte in bytes.iter() {
         let _ = write!(out, "{byte:02x}");
     }
     out
@@ -440,6 +710,300 @@ pub fn resolve_process_pty_env_vars(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::TcpListener;
+
+    fn build_raw_x11_setup(
+        byte_order: X11ByteOrder,
+        major: u16,
+        minor: u16,
+        auth_name: &[u8],
+        auth_data: &[u8],
+        pad_fill: u8,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(byte_order.to_byte());
+        out.push(0x00);
+        out.extend_from_slice(&byte_order.write_u16(major));
+        out.extend_from_slice(&byte_order.write_u16(minor));
+        out.extend_from_slice(&byte_order.write_u16(u16::try_from(auth_name.len()).unwrap()));
+        out.extend_from_slice(&byte_order.write_u16(u16::try_from(auth_data.len()).unwrap()));
+        out.extend_from_slice(&[0x00, 0x00]);
+        out.extend_from_slice(auth_name);
+        out.resize(out.len() + x11_pad4(auth_name.len()), pad_fill);
+        out.extend_from_slice(auth_data);
+        out.resize(out.len() + x11_pad4(auth_data.len()), pad_fill);
+        out
+    }
+
+    fn make_test_config(
+        target: X11DisplayTarget,
+        fake_cookie: &[u8],
+        real_cookie: Option<&[u8]>,
+        trusted: bool,
+        expires_at: Option<Instant>,
+    ) -> X11ForwardingConfig {
+        X11ForwardingConfig {
+            display: ":0".to_string(),
+            screen: 0,
+            target,
+            auth_protocol: X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.to_string(),
+            auth_cookie_hex: encode_hex_zeroizing(fake_cookie),
+            fake_cookie: Zeroizing::new(fake_cookie.to_vec()),
+            real_cookie: real_cookie.map(|c| Zeroizing::new(c.to_vec())),
+            trusted,
+            expires_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn substitutes_real_cookie_for_same_and_differing_lengths_in_both_byte_orders() {
+        let fake_cookie = [0x10u8; 16];
+        let cases: &[(&str, Option<&[u8]>)] = &[
+            ("same-16", Some(&[0x99u8; 16])),
+            ("shorter-13-needs-3-pad", Some(&[0x77u8; 13])),
+            ("longer-17-needs-3-pad", Some(&[0x55u8; 17])),
+            ("longer-19-needs-1-pad", Some(&[0x33u8; 19])),
+            ("longer-20-aligned", Some(&[0x22u8; 20])),
+            ("no-local-cookie-strips-auth", None),
+        ];
+
+        for order in [X11ByteOrder::BigEndian, X11ByteOrder::LittleEndian] {
+            for &(label, real_opt) in cases {
+                let cfg = make_test_config(
+                    X11DisplayTarget::Tcp {
+                        host: "127.0.0.1".into(),
+                        port: 6000,
+                    },
+                    &fake_cookie,
+                    real_opt,
+                    true,
+                    None,
+                );
+                // Debug must never reveal either cookie.
+                let cfg_dbg = format!("{cfg:?}");
+                assert!(!cfg_dbg.contains("10101010"));
+
+                let (mut client_end, mut proxy_remote_end) = tokio::io::duplex(2048);
+                let (mut proxy_local_end, mut server_end) = tokio::io::duplex(2048);
+
+                let setup_bytes =
+                    build_raw_x11_setup(order, 11, 0, b"MIT-MAGIC-COOKIE-1", &fake_cookie, 0xcc);
+                let client_tail = b"GET_WINDOW_ATTRS";
+                let server_reply = b"X11_SETUP_SUCCESS";
+
+                let client_task = tokio::spawn(async move {
+                    client_end.write_all(&setup_bytes).await.unwrap();
+                    client_end.write_all(client_tail).await.unwrap();
+                    client_end.shutdown().await.unwrap();
+                    let mut reply = Vec::new();
+                    client_end.read_to_end(&mut reply).await.unwrap();
+                    reply
+                });
+
+                let server_task = tokio::spawn(async move {
+                    let parsed =
+                        X11SetupPacket::read_from_async(&mut server_end, Duration::from_secs(2))
+                            .await
+                            .expect("server parses rewritten setup");
+                    let mut tail = Vec::new();
+                    server_end.read_to_end(&mut tail).await.unwrap();
+                    server_end.write_all(server_reply).await.unwrap();
+                    server_end.shutdown().await.unwrap();
+                    (parsed, tail)
+                });
+
+                relay_x11_streams(
+                    &mut proxy_remote_end,
+                    &mut proxy_local_end,
+                    &cfg,
+                    Duration::from_secs(2),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("relay failed for {order:?}/{label}: {e}"));
+
+                let (rewritten, received_tail) = server_task.await.unwrap();
+                let got_reply = client_task.await.unwrap();
+
+                assert_eq!(rewritten.byte_order, order, "{label}");
+                assert_eq!(rewritten.protocol_major, 11, "{label}");
+                assert_eq!(rewritten.protocol_minor, 0, "{label}");
+                if let Some(expected_real) = real_opt {
+                    assert_eq!(
+                        rewritten.auth_protocol_name, b"MIT-MAGIC-COOKIE-1",
+                        "{label}"
+                    );
+                    assert_eq!(
+                        rewritten.auth_protocol_data.as_slice(),
+                        expected_real,
+                        "{label}"
+                    );
+                } else {
+                    assert_eq!(rewritten.auth_protocol_name, b"" as &[u8], "{label}");
+                    assert_eq!(rewritten.auth_protocol_data.as_slice(), b"", "{label}");
+                }
+                assert_eq!(received_tail, client_tail, "{label}");
+                assert_eq!(got_reply, server_reply, "{label}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_read_timeout_fires_on_stalled_x11_channel() {
+        let (_client_hold, mut proxy_remote_end) = tokio::io::duplex(64);
+        let cfg = make_test_config(
+            X11DisplayTarget::Tcp {
+                host: "127.0.0.1".into(),
+                port: 6000,
+            },
+            &[0xaa; 16],
+            Some(&[0xbb; 16]),
+            true,
+            None,
+        );
+
+        let err =
+            validate_and_rewrite_x11_setup(&mut proxy_remote_end, &cfg, Duration::from_millis(50))
+                .await
+                .expect_err("stalled client must time out");
+        assert!(matches!(err, X11Error::SetupReadTimeout));
+    }
+
+    #[test]
+    fn enforces_forward_x11_timeout_semantics_for_trusted_untrusted_and_zero() {
+        let base = Instant::now();
+
+        // Trusted mode never sets an expiry deadline even if timeout_secs is configured.
+        assert_eq!(
+            X11ForwardingConfig::compute_expiry_deadline(true, None, base),
+            None
+        );
+        assert_eq!(
+            X11ForwardingConfig::compute_expiry_deadline(true, Some(30), base),
+            None
+        );
+
+        // Untrusted default timeout is 1200s (20 minutes per OpenSSH).
+        let default_deadline =
+            X11ForwardingConfig::compute_expiry_deadline(false, None, base).expect("default");
+        assert_eq!(
+            default_deadline.duration_since(base),
+            Duration::from_secs(DEFAULT_FORWARD_X11_TIMEOUT_SECS)
+        );
+
+        // Untrusted explicit `0` disables timeout.
+        assert_eq!(
+            X11ForwardingConfig::compute_expiry_deadline(false, Some(0), base),
+            None
+        );
+
+        // Untrusted explicit positive timeout enforces exact boundary.
+        let custom_deadline =
+            X11ForwardingConfig::compute_expiry_deadline(false, Some(45), base).expect("custom");
+        let cfg = make_test_config(
+            X11DisplayTarget::Tcp {
+                host: "127.0.0.1".into(),
+                port: 6000,
+            },
+            &[0x11; 16],
+            Some(&[0x22; 16]),
+            false,
+            Some(custom_deadline),
+        );
+        assert!(!cfg.is_expired_at(base + Duration::from_secs(44)));
+        assert!(cfg.is_expired_at(base + Duration::from_secs(45)));
+        assert!(cfg.is_expired_at(base + Duration::from_secs(46)));
+    }
+
+    #[tokio::test]
+    async fn proxy_x11_channel_never_dials_local_display_on_bad_cookie_or_expired_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_clone = Arc::clone(&accepted);
+        let server_task = tokio::spawn(async move {
+            while let Ok((_sock, _)) = listener.accept().await {
+                accepted_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let fake = [0x11u8; 16];
+        let wrong = [0x22u8; 16];
+        let real = [0x33u8; 16];
+
+        // 1. Wrong cookie -> rejected before dialing local X11 display.
+        let cfg_valid = make_test_config(
+            X11DisplayTarget::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            &fake,
+            Some(&real),
+            true,
+            None,
+        );
+        let (mut client_bad, mut proxy_bad) = tokio::io::duplex(256);
+        let bad_setup = build_raw_x11_setup(
+            X11ByteOrder::LittleEndian,
+            11,
+            0,
+            b"MIT-MAGIC-COOKIE-1",
+            &wrong,
+            0,
+        );
+        client_bad.write_all(&bad_setup).await.unwrap();
+        let err = proxy_x11_channel(
+            &mut proxy_bad,
+            &cfg_valid,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("wrong cookie must be rejected");
+        assert!(matches!(err, X11Error::CookieMismatch));
+
+        // 2. Expired ForwardX11Timeout -> rejected immediately even with the right fake cookie.
+        let expired_deadline = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        let cfg_expired = make_test_config(
+            X11DisplayTarget::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            &fake,
+            Some(&real),
+            false,
+            Some(expired_deadline),
+        );
+        let (mut client_exp, mut proxy_exp) = tokio::io::duplex(256);
+        let good_setup = build_raw_x11_setup(
+            X11ByteOrder::LittleEndian,
+            11,
+            0,
+            b"MIT-MAGIC-COOKIE-1",
+            &fake,
+            0,
+        );
+        client_exp.write_all(&good_setup).await.unwrap();
+        let err = proxy_x11_channel(
+            &mut proxy_exp,
+            &cfg_expired,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("expired ForwardX11Timeout must be rejected");
+        assert!(matches!(err, X11Error::Expired));
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            0,
+            "local X11 server must receive zero connections for rejected/expired channels"
+        );
+        server_task.abort();
+    }
 
     #[test]
     fn parses_tcp_ipv6_and_unix_x11_displays() {

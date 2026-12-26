@@ -117,7 +117,7 @@ pub struct SshHandleGeneration {
     pub epoch: u64,
     pub(crate) handle: Arc<Handle<PawshClientHandler>>,
     pub(crate) jump_handles: Vec<Arc<Handle<PawshClientHandler>>>,
-    pub(crate) x11_forwarding: Option<X11ForwardingConfig>,
+    pub(crate) x11_forwarding: Option<Arc<X11ForwardingConfig>>,
 }
 
 impl SshHandleGeneration {
@@ -125,7 +125,7 @@ impl SshHandleGeneration {
         epoch: u64,
         handle: Handle<PawshClientHandler>,
         jump_handles: Vec<Handle<PawshClientHandler>>,
-        x11_forwarding: Option<X11ForwardingConfig>,
+        x11_forwarding: Option<Arc<X11ForwardingConfig>>,
     ) -> Self {
         Self {
             epoch,

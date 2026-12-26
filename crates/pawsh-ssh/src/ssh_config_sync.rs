@@ -588,6 +588,7 @@ impl SshConfigSync {
         assign_if_changed!(forward_agent, external.forward_agent);
         assign_if_changed!(forward_x11, external.forward_x11);
         assign_if_changed!(forward_x11_trusted, external.forward_x11_trusted);
+        assign_if_changed!(forward_x11_timeout, external.forward_x11_timeout);
         assign_if_changed!(set_env, external.set_env.clone());
         assign_if_changed!(send_env, external.send_env.clone());
         assign_if_changed!(gssapi_authentication, external.gssapi_authentication);

@@ -10,6 +10,8 @@ pub(crate) mod jump;
 pub(crate) mod proxy;
 pub(crate) mod proxy_command;
 pub(crate) mod x11;
+pub(crate) mod x11_auth;
+pub(crate) mod x11_proto;
 
 pub use exec::SshExecTransport;
 

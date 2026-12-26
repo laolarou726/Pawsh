@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **SSH X11 Forwarding Cookie Validation, Substitution & Timeout Enforcement (`pawsh-ssh`)**: Validated incoming forwarded X11 connection-setup packets in both big-endian (`'B'`) and little-endian (`'l'`) byte orders with strict length limits and read timeouts, rejecting non-`MIT-MAGIC-COOKIE-1` or mismatched cookies via constant-time comparison before dialing the local X11 server. Added a pure-Rust binary `.Xauthority` parser with timed `xauth list` fallback to substitute the real local cookie (zeroizing sensitive buffers and preserving 4-byte padding), honored `ForwardX11Trusted` via isolated `xauth generate ... untrusted timeout <N>` (warning and falling back to the real cookie when unavailable), and enforced `ForwardX11Timeout` expiry (default 20 min untrusted, `0` disables) including `~/.ssh/config` parsing.
 - **VNC TLS VeNCrypt Preference & Cleartext-Auth Guard (`pawsh.vnc`)**: Prioritized encrypted VeNCrypt TLS subtypes (`X509Vnc`/`X509Plain`/`X509None` over `TLSVnc`/`TLSPlain`/`TLSNone`) ahead of unencrypted fallbacks in `Auto` mode, added a per-profile `allow_insecure_auth` toggle (default off, backward-compatible with existing profiles), and gated unencrypted `VncAuth` / `VeNCrypt Plain` connections behind a timed bilingual confirmation modal before any credentials are transmitted.
 
 ## [1.8.0] - 2026-12-26

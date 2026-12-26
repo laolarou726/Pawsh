@@ -10,11 +10,11 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P1.1 | Fix X11 forwarding cookie validation | `in_progress` | — | Assigned (`ssh-x11`) |
+| P1.1 | Fix X11 forwarding cookie validation | `done` | *(recorded next)* | Pure-Rust X11 setup parser (`'B'`/`'l'`), constant-time fake cookie validation, `.Xauthority` parser + `xauth` fallback, `ForwardX11Trusted` & `ForwardX11Timeout` (`ssh-x11`) |
 | P1.2 | Protect `config.toml` from silent loss | `in_progress` | — | Assigned (`config-recovery`) |
-| P1.3 | macOS Option-as-Alt and non-US layouts | `pending` | — | |
+| P1.3 | macOS Option-as-Alt and non-US layouts | `in_progress` | — | Assigned (`macos-input`) |
 | P1.4 | SFTP concurrency and timeouts | `in_progress` | — | Assigned (`sftp-async`) |
-| P1.5 | Redact secrets before sending to the AI | `done` | *(recorded next)* | Shared `pawsh_core::redaction::SecretRedactor` across AI & recorder; pre-send redaction, count badge, preview disclosure, allowlist/denylist regexes (`secret-redaction`) |
+| P1.5 | Redact secrets before sending to the AI | `done` | `2c987ec` | Shared `pawsh_core::redaction::SecretRedactor` across AI & recorder; pre-send redaction, count badge, preview disclosure, allowlist/denylist regexes (`secret-redaction`) |
 | P1.6 | VNC cleartext-auth guard | `done` | `c83cb2d` | Prefer TLS VeNCrypt subtypes; gate cleartext `VncAuth`/`Plain` behind timed bilingual modal & per-profile `allow_insecure_auth` (`vnc-auth`) |
 | P1.7 | Surface silent failures | `pending` | — | |
 | P1.8 | Remove or wire dead config | `pending` | — | |

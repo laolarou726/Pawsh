@@ -338,6 +338,10 @@ pub struct SshProfile {
     /// OpenSSH `ForwardX11Trusted` directive.
     #[serde(default, skip_serializing_if = "is_false")]
     pub forward_x11_trusted: bool,
+    /// OpenSSH `ForwardX11Timeout` directive in seconds for untrusted X11 forwarding.
+    /// `None` defaults to 1200 seconds (20 minutes) per OpenSSH; `Some(0)` disables timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_x11_timeout: Option<u64>,
     /// OpenSSH `SetEnv` explicit `NAME=VALUE` pairs sent on SSH channel startup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_env: Vec<(String, String)>,
@@ -433,6 +437,7 @@ impl SshProfile {
             forward_agent: false,
             forward_x11: false,
             forward_x11_trusted: false,
+            forward_x11_timeout: None,
             set_env: Vec::new(),
             send_env: Vec::new(),
             gssapi_authentication: false,
@@ -793,6 +798,7 @@ mod tests {
         assert_eq!(profile.keepalive_interval_secs, Some(30));
         assert_eq!(profile.source, SshProfileSource::UserSaved);
         assert_eq!(profile.auth, SshAuthMethod::Auto);
+        assert_eq!(profile.forward_x11_timeout, None);
     }
 
     #[test]

@@ -6,7 +6,9 @@ use crate::known_hosts::{HostKeyVerification, KnownHostsStore};
 use crate::prompts::SshPromptBroker;
 use crate::session::RemoteForwardRegistry;
 use crate::transport::proxy::format_socket_addr;
-use crate::transport::x11::{X11ForwardingConfig, connect_x11_target};
+use crate::transport::x11::{
+    X11_LOCAL_CONNECT_TIMEOUT, X11_SETUP_READ_TIMEOUT, X11ForwardingConfig, proxy_x11_channel,
+};
 use crate::tunnels::CountingIo;
 use crate::types::{HostKeyDecision, HostKeyStatus};
 use bytes::Bytes;
@@ -17,6 +19,7 @@ use russh::keys::PublicKeyOrCertificate;
 use russh::{Channel, ChannelOpenFailure};
 use std::sync::Arc;
 use thiserror::Error;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
@@ -58,7 +61,7 @@ pub(crate) struct PawshClientHandler {
     pub(crate) disconnect_reason: Arc<Mutex<Option<String>>>,
     pub(crate) remote_forwards: Arc<RemoteForwardRegistry>,
     /// Active X11 forwarding display target for server-initiated `"x11"` channels.
-    pub(crate) x11_forwarding: Option<X11ForwardingConfig>,
+    pub(crate) x11_forwarding: Option<Arc<X11ForwardingConfig>>,
     /// When `true` (silent reconnect), suppress auth banners to avoid cluttering terminal scrollback.
     pub(crate) silent_banner: bool,
 }
@@ -258,24 +261,51 @@ impl Handler for PawshClientHandler {
             return Ok(());
         };
 
-        match connect_x11_target(&x11_cfg.target).await {
-            Ok(mut local_x11) => {
-                reply.accept().await;
-                let mut channel_stream = channel.into_stream();
-                tokio::spawn(async move {
-                    let _ =
-                        tokio::io::copy_bidirectional(&mut channel_stream, &mut local_x11).await;
-                });
-            }
-            Err(err) => {
-                tracing::debug!(
-                    display = %x11_cfg.display,
-                    %err,
-                    "failed to connect to local X11 server for forwarded channel"
-                );
-                reply.reject(ChannelOpenFailure::ConnectFailed).await;
-            }
+        if x11_cfg.is_expired() {
+            tracing::warn!(
+                session_id = %self.session_id,
+                originator_address,
+                originator_port,
+                display = %x11_cfg.display,
+                "rejecting incoming X11 channel because ForwardX11Timeout has expired"
+            );
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
         }
+
+        reply.accept().await;
+        let session_id = self.session_id;
+        let originator = originator_address.to_string();
+        let cfg = Arc::clone(x11_cfg);
+        let mut channel_stream = channel.into_stream();
+        tokio::spawn(async move {
+            if let Err(err) = proxy_x11_channel(
+                &mut channel_stream,
+                &cfg,
+                X11_SETUP_READ_TIMEOUT,
+                X11_LOCAL_CONNECT_TIMEOUT,
+            )
+            .await
+            {
+                tracing::warn!(
+                    %session_id,
+                    originator_address = %originator,
+                    originator_port,
+                    display = %cfg.display,
+                    %err,
+                    "X11 forwarded channel rejected or terminated"
+                );
+                if let Err(shutdown_err) = channel_stream.shutdown().await {
+                    tracing::debug!(
+                        %session_id,
+                        %shutdown_err,
+                        "X11 channel shutdown after rejection failed"
+                    );
+                }
+            }
+        });
         Ok(())
     }
 
@@ -364,5 +394,316 @@ impl Handler for PawshClientHandler {
                 Err(err)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::x11::{
+        X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE, X11ByteOrder, X11DisplayTarget, X11SetupPacket,
+        encode_hex_zeroizing, x11_pad4,
+    };
+    use russh::client::{self, Config as ClientConfig};
+    use russh::server::{self, Auth, Server as _};
+    use russh::{Disconnect, MethodKind, MethodSet};
+    use ssh_key::{Algorithm, PrivateKey};
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use zeroize::Zeroizing;
+
+    #[derive(Clone)]
+    struct X11TestServer {
+        handle_tx: Arc<Mutex<Option<oneshot::Sender<server::Handle>>>>,
+    }
+
+    struct X11TestConn {
+        handle_tx: Arc<Mutex<Option<oneshot::Sender<server::Handle>>>>,
+    }
+
+    impl server::Server for X11TestServer {
+        type Handler = X11TestConn;
+
+        fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+            X11TestConn {
+                handle_tx: Arc::clone(&self.handle_tx),
+            }
+        }
+    }
+
+    impl server::Handler for X11TestConn {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            if user == "tester" && password == "pw" {
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::Reject {
+                    proceed_with_methods: None,
+                    partial_success: false,
+                })
+            }
+        }
+
+        async fn auth_succeeded(
+            &mut self,
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            let maybe_tx = self.handle_tx.lock().take();
+            if let Some(tx) = maybe_tx {
+                let _ = tx.send(session.handle());
+            }
+            Ok(())
+        }
+    }
+
+    fn build_x11_setup_bytes(order: X11ByteOrder, cookie: &[u8]) -> Vec<u8> {
+        let proto = X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.as_bytes();
+        let mut out = Vec::new();
+        out.push(order.to_byte());
+        out.push(0);
+        out.extend_from_slice(&order.write_u16(11));
+        out.extend_from_slice(&order.write_u16(0));
+        out.extend_from_slice(&order.write_u16(u16::try_from(proto.len()).unwrap()));
+        out.extend_from_slice(&order.write_u16(u16::try_from(cookie.len()).unwrap()));
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(proto);
+        out.resize(out.len() + x11_pad4(proto.len()), 0);
+        out.extend_from_slice(cookie);
+        out.resize(out.len() + x11_pad4(cookie.len()), 0);
+        out
+    }
+
+    async fn connect_x11_test_pair(
+        x11_cfg: Option<Arc<X11ForwardingConfig>>,
+    ) -> (
+        client::Handle<PawshClientHandler>,
+        server::Handle,
+        tokio::task::JoinHandle<()>,
+        std::path::PathBuf,
+    ) {
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let server_pub = server_key.public_key().clone();
+        let mut methods = MethodSet::empty();
+        methods.push(MethodKind::Password);
+
+        let srv_cfg = Arc::new(server::Config {
+            keys: vec![server_key],
+            methods,
+            auth_rejection_time: Duration::from_millis(5),
+            ..Default::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_port = listener.local_addr().unwrap().port();
+
+        let (handle_tx, handle_rx) = oneshot::channel();
+        let mut srv = X11TestServer {
+            handle_tx: Arc::new(Mutex::new(Some(handle_tx))),
+        };
+        let srv_task = tokio::spawn(async move {
+            let _ = srv.run_on_socket(srv_cfg, &listener).await;
+        });
+
+        let kh_dir = std::env::temp_dir().join(format!(
+            "pawsh-x11-handler-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&kh_dir).unwrap();
+        let kh_path = kh_dir.join("known_hosts");
+        std::fs::write(
+            &kh_path,
+            format!(
+                "[127.0.0.1]:{ssh_port} {}\n",
+                server_pub.to_openssh().unwrap()
+            ),
+        )
+        .unwrap();
+
+        let (output_tx, _output_rx) = mpsc::channel(8);
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let handler = PawshClientHandler {
+            session_id: SessionId::new(),
+            host: "127.0.0.1".to_string(),
+            port: ssh_port,
+            forward_agent: false,
+            agent_preference: SshAgentPreference::Disabled,
+            known_hosts: KnownHostsStore::at_path(&kh_path),
+            prompts: Arc::new(SshPromptBroker::new()),
+            output_tx,
+            control_tx,
+            disconnect_reason: Arc::new(Mutex::new(None)),
+            remote_forwards: Arc::new(RemoteForwardRegistry::new()),
+            x11_forwarding: x11_cfg,
+            silent_banner: true,
+        };
+
+        let tcp = TcpStream::connect(("127.0.0.1", ssh_port)).await.unwrap();
+        let mut client_handle =
+            client::connect_stream(Arc::new(ClientConfig::default()), tcp, handler)
+                .await
+                .unwrap();
+        let auth = client_handle
+            .authenticate_password("tester", "pw")
+            .await
+            .unwrap();
+        assert!(auth.success());
+
+        let server_handle = tokio::time::timeout(Duration::from_secs(3), handle_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        (client_handle, server_handle, srv_task, kh_dir)
+    }
+
+    #[tokio::test]
+    async fn server_channel_open_x11_validates_substitutes_and_rejects_bad_cookie_end_to_end() {
+        let fake_cookie = [0x12u8; 16];
+        let real_cookie = [0x9au8; 13]; // Intentionally differs in length (requires 3 pad bytes).
+        let wrong_cookie = [0xffu8; 16];
+
+        let local_x11_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let x11_port = local_x11_listener.local_addr().unwrap().port();
+        let local_accept_count = Arc::new(AtomicUsize::new(0));
+        let accept_counter = Arc::clone(&local_accept_count);
+
+        let local_x11_task = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Ok((mut sock, _)) = local_x11_listener.accept().await {
+                accept_counter.fetch_add(1, Ordering::SeqCst);
+                let pkt = X11SetupPacket::read_from_async(&mut sock, Duration::from_secs(2))
+                    .await
+                    .expect("local X11 parses rewritten packet");
+                let mut payload = [0u8; 7];
+                sock.read_exact(&mut payload).await.unwrap();
+                sock.write_all(b"X11_OK").await.unwrap();
+                sock.shutdown().await.unwrap();
+                seen.push((pkt, payload.to_vec()));
+                if seen.len() == 2 {
+                    break;
+                }
+            }
+            seen
+        });
+
+        let x11_cfg = Arc::new(X11ForwardingConfig {
+            display: format!("127.0.0.1:{}", x11_port.saturating_sub(6000)),
+            screen: 0,
+            target: X11DisplayTarget::Tcp {
+                host: "127.0.0.1".to_string(),
+                port: x11_port,
+            },
+            auth_protocol: X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.to_string(),
+            auth_cookie_hex: encode_hex_zeroizing(&fake_cookie),
+            fake_cookie: Zeroizing::new(fake_cookie.to_vec()),
+            real_cookie: Some(Zeroizing::new(real_cookie.to_vec())),
+            trusted: true,
+            expires_at: None,
+        });
+
+        let (client_handle, server_handle, srv_task, kh_dir) =
+            connect_x11_test_pair(Some(x11_cfg)).await;
+
+        // 1. Bad cookie channel must be rejected and NEVER connect to local X11 display.
+        let bad_ch = server_handle
+            .channel_open_x11("127.0.0.1", 40001)
+            .await
+            .expect("channel open before setup check");
+        let mut bad_stream = bad_ch.into_stream();
+        bad_stream
+            .write_all(&build_x11_setup_bytes(
+                X11ByteOrder::LittleEndian,
+                &wrong_cookie,
+            ))
+            .await
+            .unwrap();
+        let mut bad_resp = Vec::new();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            bad_stream.read_to_end(&mut bad_resp),
+        )
+        .await
+        .expect("bad x11 channel must close promptly");
+        assert_eq!(bad_resp, Vec::<u8>::new());
+        assert_eq!(local_accept_count.load(Ordering::SeqCst), 0);
+
+        // 2. Valid fake cookie in both LittleEndian and BigEndian must substitute real cookie.
+        for order in [X11ByteOrder::LittleEndian, X11ByteOrder::BigEndian] {
+            let ch = server_handle
+                .channel_open_x11("127.0.0.1", 40002)
+                .await
+                .expect("open x11 channel");
+            let mut stream = ch.into_stream();
+            stream
+                .write_all(&build_x11_setup_bytes(order, &fake_cookie))
+                .await
+                .unwrap();
+            stream.write_all(b"REQ_123").await.unwrap();
+            let mut reply = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut reply))
+                .await
+                .expect("read x11 reply")
+                .unwrap();
+            assert_eq!(reply, b"X11_OK");
+        }
+
+        let observed = tokio::time::timeout(Duration::from_secs(2), local_x11_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].0.byte_order, X11ByteOrder::LittleEndian);
+        assert_eq!(observed[0].0.auth_protocol_data.as_slice(), &real_cookie);
+        assert_eq!(observed[0].1, b"REQ_123");
+        assert_eq!(observed[1].0.byte_order, X11ByteOrder::BigEndian);
+        assert_eq!(observed[1].0.auth_protocol_data.as_slice(), &real_cookie);
+        assert_eq!(observed[1].1, b"REQ_123");
+        assert_eq!(local_accept_count.load(Ordering::SeqCst), 2);
+
+        let _ = client_handle
+            .disconnect(Disconnect::ByApplication, "done", "en")
+            .await;
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&kh_dir);
+    }
+
+    #[tokio::test]
+    async fn server_channel_open_x11_rejects_expired_forward_x11_timeout_immediately() {
+        let fake_cookie = [0x34u8; 16];
+        let expired = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        let x11_cfg = Arc::new(X11ForwardingConfig {
+            display: ":0".to_string(),
+            screen: 0,
+            target: X11DisplayTarget::Tcp {
+                host: "127.0.0.1".to_string(),
+                port: 6000,
+            },
+            auth_protocol: X11_AUTH_PROTOCOL_MIT_MAGIC_COOKIE.to_string(),
+            auth_cookie_hex: encode_hex_zeroizing(&fake_cookie),
+            fake_cookie: Zeroizing::new(fake_cookie.to_vec()),
+            real_cookie: Some(Zeroizing::new(vec![0x78u8; 16])),
+            trusted: false,
+            expires_at: Some(expired),
+        });
+
+        let (client_handle, server_handle, srv_task, kh_dir) =
+            connect_x11_test_pair(Some(x11_cfg)).await;
+
+        let open_res = server_handle.channel_open_x11("127.0.0.1", 40010).await;
+        assert!(
+            open_res.is_err(),
+            "expired untrusted X11 forwarding must reject channel open immediately"
+        );
+
+        let _ = client_handle
+            .disconnect(Disconnect::ByApplication, "done", "en")
+            .await;
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&kh_dir);
     }
 }

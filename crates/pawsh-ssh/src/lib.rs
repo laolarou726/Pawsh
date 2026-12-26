@@ -95,9 +95,13 @@ pub use transport::{
     proxy::{PrefixedStream, SshByteStream, dial_tcp_raw, dial_with_proxy},
     proxy_command::{ProxyCommandStream, expand_proxy_command, expand_proxy_command_with_alias},
     x11::{
-        X11DisplayTarget, X11ForwardingConfig, X11LocalStream, connect_x11_target,
-        generate_x11_cookie_hex, parse_x11_display, resolve_channel_env_vars,
-        resolve_process_env_vars, resolve_process_pty_env_vars, resolve_ssh_pty_env_vars,
+        DEFAULT_FORWARD_X11_TIMEOUT_SECS, X11ByteOrder, X11DisplayTarget, X11Error,
+        X11ForwardingConfig, X11LocalStream, X11SetupPacket, XAuthorityEntry, connect_x11_target,
+        constant_time_cookie_eq, default_xauthority_path, find_xauthority_cookie,
+        generate_x11_cookie_hex, parse_x11_display, parse_xauth_list_output,
+        parse_xauthority_bytes, proxy_x11_channel, read_xauthority_file_async, relay_x11_streams,
+        resolve_channel_env_vars, resolve_process_env_vars, resolve_process_pty_env_vars,
+        resolve_ssh_pty_env_vars, validate_and_rewrite_x11_setup, x11_pad4,
     },
 };
 pub use tunnels::{

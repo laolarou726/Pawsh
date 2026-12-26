@@ -532,6 +532,7 @@ struct HostBlock {
     forward_agent: Option<bool>,
     forward_x11: Option<bool>,
     forward_x11_trusted: Option<bool>,
+    forward_x11_timeout: Option<u64>,
     #[allow(
         clippy::option_option,
         reason = "tri-state: unset, explicitly none, or jump spec"
@@ -570,6 +571,7 @@ impl HostBlock {
             forward_agent: None,
             forward_x11: None,
             forward_x11_trusted: None,
+            forward_x11_timeout: None,
             proxy_jump: None,
             proxy_command: None,
             set_env: Vec::new(),
@@ -814,6 +816,11 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
                 block.forward_x11_trusted = parse_ssh_bool(&val);
             }
         }
+        "forwardx11timeout" => {
+            if block.forward_x11_timeout.is_none() {
+                block.forward_x11_timeout = parse_ssh_time_format(&val);
+            }
+        }
         "proxyjump" => {
             if block.proxy_jump.is_none() {
                 if val.eq_ignore_ascii_case("none") {
@@ -962,6 +969,7 @@ fn resolve_single_profile(
     let mut forward_agent: Option<bool> = None;
     let mut forward_x11: Option<bool> = None;
     let mut forward_x11_trusted: Option<bool> = None;
+    let mut forward_x11_timeout: Option<u64> = None;
     let mut proxy_jump: Option<Option<String>> = None;
     let mut proxy_command: Option<Option<String>> = None;
     let mut set_env: Vec<(String, String)> = Vec::new();
@@ -1026,6 +1034,9 @@ fn resolve_single_profile(
             }
             if forward_x11_trusted.is_none() {
                 forward_x11_trusted = block.forward_x11_trusted;
+            }
+            if forward_x11_timeout.is_none() {
+                forward_x11_timeout = block.forward_x11_timeout;
             }
             if proxy_jump.is_none() {
                 proxy_jump.clone_from(&block.proxy_jump);
@@ -1182,6 +1193,7 @@ fn resolve_single_profile(
     profile.forward_agent = forward_agent.unwrap_or(false);
     profile.forward_x11 = forward_x11.unwrap_or(false);
     profile.forward_x11_trusted = forward_x11_trusted.unwrap_or(false);
+    profile.forward_x11_timeout = forward_x11_timeout;
     profile.set_env = set_env;
     profile.send_env = send_env;
     profile.gssapi_authentication = gssapi_authentication.unwrap_or(false);
@@ -1408,6 +1420,46 @@ fn parse_ssh_bool(val: &str) -> Option<bool> {
         "no" | "false" | "0" => Some(false),
         _ => None,
     }
+}
+
+/// Parses an OpenSSH duration specification (`ForwardX11Timeout` / `sshd_config(5)` TIME FORMATS)
+/// into seconds (supports plain integers and case-insensitive `s`/`m`/`h`/`d`/`w` suffixes, e.g.
+/// `1200`, `20m`, `1h30m`, `0`).
+fn parse_ssh_time_format(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut idx = 0usize;
+    let mut total: u64 = 0;
+    while idx < bytes.len() {
+        let start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx == start {
+            return None;
+        }
+        let num = s[start..idx].parse::<u64>().ok()?;
+        let mult: u64 = if idx < bytes.len() {
+            let unit = bytes[idx].to_ascii_lowercase();
+            idx += 1;
+            match unit {
+                b's' => 1,
+                b'm' => 60,
+                b'h' => 3600,
+                b'd' => 86_400,
+                b'w' => 604_800,
+                _ => return None,
+            }
+        } else {
+            1
+        };
+        let part = num.checked_mul(mult)?;
+        total = total.checked_add(part)?;
+    }
+    Some(total)
 }
 
 fn expand_hostname_tokens(raw: &str, alias: &str) -> String {
@@ -1905,5 +1957,43 @@ Match host i-* localuser !ops
         let ctx_bob = SshConfigContext::with_home_and_local_user(None, "bob");
         let p_bob = SshConfigLoader::parse_str_with_context(cfg, &ctx_bob);
         assert_eq!(p_bob[0].port, 2200); // `!ops` matched bob!
+    }
+
+    #[test]
+    fn parses_forward_x11_timeout_formats_including_zero_and_units() {
+        let cfg = r"
+Host x11-mins
+    HostName 10.0.0.10
+    ForwardX11 yes
+    ForwardX11Timeout 20m
+
+Host x11-compound
+    HostName 10.0.0.11
+    ForwardX11 yes
+    ForwardX11Timeout 1h30m15s
+
+Host x11-disabled
+    HostName 10.0.0.12
+    ForwardX11 yes
+    ForwardX11Timeout 0
+
+Host x11-invalid
+    HostName 10.0.0.13
+    ForwardX11 yes
+    ForwardX11Timeout not-a-time
+";
+        let profiles = SshConfigLoader::parse_str_with_context(cfg, &SshConfigContext::default());
+        assert_eq!(profiles.len(), 4);
+        assert_eq!(profiles[0].forward_x11_timeout, Some(1200));
+        assert_eq!(profiles[1].forward_x11_timeout, Some(5415));
+        assert_eq!(profiles[2].forward_x11_timeout, Some(0));
+        assert_eq!(profiles[3].forward_x11_timeout, None);
+
+        assert_eq!(parse_ssh_time_format("2d"), Some(172_800));
+        assert_eq!(parse_ssh_time_format("1w"), Some(604_800));
+        assert_eq!(parse_ssh_time_format("1m30"), Some(90));
+        assert_eq!(parse_ssh_time_format(""), None);
+        assert_eq!(parse_ssh_time_format("-5"), None);
+        assert_eq!(parse_ssh_time_format("99999999999999999999w"), None);
     }
 }
