@@ -19,6 +19,7 @@ pub mod glob;
 pub mod graphics;
 pub mod hex_dump;
 pub mod highlight;
+pub mod history;
 pub mod i18n;
 pub mod id;
 pub mod layout;
@@ -74,6 +75,15 @@ pub use hex_dump::{
     hex_nibble, parse_hex_send,
 };
 pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
+pub use history::{
+    DEFAULT_MAX_HISTORY_ENTRIES, GhostSuggestion, GhostTextContext, HISTORY_DB_FILENAME,
+    HISTORY_SYNC_SCHEMA_VERSION, HistoryDatabase, HistoryDateFilter, HistoryDedupKey,
+    HistoryFilter, HistoryImportReport, HistoryMatch, HistoryMergeStats, HistoryPatternError,
+    HistoryPrivacyPolicy, HistoryRecord, HistoryService, HistoryServiceConfig, HistoryStoreError,
+    HistorySyncSnapshot, MAX_HISTORY_ENTRIES, MAX_SYNC_HISTORY_RECORDS, MIN_HISTORY_ENTRIES,
+    NewHistoryEntry, ShellHistoryKind, compute_ghost_suggestion, next_ghost_word, search_history,
+    validate_exclude_pattern,
+};
 pub use i18n::{
     CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, CoreKey, FormatArg, FormattedMessage,
     I18nBatch, I18nError, I18nRegistry, I18nScopeId, I18nSnapshot, Locale, LocalizedText,

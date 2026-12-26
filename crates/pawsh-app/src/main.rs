@@ -890,6 +890,14 @@ fn main() {
         #[cfg(feature = "external-plugins")]
         let ext_host_for_watch = external_plugin_host.clone();
 
+        let history_cfg = pawsh_core::HistoryServiceConfig::new(
+            pawsh_core::history::store::default_history_db_path(shared_config_store.root_dir()),
+            config.history.max_entries,
+            config.history.to_privacy_policy(),
+        );
+        let history_service =
+            pawsh_core::HistoryService::start(history_cfg, shared_runtime.handle());
+
         cx.set_global(AppSharedContext {
             revision: 1,
             locale_revision: 1,
@@ -912,6 +920,7 @@ fn main() {
             workspace_hub,
             log_runtime,
             updater,
+            history_service,
             config_store: shared_config_store,
             cli_opts: shared_cli_opts,
             config_watcher: config_watcher_handle,

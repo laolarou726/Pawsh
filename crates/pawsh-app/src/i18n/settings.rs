@@ -1608,6 +1608,88 @@ pawsh_core::define_catalog! {
             en: "Open",
             zh_cn: "前往",
         },
+
+        // Core Terminal -> Command History & Ghost Text settings (P2.4)
+        HistorySection => "history.section" {
+            en: "COMMAND HISTORY & GHOST TEXT",
+            zh_cn: "命令历史与幽灵建议",
+        },
+        HistoryEnabledTitle => "history.enabled.title" {
+            en: "Record Command History",
+            zh_cn: "记录命令历史",
+        },
+        HistoryEnabledSubtitle => "history.enabled.subtitle" {
+            en: "Store completed OSC 133 commands locally with automatic secret redaction",
+            zh_cn: "本地存储已完成的 OSC 133 命令并自动脱敏敏感凭据",
+        },
+        HistoryGhostTextTitle => "history.ghost_text.title" {
+            en: "Fish-Style Ghost Text Suggestions",
+            zh_cn: "Fish 风格幽灵文本自动建议",
+        },
+        HistoryGhostTextSubtitle => "history.ghost_text.subtitle" {
+            en: "Show dimmed inline suffix after cursor (Right/End to accept, Alt+Right for next word)",
+            zh_cn: "在光标后显示半透明建议后缀（Right/End 接受全部，Alt+Right 逐词接受）",
+        },
+        HistoryCtrlRModeTitle => "history.ctrl_r_mode.title" {
+            en: "Ctrl+R Behavior",
+            zh_cn: "Ctrl+R 快捷键行为",
+        },
+        HistoryCtrlRModeSubtitle => "history.ctrl_r_mode.subtitle" {
+            en: "Intercept Ctrl+R for Pawsh's fuzzy history search, or pass through to your shell",
+            zh_cn: "拦截 Ctrl+R 打开 Pawsh 模糊历史搜索，或透传给 Shell 原生搜索",
+        },
+        HistoryCtrlRModeIntercept => "history.ctrl_r_mode.intercept" {
+            en: "Pawsh Search",
+            zh_cn: "Pawsh 搜索",
+        },
+        HistoryCtrlRModeOff => "history.ctrl_r_mode.off" {
+            en: "Shell Native",
+            zh_cn: "透传至 Shell",
+        },
+        HistoryIgnoreSpaceTitle => "history.ignore_space.title" {
+            en: "Ignore Leading Space",
+            zh_cn: "忽略前导空格命令",
+        },
+        HistoryIgnoreSpaceSubtitle => "history.ignore_space.subtitle" {
+            en: "Skip recording commands whose raw input starts with a space character",
+            zh_cn: "以空格开头的命令不会被记录到历史存储中",
+        },
+        HistoryMaxEntriesTitle => "history.max_entries.title" {
+            en: "History Retention Cap",
+            zh_cn: "历史记录上限",
+        },
+        HistoryMaxEntriesSubtitle => "history.max_entries.subtitle" {
+            en: "Automatically prune oldest entries when this limit is exceeded",
+            zh_cn: "超出上限时自动清理最早的历史记录",
+        },
+        HistoryExcludeTitle => "history.exclude.title" {
+            en: "Exclude Regex Patterns",
+            zh_cn: "排除正则表达式",
+        },
+        HistoryExcludeSubtitle => "history.exclude.subtitle" {
+            en: "Commands matching any pattern below are never saved (secrets are always redacted automatically)",
+            zh_cn: "匹配以下任意正则的命令均不记录（内置密钥脱敏始终自动启用）",
+        },
+        HistoryExcludePlaceholder => "history.exclude.placeholder" {
+            en: "Add regex pattern (e.g. ^mysql\\s+-p)…",
+            zh_cn: "添加正则表达式（如 ^mysql\\s+-p）…",
+        },
+        HistoryExcludeAdd => "history.exclude.add" {
+            en: "Add",
+            zh_cn: "添加",
+        },
+        HistoryClearTitle => "history.clear.title" {
+            en: "Clear Local History",
+            zh_cn: "清空本地历史记录",
+        },
+        HistoryClearSubtitle => "history.clear.subtitle" (fn history_clear_subtitle(count)) {
+            en: "{count, plural, one {# command stored locally} other {# commands stored locally}}",
+            zh_cn: "本地已存储 {count} 条命令记录",
+        },
+        HistoryClearButton => "history.clear.button" {
+            en: "Clear History…",
+            zh_cn: "清空历史…",
+        },
     }
 }
 

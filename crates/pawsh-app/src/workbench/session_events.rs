@@ -319,14 +319,18 @@ impl PawshWorkbench {
                             .plugin_host
                             .hook_mask()
                             .is_active(HookFlags::ON_COMMAND_FINISHED);
-                        if a11y_active || plugin_wants {
+                        let history_wants = self.state.config.history.enabled;
+                        if a11y_active || plugin_wants || history_wants {
                             let tab_pane = self.tab_and_pane_for_session(session_id);
                             if plugin_wants && tab_pane.is_some() {
                                 // Flush any completed output lines into observers (e.g. `pawsh.ai`) BEFORE
                                 // broadcasting `CommandFinished` so failed command diagnosis captures the full tail.
                                 self.drain_observer_lines(window, cx);
                             }
-                            let (command, duration_ms, cwd) = match self.sessions.get(session_id) {
+                            let (command, started_with_space, duration_ms, cwd) = match self
+                                .sessions
+                                .get(session_id)
+                            {
                                 Some(worker) => worker.with_engine(|engine| {
                                     let block = engine
                                         .command_blocks()
@@ -338,14 +342,25 @@ impl PawshWorkbench {
                                         .filter(|s| !s.trim().is_empty())
                                         .or(prev_running_cmd)
                                         .unwrap_or_default();
-                                    let dur = block.and_then(|b| b.duration_ms).unwrap_or(0);
+                                    let space = engine.block_started_with_space(block_id);
+                                    let dur = block.and_then(|b| b.duration_ms);
                                     let cwd = block
                                         .and_then(|b| b.cwd.clone())
                                         .or_else(|| engine.cwd().map(ToOwned::to_owned));
-                                    (cmd, dur, cwd)
+                                    (cmd, space, dur, cwd)
                                 }),
-                                None => (prev_running_cmd.unwrap_or_default(), 0, None),
+                                None => (prev_running_cmd.unwrap_or_default(), false, None, None),
                             };
+                            if history_wants {
+                                self.record_osc133_completed_command(
+                                    session_id,
+                                    command.clone(),
+                                    started_with_space,
+                                    exit_code,
+                                    duration_ms,
+                                    cwd.clone(),
+                                );
+                            }
                             if a11y_active {
                                 let cmd_opt =
                                     (!command.trim().is_empty()).then_some(command.as_str());
@@ -378,7 +393,7 @@ impl PawshWorkbench {
                                         block_id: block_id.0,
                                         command,
                                         exit_code,
-                                        duration_ms,
+                                        duration_ms: duration_ms.unwrap_or(0),
                                         cwd,
                                         session_title,
                                         window_focused,

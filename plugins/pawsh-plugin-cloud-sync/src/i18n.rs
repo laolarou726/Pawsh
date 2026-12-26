@@ -492,6 +492,14 @@ pawsh_core::define_catalog! {
             en: "Enabled plugins, SSH host entries, tab groups, rules, and notifications.",
             zh_cn: "插件启用状态、SSH 主机配置、标签分组、高亮规则与通知。",
         },
+        ScopeHistory => "scope.history" {
+            en: "Command History (Encrypted)",
+            zh_cn: "命令历史（加密）",
+        },
+        ScopeHistoryDesc => "scope.history_desc" {
+            en: "Opt-in end-to-end encrypted command history sync with automatic deduplication and secret redaction.",
+            zh_cn: "可选的端到端加密命令历史同步，自动去重并在同步前脱敏敏感信息。",
+        },
         SectionVault => "section.vault" {
             en: "Credential & Snippet Vault",
             zh_cn: "凭据与片段保险库",

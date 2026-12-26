@@ -216,7 +216,17 @@ impl PawshWorkbench {
     }
 
     pub fn act_copy(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.close_confirm_open || self.clear_history_confirm_open {
+            return;
+        }
+        if let Some(overlay) = &self.history_overlay {
+            if let Some(selected) = overlay.query.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            } else if let Some(rec) = overlay.selected_record() {
+                cx.write_to_clipboard(ClipboardItem::new_string(rec.command.clone()));
+            }
             return;
         }
         // 0. Core Preferences global search bar
@@ -245,6 +255,13 @@ impl PawshWorkbench {
                 Some(self.state.terminal_ui.log_dir_input.copy_text(false))
             } else if self.state.terminal_ui.working_dir_focused {
                 Some(self.state.terminal_ui.working_dir_input.copy_text(false))
+            } else if self.state.terminal_ui.history_exclude_focused {
+                Some(
+                    self.state
+                        .terminal_ui
+                        .history_exclude_input
+                        .copy_text(false),
+                )
             } else {
                 None
             };
@@ -313,13 +330,17 @@ impl PawshWorkbench {
     }
 
     pub fn act_paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.close_confirm_open || self.clear_history_confirm_open {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             return;
         };
         if text.is_empty() {
+            return;
+        }
+        if self.history_overlay.is_some() {
+            self.handle_history_overlay_committed_text(&text, cx);
             return;
         }
 
@@ -377,6 +398,16 @@ impl PawshWorkbench {
                     self.state.terminal_ui.working_dir_dirty = true;
                     self.state.terminal_ui.working_dir_error = None;
                     self.state.terminal_ui.working_dir_status = None;
+                }
+                Some(changed)
+            } else if self.state.terminal_ui.history_exclude_focused {
+                let changed = self
+                    .state
+                    .terminal_ui
+                    .history_exclude_input
+                    .insert_single_line(&text);
+                if changed {
+                    self.state.terminal_ui.history_exclude_error = None;
                 }
                 Some(changed)
             } else {
@@ -463,10 +494,15 @@ impl PawshWorkbench {
     }
 
     pub fn act_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open
-            || self.state.active_overlay.is_some()
-            || self.state.settings_open
-        {
+        if self.close_confirm_open || self.clear_history_confirm_open {
+            return;
+        }
+        if let Some(overlay) = self.history_overlay.as_mut() {
+            overlay.query.select_all();
+            cx.notify();
+            return;
+        }
+        if self.state.active_overlay.is_some() || self.state.settings_open {
             return;
         }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()

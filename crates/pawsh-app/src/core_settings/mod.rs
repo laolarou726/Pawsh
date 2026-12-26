@@ -7,6 +7,7 @@
 
 use pawsh_ui::ui_rem;
 pub mod about_tab;
+pub mod history_section;
 pub mod keybindings_tab;
 pub mod plugins_tab;
 pub mod profile_editor;

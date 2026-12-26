@@ -4056,4 +4056,314 @@ mod tests {
             }
         }
     }
+
+    #[gpui_kit::test]
+    fn history_ctrl_r_and_clear_modals_render_cleanly_across_scales_densities_locales_and_hc_themes(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::terminal_pane::ghost_text::resolve_ghost_text_color;
+        use pawsh_app::workbench::history_overlay::{
+            ClearHistoryConfirmCallback, HistoryOverlayCallback, HistoryOverlayRenderProps,
+            HistorySearchOverlayState, render_clear_history_confirm_modal,
+            render_history_search_overlay,
+        };
+        use pawsh_components::{composite_hsla_over, hsla_contrast_ratio};
+        use pawsh_core::{
+            HistoryDateFilter, HistoryRecord, HistoryService, RgbColor, SurfaceStyle, ThemeColors,
+            ThemePalette, unix_epoch_ms,
+        };
+
+        struct HistoryModalHarness {
+            clear_confirm: bool,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            overlay_state: HistorySearchOverlayState,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for HistoryModalHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(UiScale::new(self.ui_scale).rem_size());
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+
+                let el = if self.clear_confirm {
+                    let cb: ClearHistoryConfirmCallback = Rc::new(|_, _, _| {});
+                    render_clear_history_confirm_modal(
+                        None,
+                        (PresencePhase::Entered, 1.0),
+                        &i18n,
+                        &self.theme,
+                        motion,
+                        &cb,
+                    )
+                } else {
+                    let cb: HistoryOverlayCallback = Rc::new(|_, _, _| {});
+                    let props = HistoryOverlayRenderProps {
+                        state: &self.overlay_state,
+                        focused_a11y_node: None,
+                        viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                        presence: (PresencePhase::Entered, 1.0),
+                        i18n: &i18n,
+                        theme: &self.theme,
+                        motion,
+                    };
+                    render_history_search_overlay(&props, &cb)
+                };
+
+                let b = Rc::clone(&self.bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(el)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        // Seed realistic history including long commands, CJK paths, and failed exit codes.
+        let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(1_700_000_000_000);
+        let svc = HistoryService::in_memory_seeded(vec![
+            HistoryRecord {
+                id: 1,
+                command: "cargo test --workspace --all-targets --no-fail-fast -- --nocapture"
+                    .to_string(),
+                cwd: "/Users/dev/workspace/pawsh-terminal-project".to_string(),
+                host: "local".to_string(),
+                shell: "zsh".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(12_450),
+                timestamp_ms: now_ms - 60_000,
+            },
+            HistoryRecord {
+                id: 2,
+                command: "kubectl rollout restart deployment/api-gateway -n production-us-east-1"
+                    .to_string(),
+                cwd: "/srv/infra/k8s/clusters/prod".to_string(),
+                host: "prod-bastion.internal".to_string(),
+                shell: "bash".to_string(),
+                exit_code: Some(1),
+                duration_ms: Some(980),
+                timestamp_ms: now_ms - 3_600_000,
+            },
+            HistoryRecord {
+                id: 3,
+                command: "git log --oneline --graph --decorate -n 20".to_string(),
+                cwd: "/Users/dev/workspace/pawsh-terminal-project".to_string(),
+                host: "local".to_string(),
+                shell: "zsh".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(25),
+                timestamp_ms: now_ms - 86_400_000 * 3,
+            },
+        ]);
+
+        let mut overlay_state = HistorySearchOverlayState::open_for_pane(
+            Some(SessionId::new()),
+            Some(PaneId::new()),
+            Some("/Users/dev/workspace/pawsh-terminal-project".to_string()),
+            Some("local".to_string()),
+            Some("cargo".to_string()),
+        );
+        overlay_state.filter_date = HistoryDateFilter::Last7Days;
+        overlay_state.refresh_results(&svc, now_ms);
+        assert!(
+            !overlay_state.results.is_empty(),
+            "expected seeded history match for query 'cargo'"
+        );
+
+        // Verify ghost-text dimmed contrast across ALL 6 themes (all 4 HC themes >= 4.5:1 AA!).
+        for (theme_name, base_theme) in &themes {
+            let (ghost_hsla, is_italic) = resolve_ghost_text_color(base_theme);
+            assert_eq!(is_italic, base_theme.palette.high_contrast);
+            let term_bg = base_theme.term_bg.alpha(1.0);
+            let composited = composite_hsla_over(ghost_hsla, term_bg);
+            let ratio = hsla_contrast_ratio(composited, term_bg);
+            let min_ratio = if base_theme.palette.high_contrast {
+                4.5
+            } else {
+                1.8
+            };
+            assert!(
+                ratio >= min_ratio,
+                "[{theme_name}] ghost text contrast {ratio:.2} < {min_ratio}"
+            );
+        }
+
+        // Audit Ctrl+R fuzzy overlay + Clear History confirmation modal across all 6 themes,
+        // 1.0x & 1.5x scales, Comfortable & Compact densities, EN & ZH-CN, and 640x480 / 1100x760.
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                            for clear_confirm in [false, true] {
+                                let bounds = Rc::new(RefCell::new(None));
+                                let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                    let theme = Arc::clone(&theme);
+                                    let overlay_state = overlay_state.clone();
+                                    let b = Rc::clone(&bounds);
+                                    move |_, _| HistoryModalHarness {
+                                        clear_confirm,
+                                        locale,
+                                        theme,
+                                        ui_scale,
+                                        vp_w,
+                                        vp_h,
+                                        overlay_state,
+                                        bounds: b,
+                                    }
+                                });
+                                cx.run_until_parked();
+                                cx.update_window(win.into(), |_, window, cx| {
+                                    window.draw(cx).clear(cx);
+                                })
+                                .expect("draw history modal");
+
+                                let mut vcx =
+                                    gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                                let card = vcx
+                                    .debug_bounds("pawsh-modal-card")
+                                    .expect("history modal card debug bounds");
+                                let card_w = f32::from(card.size.width);
+                                let card_h = f32::from(card.size.height);
+                                let b = bounds.borrow().expect("wrapper should prepaint");
+                                let modal_name = if clear_confirm {
+                                    "clear_history_confirm"
+                                } else {
+                                    "history_ctrl_r"
+                                };
+                                assert!(
+                                    f32::from(b.size.width) <= vp_w + 1.0
+                                        && f32::from(b.size.height) <= vp_h + 1.0
+                                        && card_w <= vp_w + 1.0
+                                        && card_h <= vp_h + 1.0
+                                        && card_w >= 260.0
+                                        && card_h >= 120.0,
+                                    "[{modal_name} {theme_name} scale={ui_scale} compact={compact} {locale:?} {vp_w}x{vp_h}] card bounds out of range: wrapper={:?}, card={:?}",
+                                    b.size,
+                                    card.size
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

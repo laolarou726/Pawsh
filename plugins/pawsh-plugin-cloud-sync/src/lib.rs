@@ -52,11 +52,11 @@ pub use team::{
     execute_team_pull, execute_team_push, export_team_payload, team_namespace,
 };
 pub use vault::{
-    DecryptedVaultBundle, EncryptedVaultBundle, VaultBundleInput, VaultBundleSealMeta,
-    VaultContributorScopeData, VaultCredentialItem, VaultCredentialKind, VaultSshKeyPair,
-    export_contributor_scopes, export_ssh_credentials_in_memory, export_ssh_key_pairs,
-    import_contributor_scopes, import_ssh_credentials_in_memory, import_ssh_key_pairs,
-    open_vault_bundle, seal_vault_bundle,
+    DecryptedVaultBundle, EncryptedVaultBundle, SCOPE_HISTORY, VAULT_HISTORY_SCHEMA_VERSION,
+    VaultBundleInput, VaultBundleSealMeta, VaultContributorScopeData, VaultCredentialItem,
+    VaultCredentialKind, VaultSshKeyPair, export_contributor_scopes,
+    export_ssh_credentials_in_memory, export_ssh_key_pairs, import_contributor_scopes,
+    import_ssh_credentials_in_memory, import_ssh_key_pairs, open_vault_bundle, seal_vault_bundle,
 };
 
 use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
@@ -392,6 +392,12 @@ impl CloudSyncUiPlugin {
             CloudSyncMessage::ToggleScopePlugins => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.plugins = !st.config.scopes.plugins;
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::ToggleScopeHistory => {
+                let mut st = self.coordinator.inner.write();
+                st.config.scopes.history = !st.config.scopes.history;
                 let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
@@ -1138,7 +1144,9 @@ impl UiPlugin for CloudSyncUiPlugin {
                 K::ScopeCore.key(),
                 K::ScopeAppearance.key(),
                 K::ScopePlugins.key(),
+                K::ScopeHistory.key(),
                 K::ToggleAutoSync.key(),
+                "command history",
             ]),
             SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionVault.key()).with_keywords([
                 K::ScopeEncryptedVault.key(),

@@ -1,4 +1,5 @@
 use crate::appearance::ProfileAppearancesConfig;
+use crate::history::HistorySettings;
 use crate::keybindings::KeybindingsConfig;
 use crate::logging::LogConfig;
 use crate::plugins::PluginsConfig;
@@ -25,6 +26,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub workspace: WorkspaceSettings,
     #[serde(default)]
+    pub history: HistorySettings,
+    #[serde(default)]
     pub logging: LogConfig,
     #[serde(default)]
     pub update: UpdateSettings,
@@ -43,6 +46,7 @@ impl AppConfig {
             ui: self.ui.clamped(),
             window: self.window.clamped(),
             workspace: self.workspace.clamped(),
+            history: self.history.clamped(),
             logging: self.logging.clamped(),
             update: self.update.clamped(),
             keybindings: self.keybindings.sanitized(),

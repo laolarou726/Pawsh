@@ -293,6 +293,29 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_category("Terminal")
             .with_icon(IconName::Trash.asset_path())
             .with_shortcut_hints("⌘⇧L", "Ctrl+Shift+L"),
+        CommandSpec::new("core.history_search", owner.clone(), "Search Command History")
+            .with_description(
+                "Fuzzy-search Pawsh command history with directory, host, failed, and date filters",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::History.asset_path())
+            .with_shortcut_hints("Ctrl+R", "Ctrl+R"),
+        CommandSpec::new("core.clear_history", owner.clone(), "Clear Command History…")
+            .with_description(
+                "Permanently remove all recorded commands from Pawsh's local history store",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::Trash.asset_path()),
+        CommandSpec::new(
+            "core.history_ctrl_r_toggle",
+            owner.clone(),
+            "Toggle Ctrl+R History Interception",
+        )
+        .with_description(
+            "Switch Ctrl+R between Pawsh's fuzzy history overlay and passing through to the shell",
+        )
+        .with_category("Terminal")
+        .with_icon(IconName::History.asset_path()),
         CommandSpec::new("core.scroll_page_up", owner.clone(), "Scroll Page Up")
             .with_description("Scroll up one page")
             .with_category("Terminal")

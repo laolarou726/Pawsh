@@ -508,6 +508,11 @@ impl PawshWorkbench {
             command_guard_motion: PresenceController::for_overlay(false, &motion),
             profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
+            history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
+            history_overlay: None,
+            history_overlay_motion: PresenceController::for_overlay(false, &motion),
+            clear_history_confirm_open: false,
+            clear_history_confirm_motion: PresenceController::for_overlay(false, &motion),
             quake_controller: QuakeWindowController::new(false),
             window_alive: Arc::new(AtomicBool::new(true)),
             system_tray: SystemTrayController::new(),
@@ -1188,6 +1193,7 @@ impl PawshWorkbench {
                 workspace_hub: Arc::clone(hub),
                 log_runtime: Arc::clone(&log_runtime),
                 updater: Arc::clone(&updater),
+                history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
                 config_store: config_store.clone(),
                 cli_opts: CliLaunchOptions::default(),
                 config_watcher: None,
@@ -1277,6 +1283,11 @@ impl PawshWorkbench {
             command_guard_motion: PresenceController::for_overlay(false, &motion),
             profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
+            history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
+            history_overlay: None,
+            history_overlay_motion: PresenceController::for_overlay(false, &motion),
+            clear_history_confirm_open: false,
+            clear_history_confirm_motion: PresenceController::for_overlay(false, &motion),
             quake_controller: QuakeWindowController::new(false),
             window_alive: Arc::new(AtomicBool::new(true)),
             system_tray: SystemTrayController::new(),
@@ -4209,4 +4220,130 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
         wb.sessions.close_all();
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn history_ctrl_r_intercept_vs_off_and_clear_history_confirmation_work_end_to_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use super::history_overlay::{ClearHistoryConfirmAction, HistoryOverlayAction};
+    use pawsh_config::CtrlRMode;
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut active_session = None;
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, tabs, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        active_session = Some(tabs[0].2);
+        wb
+    });
+    cx.run_until_parked();
+    let sid = active_session.expect("active test session");
+
+    win.update(cx, |wb, window, cx| {
+        // 1. OSC 133 recording applies leading-space skip AND mandatory P1.5 redaction.
+        wb.record_osc133_completed_command(
+            sid,
+            "cargo test --workspace".to_string(),
+            false,
+            Some(0),
+            Some(250),
+            Some("/repo/pawsh".to_string()),
+        );
+        wb.record_osc133_completed_command(
+            sid,
+            "echo secret_space_ignored".to_string(),
+            true,
+            Some(0),
+            Some(5),
+            Some("/repo/pawsh".to_string()),
+        );
+        wb.record_osc133_completed_command(
+            sid,
+            "export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE".to_string(),
+            false,
+            Some(0),
+            Some(10),
+            Some("/repo/pawsh".to_string()),
+        );
+        assert_eq!(wb.history_service.cached_len(), 2);
+        let stored = wb.history_service.recent_records(10);
+        assert!(
+            stored
+                .iter()
+                .all(|r| !r.command.contains("AKIAIOSFODNN7EXAMPLE"))
+        );
+        assert!(
+            stored
+                .iter()
+                .any(|r| r.command.contains("[REDACTED_AWS_KEY]"))
+        );
+
+        // 2. Ctrl+R in `Intercept` mode opens fuzzy overlay, blocks prompt nav actions, and
+        //    supports single-entry delete.
+        assert_eq!(wb.state.config.history.ctrl_r_mode, CtrlRMode::Intercept);
+        assert!(!wb.prompt_action_blocked_by_modal());
+        wb.open_history_search_overlay(window, cx);
+        assert!(wb.history_overlay.is_some());
+        assert!(wb.prompt_action_blocked_by_modal());
+        assert_eq!(
+            wb.history_overlay.as_ref().map(|o| o.results.len()),
+            Some(2)
+        );
+        wb.handle_history_overlay_action(HistoryOverlayAction::DeleteSelected, window, cx);
+        assert_eq!(wb.history_service.cached_len(), 1);
+        assert_eq!(
+            wb.history_overlay.as_ref().map(|o| o.results.len()),
+            Some(1)
+        );
+        wb.handle_history_overlay_action(HistoryOverlayAction::Close, window, cx);
+        assert!(wb.history_overlay.is_none());
+        assert!(!wb.prompt_action_blocked_by_modal());
+
+        // 3. Toggling Ctrl+R mode switches cleanly between `Off` and `Intercept`.
+        wb.toggle_ctrl_r_mode_command(cx);
+        assert_eq!(wb.state.config.history.ctrl_r_mode, CtrlRMode::Off);
+        wb.toggle_ctrl_r_mode_command(cx);
+        assert_eq!(wb.state.config.history.ctrl_r_mode, CtrlRMode::Intercept);
+
+        // 4. Clear History confirmation modal blocks prompt actions, clears local history only
+        //    on Confirm, and surfaces explicit error notices when disk delete/clear fails.
+        wb.open_clear_history_confirm(window, cx);
+        assert!(wb.clear_history_confirm_open);
+        assert!(wb.prompt_action_blocked_by_modal());
+        wb.handle_clear_history_confirm_action(ClearHistoryConfirmAction::Cancel, window, cx);
+        assert!(!wb.clear_history_confirm_open);
+        assert!(!wb.prompt_action_blocked_by_modal());
+        assert_eq!(wb.history_service.cached_len(), 1);
+
+        wb.apply_delete_history_result(99, Err(pawsh_core::HistoryStoreError::WorkerClosed), cx);
+        assert_eq!(
+            wb.state.active_notice.as_ref().map(|n| n.notice.level),
+            Some(NoticeLevel::Error)
+        );
+        wb.apply_clear_history_result(Err(pawsh_core::HistoryStoreError::WorkerClosed), cx);
+        assert_eq!(
+            wb.state.active_notice.as_ref().map(|n| n.notice.level),
+            Some(NoticeLevel::Error)
+        );
+        assert!(
+            wb.state
+                .active_notice
+                .as_ref()
+                .is_some_and(|n| !n.notice.message.contains("Command history cleared"))
+        );
+
+        wb.open_clear_history_confirm(window, cx);
+        assert!(wb.clear_history_confirm_open);
+        wb.handle_clear_history_confirm_action(ClearHistoryConfirmAction::Confirm, window, cx);
+        assert!(!wb.clear_history_confirm_open);
+        assert_eq!(wb.history_service.cached_len(), 0);
+        assert_eq!(
+            wb.state.active_notice.as_ref().map(|n| n.notice.level),
+            Some(NoticeLevel::Success)
+        );
+
+        wb.sessions.close_all();
+    })
+    .expect("workbench history lifecycle assertions");
 }

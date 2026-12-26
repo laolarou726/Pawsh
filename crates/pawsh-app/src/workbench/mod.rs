@@ -12,6 +12,7 @@ pub mod backdrop_blur;
 pub mod close_confirm;
 pub mod command_guard;
 pub mod config_recovery_banner;
+pub mod history_overlay;
 pub mod input;
 pub mod ipc_handler;
 pub mod local_profiles_popover;
@@ -26,6 +27,7 @@ pub mod window_modes;
 pub mod workspace_persistence;
 
 mod config_sync;
+mod history_controller;
 mod render;
 mod services;
 mod session_events;
@@ -218,6 +220,11 @@ pub struct PawshWorkbench {
     command_guard_motion: PresenceController,
     pub(crate) profile_editor: Option<crate::core_settings::CoreProfileEditorState>,
     pub(super) command_line_tracker: SessionCommandLineTracker,
+    pub history_service: Arc<pawsh_core::HistoryService>,
+    pub(super) history_overlay: Option<history_overlay::HistorySearchOverlayState>,
+    history_overlay_motion: PresenceController,
+    pub(super) clear_history_confirm_open: bool,
+    clear_history_confirm_motion: PresenceController,
     pub(super) quake_controller: QuakeWindowController,
     pub(super) window_alive: Arc<AtomicBool>,
     pub(super) system_tray: SystemTrayController,

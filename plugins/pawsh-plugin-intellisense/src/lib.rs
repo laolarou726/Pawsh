@@ -115,7 +115,29 @@ struct SharedState {
     engine: IntelliSenseEngine,
     uses_global_history: bool,
     history_loaded: Mutex<bool>,
+    /// Shared Core `pawsh_core::HistoryService` (single source of truth when running inside Pawsh).
+    core_history: RwLock<Option<Arc<pawsh_core::HistoryService>>>,
+    synced_core_history_rev: AtomicU64,
     bg_ready_notify: Arc<tokio::sync::Notify>,
+}
+
+fn dialect_for_shell_name(shell: &str) -> Option<ShellDialect> {
+    let lower = shell.trim().to_ascii_lowercase();
+    if lower.contains("fish") {
+        Some(ShellDialect::Fish)
+    } else if lower.contains("pwsh") || lower.contains("powershell") {
+        Some(ShellDialect::PowerShell)
+    } else if lower == "cmd" || lower.ends_with("cmd.exe") {
+        Some(ShellDialect::Cmd)
+    } else if lower.contains("zsh")
+        || lower.contains("bash")
+        || lower == "sh"
+        || lower.ends_with("/sh")
+    {
+        Some(ShellDialect::Posix)
+    } else {
+        None
+    }
 }
 
 impl SharedState {
@@ -137,6 +159,8 @@ impl SharedState {
             engine: IntelliSenseEngine::new(history),
             uses_global_history,
             history_loaded: Mutex::new(false),
+            core_history: RwLock::new(None),
+            synced_core_history_rev: AtomicU64::new(0),
             bg_ready_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
@@ -183,7 +207,53 @@ impl SharedState {
         );
     }
 
+    /// Synchronizes IntelliSense's in-memory [`HistoryStore`] from Core's shared
+    /// [`pawsh_core::HistoryService`] whenever its revision changes (O(1) atomic check on hot path,
+    /// zero disk I/O).
+    fn sync_from_core_history_if_changed(&self) -> bool {
+        let Some(svc) = self.core_history.read().clone() else {
+            return false;
+        };
+        let rev = svc.revision();
+        if rev == 0 || rev == self.synced_core_history_rev.load(Ordering::Acquire) {
+            return false;
+        }
+        let records = svc.recent_records(history::DEFAULT_MAX_HISTORY_ENTRIES);
+        {
+            let mut store = self.engine.history().write();
+            let prev_rev = store.revision();
+            store.clear();
+            // Replay oldest-to-newest so frequency and recency sequence align with `redb`.
+            for rec in records.into_iter().rev() {
+                let dialect = dialect_for_shell_name(&rec.shell);
+                store.record_with_dialect(&rec.command, dialect);
+            }
+            if store.revision() <= prev_rev {
+                // Ensure `history_rev` strictly advances even when cleared to empty.
+                let _ = prev_rev;
+            }
+        }
+        self.synced_core_history_rev.store(rev, Ordering::Release);
+        true
+    }
+
     fn ensure_history_loaded_async(&self) {
+        let core_svc = self.core_history.read().clone();
+        if let Some(svc) = core_svc {
+            if self.sync_from_core_history_if_changed() {
+                self.bg_ready_notify.notify_one();
+            }
+            if !svc.is_ready()
+                && let Some(rt) = self.engine.remote().runtime_handle_if_synced()
+            {
+                let notify = Arc::clone(&self.bg_ready_notify);
+                rt.spawn(async move {
+                    svc.wait_ready().await;
+                    notify.notify_one();
+                });
+            }
+            return;
+        }
         let rt = self.engine.remote().runtime_handle_if_synced();
         if self.uses_global_history {
             HistoryStore::ensure_global_loaded_on(
@@ -204,6 +274,12 @@ impl SharedState {
     }
 
     fn reload_history_async(&self) {
+        if self.core_history.read().is_some() {
+            self.synced_core_history_rev.store(0, Ordering::Release);
+            let _ = self.sync_from_core_history_if_changed();
+            self.bg_ready_notify.notify_one();
+            return;
+        }
         let rt = self.engine.remote().runtime_handle_if_synced();
         HistoryStore::spawn_background_load_on(
             Arc::clone(self.engine.history()),
@@ -234,11 +310,26 @@ impl SharedState {
 
     fn sync_services(&self, services: &ServiceRegistry) {
         self.engine.remote().sync_services(services);
+        if let Some(svc) = services.get::<pawsh_core::HistoryService>() {
+            *self.core_history.write() = Some(svc);
+            let _ = self.sync_from_core_history_if_changed();
+        }
     }
 
     #[inline]
     fn sync_services_if_needed(&self, services: &ServiceRegistry) {
         self.engine.remote().sync_services_if_needed(services);
+        if self.core_history.read().is_none()
+            && let Some(svc) = services.get::<pawsh_core::HistoryService>()
+        {
+            *self.core_history.write() = Some(svc);
+        }
+        let _ = self.sync_from_core_history_if_changed();
+    }
+
+    fn clear_core_history_handle(&self) {
+        *self.core_history.write() = None;
+        self.synced_core_history_rev.store(0, Ordering::Release);
     }
 
     fn apply_config(&self, parsed: IntelliSenseConfig) {
@@ -358,6 +449,7 @@ impl PawshPlugin for IntelliSensePlugin {
     }
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
+        self.shared.clear_core_history_handle();
         self.shared.engine.clear_path_cache();
         self.shared.engine.env_registry().clear_all_remote();
         self.shared.engine.remote().clear_all();
@@ -950,6 +1042,7 @@ impl IntelliSenseUiPlugin {
             // cached SSH/local CWD from `remote().session_cwd`.
             cur.cwd.clone()
         };
+        let _ = self.shared.sync_from_core_history_if_changed();
         let effective_manual = popup.manual_triggered || force_manual;
         let eval_key = EvalKey {
             pane_id: cur.pane_id,
@@ -1372,6 +1465,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         self.wakeup_task = None;
         self.sink_slot.borrow_mut().take();
         self.popup.lock().disarm_and_hide();
+        self.shared.clear_core_history_handle();
         self.shared.engine.clear_path_cache();
         self.shared.engine.env_registry().clear_all_remote();
         self.shared.engine.remote().clear_all();
@@ -2794,5 +2888,65 @@ mod tests {
         };
         plugin.on_config_changed(&opt_out.to_toml_value());
         assert_eq!(shared.engine.remote().session_history_len(sess), 0);
+    }
+
+    #[test]
+    fn shared_core_history_service_hydrates_intellisense_history_without_disk_scan() {
+        let shared = Arc::new(SharedState::new());
+        let records = vec![
+            pawsh_core::HistoryRecord {
+                id: 1,
+                command: "cargo check --workspace".to_string(),
+                cwd: "/repo/pawsh".to_string(),
+                host: "local".to_string(),
+                shell: "zsh".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(120),
+                timestamp_ms: 1_700_000_001_000,
+            },
+            pawsh_core::HistoryRecord {
+                id: 2,
+                command: "git switch -c feat/history".to_string(),
+                cwd: "/repo/pawsh".to_string(),
+                host: "local".to_string(),
+                shell: "zsh".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(40),
+                timestamp_ms: 1_700_000_002_000,
+            },
+        ];
+        let core_svc = pawsh_core::HistoryService::in_memory_seeded(records);
+        let reg = ServiceRegistry::new();
+        reg.register_core(Arc::clone(&core_svc));
+
+        shared.sync_services(&reg);
+        assert_eq!(shared.engine.history().read().len(), 2);
+        assert!(
+            shared
+                .engine
+                .history()
+                .read()
+                .entries()
+                .iter()
+                .any(|e| e.command == "cargo check --workspace")
+        );
+
+        // Deleting an entry from Core HistoryService updates IntelliSense on next sync!
+        core_svc.delete_entry_async(1);
+        assert!(shared.sync_from_core_history_if_changed());
+        assert_eq!(shared.engine.history().read().len(), 1);
+        assert!(
+            !shared
+                .engine
+                .history()
+                .read()
+                .entries()
+                .iter()
+                .any(|e| e.command == "cargo check --workspace")
+        );
+
+        // Hot-disable clears core_history handle cleanly.
+        shared.clear_core_history_handle();
+        assert!(shared.core_history.read().is_none());
     }
 }

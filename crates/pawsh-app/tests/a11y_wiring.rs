@@ -5,26 +5,32 @@
 //! bundle registration, zero-overhead inactive fast-paths, and nested modal focus-trap push/pop restoration.
 
 use pawsh_app::workbench::a11y::{
-    A11Y_I18N_OWNER, A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
-    A11Y_NODE_CLOSE_CONFIRM_DIALOG, A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
-    A11Y_NODE_COMMAND_GUARD_CANCEL, A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_DIALOG,
-    A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT,
-    A11Y_NODE_CONFIG_RECOVERY_BANNER, A11Y_NODE_CONFIG_RECOVERY_OPEN,
-    A11Y_NODE_CONFIG_RECOVERY_RELOAD, A11Y_NODE_CONFIG_RECOVERY_RESET,
+    A11Y_I18N_OWNER, A11Y_NODE_CLEAR_HISTORY_CANCEL, A11Y_NODE_CLEAR_HISTORY_CONFIRM,
+    A11Y_NODE_CLEAR_HISTORY_DIALOG, A11Y_NODE_CLOSE_CONFIRM_CANCEL,
+    A11Y_NODE_CLOSE_CONFIRM_CONFIRM, A11Y_NODE_CLOSE_CONFIRM_DIALOG,
+    A11Y_NODE_CLOSE_CONFIRM_REMEMBER, A11Y_NODE_COMMAND_GUARD_CANCEL,
+    A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_DIALOG, A11Y_NODE_COMMAND_GUARD_EXECUTE,
+    A11Y_NODE_COMMAND_GUARD_INPUT, A11Y_NODE_CONFIG_RECOVERY_BANNER,
+    A11Y_NODE_CONFIG_RECOVERY_OPEN, A11Y_NODE_CONFIG_RECOVERY_RELOAD,
+    A11Y_NODE_CONFIG_RECOVERY_RESET, A11Y_NODE_HISTORY_CLOSE, A11Y_NODE_HISTORY_DELETE,
+    A11Y_NODE_HISTORY_DIALOG, A11Y_NODE_HISTORY_FILTERS, A11Y_NODE_HISTORY_INPUT,
+    A11Y_NODE_HISTORY_INSERT, A11Y_NODE_HISTORY_LIST, A11Y_NODE_HISTORY_RUN,
     A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE,
     A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_PLUGIN_OVERLAY_CLOSE,
     A11Y_NODE_PLUGIN_OVERLAY_DIALOG, A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST,
     A11Y_NODE_PROFILE_EDITOR_CANCEL, A11Y_NODE_PROFILE_EDITOR_CONTENT,
     A11Y_NODE_PROFILE_EDITOR_DIALOG, A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SETTINGS_CLOSE,
     A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV,
-    ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD,
-    FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_PROFILE_EDITOR,
-    FOCUS_SCOPE_SETTINGS, announce_config_recovery, ensure_a11y_i18n_registered,
+    ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM,
+    FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_PASTE_CONFIRM,
+    FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_PROFILE_EDITOR, FOCUS_SCOPE_SETTINGS,
+    HistorySearchA11yLabels, announce_config_recovery, ensure_a11y_i18n_registered,
     format_danger_guard_summary, pane_a11y_node_id, pop_modal_scope_with_nodes,
-    push_close_confirm_modal_scope, push_command_guard_modal_scope, push_paste_confirm_modal_scope,
-    push_plugin_overlay_modal_scope, push_profile_editor_modal_scope, push_settings_modal_scope,
-    sync_config_recovery_a11y, sync_root_focus_scope, sync_window_root_title,
-    update_command_guard_modal_entries,
+    push_clear_history_confirm_modal_scope, push_close_confirm_modal_scope,
+    push_command_guard_modal_scope, push_history_search_modal_scope,
+    push_paste_confirm_modal_scope, push_plugin_overlay_modal_scope,
+    push_profile_editor_modal_scope, push_settings_modal_scope, sync_config_recovery_a11y,
+    sync_root_focus_scope, sync_window_root_title, update_command_guard_modal_entries,
 };
 use pawsh_core::{
     CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
@@ -698,12 +704,131 @@ mod tests {
         );
         assert!(ctrl.tree().node(A11Y_NODE_PROFILE_EDITOR_DIALOG).is_none());
         assert_eq!(
-            pop_modal_scope_with_nodes(&mut ctrl, FOCUS_SCOPE_SETTINGS, A11Y_NODE_SETTINGS_DIALOG,),
+            pop_modal_scope_with_nodes(&mut ctrl, FOCUS_SCOPE_SETTINGS, A11Y_NODE_SETTINGS_DIALOG),
             Some(term_node_id)
         );
         assert!(!ctrl.focus_manager().is_trapped());
         ctrl.tree()
             .validate()
             .expect("A11yTree invariants valid after nested profile editor close");
+    }
+
+    #[test]
+    fn a11y_wiring_traps_and_restores_focus_for_ctrl_r_history_and_clear_history_modals() {
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), Locale::En);
+        assert_eq!(ctrl.focus_manager().focused(), Some(term_node_id));
+
+        // 1. Ctrl+R Command History fuzzy search modal focus trap & full Tab cycling
+        let labels = HistorySearchA11yLabels {
+            title: "Command History",
+            search_label: "Filter command history",
+            insert_label: "Insert",
+            run_label: "Run",
+            delete_label: "Delete",
+            close_label: "Close",
+        };
+        assert_eq!(
+            push_history_search_modal_scope(&mut ctrl, &labels, Locale::En),
+            Some(A11Y_NODE_HISTORY_INPUT)
+        );
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_HISTORY_SEARCH
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+
+        let expected_cycle = [
+            A11Y_NODE_HISTORY_FILTERS,
+            A11Y_NODE_HISTORY_LIST,
+            A11Y_NODE_HISTORY_INSERT,
+            A11Y_NODE_HISTORY_RUN,
+            A11Y_NODE_HISTORY_DELETE,
+            A11Y_NODE_HISTORY_CLOSE,
+            A11Y_NODE_HISTORY_INPUT,
+        ];
+        for expected in expected_cycle {
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(expected)
+            );
+        }
+        // Shift+Tab wraps cleanly back to Close button.
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: true }),
+            FocusMoveOutcome::Moved(A11Y_NODE_HISTORY_CLOSE)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with Ctrl+R history modal mounted");
+
+        // Closing Ctrl+R restores exact focus back to the terminal pane!
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_HISTORY_SEARCH,
+                A11Y_NODE_HISTORY_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert_eq!(ctrl.focus_manager().active_scope(), FocusScopeId::ROOT);
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        assert!(ctrl.tree().node(A11Y_NODE_HISTORY_DIALOG).is_none());
+
+        // 2. Clear History confirmation modal nested on top of Preferences restores exact focus!
+        assert_eq!(
+            push_settings_modal_scope(&mut ctrl, Locale::ZhCn),
+            Some(A11Y_NODE_SETTINGS_NAV)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_SETTINGS_CONTENT)
+        );
+        assert_eq!(
+            push_clear_history_confirm_modal_scope(&mut ctrl, "清空命令历史？", "取消", "清空历史"),
+            Some(A11Y_NODE_CLEAR_HISTORY_CANCEL)
+        );
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_CLEAR_HISTORY_CONFIRM)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_CLEAR_HISTORY_CANCEL)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with Clear History confirm modal mounted");
+
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM,
+                A11Y_NODE_CLEAR_HISTORY_DIALOG,
+            ),
+            Some(A11Y_NODE_SETTINGS_CONTENT)
+        );
+        assert_eq!(ctrl.focus_manager().active_scope(), FOCUS_SCOPE_SETTINGS);
+        assert_eq!(ctrl.tree().focus(), Some(A11Y_NODE_SETTINGS_CONTENT));
+
+        assert_eq!(
+            pop_modal_scope_with_nodes(&mut ctrl, FOCUS_SCOPE_SETTINGS, A11Y_NODE_SETTINGS_DIALOG),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after popping all history modals");
     }
 }

@@ -679,7 +679,7 @@ impl TerminalEngine {
                                 cursor_abs_line,
                                 cursor_col,
                                 |s_line, s_col, e_line, e_col| {
-                                    extract_grid_range_text(
+                                    let text = extract_grid_range_text(
                                         term,
                                         abs_tracker,
                                         s_line,
@@ -687,7 +687,17 @@ impl TerminalEngine {
                                         e_line,
                                         e_col,
                                         true,
-                                    )
+                                    );
+                                    let leading_space = !text.is_empty()
+                                        && grid_range_starts_with_space(
+                                            term,
+                                            abs_tracker,
+                                            s_line,
+                                            s_col,
+                                            e_line,
+                                            e_col,
+                                        );
+                                    (text, leading_space)
                                 },
                             );
                         }
@@ -1085,6 +1095,11 @@ impl TerminalEngine {
     /// Returns all currently tracked OSC 133 command blocks in ascending chronological order.
     pub fn command_blocks(&self) -> &[CommandBlock] {
         self.blocks.blocks()
+    }
+
+    /// Returns `true` when OSC 133 command block `id`'s raw input began with ASCII space `' '`.
+    pub fn block_started_with_space(&self, id: CommandBlockId) -> bool {
+        self.blocks.block_started_with_space(id)
     }
 
     /// Returns the most recently reported OSC 7 current working directory, if any.
@@ -1858,6 +1873,35 @@ fn extract_line_after_cursor(
     }
 
     Arc::from(trimmed)
+}
+
+/// Returns `true` when the very first character cell in `(start_abs_line, start_col)..(end_abs_line, end_col)`
+/// is an ASCII space `' '` (used for history `ignore_space_prefix` privacy controls).
+fn grid_range_starts_with_space(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    start_abs_line: u64,
+    start_col: u16,
+    end_abs_line: u64,
+    end_col: u16,
+) -> bool {
+    if end_abs_line < start_abs_line || (end_abs_line == start_abs_line && end_col <= start_col) {
+        return false;
+    }
+    let grid = term.grid();
+    let cols = grid.columns();
+    if cols == 0 || usize::from(start_col) >= cols {
+        return false;
+    }
+    let Some(grid_line) = abs_tracker.abs_to_line(start_abs_line) else {
+        return false;
+    };
+    let min_line = -usize_to_i32_sat(grid.history_size());
+    let max_line = usize_to_i32_sat(grid.screen_lines()) - 1;
+    if grid_line.0 < min_line || grid_line.0 > max_line {
+        return false;
+    }
+    grid[grid_line][Column(usize::from(start_col))].c == ' '
 }
 
 /// Extracts text from `(start_abs_line, start_col)` up to `(end_abs_line, end_col)` exclusive,

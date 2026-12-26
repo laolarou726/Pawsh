@@ -563,6 +563,124 @@ pawsh_core::define_catalog! {
             en: "{count, plural, one {# line} other {# lines}}",
             zh_cn: "{count} 行",
         },
+
+        // Ctrl+R Pawsh Command History fuzzy search overlay (P2.4)
+        HistoryOverlayTitle => "history.overlay.title" {
+            en: "Command History",
+            zh_cn: "命令历史搜索",
+        },
+        HistoryOverlayPlaceholder => "history.overlay.placeholder" {
+            en: "Fuzzy search commands…",
+            zh_cn: "模糊搜索历史命令…",
+        },
+        HistoryOverlayMatchCount => "history.overlay.match_count" (fn history_overlay_match_count(count)) {
+            en: "{count, plural, one {# match} other {# matches}}",
+            zh_cn: "{count} 条匹配",
+        },
+        HistoryFilterThisDir => "history.filter.this_dir" {
+            en: "This directory",
+            zh_cn: "当前目录",
+        },
+        HistoryFilterThisHost => "history.filter.this_host" {
+            en: "This host",
+            zh_cn: "当前主机",
+        },
+        HistoryFilterFailedOnly => "history.filter.failed_only" {
+            en: "Failed only",
+            zh_cn: "仅失败命令",
+        },
+        HistoryFilterDateAll => "history.filter.date.all" {
+            en: "All time",
+            zh_cn: "全部时间",
+        },
+        HistoryFilterDateToday => "history.filter.date.today" {
+            en: "Today",
+            zh_cn: "今天",
+        },
+        HistoryFilterDate7d => "history.filter.date.7d" {
+            en: "Last 7 days",
+            zh_cn: "最近 7 天",
+        },
+        HistoryFilterDate30d => "history.filter.date.30d" {
+            en: "Last 30 days",
+            zh_cn: "最近 30 天",
+        },
+        HistoryEmptyTitle => "history.empty.title" {
+            en: "No matching commands",
+            zh_cn: "没有匹配的命令记录",
+        },
+        HistoryEmptySubtitle => "history.empty.subtitle" {
+            en: "Run commands in any shell or adjust your active filters.",
+            zh_cn: "在终端中执行命令，或放宽当前筛选条件。",
+        },
+        HistoryDetailCommand => "history.detail.command" {
+            en: "COMMAND",
+            zh_cn: "完整命令",
+        },
+        HistoryDetailExitOk => "history.detail.exit_ok" {
+            en: "Exit 0",
+            zh_cn: "退出码 0",
+        },
+        HistoryDetailExitCode => "history.detail.exit_code" (fn history_detail_exit_code(code)) {
+            en: "Exit {code}",
+            zh_cn: "退出码 {code}",
+        },
+        HistoryDetailExitUnknown => "history.detail.exit_unknown" {
+            en: "Exit —",
+            zh_cn: "退出码 —",
+        },
+        HistoryActionInsert => "history.action.insert" {
+            en: "Insert (Enter)",
+            zh_cn: "插入 (Enter)",
+        },
+        HistoryActionRun => "history.action.run" {
+            en: "Run (Alt+Enter)",
+            zh_cn: "立即执行 (Alt+Enter)",
+        },
+        HistoryActionDelete => "history.action.delete" {
+            en: "Delete Entry",
+            zh_cn: "删除此条",
+        },
+        HistoryActionClose => "history.action.close" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+        HistoryClearTitle => "history.clear_modal.title" {
+            en: "Clear Command History?",
+            zh_cn: "确认清空命令历史？",
+        },
+        HistoryClearBody => "history.clear_modal.body" {
+            en: "This will permanently delete all recorded commands from Pawsh's local history database. Your shell's own history files will not be modified.",
+            zh_cn: "此操作将永久删除 Pawsh 本地历史数据库中的所有已记录命令，不会修改系统 Shell 原有的历史文件。",
+        },
+        HistoryClearCancel => "history.clear_modal.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        HistoryClearConfirm => "history.clear_modal.confirm" {
+            en: "Clear History",
+            zh_cn: "确认清空",
+        },
+        HistoryClearedToast => "history.cleared.toast" {
+            en: "Command history cleared",
+            zh_cn: "已清空命令历史",
+        },
+        HistoryDeleteFailedToast => "history.delete.failed_toast" (fn history_delete_failed_toast(error)) {
+            en: "Failed to delete history entry: {error}",
+            zh_cn: "删除历史记录失败：{error}",
+        },
+        HistoryClearFailedToast => "history.clear.failed_toast" (fn history_clear_failed_toast(error)) {
+            en: "Failed to clear command history: {error}",
+            zh_cn: "清空命令历史失败：{error}",
+        },
+        HistoryCtrlRModeInterceptToast => "history.ctrl_r_mode.intercept_toast" {
+            en: "Ctrl+R now opens Pawsh Command History",
+            zh_cn: "Ctrl+R 已切换为打开 Pawsh 命令历史",
+        },
+        HistoryCtrlRModeOffToast => "history.ctrl_r_mode.off_toast" {
+            en: "Ctrl+R now passes directly to the shell",
+            zh_cn: "Ctrl+R 已切换为透传给 Shell",
+        },
     }
 }
 

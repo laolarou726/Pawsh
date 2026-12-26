@@ -42,8 +42,10 @@ pub const VAULT_BUNDLE_FORMAT: &str = "pawsh-encrypted-vault-bundle";
 pub const VAULT_BUNDLE_VERSION: u32 = 2;
 pub const VAULT_CREDENTIALS_SCHEMA_VERSION: u32 = 1;
 pub const VAULT_SSH_KEYS_SCHEMA_VERSION: u32 = 1;
+pub const VAULT_HISTORY_SCHEMA_VERSION: u32 = pawsh_core::HISTORY_SYNC_SCHEMA_VERSION;
 
 pub const SCOPE_SETTINGS: &str = "settings";
+pub const SCOPE_HISTORY: &str = "history";
 pub const SCOPE_SSH_CREDENTIALS: &str = "ssh_credentials";
 pub const SCOPE_SSH_KEYS: &str = "ssh_keys";
 pub const CONTRIBUTOR_SCOPE_PREFIX: &str = "contributor:";
@@ -265,6 +267,7 @@ pub struct DecryptedVaultBundle {
     pub device_name: String,
     pub updated_at: String,
     pub settings: Option<SyncPayload>,
+    pub history: Option<pawsh_core::HistorySyncSnapshot>,
     pub credentials: Vec<VaultCredentialItem>,
     pub ssh_keys: Vec<VaultSshKeyPair>,
     pub contributors: BTreeMap<String, VaultContributorScopeData>,
@@ -272,6 +275,7 @@ pub struct DecryptedVaultBundle {
 
 impl Zeroize for DecryptedVaultBundle {
     fn zeroize(&mut self) {
+        self.history = None;
         for c in &mut self.credentials {
             c.zeroize();
         }
@@ -301,11 +305,21 @@ impl fmt::Debug for DecryptedVaultBundle {
             .field("revision", &self.revision)
             .field("revision_id", &self.revision_id)
             .field("has_settings", &self.settings.is_some())
+            .field(
+                "history_records_count",
+                &self.history.as_ref().map_or(0, |h| h.records.len()),
+            )
             .field("credentials_count", &self.credentials.len())
             .field("ssh_keys_count", &self.ssh_keys.len())
             .field("contributors_count", &self.contributors.len())
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct HistoryScopePayload {
+    schema_version: u32,
+    snapshot: pawsh_core::HistorySyncSnapshot,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -407,6 +421,7 @@ impl VaultBundleSealMeta {
 /// Plaintext inputs passed into [`seal_vault_bundle`].
 pub struct VaultBundleInput<'a> {
     pub settings: Option<&'a SyncPayload>,
+    pub history: Option<&'a pawsh_core::HistorySyncSnapshot>,
     pub credentials: &'a [VaultCredentialItem],
     pub ssh_keys: &'a [VaultSshKeyPair],
     pub contributors: &'a BTreeMap<String, VaultContributorScopeData>,
@@ -452,6 +467,45 @@ pub fn seal_vault_bundle(
         )?;
         encrypted_scopes.insert(SCOPE_SETTINGS.to_string(), env);
         scope_names.push(SCOPE_SETTINGS.to_string());
+    }
+
+    if let Some(history_snapshot) = input.history {
+        history_snapshot
+            .validate()
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        // Defense-in-depth: re-run mandatory P1.5 secret redaction before encrypting history.
+        let mut sanitized = history_snapshot.clone();
+        for rec in &mut sanitized.records {
+            rec.command = pawsh_core::HistoryPrivacyPolicy::redact_command_mandatory(&rec.command);
+        }
+        let history_payload = HistoryScopePayload {
+            schema_version: VAULT_HISTORY_SCHEMA_VERSION,
+            snapshot: sanitized,
+        };
+        let plain = Zeroizing::new(
+            serde_json::to_vec(&history_payload).map_err(|_| CryptoError::EncryptionFailed)?,
+        );
+        let ctx = VaultAadContext {
+            vault_id: meta.vault_id.clone(),
+            namespace: meta.namespace.clone(),
+            scope: SCOPE_HISTORY.to_string(),
+            schema_version: VAULT_HISTORY_SCHEMA_VERSION,
+            revision_id: meta.revision_id.clone(),
+            revision: meta.revision,
+            device_id: meta.device_id.clone(),
+            device_name: meta.device_name.clone(),
+            updated_at: meta.updated_at.clone(),
+        };
+        let env = encrypt_vault_envelope_with_kek(
+            &plain,
+            &master_kek,
+            &salt,
+            meta.kdf_params,
+            ctx,
+            meta.cipher,
+        )?;
+        encrypted_scopes.insert(SCOPE_HISTORY.to_string(), env);
+        scope_names.push(SCOPE_HISTORY.to_string());
     }
 
     if !input.credentials.is_empty() {
@@ -620,6 +674,7 @@ pub fn open_vault_bundle(
         device_name: bundle.device_name.clone(),
         updated_at: bundle.updated_at.clone(),
         settings: None,
+        history: None,
         credentials: Vec::new(),
         ssh_keys: Vec::new(),
         contributors: BTreeMap::new(),
@@ -649,6 +704,17 @@ pub fn open_vault_bundle(
                 CryptoError::AuthenticationFailed("corrupted settings payload".to_string())
             })?;
             out.settings = Some(parsed);
+        } else if scope_key == SCOPE_HISTORY {
+            let parsed: HistoryScopePayload = serde_json::from_slice(&plain).map_err(|_| {
+                CryptoError::AuthenticationFailed("corrupted history payload".to_string())
+            })?;
+            if parsed.schema_version != VAULT_HISTORY_SCHEMA_VERSION {
+                return Err(CryptoError::UnsupportedVersion(parsed.schema_version));
+            }
+            parsed.snapshot.validate().map_err(|err| {
+                CryptoError::AuthenticationFailed(format!("corrupted history payload: {err}"))
+            })?;
+            out.history = Some(parsed.snapshot);
         } else if scope_key == SCOPE_SSH_CREDENTIALS {
             let parsed: CredentialsScopePayload = serde_json::from_slice(&plain).map_err(|_| {
                 CryptoError::AuthenticationFailed("corrupted credentials payload".to_string())
@@ -1102,6 +1168,7 @@ username = "admin"
         let bundle = seal_vault_bundle(
             &VaultBundleInput {
                 settings: None,
+                history: None,
                 credentials: &exported_creds,
                 ssh_keys: &[],
                 contributors: &contribs,

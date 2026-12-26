@@ -17,6 +17,9 @@ use crate::terminal_pane::effects::{
 use crate::terminal_pane::font_plan::{
     ASCII_ATLAS_END, ASCII_ATLAS_START, AsciiGlyphEntry, ResolvedFontBundle,
 };
+use crate::terminal_pane::ghost_text::{
+    clip_ghost_suffix_to_cols, ghost_char_cells, resolve_ghost_text_color,
+};
 use crate::terminal_pane::graphics::{
     ImageRectF32, InlineGraphicsTextureCache, PreparedInlineImage, paint_inline_images,
     prepare_inline_images,
@@ -34,8 +37,8 @@ use gpui_kit::{
     UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 use pawsh_core::{
-    CellFlags, CursorShape, RowHighlighter, SearchMatchSnapshot, TerminalRow, TerminalSize,
-    TerminalSnapshot, VisibleImagePlacement, empty_visible_images,
+    CellFlags, CursorShape, RowHighlighter, SearchMatchSnapshot, TerminalModeFlags, TerminalRow,
+    TerminalSize, TerminalSnapshot, VisibleImagePlacement, empty_visible_images,
 };
 use pawsh_ui::ResolvedTheme;
 use std::cell::{Cell, RefCell};
@@ -128,6 +131,7 @@ pub struct TerminalCanvas {
     cursor_trail: Vec<CursorTrailSample>,
     visible_images: Arc<[VisibleImagePlacement]>,
     graphics_cache: Option<Rc<RefCell<InlineGraphicsTextureCache>>>,
+    ghost_text: Option<SharedString>,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -181,6 +185,7 @@ impl TerminalCanvas {
             cursor_trail: Vec::new(),
             visible_images: empty_visible_images(),
             graphics_cache: None,
+            ghost_text: None,
             on_selection_end: None,
         }
     }
@@ -313,6 +318,12 @@ impl TerminalCanvas {
         self
     }
 
+    /// Attaches an optional fish-style inline ghost text suffix painted dimmed after the cursor.
+    pub fn ghost_text(mut self, text: Option<SharedString>) -> Self {
+        self.ghost_text = text;
+        self
+    }
+
     pub fn on_selection_end(mut self, callback: Option<SelectionEndCallback>) -> Self {
         self.on_selection_end = callback;
         self
@@ -325,6 +336,11 @@ struct WatermarkPaint {
     line: Arc<ShapedLine>,
 }
 
+struct GhostTextPaint {
+    origin: Point<Pixels>,
+    line: Box<ShapedLine>,
+}
+
 #[doc(hidden)]
 pub struct TerminalCanvasPrepaint {
     grid_left: f32,
@@ -333,6 +349,7 @@ pub struct TerminalCanvasPrepaint {
     overscan_top_visual: Option<Arc<CachedRowVisual<ShapedLine>>>,
     inline_images: Vec<PreparedInlineImage>,
     watermark: Option<WatermarkPaint>,
+    ghost_text: Option<GhostTextPaint>,
     cursor_quad: Option<PaintQuad>,
     cursor_glyph: Option<CursorGlyphPaint>,
     scrollbar_quad: Option<PaintQuad>,
@@ -586,7 +603,7 @@ impl Element for TerminalCanvas {
             }
         }
 
-        let (cursor_quad, cursor_glyph) = if let Some((vi_col, vi_row)) = self.vi_cursor {
+        let (cursor_quad, mut cursor_glyph) = if let Some((vi_col, vi_row)) = self.vi_cursor {
             build_vi_cursor_visual(
                 &self.snapshot,
                 &self.theme,
@@ -610,6 +627,90 @@ impl Element for TerminalCanvas {
                 self.cursor_opacity,
                 window,
             )
+        };
+
+        // Optional fish-style dimmed ghost text suffix anchored at the cursor (0 work when None
+        // or inside alt-screen / scrolled back / Vi mode).
+        let ghost_text = if self.focused
+            && self.snapshot.display_offset == 0
+            && !self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
+            && self.vi_cursor.is_none()
+            && self.snapshot.cursor.visible
+            && let Some(raw_ghost) = &self.ghost_text
+            && !raw_ghost.is_empty()
+        {
+            let cursor = self.snapshot.cursor;
+            let cols = self.snapshot.size.cols as usize;
+            let rows = self.snapshot.size.rows as usize;
+            let clipped = clip_ghost_suffix_to_cols(raw_ghost.as_ref(), cursor.col, cols);
+            if !clipped.is_empty() && cursor.row < rows {
+                let (ghost_color, italic) = resolve_ghost_text_color(&self.theme);
+                let ghost_font = self.font_bundle.font_for(false, italic).clone();
+                let row_y = effective_grid_top + cursor.row as f32 * metrics.line_height;
+                let block_covers_first = self.cursor_style == CursorShape::Block
+                    && cursor_quad.is_some()
+                    && cursor_glyph.is_none()
+                    && (!self.cursor_blink || self.cursor_opacity > 0.55);
+
+                let (render_col, render_slice) =
+                    if block_covers_first && let Some(first_ch) = clipped.chars().next() {
+                        let first_str = first_ch.to_string();
+                        let first_run = TextRun {
+                            len: first_str.len(),
+                            font: ghost_font.clone(),
+                            color: self.theme.cursor_text,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let first_line = window.text_system().shape_line(
+                            SharedString::from(first_str),
+                            px(metrics.font_size),
+                            &[first_run],
+                            Some(px(metrics.cell_width * ghost_char_cells(first_ch) as f32)),
+                        );
+                        let gx = grid_left + cursor.col as f32 * metrics.cell_width;
+                        cursor_glyph = Some(CursorGlyphPaint::Shaped {
+                            origin: point(px(gx), px(row_y)),
+                            line: Box::new(first_line),
+                        });
+                        (
+                            cursor.col + ghost_char_cells(first_ch),
+                            &clipped[first_ch.len_utf8()..],
+                        )
+                    } else {
+                        (cursor.col, clipped)
+                    };
+
+                if render_slice.is_empty() {
+                    None
+                } else {
+                    let run = TextRun {
+                        len: render_slice.len(),
+                        font: ghost_font,
+                        color: ghost_color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let force_w = render_slice.is_ascii().then_some(px(metrics.cell_width));
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(render_slice.to_string()),
+                        px(metrics.font_size),
+                        &[run],
+                        force_w,
+                    );
+                    let gx = grid_left + render_col as f32 * metrics.cell_width;
+                    Some(GhostTextPaint {
+                        origin: point(px(gx), px(row_y)),
+                        line: Box::new(shaped),
+                    })
+                }
+            } else {
+                None
+            }
+        } else {
+            None
         };
 
         let scrollbar_quad = if self.hide_scrollbar {
@@ -653,6 +754,7 @@ impl Element for TerminalCanvas {
             overscan_top_visual,
             inline_images,
             watermark,
+            ghost_text,
             cursor_quad,
             cursor_glyph,
             scrollbar_quad,
@@ -842,6 +944,18 @@ impl Element for TerminalCanvas {
                 // 2.75) Inline terminal graphics above cells (`z_index >= 0`; 0 ns when empty)
                 if !prepaint.inline_images.is_empty() {
                     paint_inline_images(&prepaint.inline_images, false, window);
+                }
+
+                // 2.8) Fish-style inline dimmed ghost text suffix (0 ns when None; zero row-cache invalidation)
+                if let Some(ghost) = prepaint.ghost_text.take() {
+                    let _ = ghost.line.paint(
+                        ghost.origin,
+                        line_height_px,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
 
                 // 2.9) Optional decaying cursor trail layer (strictly behind live cursor; 0 ns when empty)

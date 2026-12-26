@@ -136,6 +136,13 @@ impl PawshWorkbench {
             pane
         });
 
+        let history_service = Arc::clone(&self.history_service);
+        let history_host = super::history_controller::history_host_for_target(target);
+        let ghost_text_enabled = self.state.config.history.ghost_text_enabled;
+        pane_entity.update(cx, |pane, cx| {
+            pane.set_history_service(Some(history_service), history_host, ghost_text_enabled, cx);
+        });
+
         self.pane_views.insert(pane_id, pane_entity);
         self.start_session_worker(pane_id, session_id, target, initial_size, window, cx);
     }
@@ -449,6 +456,13 @@ impl PawshWorkbench {
                 pane.set_visual_effects(visual_effects, cx);
             }
             pane
+        });
+
+        let history_service = Arc::clone(&self.history_service);
+        let history_host = super::history_controller::history_host_for_target(&bundle.meta.target);
+        let ghost_text_enabled = self.state.config.history.ghost_text_enabled;
+        pane_entity.update(cx, |pane, cx| {
+            pane.set_history_service(Some(history_service), history_host, ghost_text_enabled, cx);
         });
 
         let dirty_notify = Arc::new(Notify::new());
@@ -1037,7 +1051,9 @@ impl PawshWorkbench {
             || self.state.settings_open
             || self.profile_editor.is_some()
             || self.close_confirm_open
-            || self.command_guard_pending.is_some();
+            || self.command_guard_pending.is_some()
+            || self.history_overlay.is_some()
+            || self.clear_history_confirm_open;
         for pane in self.pane_views.values() {
             pane.update(cx, |pane, _cx| {
                 pane.set_suppress_scroll(suppress);
@@ -1255,6 +1271,9 @@ impl PawshWorkbench {
                             self.sessions.write_bytes(pending.session_id, vec![b'\r']);
                         }
                     } else {
+                        if let Some(meta) = self.state.sessions.get_mut(&pending.session_id) {
+                            meta.last_submitted_raw_command = Some(pending.command.clone());
+                        }
                         let bytes = match pending.pending_enter_event {
                             TerminalInputEvent::RawBytes(bytes) => bytes,
                             _ => crate::workbench::actions::encode_rerun_command_bytes(

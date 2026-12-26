@@ -18,9 +18,9 @@ use pawsh_components::{
     ToggleRow, Tone,
 };
 use pawsh_config::{
-    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, LogConfig, NewSessionWorkingDirMode,
-    OptionAsAlt, PasteSafetySettings, RightClickAction, ShellIntegrationMode, TerminalSettings,
-    UiSettings, WindowCloseBehavior,
+    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CtrlRMode, HistorySettings,
+    LogConfig, NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction,
+    ShellIntegrationMode, TerminalSettings, UiSettings, WindowCloseBehavior,
 };
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
@@ -131,6 +131,20 @@ pub enum TerminalAdvancedAction {
         cursor: usize,
     },
     ClearAudioBellPathInput,
+    SetHistoryEnabled(bool),
+    SetHistoryGhostTextEnabled(bool),
+    SetHistoryCtrlRMode(CtrlRMode),
+    SetHistoryIgnoreSpacePrefix(bool),
+    SetHistoryMaxEntries(usize),
+    AddHistoryExcludePattern(String),
+    RemoveHistoryExcludePattern(usize),
+    SetHistoryExcludeInputFocus(bool),
+    SetHistoryExcludeInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearHistoryExcludeInput,
+    RequestClearHistory,
 }
 
 /// Optional GPUI [`Global`] handler registered by the workbench to handle
@@ -224,7 +238,18 @@ pub fn apply_terminal_advanced_action(
         | TerminalAdvancedAction::ClearFontFeaturesInput
         | TerminalAdvancedAction::SetAudioBellPathInputFocus(_)
         | TerminalAdvancedAction::SetAudioBellPathInputSelection { .. }
-        | TerminalAdvancedAction::ClearAudioBellPathInput => false,
+        | TerminalAdvancedAction::ClearAudioBellPathInput
+        | TerminalAdvancedAction::SetHistoryEnabled(_)
+        | TerminalAdvancedAction::SetHistoryGhostTextEnabled(_)
+        | TerminalAdvancedAction::SetHistoryCtrlRMode(_)
+        | TerminalAdvancedAction::SetHistoryIgnoreSpacePrefix(_)
+        | TerminalAdvancedAction::SetHistoryMaxEntries(_)
+        | TerminalAdvancedAction::AddHistoryExcludePattern(_)
+        | TerminalAdvancedAction::RemoveHistoryExcludePattern(_)
+        | TerminalAdvancedAction::SetHistoryExcludeInputFocus(_)
+        | TerminalAdvancedAction::SetHistoryExcludeInputSelection { .. }
+        | TerminalAdvancedAction::ClearHistoryExcludeInput
+        | TerminalAdvancedAction::RequestClearHistory => false,
     }
 }
 
@@ -292,6 +317,11 @@ pub struct CoreTerminalUiState {
     pub legacy_rc_removing: bool,
     pub legacy_rc_scan_report: Option<LegacyRcScanReport>,
     pub legacy_rc_removal_report: Option<LegacyRcRemovalReport>,
+    pub history_settings_snapshot: HistorySettings,
+    pub history_exclude_input: TextEditState,
+    pub history_exclude_focused: bool,
+    pub history_exclude_error: Option<String>,
+    pub history_entry_count: usize,
 }
 
 impl Default for CoreTerminalUiState {
@@ -319,6 +349,11 @@ impl Default for CoreTerminalUiState {
             legacy_rc_removing: false,
             legacy_rc_scan_report: None,
             legacy_rc_removal_report: None,
+            history_settings_snapshot: HistorySettings::default(),
+            history_exclude_input: TextEditState::default(),
+            history_exclude_focused: false,
+            history_exclude_error: None,
+            history_entry_count: 0,
         }
     }
 }
@@ -352,6 +387,11 @@ impl CoreTerminalUiState {
         if self.working_dir_focused {
             self.working_dir_focused = false;
             self.working_dir_input.collapse_selection();
+            changed = true;
+        }
+        if self.history_exclude_focused {
+            self.history_exclude_focused = false;
+            self.history_exclude_input.collapse_selection();
             changed = true;
         }
         changed
@@ -585,6 +625,16 @@ pub(crate) fn render_terminal_tab_with_highlight(
     .child(wrap(
         "scrollback",
         render_scrollback_section(terminal, i18n, theme, motion, on_action),
+    ))
+    .child(wrap(
+        "history",
+        crate::core_settings::history_section::render_history_section(
+            ui,
+            &ui.history_settings_snapshot,
+            i18n,
+            theme,
+            motion,
+        ),
     ))
     .child(wrap(
         "logging",

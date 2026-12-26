@@ -48,8 +48,8 @@ pub struct PendingCommandGuard {
     pub typed_input: TextEditState,
     pub pending_enter_event: TerminalInputEvent,
     /// `true` when the dangerous command was already typed onto the shell prompt and only Enter
-    /// was held back; `false` for programmatic reruns (e.g. `core.rerun_last_command` or command
-    /// block Rerun) where zero bytes have been sent to the session yet.
+    /// was held back; `false` for programmatic reruns (e.g. `core.rerun_last_command`, command
+    /// block Rerun, or Ctrl+R `Alt+Enter`) where zero bytes have been sent to the session yet.
     pub command_already_on_prompt: bool,
 }
 
@@ -172,6 +172,15 @@ impl SessionCommandLineTracker {
             .get(&session_id)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
+    }
+
+    /// Returns the raw untrimmed pending command text (preserving leading ASCII spaces for
+    /// history `ignore_space_prefix` privacy filtering).
+    pub fn raw_current_line(&self, session_id: SessionId) -> Option<&str> {
+        self.buffers
+            .get(&session_id)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
     }
 }
 

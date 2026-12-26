@@ -23,6 +23,7 @@ enum TerminalTextInputField {
     AudioBellPath,
     LogDir,
     WorkingDir,
+    HistoryExclude,
 }
 
 impl PawshWorkbench {
@@ -51,6 +52,10 @@ impl PawshWorkbench {
         ui.working_dir_focused = active == TerminalTextInputField::WorkingDir;
         if active != TerminalTextInputField::WorkingDir {
             ui.working_dir_input.collapse_selection();
+        }
+        ui.history_exclude_focused = active == TerminalTextInputField::HistoryExclude;
+        if active != TerminalTextInputField::HistoryExclude {
+            ui.history_exclude_input.collapse_selection();
         }
     }
 
@@ -464,11 +469,12 @@ impl PawshWorkbench {
     pub fn handle_terminal_advanced_action(
         &mut self,
         action: &TerminalAdvancedAction,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut persist = false;
         let mut update_panes = false;
+        let mut sync_history = false;
 
         match action {
             TerminalAdvancedAction::SetFontFeaturesInputFocus(focused) => {
@@ -552,6 +558,105 @@ impl PawshWorkbench {
                     persist = true;
                 }
             }
+            TerminalAdvancedAction::SetHistoryEnabled(enabled) => {
+                if self.state.config.history.enabled != *enabled {
+                    self.state.config.history.enabled = *enabled;
+                    persist = true;
+                    sync_history = true;
+                }
+            }
+            TerminalAdvancedAction::SetHistoryGhostTextEnabled(enabled) => {
+                if self.state.config.history.ghost_text_enabled != *enabled {
+                    self.state.config.history.ghost_text_enabled = *enabled;
+                    persist = true;
+                    sync_history = true;
+                }
+            }
+            TerminalAdvancedAction::SetHistoryCtrlRMode(mode) => {
+                if self.state.config.history.ctrl_r_mode != *mode {
+                    self.state.config.history.ctrl_r_mode = *mode;
+                    persist = true;
+                    sync_history = true;
+                }
+            }
+            TerminalAdvancedAction::SetHistoryIgnoreSpacePrefix(ignore) => {
+                if self.state.config.history.ignore_space_prefix != *ignore {
+                    self.state.config.history.ignore_space_prefix = *ignore;
+                    persist = true;
+                    sync_history = true;
+                }
+            }
+            TerminalAdvancedAction::SetHistoryMaxEntries(cap) => {
+                let clamped = pawsh_core::history::store::clamp_max_history_entries(*cap);
+                if self.state.config.history.max_entries != clamped {
+                    self.state.config.history.max_entries = clamped;
+                    persist = true;
+                    sync_history = true;
+                }
+            }
+            TerminalAdvancedAction::AddHistoryExcludePattern(raw) => {
+                let trimmed = raw.trim();
+                match pawsh_core::validate_exclude_pattern(trimmed) {
+                    Ok(()) => {
+                        self.state.terminal_ui.history_exclude_error = None;
+                        self.state.terminal_ui.history_exclude_input.clear();
+                        if !self
+                            .state
+                            .config
+                            .history
+                            .exclude_patterns
+                            .iter()
+                            .any(|p| p == trimmed)
+                        {
+                            self.state
+                                .config
+                                .history
+                                .exclude_patterns
+                                .push(trimmed.to_string());
+                            persist = true;
+                            sync_history = true;
+                        }
+                    }
+                    Err(err) => {
+                        self.state.terminal_ui.history_exclude_error = Some(err.to_string());
+                    }
+                }
+            }
+            TerminalAdvancedAction::RemoveHistoryExcludePattern(idx) => {
+                if *idx < self.state.config.history.exclude_patterns.len() {
+                    self.state.config.history.exclude_patterns.remove(*idx);
+                    self.state.terminal_ui.history_exclude_error = None;
+                    persist = true;
+                    sync_history = true;
+                }
+            }
+            TerminalAdvancedAction::SetHistoryExcludeInputFocus(focused) => {
+                if *focused {
+                    self.focus_terminal_text_input(TerminalTextInputField::HistoryExclude);
+                } else {
+                    self.state.terminal_ui.history_exclude_focused = false;
+                    self.state
+                        .terminal_ui
+                        .history_exclude_input
+                        .collapse_selection();
+                }
+            }
+            TerminalAdvancedAction::SetHistoryExcludeInputSelection { anchor, cursor } => {
+                self.focus_terminal_text_input(TerminalTextInputField::HistoryExclude);
+                self.state
+                    .terminal_ui
+                    .history_exclude_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearHistoryExcludeInput => {
+                self.state.terminal_ui.history_exclude_input.clear();
+                self.state.terminal_ui.history_exclude_error = None;
+                self.focus_terminal_text_input(TerminalTextInputField::HistoryExclude);
+            }
+            TerminalAdvancedAction::RequestClearHistory => {
+                self.open_clear_history_confirm(window, cx);
+                return;
+            }
             other => {
                 if matches!(other, TerminalAdvancedAction::SetFontLigatures(false)) {
                     self.state.terminal_ui.font_features_focused = false;
@@ -589,6 +694,9 @@ impl PawshWorkbench {
             }
         }
 
+        if sync_history {
+            self.sync_history_settings_to_service_and_panes(cx);
+        }
         if update_panes {
             self.push_appearance_to_all_panes(cx);
         }

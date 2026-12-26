@@ -1161,6 +1161,16 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.active_prompt_input())
     }
 
+    /// Returns the active prompt snapshot (`input`, `line_after_cursor`, `cwd_hint`) regardless
+    /// of whether IntelliSense hooks are subscribed (fast lock-free path when subscribed, engine
+    /// read otherwise), enabling Core ghost text under `--no-default-features`.
+    pub fn active_prompt_snapshot_any(&self) -> Option<PromptSnapshot> {
+        if (self.shared.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) != 0 {
+            return self.latest_prompt_snapshot();
+        }
+        self.with_engine(|engine| engine.active_prompt_snapshot())
+    }
+
     /// Extracts the active command line text preceding the cursor (for IntelliSense).
     pub fn active_line_before_cursor(&self) -> String {
         self.with_engine(|engine| engine.active_line_before_cursor())

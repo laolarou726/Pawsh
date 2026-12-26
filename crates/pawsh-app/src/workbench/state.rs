@@ -193,6 +193,9 @@ pub struct CoreSessionMeta {
     /// Last full remote command submitted via Enter in a non-OSC-133 local session so
     /// foreground-process polling can preserve target host/args while that tool runs.
     pub last_submitted_remote_command: Option<String>,
+    /// Last raw untrimmed command submitted via Enter (preserves leading ASCII space `' '`
+    /// for Pawsh command history's `ignore_space_prefix` privacy control).
+    pub last_submitted_raw_command: Option<String>,
     /// Last untruncated running command broadcast on `HostEvent::SessionRunningCommandChanged`.
     pub last_broadcast_running_command: Option<String>,
 }
@@ -220,6 +223,7 @@ impl CoreSessionMeta {
             cwd: initial_cwd,
             progress: None,
             last_submitted_remote_command: None,
+            last_submitted_raw_command: None,
             last_broadcast_running_command: None,
         }
     }

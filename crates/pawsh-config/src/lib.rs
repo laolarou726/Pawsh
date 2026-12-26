@@ -6,6 +6,7 @@
 
 pub mod app_config;
 pub mod appearance;
+pub mod history;
 pub mod keybindings;
 pub mod logging;
 pub mod plugins;
@@ -23,6 +24,7 @@ pub use appearance::{
     AppearanceOverrides, BackgroundImageFit, GlobalAppearanceBaseline, ProfileAppearancesConfig,
     ResolvedAppearance, apply_resolved_to_terminal_settings, global_baseline_from_terminal,
 };
+pub use history::{CtrlRMode, HistorySettings};
 pub use keybindings::{
     KeybindingConflict, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
     NormalizedChord, detect_keybinding_conflicts, normalize_chord,

@@ -281,6 +281,7 @@ pub enum CloudSyncMessage {
     ToggleScopeCore,
     ToggleScopeAppearance,
     ToggleScopePlugins,
+    ToggleScopeHistory,
     ToggleScopeEncryptedVault,
     ToggleVaultSshCredentials,
     ToggleVaultSshKeys,
@@ -708,6 +709,8 @@ pub struct CloudSyncSharedState {
     pub snapshot_provider: Option<Arc<dyn SettingsSnapshotProvider>>,
     /// Active Wave-1 `SyncContributorRegistry` synced from Core `ServiceRegistry`.
     pub sync_contributors: Option<Arc<SyncContributorRegistry>>,
+    /// Core Pawsh command history service synced from `ServiceRegistry` (cleared on deactivate).
+    pub history_service: Option<Arc<pawsh_core::HistoryService>>,
     /// Native OS (or injected test) [`CredentialStore`] for zero-disk SSH vault sync.
     pub credential_store: Arc<dyn CredentialStore>,
     /// Optional SSH directory override (defaults to `~/.ssh`).
@@ -750,6 +753,7 @@ impl Default for CloudSyncSharedState {
             runtime: None,
             snapshot_provider: None,
             sync_contributors: None,
+            history_service: None,
             credential_store: SystemCredentialStore::default_store(),
             ssh_dir_override: None,
             last_synced_base: None,
@@ -1024,6 +1028,11 @@ impl CloudSyncCoordinator {
         self.inner.write().credential_store = store;
     }
 
+    /// Injects an explicit [`pawsh_core::HistoryService`] (useful for deterministic testing).
+    pub fn set_history_service(&self, service: Option<Arc<pawsh_core::HistoryService>>) {
+        self.inner.write().history_service = service;
+    }
+
     pub fn sync_services(&self, services: &ServiceRegistry) {
         let mut st = self.inner.write();
         if st.runtime.is_none()
@@ -1039,6 +1048,9 @@ impl CloudSyncCoordinator {
         }
         if let Some(reg) = services.get::<SyncContributorRegistry>() {
             st.sync_contributors = Some(reg);
+        }
+        if let Some(hist) = services.get::<pawsh_core::HistoryService>() {
+            st.history_service = Some(hist);
         }
     }
 
@@ -1464,6 +1476,7 @@ impl CloudSyncCoordinator {
                 None
             };
             st.active = false;
+            st.history_service = None;
             st.lock_and_wipe_session();
             save
         };
@@ -1698,6 +1711,7 @@ impl CloudSyncCoordinator {
             pass,
             snap_provider,
             contributors,
+            history_service,
             cred_store,
             ssh_dir,
             vault_path,
@@ -1733,6 +1747,7 @@ impl CloudSyncCoordinator {
                 pass,
                 snap_provider,
                 st.sync_contributors.clone(),
+                st.history_service.clone(),
                 Arc::clone(&st.credential_store),
                 st.effective_ssh_dir(),
                 st.credentials_vault_path(),
@@ -1766,6 +1781,7 @@ impl CloudSyncCoordinator {
                 &pass,
                 snap_provider.as_ref(),
                 contributors.as_deref(),
+                history_service.as_deref(),
                 Some(cred_store.as_ref()),
                 ssh_dir.as_deref(),
                 base_snap.as_ref(),
@@ -1896,6 +1912,7 @@ impl CloudSyncCoordinator {
             pass,
             snap_provider,
             contributors,
+            history_service,
             cred_store,
             ssh_dir,
             vault_path,
@@ -1930,6 +1947,7 @@ impl CloudSyncCoordinator {
                 pass,
                 snap_provider,
                 st.sync_contributors.clone(),
+                st.history_service.clone(),
                 Arc::clone(&st.credential_store),
                 st.effective_ssh_dir(),
                 st.credentials_vault_path(),
@@ -1962,6 +1980,7 @@ impl CloudSyncCoordinator {
                 &pass,
                 snap_provider.as_ref(),
                 contributors.as_deref(),
+                history_service.as_deref(),
                 Some(cred_store.as_ref()),
                 ssh_dir.as_deref(),
                 true,
@@ -3308,6 +3327,7 @@ pub(crate) async fn execute_push(
         None,
         None,
         None,
+        None,
         force,
         kdf_params,
         kdf_params == KdfParams::PRODUCTION,
@@ -3317,7 +3337,7 @@ pub(crate) async fn execute_push(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "push orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors, and KDF settings"
+    reason = "push orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors/history, and KDF settings"
 )]
 pub(crate) async fn execute_push_full(
     provider: &dyn SyncProvider,
@@ -3325,6 +3345,7 @@ pub(crate) async fn execute_push_full(
     passphrase: &Zeroizing<String>,
     snap_provider: &dyn SettingsSnapshotProvider,
     contributors: Option<&SyncContributorRegistry>,
+    history_service: Option<&pawsh_core::HistoryService>,
     cred_store: Option<&dyn CredentialStore>,
     ssh_dir: Option<&Path>,
     base_snapshot: Option<&SyncDocumentSnapshot>,
@@ -3490,6 +3511,30 @@ pub(crate) async fn execute_push_full(
         BTreeMap::new()
     };
 
+    let history_snapshot = if cfg.scopes.history {
+        let Some(svc) = history_service else {
+            return PushOutcome::Error(
+                "command history service is unavailable for encrypted history sync".to_string(),
+            );
+        };
+        match svc
+            .export_sync_snapshot(
+                pawsh_core::MAX_SYNC_HISTORY_RECORDS,
+                pawsh_core::u64_to_i64_sat(pawsh_core::unix_epoch_ms()),
+            )
+            .await
+        {
+            Ok(snap) => Some(snap),
+            Err(err) => {
+                return PushOutcome::Error(format!(
+                    "failed to export command history for sync: {err}"
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
     let scopes = cfg.scopes;
     let updated_at = Timestamp::now().to_string();
     let next_revision = base_revision.saturating_add(1);
@@ -3525,7 +3570,7 @@ pub(crate) async fn execute_push_full(
                 contrib_map.clone(),
             )?;
 
-            if scopes.encrypted_vault {
+            if scopes.encrypted_vault || scopes.history {
                 let meta = VaultBundleSealMeta {
                     vault_id: PERSONAL_VAULT_ID.to_string(),
                     namespace: PERSONAL_NAMESPACE.to_string(),
@@ -3540,6 +3585,7 @@ pub(crate) async fn execute_push_full(
                 let bundle = seal_vault_bundle(
                     &VaultBundleInput {
                         settings: settings_payload.as_ref(),
+                        history: history_snapshot.as_ref(),
                         credentials: &credentials,
                         ssh_keys: &ssh_keys,
                         contributors: &contrib_map,
@@ -3623,6 +3669,7 @@ pub(crate) async fn execute_pull(
         None,
         None,
         None,
+        None,
         enforce_production_kdf,
     )
     .await
@@ -3635,6 +3682,7 @@ struct DecodedPull {
     revision: u64,
     updated_at: String,
     remote_device: String,
+    history: Option<pawsh_core::HistorySyncSnapshot>,
     credentials: Vec<VaultCredentialItem>,
     ssh_keys: Vec<VaultSshKeyPair>,
     contributors: BTreeMap<String, VaultContributorScopeData>,
@@ -3643,7 +3691,7 @@ struct DecodedPull {
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "pull orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors, and KDF policy"
+    reason = "pull orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors/history, and KDF policy"
 )]
 pub(crate) async fn execute_pull_full(
     provider: &dyn SyncProvider,
@@ -3651,6 +3699,7 @@ pub(crate) async fn execute_pull_full(
     passphrase: &Zeroizing<String>,
     snap_provider: &dyn SettingsSnapshotProvider,
     contributors: Option<&SyncContributorRegistry>,
+    history_service: Option<&pawsh_core::HistoryService>,
     cred_store: Option<&dyn CredentialStore>,
     ssh_dir: Option<&Path>,
     enforce_production_kdf: bool,
@@ -3716,6 +3765,7 @@ pub(crate) async fn execute_pull_full(
                 reload_themes = reload;
             }
 
+            let history = dec.history.take();
             let credentials = std::mem::take(&mut dec.credentials);
             let ssh_keys = std::mem::take(&mut dec.ssh_keys);
             let contributors = std::mem::take(&mut dec.contributors);
@@ -3734,6 +3784,7 @@ pub(crate) async fn execute_pull_full(
                 revision,
                 updated_at,
                 remote_device,
+                history,
                 credentials,
                 ssh_keys,
                 contributors,
@@ -3782,6 +3833,7 @@ pub(crate) async fn execute_pull_full(
             revision,
             updated_at,
             remote_device,
+            history: None,
             credentials: Vec::new(),
             ssh_keys: Vec::new(),
             contributors: BTreeMap::new(),
@@ -3795,6 +3847,33 @@ pub(crate) async fn execute_pull_full(
         Ok(Err(err)) => return PullOutcome::Error(err),
         Err(err) => return PullOutcome::Error(err.to_string()),
     };
+
+    // Apply opted-in encrypted history scope idempotently AFTER AEAD verification succeeded!
+    if scopes.history
+        && let Some(history_snap) = decoded.history
+    {
+        let Some(svc) = history_service else {
+            return PullOutcome::Error(
+                "command history service is unavailable to merge synced history".to_string(),
+            );
+        };
+        match svc.merge_sync_snapshot(history_snap).await {
+            Ok(stats) => {
+                tracing::info!(
+                    incoming = stats.incoming,
+                    inserted = stats.inserted,
+                    deduplicated = stats.deduplicated,
+                    pruned = stats.pruned,
+                    "merged encrypted command history snapshot from cloud sync"
+                );
+            }
+            Err(err) => {
+                return PullOutcome::Error(format!(
+                    "failed to merge synced command history: {err}"
+                ));
+            }
+        }
+    }
 
     // Apply opted-in vault scopes AFTER AEAD verification succeeded!
     if scopes.encrypted_vault
@@ -4102,6 +4181,7 @@ username = "deploy"
             &pass,
             &snap_a,
             None,
+            None,
             Some(&cred_store_a),
             None,
             None,
@@ -4133,6 +4213,7 @@ username = "deploy"
             &Zeroizing::new("wrong-passphrase-abc".to_string()),
             &snap_b,
             None,
+            None,
             Some(&cred_store_b),
             None,
             false,
@@ -4150,6 +4231,7 @@ username = "deploy"
             &cfg_a,
             &pass,
             &snap_b,
+            None,
             None,
             Some(&cred_store_b),
             None,
@@ -4591,5 +4673,292 @@ username = "deploy"
 
         let _ = std::fs::remove_dir_all(&sync_dir);
         let _ = std::fs::remove_dir_all(&dev_root);
+    }
+
+    #[tokio::test]
+    async fn encrypted_history_scope_roundtrip_idempotent_two_machine_merge_and_corrupted_rejection()
+     {
+        use crate::crypto::{VaultAadContext, encrypt_vault_envelope_with_kek};
+        use crate::vault::SCOPE_HISTORY;
+        use pawsh_core::{
+            HistoryPrivacyPolicy, HistoryService, HistoryServiceConfig, NewHistoryEntry,
+        };
+
+        let sync_dir =
+            std::env::temp_dir().join(format!("pawsh-sync-hist-{}", uuid::Uuid::new_v4()));
+        let dev_a_root =
+            std::env::temp_dir().join(format!("pawsh-sync-hista-{}", uuid::Uuid::new_v4()));
+        let dev_b_root =
+            std::env::temp_dir().join(format!("pawsh-sync-histb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dev_a_root).expect("create dev_a");
+        std::fs::create_dir_all(&dev_b_root).expect("create dev_b");
+
+        let rt = tokio::runtime::Handle::current();
+        let make_svc = |root: &Path| {
+            let mut cfg = HistoryServiceConfig::new(
+                root.join("history.redb"),
+                1_000,
+                HistoryPrivacyPolicy::default(),
+            );
+            cfg.import_shell_history_on_first_run = false;
+            HistoryService::start(cfg, &rt)
+        };
+
+        let svc_a = make_svc(&dev_a_root);
+        let svc_b = make_svc(&dev_b_root);
+        svc_a.wait_ready().await;
+        svc_b.wait_ready().await;
+
+        // Machine A records a normal command + a secret-bearing command (redacted via P1.5!).
+        assert!(svc_a.record_async(NewHistoryEntry {
+            raw_command: "cargo test --workspace".to_string(),
+            started_with_space: false,
+            cwd: "/repo/pawsh".to_string(),
+            host: "laptop-a".to_string(),
+            shell: "zsh".to_string(),
+            exit_code: Some(0),
+            duration_ms: Some(420),
+            timestamp_ms: 1_700_000_001_000,
+        }));
+        assert!(svc_a.record_async(NewHistoryEntry {
+            raw_command: "curl -H 'Authorization: Bearer ghp_1234567890abcdef1234567890abcdef1234' https://api.example.com".to_string(),
+            started_with_space: false,
+            cwd: "/repo/pawsh".to_string(),
+            host: "laptop-a".to_string(),
+            shell: "zsh".to_string(),
+            exit_code: Some(0),
+            duration_ms: Some(100),
+            timestamp_ms: 1_700_000_002_000,
+        }));
+        svc_a.flush().await.expect("flush svc_a");
+
+        // Machine B already has its own distinct command plus a duplicate of Machine A's command.
+        assert!(svc_b.record_async(NewHistoryEntry {
+            raw_command: "cargo test --workspace".to_string(),
+            started_with_space: false,
+            cwd: "/repo/pawsh".to_string(),
+            host: "laptop-a".to_string(),
+            shell: "zsh".to_string(),
+            exit_code: Some(0),
+            duration_ms: Some(420),
+            timestamp_ms: 1_700_000_001_000,
+        }));
+        assert!(svc_b.record_async(NewHistoryEntry {
+            raw_command: "git status -sb".to_string(),
+            started_with_space: false,
+            cwd: "/work/app".to_string(),
+            host: "desktop-b".to_string(),
+            shell: "bash".to_string(),
+            exit_code: Some(0),
+            duration_ms: Some(15),
+            timestamp_ms: 1_700_000_003_000,
+        }));
+        svc_b.flush().await.expect("flush svc_b");
+
+        let provider =
+            LocalFolderProvider::new(&sync_dir.to_string_lossy(), "pawsh-hist-sync.json")
+                .expect("folder provider");
+        let pass = Zeroizing::new("history-sync-passphrase-2026".to_string());
+
+        // History scope is strictly opt-in (false by default)!
+        let mut cfg_a = CloudSyncConfig::default();
+        assert!(!cfg_a.scopes.history);
+        cfg_a.scopes.history = true;
+        cfg_a.scopes.core_terminal = false;
+        cfg_a.scopes.appearance = false;
+        cfg_a.scopes.plugins = false;
+        cfg_a.device_name = "laptop-a".to_string();
+
+        let snap_a = MockSnapshotProvider {
+            table: toml::Table::new(),
+            root: dev_a_root.clone(),
+        };
+        let snap_b = MockSnapshotProvider {
+            table: toml::Table::new(),
+            root: dev_b_root.clone(),
+        };
+
+        // 1. Machine A pushes encrypted history-only bundle.
+        let PushOutcome::Pushed {
+            envelope_hash: hash_1,
+            revision: 1,
+            ..
+        } = execute_push_full(
+            &provider,
+            &cfg_a,
+            &pass,
+            &snap_a,
+            None,
+            Some(svc_a.as_ref()),
+            None,
+            None,
+            None,
+            false,
+            KdfParams::TEST_FAST,
+            false,
+        )
+        .await
+        else {
+            panic!("expected history push from machine A to succeed");
+        };
+
+        // Verify remote JSON on disk is encrypted and leaks ZERO plaintext commands or tokens!
+        let on_disk = std::fs::read_to_string(sync_dir.join("pawsh-hist-sync.json"))
+            .expect("read encrypted sync file");
+        assert!(!on_disk.contains("cargo test --workspace"));
+        assert!(!on_disk.contains("ghp_1234567890abcdef1234567890abcdef1234"));
+        assert!(on_disk.contains("\"history\""));
+
+        // 2. Machine B pulls and merges idempotently (no duplicate of `cargo test --workspace`!).
+        let mut cfg_b = cfg_a.clone();
+        cfg_b.device_name = "desktop-b".to_string();
+        let PullOutcome::Pulled { revision: 1, .. } = execute_pull_full(
+            &provider,
+            &cfg_b,
+            &pass,
+            &snap_b,
+            None,
+            Some(svc_b.as_ref()),
+            None,
+            None,
+            false,
+        )
+        .await
+        else {
+            panic!("expected history pull on machine B to succeed");
+        };
+
+        assert_eq!(svc_b.cached_len(), 3);
+        let b_records = svc_b.recent_records(10);
+        assert!(b_records.iter().all(|r| {
+            !r.command
+                .contains("ghp_1234567890abcdef1234567890abcdef1234")
+        }));
+        assert!(b_records.iter().any(|r| {
+            r.command.contains("[REDACTED_GITHUB_TOKEN]")
+                || r.command.contains("[REDACTED_TOKEN]")
+                || r.command.contains("[REDACTED]")
+        }));
+
+        // Repeating the exact same pull MUST produce zero duplicates!
+        let PullOutcome::Pulled { revision: 1, .. } = execute_pull_full(
+            &provider,
+            &cfg_b,
+            &pass,
+            &snap_b,
+            None,
+            Some(svc_b.as_ref()),
+            None,
+            None,
+            false,
+        )
+        .await
+        else {
+            panic!("expected repeated idempotent pull on machine B to succeed");
+        };
+        assert_eq!(svc_b.cached_len(), 3);
+
+        // 3. Machine B pushes merged state back; Machine A pulls -> both converge to 3 records!
+        cfg_b.last_synced_hash = Some(hash_1);
+        cfg_b.last_synced_revision = 1;
+        let PushOutcome::Pushed { revision: 2, .. } = execute_push_full(
+            &provider,
+            &cfg_b,
+            &pass,
+            &snap_b,
+            None,
+            Some(svc_b.as_ref()),
+            None,
+            None,
+            None,
+            false,
+            KdfParams::TEST_FAST,
+            false,
+        )
+        .await
+        else {
+            panic!("expected push from machine B to succeed");
+        };
+
+        let PullOutcome::Pulled { revision: 2, .. } = execute_pull_full(
+            &provider,
+            &cfg_a,
+            &pass,
+            &snap_a,
+            None,
+            Some(svc_a.as_ref()),
+            None,
+            None,
+            false,
+        )
+        .await
+        else {
+            panic!("expected pull on machine A to succeed");
+        };
+        assert_eq!(svc_a.cached_len(), 3);
+
+        // 4. Corrupted history payload inside a legitimately encrypted vault envelope MUST be
+        //    rejected with an explicit error (NEVER silently dropped!).
+        let mut bundle: EncryptedVaultBundle =
+            serde_json::from_str(&on_disk).expect("parse bundle");
+        let salt_bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &bundle.salt_b64)
+                .expect("decode salt");
+        let salt: [u8; 16] = salt_bytes.try_into().expect("salt len 16");
+        let kek = crate::crypto::derive_vault_master_kek(&pass, &salt, bundle.kdf_params)
+            .expect("derive kek");
+        let bad_env = encrypt_vault_envelope_with_kek(
+            b"{\"schema_version\":1,\"snapshot\":{\"schema_version\":1,\"exported_at_ms\":1,\"records\":[{\"id\":1,\"command\":\"   \",\"cwd\":\"/\",\"host\":\"h\",\"shell\":\"sh\",\"exit_code\":0,\"duration_ms\":1,\"timestamp_ms\":1}]}}",
+            &kek,
+            &salt,
+            bundle.kdf_params,
+            VaultAadContext {
+                vault_id: bundle.vault_id.clone(),
+                namespace: bundle.namespace.clone(),
+                scope: SCOPE_HISTORY.to_string(),
+                schema_version: crate::vault::VAULT_HISTORY_SCHEMA_VERSION,
+                revision_id: bundle.revision_id.clone(),
+                revision: bundle.revision,
+                device_id: bundle.device_id.clone(),
+                device_name: bundle.device_name.clone(),
+                updated_at: bundle.updated_at.clone(),
+            },
+            bundle.cipher,
+        )
+        .expect("encrypt malformed history payload");
+        bundle
+            .encrypted_scopes
+            .insert(SCOPE_HISTORY.to_string(), bad_env);
+        let corrupted_bytes = serde_json::to_vec(&bundle).expect("serialize tampered bundle");
+        std::fs::write(sync_dir.join("pawsh-hist-sync.json"), corrupted_bytes)
+            .expect("write corrupted bundle");
+
+        let corrupt_pull = execute_pull_full(
+            &provider,
+            &cfg_b,
+            &pass,
+            &snap_b,
+            None,
+            Some(svc_b.as_ref()),
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert!(
+            matches!(corrupt_pull, PullOutcome::Error(ref msg) if msg.contains("corrupted history payload")),
+            "expected explicit error for corrupted history sync payload"
+        );
+
+        // 5. Coordinator hot-disable clears history_service cleanly.
+        let coord = CloudSyncCoordinator::default();
+        coord.set_history_service(Some(Arc::clone(&svc_a)));
+        assert!(coord.inner.read().history_service.is_some());
+        coord.deactivate_and_lock();
+        assert!(coord.inner.read().history_service.is_none());
+
+        let _ = std::fs::remove_dir_all(&sync_dir);
+        let _ = std::fs::remove_dir_all(&dev_a_root);
+        let _ = std::fs::remove_dir_all(&dev_b_root);
     }
 }

@@ -9,6 +9,9 @@ use super::actions::{
 use super::close_confirm::render_close_confirm_modal;
 use super::command_guard::render_command_guard_modal;
 use super::config_recovery_banner::{ConfigRecoveryBannerProps, render_config_recovery_banner};
+use super::history_overlay::{
+    HistoryOverlayRenderProps, render_clear_history_confirm_modal, render_history_search_overlay,
+};
 use super::services::resolve_titlebar_update_badge;
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
@@ -78,6 +81,17 @@ impl Render for PawshWorkbench {
             self.command_guard_motion
                 .tick_with_cx(window, cx, &self.motion, true);
         let command_guard_phase = self.command_guard_motion.phase();
+        let history_overlay_progress =
+            self.history_overlay_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let history_overlay_phase = self.history_overlay_motion.phase();
+        let clear_history_progress =
+            self.clear_history_confirm_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let clear_history_phase = self.clear_history_confirm_motion.phase();
+        if self.state.settings_open {
+            self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
+        }
         let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.motion);
         let overlay_progress = self.overlay_slot.tick_with_cx(window, cx, &self.motion);
         let notice_progress = self.notice_slot.tick_with_cx(window, cx, &self.motion);
@@ -547,6 +561,8 @@ impl Render for PawshWorkbench {
             || self.overlay_slot.rendered().is_some()
             || close_confirm_phase.is_mounted()
             || (command_guard_phase.is_mounted() && self.command_guard_pending.is_some())
+            || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
+            || clear_history_phase.is_mounted()
             || self.notice_slot.rendered().is_some()
             || update_snap
                 .should_show_toast(&self.state.config.update)
@@ -579,6 +595,10 @@ impl Render for PawshWorkbench {
             || (command_guard_phase.is_mounted()
                 && !command_guard_phase.is_exiting()
                 && self.command_guard_pending.is_some())
+            || (history_overlay_phase.is_mounted()
+                && !history_overlay_phase.is_exiting()
+                && self.history_overlay.is_some())
+            || (clear_history_phase.is_mounted() && !clear_history_phase.is_exiting())
             || has_pane_context_menu;
         if has_interactive_overlay != self.last_has_interactive_overlay {
             self.last_has_interactive_overlay = has_interactive_overlay;
@@ -732,6 +752,36 @@ impl Render for PawshWorkbench {
                     &cb,
                 )
             });
+
+        let history_search_modal = self
+            .history_overlay
+            .as_ref()
+            .filter(|_| history_overlay_phase.is_mounted())
+            .map(|overlay| {
+                let cb = Self::make_history_overlay_callback(cx);
+                let props = HistoryOverlayRenderProps {
+                    state: overlay,
+                    focused_a11y_node,
+                    viewport_size: window.viewport_size(),
+                    presence: (history_overlay_phase, history_overlay_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_history_search_overlay(&props, &cb)
+            });
+
+        let clear_history_modal = clear_history_phase.is_mounted().then(|| {
+            let cb = Self::make_clear_history_confirm_callback(cx);
+            render_clear_history_confirm_modal(
+                focused_a11y_node,
+                (clear_history_phase, clear_history_progress),
+                i18n,
+                &self.theme,
+                self.motion,
+                &cb,
+            )
+        });
 
         // 8. Responsive Simultaneous Panel Clamping: guarantee the terminal viewport never
         //    crushes below `min_center_w` even when SSH sidebar + SFTP right drawer are both open.
@@ -1108,6 +1158,8 @@ impl Render for PawshWorkbench {
                     if !this.state.settings_open
                         && this.state.active_overlay.is_none()
                         && this.state.active_popover.is_none()
+                        && this.history_overlay.is_none()
+                        && !this.clear_history_confirm_open
                         && let Some((pane_id, _)) = this.state.active_pane_and_session()
                         && let Some(desktop) = this.desktop_pane_views.get(&pane_id).cloned()
                     {
@@ -1248,16 +1300,29 @@ impl Render for PawshWorkbench {
             root = root.child(modal);
         }
 
+        if let Some(modal) = history_search_modal {
+            root = root.child(modal);
+        }
+
+        if let Some(modal) = clear_history_modal {
+            root = root.child(modal);
+        }
+
         if !self.ime_marked_text.is_empty() {
-            let anchor = (!self.state.settings_open && self.state.active_overlay.is_none())
-                .then(|| {
-                    self.state
-                        .active_pane_and_session()
-                        .and_then(|(pane_id, _)| self.pane_views.get(&pane_id))
-                        .map(|pane| pane.read(cx).cursor_rect())
-                })
-                .flatten()
-                .filter(|r| r.size.height > px(0.0));
+            let anchor = (!self.state.settings_open
+                && self.state.active_overlay.is_none()
+                && self.history_overlay.is_none()
+                && !self.clear_history_confirm_open
+                && !self.close_confirm_open
+                && self.command_guard_pending.is_none())
+            .then(|| {
+                self.state
+                    .active_pane_and_session()
+                    .and_then(|(pane_id, _)| self.pane_views.get(&pane_id))
+                    .map(|pane| pane.read(cx).cursor_rect())
+            })
+            .flatten()
+            .filter(|r| r.size.height > px(0.0));
             root = root.child(input::render_ime_preedit_overlay(
                 &self.ime_marked_text,
                 anchor,

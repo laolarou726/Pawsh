@@ -10,6 +10,9 @@
 
 ### 新增
 
+- **Pawsh 内置命令历史（`pawsh-core`、`pawsh-config`、`pawsh-term`、`pawsh-app`）**：新增纯 Rust 嵌入式 `redb` 命令历史存储（`history.redb`），支持 OSC 133 自动记录、首次启动后台幂等导入外部 Shell 历史（`zsh` 扩展/多行/元字符编码、`bash`、`fish`、PowerShell）、写入前强制 P1.5 敏感凭据脱敏、前导空格忽略、自定义正则排除规则以及可配置保留上限自动清理（默认 100,000 条）。
+- **Fish 风格行内幽灵文本自动建议（`pawsh-core`、`pawsh-app`）**：基于前缀精确匹配、当前目录/主机加权与频率/近期度排序（自动跳过失败命令），在光标后渲染低干扰行内建议；支持 `Right`/`End` 接受整条、`Alt+Right` 逐词接受、备用屏幕应用自动禁用，并满足全部 4 套高对比度主题的 WCAG AA 可读性标准。
+- **Ctrl+R 模糊历史面板与可选加密云端历史同步域（`pawsh-app`、`pawsh.intellisense`、`pawsh.cloud_sync`）**：新增中英双语 Ctrl+R 搜索浮层，支持当前目录/当前主机/仅失败/时间范围筛选、匹配高亮、完整元数据预览、`Enter` 安全插入（自动清理已有输入并保护多行粘贴）、`Alt+Enter` 经环境隔离危险命令守卫校验后执行、单条删除、清空历史二次确认与 `history.ctrl_r_mode` 模式切换；同时在 IntelliSense 中复用统一历史服务，并在云端同步中提供默认关闭的端到端加密 `history` 同步域（支持多机幂等去重合并）。
 - **自动零配置修改 Shell 集成（`pawsh-config`、`pawsh-term`、`pawsh-app`、`pawsh.command_blocks`）**：新增 `terminal.shell_integration = "auto" | "manual" | "off"`（默认 `"auto"`），通过私有内容哈希运行时脚本与启动注入（`ZDOTDIR`、`--rcfile`、`XDG_DATA_DIRS`、`-NoExit -Command`、`-e`），自动为 **zsh**、**bash**、**fish**、**pwsh** 与 **nushell** 注入内置的 OSC 133（命令边界与退出码）、OSC 7（工作目录）及 OSC 1337（`SetUserVar`）集成，无需改写 `~/.zshrc`、`~/.bashrc`、`config.fish` 或 `$PROFILE`。同时在「偏好设置 → 终端」与命令面板（`core.remove_legacy_shell_integration`）提供可预览的旧版 rc 补丁安全清理工具，并保留 `manual` 手动模式。
 - **可选的 SSH 远程 Shell 集成引导（`pawsh-ssh`、`pawsh.ssh`）**：在 SSH 主机配置中新增按主机开启的 `remote_shell_integration` 选项（关闭 / 内存注入 / 安装到 `~/.config/pawsh`），支持通过短行分块内存注入在远程 zsh/bash 会话中免落盘启用 OSC 133/7/1337 标记，或显式安装远程集成脚本，失败时以双语会话横幅清晰提示。
 - **按终端配置与按 SSH 主机独立外观覆盖（含实时预览）（`pawsh-core`、`pawsh-config`、`pawsh-ssh`、`pawsh-ui`、`pawsh-app`、`pawsh.ssh`、`pawsh.themes`）**：本地终端配置（`[profile_appearances."<id>"]`）与 SSH 主机配置（`SshProfile.appearance`）现已支持按窗格独立覆盖配色主题、字体家族、字号、行高、光标样式与闪烁、窗格不透明度以及背景图片（支持 `~` 路径展开、填充模式与图片不透明度）。未覆盖字段会实时继承全局设置；不同标签页与分屏窗格可同时呈现各自外观，保存或重置为继承时已打开的窗格会即时生效。本地配置外观编辑弹窗（「偏好设置 → 终端」）与 SSH 主机编辑弹窗均内置可折叠外观配置区、嵌入式实时迷你终端预览卡与非阻塞图片选择器（完整版与核心版均可用）。

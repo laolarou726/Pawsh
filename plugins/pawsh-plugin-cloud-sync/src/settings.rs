@@ -713,6 +713,7 @@ pub fn render_settings_tab(
     let s_core = Rc::clone(sink);
     let s_app = Rc::clone(sink);
     let s_plug = Rc::clone(sink);
+    let s_hist = Rc::clone(sink);
     let s_auto = Rc::clone(sink);
 
     let scopes_section = div()
@@ -780,6 +781,26 @@ pub fn render_settings_tab(
                             HostAction::plugin_message(
                                 PLUGIN_ID,
                                 CloudSyncMessage::ToggleScopePlugins,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "cloud-sync-scope-history",
+                        view.msg(CloudSyncKey::ScopeHistory),
+                        cfg.scopes.history,
+                        comp,
+                    )
+                    .subtitle(view.msg(CloudSyncKey::ScopeHistoryDesc))
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_hist(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleScopeHistory,
                             ),
                             window,
                             cx,

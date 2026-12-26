@@ -407,6 +407,7 @@ impl PawshWorkbench {
             .set_scrollback_all(self.state.config.terminal.scrollback_lines);
         self.sessions
             .set_auto_shell_integration(self.state.config.terminal.shell_integration.is_auto());
+        self.sync_history_settings_to_service_and_panes(cx);
         self.resync_keybindings(cx);
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
@@ -1151,6 +1152,7 @@ impl PawshWorkbench {
             .set_scrollback_all(self.state.config.terminal.scrollback_lines);
         self.sessions
             .set_auto_shell_integration(self.state.config.terminal.shell_integration.is_auto());
+        self.sync_history_settings_to_service_and_panes(cx);
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);

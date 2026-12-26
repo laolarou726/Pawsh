@@ -1148,6 +1148,31 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         &["history", "buffer", "lines", "scrollback"],
     );
 
+    push_term(
+        &mut out,
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryEnabledTitle,
+        Some(AppSettingsKey::HistoryEnabledSubtitle),
+        &[
+            AppSettingsKey::HistoryGhostTextTitle.key(),
+            AppSettingsKey::HistoryGhostTextSubtitle.key(),
+            AppSettingsKey::HistoryCtrlRModeTitle.key(),
+            AppSettingsKey::HistoryCtrlRModeIntercept.key(),
+            AppSettingsKey::HistoryCtrlRModeOff.key(),
+            AppSettingsKey::HistoryIgnoreSpaceTitle.key(),
+            AppSettingsKey::HistoryMaxEntriesTitle.key(),
+            AppSettingsKey::HistoryExcludeTitle.key(),
+            AppSettingsKey::HistoryClearTitle.key(),
+            "command history",
+            "ghost text",
+            "ctrl+r",
+            "autosuggestion",
+            "exclude regex",
+            "clear history",
+        ],
+    );
+
     let mut log_kws = vec![
         AppSettingsKey::LoggingEnabled.key().to_string(),
         AppSettingsKey::LoggingLevelError.key().to_string(),

@@ -1232,6 +1232,18 @@ impl PawshWorkbench {
                 self.clear_active_scrollback(cx);
                 return;
             }
+            "core.history_search" => {
+                self.open_history_search_overlay(window, cx);
+                return;
+            }
+            "core.clear_history" => {
+                self.open_clear_history_confirm(window, cx);
+                return;
+            }
+            "core.history_ctrl_r_toggle" => {
+                self.toggle_ctrl_r_mode_command(cx);
+                return;
+            }
             "core.scroll_page_up" => {
                 self.act_scroll_page_up(&ScrollPageUp, window, cx);
                 return;

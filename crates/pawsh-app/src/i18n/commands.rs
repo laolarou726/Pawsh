@@ -474,6 +474,30 @@ pawsh_core::define_catalog! {
             en: "Treat both macOS Option keys as Meta/Alt escape modifiers",
             zh_cn: "将两侧 Option 键均作为 Meta/Alt 转义修饰键",
         },
+        CoreHistorySearchTitle => "core.history_search.title" {
+            en: "Search Command History",
+            zh_cn: "搜索命令历史",
+        },
+        CoreHistorySearchDesc => "core.history_search.desc" {
+            en: "Fuzzy-search Pawsh command history with directory, host, failed, and date filters",
+            zh_cn: "按目录、主机、失败状态与日期模糊搜索 Pawsh 命令历史",
+        },
+        CoreClearHistoryTitle => "core.clear_history.title" {
+            en: "Clear Command History…",
+            zh_cn: "清空命令历史…",
+        },
+        CoreClearHistoryDesc => "core.clear_history.desc" {
+            en: "Permanently remove all recorded commands from Pawsh's local history store",
+            zh_cn: "永久清除 Pawsh 本地历史存储中的所有已记录命令",
+        },
+        CoreHistoryCtrlRToggleTitle => "core.history_ctrl_r_toggle.title" {
+            en: "Toggle Ctrl+R History Interception",
+            zh_cn: "切换 Ctrl+R 历史搜索拦截",
+        },
+        CoreHistoryCtrlRToggleDesc => "core.history_ctrl_r_toggle.desc" {
+            en: "Switch Ctrl+R between Pawsh's fuzzy history overlay and passing through to the shell",
+            zh_cn: "在 Pawsh 模糊历史面板与透传至 Shell 之间切换 Ctrl+R 行为",
+        },
 
         // Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
         CategoryTerminal => "category.terminal" {

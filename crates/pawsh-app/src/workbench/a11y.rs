@@ -73,6 +73,21 @@ pub const A11Y_NODE_PROFILE_EDITOR_CONTENT: A11yNodeId = A11yNodeId(601);
 pub const A11Y_NODE_PROFILE_EDITOR_CANCEL: A11yNodeId = A11yNodeId(602);
 pub const A11Y_NODE_PROFILE_EDITOR_SAVE: A11yNodeId = A11yNodeId(603);
 
+pub const FOCUS_SCOPE_HISTORY_SEARCH: FocusScopeId = FocusScopeId::new(700);
+pub const A11Y_NODE_HISTORY_DIALOG: A11yNodeId = A11yNodeId(700);
+pub const A11Y_NODE_HISTORY_INPUT: A11yNodeId = A11yNodeId(701);
+pub const A11Y_NODE_HISTORY_FILTERS: A11yNodeId = A11yNodeId(702);
+pub const A11Y_NODE_HISTORY_LIST: A11yNodeId = A11yNodeId(703);
+pub const A11Y_NODE_HISTORY_INSERT: A11yNodeId = A11yNodeId(704);
+pub const A11Y_NODE_HISTORY_RUN: A11yNodeId = A11yNodeId(705);
+pub const A11Y_NODE_HISTORY_DELETE: A11yNodeId = A11yNodeId(706);
+pub const A11Y_NODE_HISTORY_CLOSE: A11yNodeId = A11yNodeId(707);
+
+pub const FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM: FocusScopeId = FocusScopeId::new(800);
+pub const A11Y_NODE_CLEAR_HISTORY_DIALOG: A11yNodeId = A11yNodeId(800);
+pub const A11Y_NODE_CLEAR_HISTORY_CANCEL: A11yNodeId = A11yNodeId(801);
+pub const A11Y_NODE_CLEAR_HISTORY_CONFIRM: A11yNodeId = A11yNodeId(802);
+
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
 const PANE_NODE_NAMESPACE: u64 = 1 << 60;
@@ -556,6 +571,100 @@ pub fn push_paste_confirm_modal_scope(
         FocusEntry::new(A11Y_NODE_PASTE_CONFIRM_PASTE, 2, A11yRole::Button),
     ];
     push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_PASTE_CONFIRM, dialog, children, entries)
+}
+
+/// Localized accessible label set for the Ctrl+R Command History fuzzy search modal.
+#[derive(Clone, Copy, Debug)]
+pub struct HistorySearchA11yLabels<'a> {
+    pub title: &'a str,
+    pub search_label: &'a str,
+    pub insert_label: &'a str,
+    pub run_label: &'a str,
+    pub delete_label: &'a str,
+    pub close_label: &'a str,
+}
+
+/// Pushes a blocking Ctrl+R Command History fuzzy search modal focus trap onto `ctrl`.
+pub fn push_history_search_modal_scope(
+    ctrl: &mut A11yController,
+    labels: &HistorySearchA11yLabels<'_>,
+    locale: Locale,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_HISTORY_DIALOG, A11yRole::Dialog, labels.title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_HISTORY_INPUT,
+            A11yRole::TextField,
+            labels.search_label,
+        ),
+        A11yNode::new(A11Y_NODE_HISTORY_FILTERS, A11yRole::Region, labels.title),
+        A11yNode::new(
+            A11Y_NODE_HISTORY_LIST,
+            A11yRole::ListItem,
+            A11yKey::ModalOverlayList.resolve(locale),
+        ),
+        A11yNode::new(
+            A11Y_NODE_HISTORY_INSERT,
+            A11yRole::Button,
+            labels.insert_label,
+        ),
+        A11yNode::new(A11Y_NODE_HISTORY_RUN, A11yRole::Button, labels.run_label),
+        A11yNode::new(
+            A11Y_NODE_HISTORY_DELETE,
+            A11yRole::Button,
+            labels.delete_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_HISTORY_CLOSE,
+            A11yRole::Button,
+            labels.close_label,
+        ),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_HISTORY_INPUT, 0, A11yRole::TextField),
+        FocusEntry::new(A11Y_NODE_HISTORY_FILTERS, 1, A11yRole::Region),
+        FocusEntry::new(A11Y_NODE_HISTORY_LIST, 2, A11yRole::ListItem),
+        FocusEntry::new(A11Y_NODE_HISTORY_INSERT, 3, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_HISTORY_RUN, 4, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_HISTORY_DELETE, 5, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_HISTORY_CLOSE, 6, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_HISTORY_SEARCH, dialog, children, entries)
+}
+
+/// Pushes a blocking Clear Command History confirmation modal focus trap onto `ctrl`.
+pub fn push_clear_history_confirm_modal_scope(
+    ctrl: &mut A11yController,
+    title: &str,
+    cancel_label: &str,
+    confirm_label: &str,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_CLEAR_HISTORY_DIALOG, A11yRole::Dialog, title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_CLEAR_HISTORY_CANCEL,
+            A11yRole::Button,
+            cancel_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_CLEAR_HISTORY_CONFIRM,
+            A11yRole::Button,
+            confirm_label,
+        ),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_CLEAR_HISTORY_CANCEL, 0, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_CLEAR_HISTORY_CONFIRM, 1, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(
+        ctrl,
+        FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM,
+        dialog,
+        children,
+        entries,
+    )
 }
 
 /// Pops `scope_id` from `ctrl`'s [`FocusTrapManager`], removes `dialog_node_id` from [`A11yTree`],

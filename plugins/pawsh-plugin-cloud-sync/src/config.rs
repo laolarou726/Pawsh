@@ -70,6 +70,8 @@ pub struct SyncScopes {
     /// Plugin enable/disable map and all other plugin settings (SSH host metadata, tab groups,
     /// highlighter rules, command blocks, notifications, search defaults, etc.).
     pub plugins: bool,
+    /// Explicit opt-in end-to-end encrypted Pawsh command history sync scope (`false` by default).
+    pub history: bool,
     /// Explicit opt-in zero-knowledge Encrypted Vault scope (SSH credentials, opt-in SSH key
     /// pairs, and external plugin `SyncContributor` scopes such as snippets & triggers).
     pub encrypted_vault: bool,
@@ -89,6 +91,7 @@ impl Default for SyncScopes {
             core_terminal: true,
             appearance: true,
             plugins: true,
+            history: false,
             encrypted_vault: false,
             vault_ssh_credentials: true,
             vault_ssh_keys: false,
@@ -100,7 +103,7 @@ impl Default for SyncScopes {
 impl SyncScopes {
     #[must_use]
     pub fn as_labels(self) -> Vec<String> {
-        let mut out = Vec::with_capacity(6);
+        let mut out = Vec::with_capacity(7);
         if self.core_terminal {
             out.push("core_terminal".to_string());
         }
@@ -109,6 +112,9 @@ impl SyncScopes {
         }
         if self.plugins {
             out.push("plugins".to_string());
+        }
+        if self.history {
+            out.push("history".to_string());
         }
         if self.encrypted_vault {
             out.push("encrypted_vault".to_string());
@@ -127,7 +133,11 @@ impl SyncScopes {
 
     #[inline]
     pub const fn any_selected(self) -> bool {
-        self.core_terminal || self.appearance || self.plugins || self.encrypted_vault
+        self.core_terminal
+            || self.appearance
+            || self.plugins
+            || self.history
+            || self.encrypted_vault
     }
 
     #[inline]

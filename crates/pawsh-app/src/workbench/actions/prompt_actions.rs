@@ -34,9 +34,11 @@ pub fn encode_rerun_command_bytes(command: &str) -> Vec<u8> {
 
 impl PawshWorkbench {
     #[inline]
-    fn prompt_action_blocked_by_modal(&self) -> bool {
+    pub(crate) fn prompt_action_blocked_by_modal(&self) -> bool {
         self.close_confirm_open
             || self.command_guard_pending.is_some()
+            || self.history_overlay.is_some()
+            || self.clear_history_confirm_open
             || self.state.active_overlay.is_some()
             || self.state.settings_open
     }

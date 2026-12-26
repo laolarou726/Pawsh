@@ -5,6 +5,7 @@
 pub mod canvas;
 pub mod effects;
 pub mod font_plan;
+pub mod ghost_text;
 pub mod graphics;
 pub mod hyperlinks;
 pub mod input;
@@ -287,6 +288,13 @@ pub struct TerminalPaneView {
     // P1.8 Motion-aware per-pane visual bell highlight (0 timers / 0 elements when idle)
     visual_bell: visual_bell::VisualBellState,
     visual_bell_task: Option<Task<()>>,
+
+    // P2.4 Pawsh command history fish-style inline ghost text state
+    history_service: Option<Arc<pawsh_core::HistoryService>>,
+    ghost_text_enabled: bool,
+    history_host: String,
+    active_ghost: Option<pawsh_core::GhostSuggestion>,
+    last_ghost_key: Option<(u64, u64)>,
 }
 
 impl TerminalPaneView {
@@ -409,6 +417,11 @@ impl TerminalPaneView {
             cursor_trail_task: None,
             visual_bell: visual_bell::VisualBellState::default(),
             visual_bell_task: None,
+            history_service: None,
+            ghost_text_enabled: true,
+            history_host: "local".to_string(),
+            active_ghost: None,
+            last_ghost_key: None,
         };
         view.sync_blink_timer(cx);
         view
@@ -682,6 +695,165 @@ impl TerminalPaneView {
         self.search_available
     }
 
+    /// Attaches Pawsh's shared command [`pawsh_core::HistoryService`] for fish-style inline
+    /// ghost text autosuggestions.
+    pub fn set_history_service(
+        &mut self,
+        service: Option<Arc<pawsh_core::HistoryService>>,
+        host: impl Into<String>,
+        ghost_text_enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_service = service;
+        self.history_host = host.into();
+        self.ghost_text_enabled = ghost_text_enabled;
+        self.last_ghost_key = None;
+        if !ghost_text_enabled {
+            self.active_ghost = None;
+        }
+        cx.notify();
+    }
+
+    /// Enables or disables fish-style inline ghost text on this pane.
+    pub fn set_ghost_text_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.ghost_text_enabled != enabled {
+            self.ghost_text_enabled = enabled;
+            self.last_ghost_key = None;
+            if !enabled {
+                self.active_ghost = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Returns the currently displayed ghost-text suffix, if any.
+    #[inline]
+    #[must_use]
+    pub fn active_ghost_suffix(&self) -> Option<&str> {
+        self.active_ghost.as_ref().map(|g| g.suffix.as_str())
+    }
+
+    /// Recomputes fish-style ghost text from the active prompt buffer when `(snapshot.generation,
+    /// history_revision)` advances. Strictly suppressed in alt-screen, scrollback, Vi/Hints/Paste
+    /// modes, unfocused panes, or when the cursor is not at the end of the prompt line.
+    fn refresh_ghost_text(&mut self) {
+        if !self.ghost_text_enabled
+            || !self.is_focused
+            || !self.is_visible
+            || self.in_alt_screen()
+            || self.has_pending_paste()
+            || self.is_hints_mode()
+            || self.is_vi_mode()
+            || self.snapshot.display_offset > 0
+            || !self.snapshot.cursor.visible
+        {
+            self.active_ghost = None;
+            self.last_ghost_key = None;
+            return;
+        }
+
+        let (Some(service), Some(worker)) = (&self.history_service, &self.worker) else {
+            self.active_ghost = None;
+            return;
+        };
+
+        let key = (self.snapshot.generation, service.revision());
+        if self.last_ghost_key == Some(key) {
+            return;
+        }
+        self.last_ghost_key = Some(key);
+
+        let Some(prompt) = worker.active_prompt_snapshot_any() else {
+            self.active_ghost = None;
+            return;
+        };
+        let cursor_at_end = prompt.line_after_cursor.is_empty();
+        if !cursor_at_end || prompt.input.trim().is_empty() || prompt.input.starts_with(' ') {
+            self.active_ghost = None;
+            return;
+        }
+
+        let cwd = self
+            .snapshot
+            .cwd
+            .as_deref()
+            .or(prompt.cwd_hint.as_deref())
+            .or_else(|| worker.cached_working_directory().as_deref().map(|_| ""))
+            .filter(|s| !s.is_empty());
+        let cached_os_cwd = if cwd.is_none() {
+            worker.cached_working_directory()
+        } else {
+            None
+        };
+        let effective_cwd = cwd.or(cached_os_cwd.as_deref());
+        let now_ms = i64::try_from(pawsh_core::unix_epoch_ms()).unwrap_or(i64::MAX);
+
+        self.active_ghost = service.ghost_suggestion(&pawsh_core::GhostTextContext {
+            prompt_input: &prompt.input,
+            cursor_at_end,
+            in_alt_screen: false,
+            cwd: effective_cwd,
+            host: Some(self.history_host.as_str()),
+            now_ms,
+        });
+    }
+
+    /// Attempts to accept active fish-style ghost text on `Right`, `End` (full suffix) or
+    /// `Alt+Right` (next word). Returns the accepted text sent to the PTY if handled, or `None`
+    /// so the keystroke falls through normally to the PTY (always `None` in alt-screen or mid-line).
+    pub fn try_accept_ghost_key(
+        &mut self,
+        keystroke: &gpui_kit::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if !self.ghost_text_enabled
+            || !self.is_focused
+            || self.in_alt_screen()
+            || self.has_pending_paste()
+            || self.is_hints_mode()
+            || self.is_vi_mode()
+            || self.snapshot.display_offset > 0
+        {
+            return None;
+        }
+        self.refresh_ghost_text();
+        let kind = ghost_text::resolve_ghost_key_accept(
+            keystroke,
+            self.in_alt_screen(),
+            self.active_ghost.is_some(),
+        )?;
+
+        // Double-check cursor is still at EOL before stealing Right/End from the PTY.
+        let cursor_at_end = self
+            .worker
+            .as_ref()
+            .and_then(SessionWorkerHandle::active_prompt_snapshot_any)
+            .is_some_and(|p| p.line_after_cursor.is_empty());
+        if !cursor_at_end {
+            self.active_ghost = None;
+            return None;
+        }
+
+        let suggestion = self.active_ghost.as_ref()?;
+        let (accepted_slice, rest_slice) =
+            ghost_text::split_ghost_acceptance(&suggestion.suffix, kind);
+        if accepted_slice.is_empty() {
+            return None;
+        }
+        let accepted = accepted_slice.to_string();
+        let remaining = rest_slice.to_string();
+
+        self.send_input_raw(&TerminalInputEvent::Text(accepted.clone()), cx);
+        if remaining.is_empty() {
+            self.active_ghost = None;
+        } else if let Some(ref mut ghost) = self.active_ghost {
+            ghost.suffix = remaining;
+        }
+        self.last_ghost_key = None;
+        cx.notify();
+        Some(accepted)
+    }
+
     /// Triggers a lightweight repaint when search highlights for this session update.
     #[allow(
         clippy::unused_self,
@@ -701,6 +873,7 @@ impl TerminalPaneView {
             self.reconcile_external_snapshot_scroll();
             self.sync_workbench_overlays_if_changed(cx);
             self.emit_a11y_snapshot_if_active(cx);
+            self.refresh_ghost_text();
             cx.notify();
         }
     }
@@ -1359,6 +1532,26 @@ impl TerminalPaneView {
         self.send_input_raw(event, cx);
     }
 
+    /// Returns `true` when the active session has bracketed paste mode (`DECSET 2004`) enabled.
+    #[inline]
+    #[must_use]
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|w| w.mode_flags().contains(TerminalModeFlags::BRACKETED_PASTE))
+    }
+
+    /// Sends an input event directly to the PTY without triggering the interactive multi-line
+    /// paste confirmation dialog (used when Ctrl+R History Search explicitly inserts a chosen
+    /// command via `TerminalInputEvent::Paste` so bracketed paste protects multiline lines).
+    pub fn send_input_bypassing_paste_guard(
+        &mut self,
+        event: &TerminalInputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_input_raw(event, cx);
+    }
+
     fn send_input_raw(&mut self, event: &TerminalInputEvent, cx: &mut Context<Self>) {
         let Some(worker) = self.worker.clone() else {
             return;
@@ -1671,6 +1864,12 @@ impl Render for TerminalPaneView {
             self.sync_blink_timer(cx);
         }
         self.emit_a11y_snapshot_if_active(cx);
+        self.refresh_ghost_text();
+        let active_ghost_text = self
+            .active_ghost
+            .as_ref()
+            .filter(|g| !g.suffix.is_empty())
+            .map(|g| SharedString::from(g.suffix.clone()));
 
         // Advance sub-pixel terminal smooth-scroll axis when animating (skipping if parent
         // workbench already advanced this exact frame via `advance_scroll_for_frame`).
@@ -1872,6 +2071,7 @@ impl Render for TerminalPaneView {
         .cursor_trail(cursor_trail_samples)
         .visible_images(visible_images)
         .graphics_cache(Rc::clone(&self.graphics_cache))
+        .ghost_text(active_ghost_text)
         .scrollbar_right_inset(scrollbar_right_inset)
         .scrollbar_opacity(scrollbar_alpha)
         .scrollbar_width(scrollbar_width)

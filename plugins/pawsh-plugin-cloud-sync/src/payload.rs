@@ -38,6 +38,8 @@ pub struct SyncPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins_enabled: Option<BTreeMap<String, bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance_plugin_settings: Option<BTreeMap<String, serde_json::Value>>,
@@ -63,6 +65,7 @@ pub fn export_payload(
         exported_at,
         terminal: None,
         ui: None,
+        history: None,
         plugins_enabled: None,
         appearance_plugin_settings: None,
         other_plugin_settings: None,
@@ -75,6 +78,9 @@ pub fn export_payload(
         }
         if let Some(ui) = current_config.get("ui") {
             payload.ui = Some(toml_to_json(ui)?);
+        }
+        if let Some(hist) = current_config.get("history") {
+            payload.history = Some(toml_to_json(hist)?);
         }
     }
 
@@ -155,6 +161,9 @@ pub fn merge_payload_into_config(
         }
         if let Some(ui) = &payload.ui {
             merged.insert("ui".to_string(), json_to_toml(ui)?);
+        }
+        if let Some(hist) = &payload.history {
+            merged.insert("history".to_string(), json_to_toml(hist)?);
         }
     }
 

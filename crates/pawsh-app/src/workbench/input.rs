@@ -321,6 +321,18 @@ impl PawshWorkbench {
             return;
         }
 
+        // -1.5 Blocking Clear Command History confirmation modal
+        if self.clear_history_confirm_open {
+            self.handle_clear_history_confirm_key_down(event, window, cx);
+            return;
+        }
+
+        // -1.25 Blocking Ctrl+R Command History fuzzy search modal
+        if self.history_overlay.is_some() {
+            self.handle_history_overlay_key_down(event, window, cx);
+            return;
+        }
+
         // -1. Blocking dangerous-command confirmation modal (`P0.5`) intercepts ALL keystrokes
         //     before IME/terminal routing so nothing leaks into protected PROD/STAGING sessions.
         if self.command_guard_pending.is_some() {
@@ -674,6 +686,14 @@ impl PawshWorkbench {
             return;
         }
         if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.history_exclude_focused
+            && self.handle_core_history_exclude_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
             && self.state.active_settings_tab == TAB_KEYBINDINGS
             && self.state.keybindings_ui.search_focused
             && self.handle_core_keybindings_search_key(ks, cx)
@@ -917,6 +937,42 @@ impl PawshWorkbench {
                     )
                 };
 
+                // P2.4 Ctrl+R Pawsh fuzzy command history overlay (primary screen only; never
+                // intercepts inside alt-screen apps like vim/less/htop or when ctrl_r_mode = off).
+                if !pane_in_mode
+                    && !in_alt_screen
+                    && self.state.config.history.ctrl_r_mode == pawsh_config::CtrlRMode::Intercept
+                    && ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.platform
+                    && ks.key.eq_ignore_ascii_case("r")
+                {
+                    cx.stop_propagation();
+                    self.open_history_search_overlay(window, cx);
+                    return;
+                }
+
+                // P2.4 Fish-style ghost text acceptance (`Right` / `End` full suffix, `Alt+Right`
+                // next word) ONLY when active, cursor at EOL, and NOT in alt-screen.
+                if !pane_in_mode
+                    && !in_alt_screen
+                    && self.state.config.history.ghost_text_enabled
+                    && let Some(accepted) =
+                        pane.update(cx, |pane, cx| pane.try_accept_ghost_key(ks, cx))
+                {
+                    cx.stop_propagation();
+                    self.command_line_tracker.push_text(session_id, &accepted);
+                    self.notify_intellisense_input(
+                        session_id,
+                        pane_id,
+                        TerminalInputKind::Text,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+
                 // P0.5 Production Dangerous-Command Protection: intercept Enter on primary screen
                 // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT` and no
                 // in-pane interactive modal/mode owns the Enter key.
@@ -989,29 +1045,36 @@ impl PawshWorkbench {
                         && let Some(ref ev) = input_ev
                     {
                         if !in_alt_screen && is_plain_enter_input(ev) {
-                            let submitted_cmd = pane
+                            let raw_submitted = pane
                                 .read(cx)
                                 .active_prompt_snapshot()
-                                .map(|snap| snap.input.trim().to_string())
-                                .filter(|s| !s.is_empty())
+                                .map(|snap| snap.input.to_string())
+                                .filter(|s| !s.trim().is_empty())
                                 .or_else(|| {
                                     self.command_line_tracker
-                                        .current_line(session_id)
+                                        .raw_current_line(session_id)
                                         .map(ToString::to_string)
                                 });
-                            if let Some(cmd) = submitted_cmd
-                                && let Some(meta) = self.state.sessions.get_mut(&session_id)
-                                && meta.target.is_local()
-                                && !meta.has_osc133
-                                && pawsh_core::parse_interactive_remote_command(&cmd).is_some_and(
-                                    |ctx| {
-                                        !ctx.target_candidates.is_empty()
-                                            || !ctx.secondary_candidates.is_empty()
-                                    },
-                                )
-                            {
-                                meta.last_submitted_remote_command = Some(cmd);
-                                self.fg_cmd_poll_notify.notify_one();
+                            if let Some(raw_cmd) = raw_submitted {
+                                let trimmed_cmd = raw_cmd.trim().to_string();
+                                if let Some(meta) = self.state.sessions.get_mut(&session_id) {
+                                    meta.last_submitted_raw_command = Some(raw_cmd);
+                                    if meta.target.is_local()
+                                        && !meta.has_osc133
+                                        && pawsh_core::parse_interactive_remote_command(
+                                            &trimmed_cmd,
+                                        )
+                                        .is_some_and(
+                                            |ctx| {
+                                                !ctx.target_candidates.is_empty()
+                                                    || !ctx.secondary_candidates.is_empty()
+                                            },
+                                        )
+                                    {
+                                        meta.last_submitted_remote_command = Some(trimmed_cmd);
+                                        self.fg_cmd_poll_notify.notify_one();
+                                    }
+                                }
                             }
                         }
                         // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
@@ -1037,6 +1100,8 @@ impl PawshWorkbench {
     /// Kitty keyboard protocol `REPORT_EVENT_TYPES` and VNC/RDP sessions receive key releases cleanly.
     pub fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.command_guard_pending.is_some()
+            || self.history_overlay.is_some()
+            || self.clear_history_confirm_open
             || self.close_confirm_open
             || self.profile_editor.is_some()
             || self.state.settings_open
@@ -1058,7 +1123,7 @@ impl PawshWorkbench {
         }
     }
 
-    fn notify_intellisense_input(
+    pub(super) fn notify_intellisense_input(
         &mut self,
         session_id: SessionId,
         pane_id: pawsh_core::PaneId,
@@ -1096,7 +1161,13 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if text.is_empty() || self.close_confirm_open {
+        if text.is_empty() || self.close_confirm_open || self.clear_history_confirm_open {
+            return;
+        }
+
+        // -1.5 Ctrl+R fuzzy history search query input
+        if self.history_overlay.is_some() {
+            self.handle_history_overlay_committed_text(text, cx);
             return;
         }
 
@@ -1209,6 +1280,21 @@ impl PawshWorkbench {
                 self.state.terminal_ui.working_dir_dirty = true;
                 self.state.terminal_ui.working_dir_error = None;
                 self.state.terminal_ui.working_dir_status = None;
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.history_exclude_focused
+        {
+            if self
+                .state
+                .terminal_ui
+                .history_exclude_input
+                .insert_single_line(text)
+            {
+                self.state.terminal_ui.history_exclude_error = None;
                 cx.notify();
             }
             return;
@@ -1693,6 +1779,63 @@ impl PawshWorkbench {
                     window,
                     cx,
                 );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_history_exclude_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .history_exclude_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged => {
+                self.state.terminal_ui.history_exclude_error = None;
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.history_exclude_focused = false;
+                self.state
+                    .terminal_ui
+                    .history_exclude_input
+                    .collapse_selection();
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let raw = self
+                    .state
+                    .terminal_ui
+                    .history_exclude_input
+                    .text()
+                    .trim()
+                    .to_string();
+                if !raw.is_empty() {
+                    self.handle_terminal_advanced_action(
+                        &TerminalAdvancedAction::AddHistoryExcludePattern(raw),
+                        window,
+                        cx,
+                    );
+                }
                 true
             }
             _ => false,

@@ -174,6 +174,7 @@ impl PawshWorkbench {
             workspace_hub,
             log_runtime,
             updater,
+            history_service,
             initial_shared_rev,
             initial_locale_rev,
             initial_appearance_rev,
@@ -193,6 +194,7 @@ impl PawshWorkbench {
                 Arc::clone(&shared.workspace_hub),
                 Arc::clone(&shared.log_runtime),
                 Arc::clone(&shared.updater),
+                Arc::clone(&shared.history_service),
                 shared.revision,
                 shared.locale_revision,
                 shared.appearance_revision,
@@ -211,12 +213,23 @@ impl PawshWorkbench {
                 &config.update,
                 true,
             );
+            let fallback_history = if cx.is_test() {
+                pawsh_core::HistoryService::in_memory_seeded(Vec::new())
+            } else {
+                let history_cfg = pawsh_core::HistoryServiceConfig::new(
+                    pawsh_core::history::store::default_history_db_path(config_store.root_dir()),
+                    config.history.max_entries,
+                    config.history.to_privacy_policy(),
+                );
+                pawsh_core::HistoryService::start(history_cfg, mgr.runtime().handle())
+            };
             (
                 mgr,
                 rx,
                 Arc::new(WorkspaceHubState::new()),
                 LogRuntime::noop(log_dir, config.logging.enabled),
                 fallback_updater,
+                fallback_history,
                 0,
                 0,
                 0,
@@ -277,6 +290,7 @@ impl PawshWorkbench {
                     snapshot: Arc::clone(&keybindings_snapshot_mirror),
                 });
             services.register_core(Arc::new(kb_provider));
+            services.register_core(Arc::clone(&history_service));
         }
 
         // Apply session-scoped CLI plugin overrides cleanly without permanently overwriting config.toml
@@ -598,6 +612,10 @@ impl PawshWorkbench {
         let settings_motion = PresenceController::for_overlay(state.settings_open, &motion);
         let close_confirm_motion = PresenceController::for_overlay(false, &motion);
         let command_guard_motion = PresenceController::for_overlay(false, &motion);
+        let history_overlay_motion = PresenceController::for_overlay(false, &motion);
+        let clear_history_confirm_motion = PresenceController::for_overlay(false, &motion);
+        state.terminal_ui.history_settings_snapshot = state.config.history.clamped();
+        state.terminal_ui.history_entry_count = history_service.cached_len();
         let should_own_quake_visor = state.config.window.quake.enabled
             && !any_other_workbench_visor_active(window.window_handle(), cx);
         let quake_controller = QuakeWindowController::new(should_own_quake_visor);
@@ -1371,6 +1389,11 @@ impl PawshWorkbench {
             command_guard_motion,
             profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
+            history_service,
+            history_overlay: None,
+            history_overlay_motion,
+            clear_history_confirm_open: false,
+            clear_history_confirm_motion,
             quake_controller,
             window_alive,
             system_tray,

@@ -2264,6 +2264,7 @@ pub(crate) struct CommandBlockTracker {
     next_id: u64,
     collapsed_count: usize,
     pending_events: Vec<(CommandBlockId, Osc133Marker)>,
+    leading_space_blocks: Vec<CommandBlockId>,
     cwd: Option<Arc<str>>,
     cwd_dirty: bool,
     active_prompt_has_b: bool,
@@ -2285,6 +2286,7 @@ impl CommandBlockTracker {
             next_id: 1,
             collapsed_count: 0,
             pending_events: Vec::new(),
+            leading_space_blocks: Vec::new(),
             cwd: None,
             cwd_dirty: false,
             active_prompt_has_b: false,
@@ -2305,6 +2307,7 @@ impl CommandBlockTracker {
         self.blocks.clear();
         self.collapsed_count = 0;
         self.pending_events.clear();
+        self.leading_space_blocks.clear();
         self.active_prompt_has_b = false;
         self.cached_prompt_marks = empty_prompt_marks();
         self.prompt_marks_dirty = false;
@@ -2377,7 +2380,7 @@ impl CommandBlockTracker {
         extract_cmd: F,
     ) -> Option<CommandBlockId>
     where
-        F: FnOnce(u64, u16, u64, u16) -> String,
+        F: FnOnce(u64, u16, u64, u16) -> (String, bool),
     {
         let now = now_unix_ms();
 
@@ -2476,19 +2479,22 @@ impl CommandBlockTracker {
                 Some(id)
             }
             Osc133Marker::CommandExecuted => {
-                let id = if let Some(last) = self.blocks.last_mut()
+                let (id, started_with_space) = if let Some(last) = self.blocks.last_mut()
                     && last.state == CommandBlockState::Prompting
                 {
-                    let extracted = extract_cmd(
+                    let (extracted, grid_leading_space) = extract_cmd(
                         last.command_start_abs_line,
                         last.command_start_col,
                         cursor_abs_line,
                         cursor_col,
                     );
-                    last.command_text = if extracted.is_empty() {
-                        cmdline_hint.unwrap_or_default()
+                    let leading_space = if extracted.is_empty() {
+                        let space = cmdline_hint.as_deref().is_some_and(|s| s.starts_with(' '));
+                        last.command_text = cmdline_hint.map_or_default(|s| s.trim().to_string());
+                        space
                     } else {
-                        extracted
+                        last.command_text = extracted;
+                        grid_leading_space
                     };
                     last.output_start_abs_line = Some(if cursor_col > 0 {
                         cursor_abs_line.saturating_add(1)
@@ -2497,9 +2503,10 @@ impl CommandBlockTracker {
                     });
                     last.state = CommandBlockState::Running;
                     last.started_at_unix_ms = now;
-                    last.id
+                    (last.id, leading_space)
                 } else {
                     // Shell emitted `C` directly without `A`/`B`.
+                    let leading_space = cmdline_hint.as_deref().is_some_and(|s| s.starts_with(' '));
                     let id = self.alloc_block_id();
                     self.blocks.push(CommandBlock {
                         id,
@@ -2508,7 +2515,7 @@ impl CommandBlockTracker {
                         command_start_col: 0,
                         output_start_abs_line: Some(cursor_abs_line),
                         end_abs_line: None,
-                        command_text: cmdline_hint.unwrap_or_default(),
+                        command_text: cmdline_hint.map_or_default(|s| s.trim().to_string()),
                         cwd: self.cwd.as_deref().map(ToOwned::to_owned),
                         state: CommandBlockState::Running,
                         started_at_unix_ms: now,
@@ -2517,8 +2524,11 @@ impl CommandBlockTracker {
                         collapsed: false,
                     });
                     self.enforce_cap();
-                    id
+                    (id, leading_space)
                 };
+                if started_with_space {
+                    self.leading_space_blocks.push(id);
+                }
                 self.active_prompt_has_b = false;
                 self.mark_prompt_marks_dirty();
                 self.pending_events.push((id, marker));
@@ -2574,6 +2584,28 @@ impl CommandBlockTracker {
             .map(|idx| &self.blocks[idx])
     }
 
+    /// Returns `true` if `id`'s raw entered command line began with an ASCII space `' '`
+    /// (used by Pawsh's command history `ignore_space_prefix` privacy control).
+    #[inline]
+    pub(crate) fn block_started_with_space(&self, id: CommandBlockId) -> bool {
+        self.leading_space_blocks
+            .binary_search_by_key(&id.0, |b| b.0)
+            .is_ok()
+    }
+
+    fn prune_leading_space_markers(&mut self) {
+        if let Some(first_id) = self.blocks.first().map(|b| b.id.0) {
+            let drop_n = self
+                .leading_space_blocks
+                .partition_point(|b| b.0 < first_id);
+            if drop_n > 0 {
+                self.leading_space_blocks.drain(..drop_n);
+            }
+        } else {
+            self.leading_space_blocks.clear();
+        }
+    }
+
     pub(crate) fn set_collapsed(&mut self, id: CommandBlockId, collapsed: bool) -> bool {
         let Ok(idx) = self.blocks.binary_search_by_key(&id.0, |b| b.id.0) else {
             return false;
@@ -2626,6 +2658,7 @@ impl CommandBlockTracker {
                 }
             }
             self.mark_prompt_marks_dirty();
+            self.prune_leading_space_markers();
         }
     }
 
@@ -2650,6 +2683,7 @@ impl CommandBlockTracker {
                 }
             }
             self.mark_prompt_marks_dirty();
+            self.prune_leading_space_markers();
         }
     }
 
@@ -2798,6 +2832,7 @@ impl CommandBlockTracker {
                     self.collapsed_count = self.collapsed_count.saturating_sub(1);
                 }
             }
+            self.prune_leading_space_markers();
         }
     }
 }
