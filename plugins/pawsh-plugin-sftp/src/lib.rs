@@ -13,7 +13,9 @@ pub mod conflict;
 pub mod i18n;
 pub mod modals;
 pub mod preview;
+pub mod settings_tab;
 pub mod state;
+mod transfer_ops;
 pub mod transfers;
 pub mod view;
 
@@ -51,7 +53,8 @@ use pawsh_core::{ConnectionState, Osc133Marker, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, TitlebarSlot,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{Badge, ButtonVariant, IconButton, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
@@ -72,12 +75,16 @@ pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 /// Workspace view identifier handled by `UiPlugin::render_workspace_view`.
 pub const VIEW_ID_SFTP: &str = "sftp";
 
+/// Preferences tab identifier handled by `UiPlugin::render_settings_tab`.
+pub const TAB_SFTP: &str = "sftp";
+
 pub const CMD_TOGGLE_DRAWER: &str = "sftp.toggle_drawer";
 pub const CMD_OPEN_TAB: &str = "sftp.open_tab";
 pub const CMD_OPEN_WINDOW: &str = "sftp.open_window";
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::WORKSPACE_VIEW
     .union(PluginCapabilities::TITLEBAR_UI)
+    .union(PluginCapabilities::SETTINGS_UI)
     .union(PluginCapabilities::COMMANDS)
     .union(PluginCapabilities::KEYBINDINGS)
     .union(PluginCapabilities::SESSION_HOOKS)
@@ -659,6 +666,34 @@ impl SftpUiPlugin {
                         .spawn_attach_bound(SftpInstanceKey::BoundDrawer, sid);
                 }
                 vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetRequestTimeoutSecs(secs) => {
+                let cfg = self.shared.set_request_timeout_secs(secs);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::SetConflictPolicy(policy) => {
+                let cfg = self.shared.set_conflict_policy(policy);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::SetAutoUploadEditedFiles(enabled) => {
+                let cfg = self.shared.set_auto_upload_edited_files(enabled);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::SetShowHiddenGlobal(show) => {
+                let cfg = self.shared.set_show_hidden_global(show);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::SetFollowActiveSshGlobal(follow) => {
+                let cfg = self.shared.set_follow_active_ssh_global(follow);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::SetFollowTerminalCwdGlobal(follow) => {
+                let cfg = self.shared.set_follow_terminal_cwd_global(follow);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::ResetSettingsDefaults => {
+                let cfg = self.shared.reset_settings_to_defaults();
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
         }
     }
@@ -1368,6 +1403,57 @@ impl UiPlugin for SftpUiPlugin {
             sink,
         ))
     }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        vec![SettingsTabDescriptor {
+            id: TAB_SFTP.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label: SftpKey::SettingsTabLabel.key().to_string(),
+            icon_path: Some(IconName::FolderSync.asset_path().to_string()),
+            priority: 67,
+        }]
+    }
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        if !self.shared.is_active() {
+            return Vec::new();
+        }
+        vec![
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsTimeoutTitle.key())
+                .with_section(SftpKey::SettingsSectionConnection.key())
+                .with_description(SftpKey::SettingsTimeoutSubtitle.key())
+                .with_keywords(["sftp", "timeout", "request", "hang"]),
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsConflictTitle.key())
+                .with_section(SftpKey::SettingsSectionBehavior.key())
+                .with_description(SftpKey::SettingsConflictSubtitle.key())
+                .with_keywords(["sftp", "conflict", "overwrite", "rename"]),
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsFollowSshTitle.key())
+                .with_section(SftpKey::SettingsSectionBehavior.key())
+                .with_description(SftpKey::SettingsFollowSshSubtitle.key()),
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsFollowCwdTitle.key())
+                .with_section(SftpKey::SettingsSectionBehavior.key())
+                .with_description(SftpKey::SettingsFollowCwdSubtitle.key()),
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsShowHiddenTitle.key())
+                .with_section(SftpKey::SettingsSectionBehavior.key())
+                .with_description(SftpKey::SettingsShowHiddenSubtitle.key()),
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsAutoUploadTitle.key())
+                .with_section(SftpKey::SettingsSectionBehavior.key())
+                .with_description(SftpKey::SettingsAutoUploadSubtitle.key()),
+        ]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if !self.shared.is_active() || tab_id != TAB_SFTP {
+            return None;
+        }
+        let cfg = self.shared.config();
+        Some(settings_tab::render_settings_tab(&cfg, view, sink))
+    }
 }
 
 #[cfg(test)]
@@ -1796,6 +1882,7 @@ mod tests {
             external_editor: Some("code --wait".to_string()),
             auto_upload_edited_files: false,
             remote_edit_poll_interval_ms: 2500,
+            request_timeout_secs: 45,
             bookmarks: std::collections::HashMap::new(),
         };
         assert_eq!(SftpConfig::from_toml(Some(&cfg.to_toml())), cfg);
@@ -2807,5 +2894,480 @@ mod tests {
         shared.disconnect_instance(key);
         server_task.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn settings_timeout_config_defaults_clamping_live_propagation_and_hot_disable() {
+        use pawsh_ssh::sftp::protocol::{
+            PacketWriter, SSH_FXP_INIT, SSH_FXP_VERSION, read_packet, write_packet,
+        };
+
+        // 1. Default 30s timeout, legacy TOML compatibility, and clamping to 5..=300s.
+        assert_eq!(SftpConfig::default().request_timeout_secs, 30);
+        let legacy_toml: toml::Value = toml::from_str("show_hidden = true").unwrap();
+        let legacy_cfg = SftpConfig::from_toml(Some(&legacy_toml));
+        assert!(legacy_cfg.show_hidden);
+        assert_eq!(legacy_cfg.request_timeout_secs, 30);
+
+        let low_toml: toml::Value = toml::from_str("request_timeout_secs = 1").unwrap();
+        assert_eq!(
+            SftpConfig::from_toml(Some(&low_toml)).request_timeout_secs,
+            5
+        );
+        let high_toml: toml::Value = toml::from_str("request_timeout_secs = 9999").unwrap();
+        assert_eq!(
+            SftpConfig::from_toml(Some(&high_toml)).request_timeout_secs,
+            300
+        );
+
+        // 2. Bilingual timeout formatting in both `en` and `zh-CN`.
+        assert_eq!(
+            SftpKey::error_request_timeout("stat", 30u64).format_static(Locale::En),
+            "SFTP stat timed out after 30s"
+        );
+        assert_eq!(
+            SftpKey::error_request_timeout("stat", 30u64).format_static(Locale::ZhCn),
+            "SFTP stat 请求超时（30 秒）"
+        );
+
+        // 3. Live propagation to attached `Arc<SftpClient>` + bookmark-preserving reset.
+        let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
+        let srv_task = tokio::spawn(async move {
+            let init = read_packet(&mut server_io).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            write_packet(&mut server_io, &ver.finish()).await.unwrap();
+            let _ = read_packet(&mut server_io).await;
+        });
+        let client = pawsh_ssh::SftpClient::from_stream(client_io).await.unwrap();
+        assert_eq!(client.request_timeout(), Duration::from_secs(30));
+
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_with_client_for_test(key, sid, "ops@prod", "/", client);
+        let _ = ui.process_message(SftpUiMsg::AddBookmark {
+            key,
+            label: "Logs".into(),
+            path: "/var/log".into(),
+        });
+
+        let save_actions = ui.process_message(SftpUiMsg::SetRequestTimeoutSecs(45));
+        assert!(matches!(
+            save_actions.first(),
+            Some(HostAction::SavePluginConfig { .. })
+        ));
+        assert_eq!(shared.config().request_timeout_secs, 45);
+        assert_eq!(
+            shared.client_for_test(key).unwrap().request_timeout(),
+            Duration::from_secs(45)
+        );
+
+        let _ = ui.process_message(SftpUiMsg::SetConflictPolicy(
+            pawsh_ssh::TransferConflictPolicy::Rename,
+        ));
+        assert!(!shared.config().matches_default_preferences());
+        let _ = ui.process_message(SftpUiMsg::ResetSettingsDefaults);
+        assert!(shared.config().matches_default_preferences());
+        assert_eq!(
+            shared.client_for_test(key).unwrap().request_timeout(),
+            Duration::from_secs(30)
+        );
+        // Reset preserves per-host bookmarks.
+        assert_eq!(shared.ensure_instance(key).bookmarks.len(), 1);
+
+        // 4. Hot-disable hides settings tab, titlebar, and workspace view; hot-enable restores.
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_locale(Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let motion = MotionPolicy::instant();
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_SFTP),
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
+
+        assert_eq!(ui.settings_tabs().len(), 1);
+        assert_eq!(ui.settings_tabs()[0].id, TAB_SFTP);
+        assert_eq!(ui.settings_search_items(&view).len(), 6);
+        assert!(ui.render_settings_tab(TAB_SFTP, &view, &sink).is_some());
+        assert!(
+            !ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .is_empty()
+        );
+        assert!(
+            ui.render_workspace_view(VIEW_ID_SFTP, None, &view, &sink)
+                .is_some()
+        );
+
+        shared.deactivate();
+        assert_eq!(ui.settings_search_items(&view).len(), 0);
+        assert!(ui.render_settings_tab(TAB_SFTP, &view, &sink).is_none());
+        assert!(
+            ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .is_empty()
+        );
+        assert!(
+            ui.render_workspace_view(VIEW_ID_SFTP, None, &view, &sink)
+                .is_none()
+        );
+
+        shared.activate(None, None);
+        assert_eq!(ui.settings_tabs().len(), 1);
+        assert!(ui.render_settings_tab(TAB_SFTP, &view, &sink).is_some());
+
+        shared.deactivate();
+        srv_task.abort();
+    }
+
+    #[tokio::test]
+    async fn hanging_sftp_server_surfaces_timeout_banner_and_cleans_up_pending_state() {
+        use pawsh_ssh::sftp::protocol::{
+            PacketWriter, SSH_FXP_INIT, SSH_FXP_VERSION, read_packet, write_packet,
+        };
+
+        let (client_io, mut server_io) = tokio::io::duplex(32 * 1024);
+        let srv_task = tokio::spawn(async move {
+            let init = read_packet(&mut server_io).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            write_packet(&mut server_io, &ver.finish()).await.unwrap();
+            // Swallow all subsequent packets to simulate a hung SFTP server.
+            while read_packet(&mut server_io).await.is_ok() {}
+        });
+
+        let client =
+            pawsh_ssh::SftpClient::from_stream_with_timeout(client_io, Duration::from_millis(80))
+                .await
+                .unwrap();
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_with_client_for_test(key, sid, "ops@hung", "/", client);
+
+        let t0 = std::time::Instant::now();
+        shared.spawn_navigate_remote(key, "/stalled");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let snap = shared.ensure_instance(key);
+            if !snap.remote_loading && snap.remote_error.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(1));
+
+        let snap = shared.ensure_instance(key);
+        assert!(!snap.remote_loading);
+        let err_text = snap.remote_error.expect("timeout error must be surfaced");
+        assert!(
+            err_text.contains("timed out") || err_text.contains("超时"),
+            "unexpected timeout error text: {err_text}"
+        );
+        let banner = snap
+            .status_banner
+            .expect("timeout must surface in status banner");
+        assert!(banner.0, "timeout banner must be marked as error");
+        assert_eq!(banner.1, err_text);
+        assert_eq!(
+            shared.client_for_test(key).unwrap().pending_request_count(),
+            0
+        );
+
+        shared.disconnect_instance(key);
+        srv_task.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_conflict_prompt_never_blocks_concurrent_directory_browsing() {
+        use pawsh_ssh::sftp::protocol::{
+            FileAttributes, PacketReader, PacketWriter, SSH_FX_EOF, SSH_FX_NO_SUCH_FILE, SSH_FX_OK,
+            SSH_FXF_CREAT, SSH_FXF_TRUNC, SSH_FXF_WRITE, SSH_FXP_ATTRS, SSH_FXP_CLOSE,
+            SSH_FXP_HANDLE, SSH_FXP_INIT, SSH_FXP_LSTAT, SSH_FXP_NAME, SSH_FXP_OPEN,
+            SSH_FXP_OPENDIR, SSH_FXP_READDIR, SSH_FXP_STAT, SSH_FXP_STATUS, SSH_FXP_VERSION,
+            SSH_FXP_WRITE, read_packet, write_packet,
+        };
+        use std::collections::HashMap;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "pawsh-sftp-conflict-noblock-{}-{nanos}",
+            std::process::id()
+        ));
+        let remote_root = base.join("remote");
+        let local_root = base.join("local");
+        std::fs::create_dir_all(remote_root.join("sub")).unwrap();
+        std::fs::create_dir_all(&local_root).unwrap();
+        std::fs::write(remote_root.join("report.txt"), b"old-remote").unwrap();
+        std::fs::write(remote_root.join("sub").join("inside.txt"), b"ok").unwrap();
+        let local_file = local_root.join("report.txt");
+        std::fs::write(&local_file, b"new-local-upload").unwrap();
+
+        let (client_io, mut server_io) = tokio::io::duplex(128 * 1024);
+        let srv_root = remote_root.clone();
+        let srv_task = tokio::spawn(async move {
+            let status_pkt = |id: u32, code: u32, msg: &str| {
+                let mut w = PacketWriter::new(SSH_FXP_STATUS);
+                w.write_u32(id);
+                w.write_u32(code);
+                w.write_str(msg);
+                w.write_str("en");
+                w.finish()
+            };
+            let resolve = |p: &str| {
+                let trimmed = p.trim_start_matches('/');
+                if trimmed.is_empty() || trimmed == "." {
+                    srv_root.clone()
+                } else {
+                    srv_root.join(trimmed)
+                }
+            };
+
+            let init = read_packet(&mut server_io).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            write_packet(&mut server_io, &ver.finish()).await.unwrap();
+
+            let mut file_handles: HashMap<Vec<u8>, PathBuf> = HashMap::new();
+            let mut dir_handles: HashMap<Vec<u8>, Option<Vec<(String, PathBuf)>>> = HashMap::new();
+            let mut next_h = 1u32;
+
+            while let Ok(pkt) = read_packet(&mut server_io).await {
+                let mut r = PacketReader::new(&pkt.payload);
+                let Ok(id) = r.read_u32() else { break };
+                let reply = match pkt.packet_type {
+                    SSH_FXP_STAT | SSH_FXP_LSTAT => {
+                        let p = r.read_str().unwrap_or_default();
+                        match std::fs::metadata(resolve(&p)) {
+                            Ok(meta) => {
+                                let mode = if meta.is_dir() { 0o040755 } else { 0o100644 };
+                                let mut w = PacketWriter::new(SSH_FXP_ATTRS);
+                                w.write_u32(id);
+                                w.write_attrs(&FileAttributes {
+                                    size: Some(meta.len()),
+                                    permissions: Some(mode),
+                                    ..Default::default()
+                                });
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(id, SSH_FX_NO_SUCH_FILE, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_OPENDIR => {
+                        let p = r.read_str().unwrap_or_default();
+                        match std::fs::read_dir(resolve(&p)) {
+                            Ok(rd) => {
+                                let items = rd
+                                    .flatten()
+                                    .map(|e| {
+                                        (e.file_name().to_string_lossy().into_owned(), e.path())
+                                    })
+                                    .collect();
+                                let h = format!("d{next_h}").into_bytes();
+                                next_h += 1;
+                                dir_handles.insert(h.clone(), Some(items));
+                                let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                                w.write_u32(id);
+                                w.write_bytes(&h);
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(id, SSH_FX_NO_SUCH_FILE, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_READDIR => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        match dir_handles.get_mut(&h).and_then(Option::take) {
+                            Some(items) if !items.is_empty() => {
+                                let mut w = PacketWriter::new(SSH_FXP_NAME);
+                                w.write_u32(id);
+                                w.write_u32(u32::try_from(items.len()).unwrap_or(u32::MAX));
+                                for (name, lp) in items {
+                                    let meta = std::fs::metadata(&lp).ok();
+                                    let is_dir =
+                                        meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+                                    let size = meta
+                                        .as_ref()
+                                        .map_or(0, |m| if is_dir { 0 } else { m.len() });
+                                    w.write_str(&name);
+                                    w.write_str(&name);
+                                    w.write_attrs(&FileAttributes {
+                                        size: Some(size),
+                                        permissions: Some(if is_dir { 0o040755 } else { 0o100644 }),
+                                        ..Default::default()
+                                    });
+                                }
+                                w.finish()
+                            }
+                            _ => status_pkt(id, SSH_FX_EOF, "eof"),
+                        }
+                    }
+                    SSH_FXP_OPEN => {
+                        let p = r.read_str().unwrap_or_default();
+                        let pflags = r.read_u32().unwrap_or(0);
+                        let _ = r.read_attrs();
+                        let path = resolve(&p);
+                        let res = std::fs::OpenOptions::new()
+                            .create((pflags & SSH_FXF_CREAT) != 0)
+                            .write((pflags & SSH_FXF_WRITE) != 0)
+                            .truncate((pflags & SSH_FXF_TRUNC) != 0)
+                            .open(&path);
+                        match res {
+                            Ok(_) => {
+                                let h = format!("f{next_h}").into_bytes();
+                                next_h += 1;
+                                file_handles.insert(h.clone(), path);
+                                let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                                w.write_u32(id);
+                                w.write_bytes(&h);
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(id, 4, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_WRITE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        let offset = r.read_u64().unwrap_or(0);
+                        let data = r.read_bytes().unwrap_or_default();
+                        if let Some(path) = file_handles.get(&h) {
+                            use std::io::{Seek, SeekFrom, Write};
+                            match std::fs::OpenOptions::new().write(true).open(path).and_then(
+                                |mut f| {
+                                    f.seek(SeekFrom::Start(offset))?;
+                                    f.write_all(&data)
+                                },
+                            ) {
+                                Ok(()) => status_pkt(id, SSH_FX_OK, "ok"),
+                                Err(e) => status_pkt(id, 4, &e.to_string()),
+                            }
+                        } else {
+                            status_pkt(id, 4, "bad handle")
+                        }
+                    }
+                    SSH_FXP_CLOSE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        file_handles.remove(&h);
+                        dir_handles.remove(&h);
+                        status_pkt(id, SSH_FX_OK, "ok")
+                    }
+                    _ => status_pkt(id, 8, "unsupported"),
+                };
+                if write_packet(&mut server_io, &reply).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let client = pawsh_ssh::SftpClient::from_stream(client_io).await.unwrap();
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_with_client_for_test(key, sid, "ops@prod", "/", client);
+
+        // Start upload of `report.txt`, which collides with existing remote `/report.txt` under
+        // default `TransferConflictPolicy::Ask` -> suspends awaiting user conflict modal decision.
+        shared.spawn_upload(key, local_file);
+
+        let prompt = {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(p) = shared.conflicts.active_prompt_for(key) {
+                    break p;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "expected conflict prompt to appear"
+                );
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        };
+
+        // WHILE the upload is parked waiting on the conflict prompt, concurrent directory sync
+        // AND navigation to `/sub` MUST succeed immediately (proving no lock is held across `.await`).
+        assert!(shared.sync_remote_dir_once(key).await);
+        shared.spawn_navigate_remote(key, "/sub");
+        let nav_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < nav_deadline {
+            let snap = shared.ensure_instance(key);
+            if !snap.remote_loading && snap.remote_dir == "/sub" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let sub_snap = shared.ensure_instance(key);
+        assert_eq!(sub_snap.remote_dir, "/sub");
+        assert!(
+            sub_snap
+                .remote_entries
+                .iter()
+                .any(|e| e.name == "inside.txt")
+        );
+
+        // Now resolve the conflict prompt with Overwrite -> upload completes cleanly.
+        shared.conflicts.resolve(
+            prompt.id,
+            ConflictResolution::Apply(pawsh_ssh::TransferConflictPolicy::Overwrite),
+        );
+        let done_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < done_deadline {
+            if shared.transfers.active_count() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(shared.transfers.active_count(), 0);
+        assert_eq!(
+            std::fs::read(remote_root.join("report.txt")).unwrap(),
+            b"new-local-upload"
+        );
+
+        shared.disconnect_instance(key);
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

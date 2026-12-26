@@ -9,27 +9,33 @@ use crate::bookmarks::{
     HostBookmark, add_or_update_bookmark, bookmarks_for_host, default_label_for_path,
     normalize_host_key, remove_bookmark, rename_bookmark,
 };
-use crate::conflict::{ConflictBroker, ConflictPromptId, ConflictResolution, next_conflict_policy};
+use crate::conflict::{ConflictBroker, ConflictPromptId, next_conflict_policy};
 use crate::i18n::SftpKey;
 use crate::preview::{
     MAX_PREVIEW_IMAGE_BYTES, MAX_PREVIEW_TEXT_BYTES, PreviewContentKind, PreviewFileHint,
     RemotePreviewState, classify_preview_extension, is_probably_binary, launch_external_editor,
 };
+use crate::transfer_ops::{
+    TransferExecContext, TransferOutcome, download_entry_recursive, format_sftp_error,
+    read_local_dir_async, upload_path_recursive, write_preview_image_temp,
+};
 use crate::transfers::{
     TransferDirection, TransferId, TransferQueue, format_permissions_octal, normalize_remote_path,
-    parse_octal_mode, parse_quick_connect_target, remote_parent_path, system_time_to_unix_secs,
+    parse_octal_mode, parse_quick_connect_target, remote_parent_path,
 };
 use gpui_kit::{App, Keystroke};
-use parking_lot::RwLock;
+use parking_lot::{Mutex as SyncMutex, RwLock};
 use pawsh_core::SessionId;
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry, SessionCwdUpdate};
+use pawsh_ssh::sftp::{
+    DEFAULT_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS, MIN_SFTP_REQUEST_TIMEOUT_SECS,
+};
 use pawsh_ssh::{
-    ConflictDecision, ConflictTargetInfo, DEFAULT_REMOTE_EDIT_MAX_BYTES, LiveSshSession,
-    RemoteEditUploadOutcome, RemoteFileEditSession, RemoteSearchMatch, RemoteSearchOptions,
-    RemoteSearchPattern, RemoteSearchReport, SftpBinding, SftpClient, SftpDirEntry, SftpError,
-    SftpFileKind, SshConfigLoader, SshConnectOptions, SshProfile, SshSessionRegistry,
-    TransferCancelToken, TransferConflictPolicy, TransferProgress, join_remote_path,
-    resolve_local_conflict, resolve_remote_conflict, search_remote, validate_sftp_entry_name,
+    DEFAULT_REMOTE_EDIT_MAX_BYTES, LiveSshSession, RemoteEditUploadOutcome, RemoteFileEditSession,
+    RemoteSearchMatch, RemoteSearchOptions, RemoteSearchPattern, RemoteSearchReport, SftpBinding,
+    SftpClient, SftpDirEntry, SftpError, SftpFileKind, SshConfigLoader, SshConnectOptions,
+    SshProfile, SshSessionRegistry, TransferCancelToken, TransferConflictPolicy, join_remote_path,
+    search_remote, validate_sftp_entry_name,
 };
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
@@ -37,7 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::task::JoinHandle;
 
 /// Polling cadence for automatic bound SFTP directory & CWD synchronization when open.
@@ -134,6 +140,8 @@ pub struct SftpConfig {
     pub external_editor: Option<String>,
     pub auto_upload_edited_files: bool,
     pub remote_edit_poll_interval_ms: u64,
+    /// Per-request SFTP RPC timeout in seconds (default: 30s, range: 5–300s).
+    pub request_timeout_secs: u64,
     pub bookmarks: HashMap<String, Vec<HostBookmark>>,
 }
 
@@ -151,6 +159,7 @@ impl Default for SftpConfig {
             external_editor: None,
             auto_upload_edited_files: true,
             remote_edit_poll_interval_ms: 1500,
+            request_timeout_secs: DEFAULT_SFTP_REQUEST_TIMEOUT_SECS,
             bookmarks: HashMap::new(),
         }
     }
@@ -171,13 +180,37 @@ impl SftpConfig {
     pub fn clamped(mut self) -> Self {
         self.drawer_width_px = self.drawer_width_px.clamp(280, 640);
         self.remote_edit_poll_interval_ms = self.remote_edit_poll_interval_ms.clamp(500, 10_000);
+        self.request_timeout_secs = self
+            .request_timeout_secs
+            .clamp(MIN_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS);
         self
     }
 
+    /// Returns the configured per-request SFTP timeout as a [`Duration`].
+    pub fn request_timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.request_timeout_secs
+                .clamp(MIN_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS),
+        )
+    }
+
+    /// Returns `true` when all preference controls exposed in the SFTP Settings tab match defaults.
+    pub fn matches_default_preferences(&self) -> bool {
+        let def = Self::default();
+        self.request_timeout_secs == def.request_timeout_secs
+            && self.conflict_policy == def.conflict_policy
+            && self.follow_active_ssh == def.follow_active_ssh
+            && self.follow_terminal_cwd == def.follow_terminal_cwd
+            && self.show_hidden == def.show_hidden
+            && self.auto_upload_edited_files == def.auto_upload_edited_files
+    }
+
+    /// Computes the initial local path without performing blocking filesystem metadata syscalls
+    /// on the GPUI UI thread (path validity is checked asynchronously by `read_local_dir_async`).
     pub fn initial_local_dir(&self) -> PathBuf {
         self.default_local_dir
             .clone()
-            .filter(|p| p.is_dir())
+            .filter(|p| !p.as_os_str().is_empty())
             .or_else(dirs::home_dir)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."))
@@ -487,9 +520,48 @@ impl SftpInstanceSnapshot {
     }
 }
 
+/// Lock-free checkout slot for an active [`RemoteFileEditSession`] so neither local file hashing
+/// nor remote SFTP uploads ever hold a mutex across `.await`, and session temp-file cleanup never
+/// blocks the GPUI UI thread.
+struct RemoteEditSlot {
+    session: SyncMutex<Option<RemoteFileEditSession>>,
+    closed: AtomicBool,
+}
+
+impl RemoteEditSlot {
+    fn new(session: RemoteFileEditSession) -> Self {
+        Self {
+            session: SyncMutex::new(Some(session)),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn checkout(&self) -> Option<RemoteFileEditSession> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.session.lock().take()
+    }
+
+    fn checkin(&self, session: RemoteFileEditSession) -> Option<RemoteFileEditSession> {
+        let mut guard = self.session.lock();
+        if self.closed.load(Ordering::Acquire) {
+            Some(session)
+        } else {
+            *guard = Some(session);
+            None
+        }
+    }
+
+    fn close_and_take(&self) -> Option<RemoteFileEditSession> {
+        self.closed.store(true, Ordering::Release);
+        self.session.lock().take()
+    }
+}
+
 struct ActiveRemoteEditRuntime {
     snapshot: ActiveRemoteEditSnapshot,
-    session: Arc<tokio::sync::Mutex<RemoteFileEditSession>>,
+    slot: Arc<RemoteEditSlot>,
     cancel: TransferCancelToken,
     watcher: Option<JoinHandle<()>>,
 }
@@ -505,10 +577,11 @@ impl ActiveRemoteEditRuntime {
 
 struct SftpSessionPane {
     snap: SftpInstanceSnapshot,
-    client: Option<Arc<tokio::sync::Mutex<SftpClient>>>,
+    client: Option<Arc<SftpClient>>,
     epoch_watcher: Option<JoinHandle<()>>,
     bound_sync_watcher: Option<JoinHandle<()>>,
     sync_wake: Arc<tokio::sync::Notify>,
+    sync_in_flight: Arc<AtomicBool>,
     exec_cwd_reset: Arc<AtomicU64>,
     connect_seq: u64,
     nav_seq: u64,
@@ -564,6 +637,7 @@ impl SftpSessionPane {
             epoch_watcher: None,
             bound_sync_watcher: None,
             sync_wake: Arc::new(tokio::sync::Notify::new()),
+            sync_in_flight: Arc::new(AtomicBool::new(false)),
             exec_cwd_reset: Arc::new(AtomicU64::new(0)),
             connect_seq: 0,
             nav_seq: 0,
@@ -591,20 +665,23 @@ impl SftpSessionPane {
         self.snap.remote_search.searching = false;
     }
 
-    fn cleanup_all_remote_edits(&mut self) -> Vec<Arc<tokio::sync::Mutex<RemoteFileEditSession>>> {
+    fn cleanup_all_remote_edits(&mut self) -> Vec<RemoteFileEditSession> {
         let mut sessions = Vec::with_capacity(self.remote_edits.len());
         for mut edit in self.remote_edits.drain(..) {
             edit.stop_watcher();
-            sessions.push(edit.session);
+            if let Some(sess) = edit.slot.close_and_take() {
+                sessions.push(sess);
+            }
         }
         self.snap.active_edits.clear();
         sessions
     }
 
-    fn cleanup_preview(&mut self) {
-        if let Some(prev) = self.snap.preview.take() {
-            prev.cleanup_temp_files();
-        }
+    fn take_preview_temp_files(&mut self) -> Option<(PathBuf, PathBuf)> {
+        self.snap
+            .preview
+            .take()
+            .and_then(|prev| prev.temp_file_paths())
     }
 
     fn sync_active_edit_snapshots(&mut self) {
@@ -796,6 +873,14 @@ pub enum SftpUiMsg {
     OpenStandaloneWindow,
     OpenBoundTab(Option<SessionId>),
     DockBoundSession(Option<SessionId>),
+    // Preferences -> SFTP Settings Tab
+    SetRequestTimeoutSecs(u64),
+    SetConflictPolicy(TransferConflictPolicy),
+    SetAutoUploadEditedFiles(bool),
+    SetShowHiddenGlobal(bool),
+    SetFollowActiveSshGlobal(bool),
+    SetFollowTerminalCwdGlobal(bool),
+    ResetSettingsDefaults,
 }
 
 /// Thread-safe shared state powering `SftpPlugin` and `SftpUiPlugin`.
@@ -932,6 +1017,7 @@ impl SftpSharedState {
 
     pub fn set_config(&self, cfg: SftpConfig) {
         let cfg = cfg.clamped();
+        let request_timeout = cfg.request_timeout();
         {
             let mut instances = self.instances.write();
             for (&key, pane) in &mut *instances {
@@ -944,11 +1030,118 @@ impl SftpSharedState {
                 if key.is_drawer() {
                     pane.snap.follow_active_ssh = cfg.follow_active_ssh;
                 }
+                if let Some(ref client) = pane.client {
+                    client.set_request_timeout(request_timeout);
+                }
                 pane.sync_bookmarks(&cfg);
             }
         }
         *self.config.write() = cfg;
         self.bump_revision();
+    }
+
+    /// Updates the per-request SFTP timeout (clamped to 5–300s) and propagates it live to all
+    /// connected SFTP clients.
+    pub fn set_request_timeout_secs(&self, secs: u64) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.request_timeout_secs =
+            secs.clamp(MIN_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS);
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    pub fn set_conflict_policy(&self, policy: TransferConflictPolicy) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.conflict_policy = policy;
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    pub fn set_auto_upload_edited_files(&self, enabled: bool) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.auto_upload_edited_files = enabled;
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    pub fn set_show_hidden_global(&self, show: bool) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.show_hidden = show;
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    pub fn set_follow_active_ssh_global(&self, follow: bool) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.follow_active_ssh = follow;
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    pub fn set_follow_terminal_cwd_global(&self, follow: bool) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.follow_terminal_cwd = follow;
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    /// Resets preference knobs exposed in the SFTP Settings tab to defaults while preserving
+    /// user bookmarks and pane layout preferences.
+    pub fn reset_settings_to_defaults(&self) -> SftpConfig {
+        let def = SftpConfig::default();
+        let mut cfg = self.config();
+        cfg.request_timeout_secs = def.request_timeout_secs;
+        cfg.conflict_policy = def.conflict_policy;
+        cfg.follow_active_ssh = def.follow_active_ssh;
+        cfg.follow_terminal_cwd = def.follow_terminal_cwd;
+        cfg.show_hidden = def.show_hidden;
+        cfg.auto_upload_edited_files = def.auto_upload_edited_files;
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
+    }
+
+    fn spawn_cleanup_edit_sessions(&self, sessions: Vec<RemoteFileEditSession>) {
+        if sessions.is_empty() {
+            return;
+        }
+        self.tokio_handle().spawn_blocking(move || {
+            drop(sessions);
+        });
+    }
+
+    fn spawn_cleanup_preview_files(&self, files: Vec<(PathBuf, PathBuf)>) {
+        if files.is_empty() {
+            return;
+        }
+        self.tokio_handle().spawn(async move {
+            for (local_path, local_dir) in files {
+                if let Err(err) = tokio::fs::remove_file(&local_path).await
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::debug!(
+                        path = %local_path.display(),
+                        %err,
+                        "failed to remove preview temp file"
+                    );
+                }
+                if let Err(err) = tokio::fs::remove_dir(&local_dir).await
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::debug!(
+                        path = %local_dir.display(),
+                        %err,
+                        "failed to remove preview temp dir"
+                    );
+                }
+            }
+        });
     }
 
     pub fn activate(&self, raw_cfg: Option<&toml::Value>, services: Option<&ServiceRegistry>) {
@@ -966,6 +1159,8 @@ impl SftpSharedState {
         self.transfers.cancel_all();
         self.conflicts.cancel_all();
         let mut sessions_to_cleanup = Vec::new();
+        let mut preview_files_to_cleanup = Vec::new();
+        let mut clients_to_close = Vec::new();
         {
             let mut guard = self.instances.write();
             for pane in guard.values_mut() {
@@ -974,8 +1169,12 @@ impl SftpSharedState {
                 pane.abort_watcher();
                 pane.cancel_search();
                 sessions_to_cleanup.extend(pane.cleanup_all_remote_edits());
-                pane.cleanup_preview();
-                pane.client = None;
+                if let Some(paths) = pane.take_preview_temp_files() {
+                    preview_files_to_cleanup.push(paths);
+                }
+                if let Some(client) = pane.client.take() {
+                    clients_to_close.push(client);
+                }
                 pane.snap.connection = SftpConnectionState::Disconnected;
                 pane.snap.active_input = SftpActiveInput::None;
                 pane.snap.input_edit.clear();
@@ -991,7 +1190,17 @@ impl SftpSharedState {
         *self.ssh_profiles_service.write() = None;
         self.has_focused_input.store(false, Ordering::Release);
         self.has_open_preview.store(false, Ordering::Release);
-        drop(sessions_to_cleanup);
+        self.spawn_cleanup_edit_sessions(sessions_to_cleanup);
+        self.spawn_cleanup_preview_files(preview_files_to_cleanup);
+        if !clients_to_close.is_empty() {
+            self.tokio_handle().spawn(async move {
+                for client in clients_to_close {
+                    if let Err(err) = client.close().await {
+                        tracing::debug!(%err, "failed to close SFTP client on deactivate");
+                    }
+                }
+            });
+        }
         self.bump_revision();
     }
 
@@ -1317,7 +1526,7 @@ impl SftpSharedState {
             .or_insert_with(|| SftpSessionPane::new(key, &cfg));
         pane.connect_seq = pane.connect_seq.wrapping_add(1);
         pane.nav_seq = pane.nav_seq.wrapping_add(1);
-        pane.client = Some(Arc::new(tokio::sync::Mutex::new(client)));
+        pane.client = Some(Arc::new(client));
         pane.snap.bound_session_id = Some(sid);
         pane.snap.connection = SftpConnectionState::Connected {
             label: host_label.to_string(),
@@ -1327,6 +1536,14 @@ impl SftpSharedState {
         pane.snap.remote_home = normalize_remote_path(remote_dir);
         pane.snap.remote_dir = normalize_remote_path(remote_dir);
         pane.sync_bookmarks(&cfg);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn client_for_test(&self, key: SftpInstanceKey) -> Option<Arc<SftpClient>> {
+        self.instances
+            .read()
+            .get(&key)
+            .and_then(|p| p.client.clone())
     }
 
     /// Synchronizes the bound right-drawer or bound workspace tab with the active SSH session.
@@ -1437,6 +1654,7 @@ impl SftpSharedState {
         let mut changed = false;
         let mut keys_to_cancel_conflicts = Vec::new();
         let mut edit_sessions_to_drop = Vec::new();
+        let mut preview_files_to_cleanup = Vec::new();
         {
             let mut guard = self.instances.write();
             for (&key, pane) in guard.iter_mut() {
@@ -1466,7 +1684,9 @@ impl SftpSharedState {
                     pane.abort_watcher();
                     pane.cancel_search();
                     edit_sessions_to_drop.extend(pane.cleanup_all_remote_edits());
-                    pane.cleanup_preview();
+                    if let Some(paths) = pane.take_preview_temp_files() {
+                        preview_files_to_cleanup.push(paths);
+                    }
                     pane.client = None;
                     if key.is_drawer() {
                         pane.snap.bound_session_id = None;
@@ -1486,7 +1706,8 @@ impl SftpSharedState {
         for key in keys_to_cancel_conflicts {
             self.conflicts.cancel_for_instance(key);
         }
-        drop(edit_sessions_to_drop);
+        self.spawn_cleanup_edit_sessions(edit_sessions_to_drop);
+        self.spawn_cleanup_preview_files(preview_files_to_cleanup);
         if changed {
             self.bump_revision();
         }
@@ -2166,10 +2387,7 @@ impl SftpSharedState {
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = {
-                let guard = client.lock().await;
-                search_remote(&guard, &options, &cancel).await
-            };
+            let res = search_remote(&client, &options, &cancel).await;
             {
                 let mut map = shared.instances.write();
                 if let Some(pane) = map.get_mut(&key) {
@@ -2183,7 +2401,7 @@ impl SftpSharedState {
                             pane.snap.remote_search.error = None;
                         }
                         Err(err) => {
-                            pane.snap.remote_search.error = Some(err.to_string());
+                            pane.snap.remote_search.error = Some(format_sftp_error(&err));
                         }
                     }
                 }
@@ -2235,45 +2453,52 @@ impl SftpSharedState {
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
             let cancel = TransferCancelToken::new();
-            let fetch_res = {
-                let guard = client.lock().await;
-                RemoteFileEditSession::fetch(
-                    &guard,
-                    &entry.path,
-                    None,
-                    DEFAULT_REMOTE_EDIT_MAX_BYTES,
-                    &cancel,
-                )
-                .await
-            };
+            let fetch_res = RemoteFileEditSession::fetch(
+                &client,
+                &entry.path,
+                None,
+                DEFAULT_REMOTE_EDIT_MAX_BYTES,
+                &cancel,
+            )
+            .await;
             let session = match fetch_res {
                 Ok(sess) => sess,
                 Err(err) => {
-                    shared.set_banner(key, true, err.to_string());
+                    shared.set_banner(key, true, format_sftp_error(&err));
                     return;
                 }
             };
             let local_path = session.local_path().to_path_buf();
-            if let Err(err) = launch_external_editor(editor_cmd.as_deref(), &local_path) {
-                let _ = session.cleanup();
+            let launch_path = local_path.clone();
+            let launch_res = tokio::task::spawn_blocking(move || {
+                launch_external_editor(editor_cmd.as_deref(), &launch_path)
+            })
+            .await
+            .unwrap_or_else(|err| Err(format!("Failed to launch external editor: {err}")));
+            if let Err(err) = launch_res {
+                tokio::task::spawn_blocking(move || {
+                    if let Err(clean_err) = session.cleanup() {
+                        tracing::debug!(%clean_err, "failed to clean up temp edit file after editor launch failure");
+                    }
+                });
                 shared.set_banner(key, true, err);
                 return;
             }
 
             let edit_id = RemoteEditId(shared.next_edit_id.fetch_add(1, Ordering::Relaxed));
-            let session_arc = Arc::new(tokio::sync::Mutex::new(session));
+            let slot = Arc::new(RemoteEditSlot::new(session));
             let watcher_cancel = cancel.clone();
-            let watcher = spawn_remote_edit_watcher(
-                Arc::clone(&shared),
+            let watcher = spawn_remote_edit_watcher(RemoteEditWatcherArgs {
+                shared: Arc::clone(&shared),
                 key,
                 edit_id,
-                entry.name.clone(),
-                Arc::clone(&client),
-                Arc::clone(&session_arc),
-                watcher_cancel,
+                file_name: entry.name.clone(),
+                client: Arc::clone(&client),
+                slot: Arc::clone(&slot),
+                cancel: watcher_cancel,
                 auto_upload,
-                Duration::from_millis(poll_ms),
-            );
+                poll_interval: Duration::from_millis(poll_ms),
+            });
 
             {
                 let mut guard = shared.instances.write();
@@ -2286,7 +2511,7 @@ impl SftpSharedState {
                             local_path,
                             status: RemoteEditSyncStatus::Watching,
                         },
-                        session: session_arc,
+                        slot,
                         cancel,
                         watcher: Some(watcher),
                     });
@@ -2307,7 +2532,7 @@ impl SftpSharedState {
         edit_id: RemoteEditId,
         force_overwrite: bool,
     ) {
-        let (client, session, cancel, file_name) = {
+        let (client, slot, cancel, file_name) = {
             let mut guard = self.instances.write();
             let Some(pane) = guard.get_mut(&key) else {
                 return;
@@ -2324,23 +2549,25 @@ impl SftpSharedState {
             };
             edit.snapshot.status = RemoteEditSyncStatus::Uploading;
             let file_name = edit.snapshot.file_name.clone();
-            let session = Arc::clone(&edit.session);
+            let slot = Arc::clone(&edit.slot);
             let cancel = edit.cancel.clone();
             pane.sync_active_edit_snapshots();
-            (client, session, cancel, file_name)
+            (client, slot, cancel, file_name)
         };
         self.bump_revision();
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
             sync_remote_edit_once(
-                &shared,
-                key,
-                edit_id,
-                &file_name,
-                &client,
-                &session,
-                &cancel,
+                &RemoteEditSyncArgs {
+                    shared: &shared,
+                    key,
+                    edit_id,
+                    file_name: &file_name,
+                    client: &client,
+                    slot: &slot,
+                    cancel: &cancel,
+                },
                 !force_overwrite,
             )
             .await;
@@ -2368,9 +2595,11 @@ impl SftpSharedState {
                 false,
                 pawsh_core::global_i18n().fmt(SftpKey::notice_edit_closed(&name)),
             ));
-            Some(item.session)
+            item.slot.close_and_take()
         };
-        drop(removed);
+        if let Some(session) = removed {
+            self.spawn_cleanup_edit_sessions(vec![session]);
+        }
         self.bump_revision();
     }
 
@@ -2382,12 +2611,12 @@ impl SftpSharedState {
         if entry.metadata.is_dir() {
             return;
         }
-        let client = {
+        let (client, old_preview_files) = {
             let mut guard = self.instances.write();
             let Some(pane) = guard.get_mut(&key) else {
                 return;
             };
-            pane.cleanup_preview();
+            let old_files = pane.take_preview_temp_files();
             pane.snap.preview = Some(RemotePreviewState::loading(
                 entry.path.clone(),
                 entry.name.clone(),
@@ -2396,8 +2625,11 @@ impl SftpSharedState {
                 entry.metadata.mtime,
             ));
             self.has_open_preview.store(true, Ordering::Release);
-            pane.client.clone()
+            (pane.client.clone(), old_files)
         };
+        if let Some(paths) = old_preview_files {
+            self.spawn_cleanup_preview_files(vec![paths]);
+        }
         self.bump_revision();
 
         let Some(client) = client else {
@@ -2418,14 +2650,11 @@ impl SftpSharedState {
                 PreviewFileHint::Image(_) => MAX_PREVIEW_IMAGE_BYTES,
                 PreviewFileHint::Text(_) | PreviewFileHint::Generic => MAX_PREVIEW_TEXT_BYTES,
             };
-            let read_res = {
-                let guard = client.lock().await;
-                guard.read_file_bytes(&entry.path, max_bytes).await
-            };
+            let read_res = client.read_file_bytes(&entry.path, max_bytes).await;
             let next_kind = match read_res {
                 Ok(bytes) => match hint {
                     PreviewFileHint::Image(fmt_label) => {
-                        match write_preview_image_temp(&entry.name, &bytes) {
+                        match write_preview_image_temp(&entry.name, &bytes).await {
                             Ok((local_dir, local_path)) => PreviewContentKind::Image {
                                 local_dir,
                                 local_path,
@@ -2465,7 +2694,7 @@ impl SftpSharedState {
                         }
                     }
                 },
-                Err(err) => PreviewContentKind::Error(err.to_string()),
+                Err(err) => PreviewContentKind::Error(format_sftp_error(&err)),
             };
 
             {
@@ -2500,13 +2729,18 @@ impl SftpSharedState {
     }
 
     pub fn close_preview(&self, key: SftpInstanceKey) {
-        let mut guard = self.instances.write();
-        if let Some(pane) = guard.get_mut(&key) {
-            pane.cleanup_preview();
+        let cleanup_paths = {
+            let mut guard = self.instances.write();
+            let paths = guard
+                .get_mut(&key)
+                .and_then(SftpSessionPane::take_preview_temp_files);
+            let any_preview = guard.values().any(|p| p.snap.preview.is_some());
+            self.has_open_preview.store(any_preview, Ordering::Release);
+            paths
+        };
+        if let Some(paths) = cleanup_paths {
+            self.spawn_cleanup_preview_files(vec![paths]);
         }
-        let any_preview = guard.values().any(|p| p.snap.preview.is_some());
-        self.has_open_preview.store(any_preview, Ordering::Release);
-        drop(guard);
         self.bump_revision();
     }
 
@@ -2540,23 +2774,26 @@ impl SftpSharedState {
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
             let new_len = bytes.len() as u64;
-            let res = {
-                let guard = client.lock().await;
-                let write_res = guard.write_file_bytes(&remote_path, &bytes).await;
-                if write_res.is_ok() && permissions != 0 {
-                    let _ = guard
-                        .set_permissions(&remote_path, permissions & 0o7777)
-                        .await;
-                }
-                write_res
-            };
+            let write_res = client.write_file_bytes(&remote_path, &bytes).await;
+            if write_res.is_ok()
+                && permissions != 0
+                && let Err(err) = client
+                    .set_permissions(&remote_path, permissions & 0o7777)
+                    .await
+            {
+                tracing::debug!(
+                    path = %remote_path,
+                    %err,
+                    "best-effort permission restore after preview save failed"
+                );
+            }
             {
                 let mut guard = shared.instances.write();
                 if let Some(pane) = guard.get_mut(&key)
                     && let Some(ref mut prev) = pane.snap.preview
                     && prev.remote_path == remote_path
                 {
-                    match res {
+                    match write_res {
                         Ok(()) => {
                             prev.mark_saved(new_len);
                             pane.snap.status_banner = Some((
@@ -2566,13 +2803,15 @@ impl SftpSharedState {
                             ));
                         }
                         Err(ref err) => {
+                            let err_msg = format_sftp_error(err);
                             prev.saving = false;
-                            prev.save_error = Some(err.to_string());
+                            prev.save_error = Some(err_msg.clone());
+                            pane.snap.status_banner = Some((true, err_msg));
                         }
                     }
                 }
             }
-            if res.is_ok() {
+            if write_res.is_ok() {
                 shared.spawn_refresh_remote(key);
             }
             shared.bump_revision();
@@ -2681,7 +2920,9 @@ impl SftpSharedState {
 
         if let Some(old_client) = prev_client {
             self.tokio_handle().spawn(async move {
-                let _ = old_client.lock().await.close().await;
+                if let Err(err) = old_client.close().await {
+                    tracing::debug!(%err, "failed to close superseded SFTP client");
+                }
             });
         }
 
@@ -2691,10 +2932,11 @@ impl SftpSharedState {
             None
         };
         let osc7_authoritative = self.is_osc7_authoritative(session_id);
+        let request_timeout = self.config().request_timeout();
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            match SftpClient::from_live_session(live.clone()).await {
+            match SftpClient::from_live_session_with_timeout(live.clone(), request_timeout).await {
                 Ok(client) => {
                     let epoch = client.session_epoch();
                     let binding = client.binding();
@@ -2740,7 +2982,7 @@ impl SftpSharedState {
                             (home_norm.clone(), client.ls(&home_norm).await, None)
                         };
 
-                    let client_arc = Arc::new(tokio::sync::Mutex::new(client));
+                    let client_arc = Arc::new(client);
 
                     // Verify this attach attempt has not been superseded before installing watchers.
                     let still_current = shared
@@ -2749,33 +2991,35 @@ impl SftpSharedState {
                         .get(&key)
                         .is_some_and(|pane| pane.connect_seq == my_connect_seq);
                     if !still_current {
-                        let _ = client_arc.lock().await.close().await;
+                        if let Err(err) = client_arc.close().await {
+                            tracing::debug!(%err, "failed to close superseded SFTP client");
+                        }
                         return;
                     }
 
                     // Watch seamless reconnect epochs and automatically reopen SFTP channel!
-                    let watcher = spawn_epoch_reopen_watcher(
-                        Arc::clone(&shared),
+                    let watcher = spawn_epoch_reopen_watcher(EpochReopenWatcherArgs {
+                        shared: Arc::clone(&shared),
                         key,
-                        my_connect_seq,
-                        &live,
-                        Arc::clone(&client_arc),
-                        label.clone(),
-                        Arc::clone(&sync_wake),
-                        Arc::clone(&exec_cwd_reset),
-                    );
+                        expected_connect_seq: my_connect_seq,
+                        live: &live,
+                        client: Arc::clone(&client_arc),
+                        label: label.clone(),
+                        sync_wake: Arc::clone(&sync_wake),
+                        exec_cwd_reset: Arc::clone(&exec_cwd_reset),
+                    });
 
                     // Watch live remote directory contents & terminal CWD changes on the bound session.
-                    let sync_watcher = spawn_bound_sync_watcher(
-                        Arc::clone(&shared),
+                    let sync_watcher = spawn_bound_sync_watcher(BoundSyncWatcherArgs {
+                        shared: Arc::clone(&shared),
                         key,
                         session_id,
-                        my_connect_seq,
-                        live.clone(),
-                        Arc::clone(&client_arc),
+                        expected_connect_seq: my_connect_seq,
+                        live: live.clone(),
+                        client: Arc::clone(&client_arc),
                         sync_wake,
                         exec_cwd_reset,
-                    );
+                    });
 
                     let committed = {
                         let cfg = shared.config.read().clone();
@@ -2811,7 +3055,9 @@ impl SftpSharedState {
                                     pane.snap.remote_error = None;
                                 }
                                 Err(err) => {
-                                    pane.snap.remote_error = Some(err.to_string());
+                                    let err_msg = format_sftp_error(&err);
+                                    pane.snap.remote_error = Some(err_msg.clone());
+                                    pane.snap.status_banner = Some((true, err_msg));
                                 }
                             }
                             true
@@ -2823,19 +3069,21 @@ impl SftpSharedState {
                     };
                     if committed {
                         shared.bump_revision();
-                    } else {
-                        let _ = client_arc.lock().await.close().await;
+                    } else if let Err(err) = client_arc.close().await {
+                        tracing::debug!(%err, "failed to close superseded SFTP client");
                     }
                 }
                 Err(err) => {
+                    let err_msg = format_sftp_error(&err);
                     let mut updated = false;
                     if let Some(pane) = shared.instances.write().get_mut(&key)
                         && pane.connect_seq == my_connect_seq
                     {
                         pane.auto_attach_suppressed_for = Some(session_id);
                         pane.snap.remote_loading = false;
-                        pane.snap.connection = SftpConnectionState::Error(err.to_string());
-                        pane.snap.remote_error = Some(err.to_string());
+                        pane.snap.connection = SftpConnectionState::Error(err_msg.clone());
+                        pane.snap.remote_error = Some(err_msg.clone());
+                        pane.snap.status_banner = Some((true, err_msg));
                         updated = true;
                     }
                     if updated {
@@ -2881,14 +3129,18 @@ impl SftpSharedState {
 
         if let Some(old_client) = prev_client {
             self.tokio_handle().spawn(async move {
-                let _ = old_client.lock().await.close().await;
+                if let Err(err) = old_client.close().await {
+                    tracing::debug!(%err, "failed to close previous standalone SFTP client");
+                }
             });
         }
 
+        let request_timeout = self.config().request_timeout();
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
             let opts = SshConnectOptions::default();
-            match SftpClient::connect_standalone(profile, opts).await {
+            match SftpClient::connect_standalone_with_timeout(profile, opts, request_timeout).await
+            {
                 Ok(client) => {
                     let epoch = client.session_epoch();
                     let binding = client.binding();
@@ -2898,7 +3150,7 @@ impl SftpSharedState {
                         .unwrap_or_else(|_| "/".to_string());
                     let home_norm = normalize_remote_path(&home);
                     let initial_ls = client.ls(&home_norm).await;
-                    let client_arc = Arc::new(tokio::sync::Mutex::new(client));
+                    let client_arc = Arc::new(client);
 
                     let committed = {
                         let cfg = shared.config.read().clone();
@@ -2924,7 +3176,9 @@ impl SftpSharedState {
                                     pane.snap.remote_error = None;
                                 }
                                 Err(err) => {
-                                    pane.snap.remote_error = Some(err.to_string());
+                                    let err_msg = format_sftp_error(&err);
+                                    pane.snap.remote_error = Some(err_msg.clone());
+                                    pane.snap.status_banner = Some((true, err_msg));
                                 }
                             }
                             true
@@ -2934,18 +3188,20 @@ impl SftpSharedState {
                     };
                     if committed {
                         shared.bump_revision();
-                    } else {
-                        let _ = client_arc.lock().await.close().await;
+                    } else if let Err(err) = client_arc.close().await {
+                        tracing::debug!(%err, "failed to close superseded standalone SFTP client");
                     }
                 }
                 Err(err) => {
+                    let err_msg = format_sftp_error(&err);
                     let mut updated = false;
                     if let Some(pane) = shared.instances.write().get_mut(&key)
                         && pane.connect_seq == my_connect_seq
                     {
                         pane.snap.remote_loading = false;
-                        pane.snap.connection = SftpConnectionState::Error(err.to_string());
-                        pane.snap.remote_error = Some(err.to_string());
+                        pane.snap.connection = SftpConnectionState::Error(err_msg.clone());
+                        pane.snap.remote_error = Some(err_msg.clone());
+                        pane.snap.status_banner = Some((true, err_msg));
                         updated = true;
                     }
                     if updated {
@@ -2958,7 +3214,7 @@ impl SftpSharedState {
 
     pub fn disconnect_instance(self: &Arc<Self>, key: SftpInstanceKey) {
         self.conflicts.cancel_for_instance(key);
-        let (client_to_close, edit_sessions) = {
+        let (client_to_close, edit_sessions, preview_files) = {
             let mut guard = self.instances.write();
             if let Some(pane) = guard.get_mut(&key) {
                 pane.connect_seq = pane.connect_seq.wrapping_add(1);
@@ -2966,7 +3222,7 @@ impl SftpSharedState {
                 pane.abort_watcher();
                 pane.cancel_search();
                 let edits = pane.cleanup_all_remote_edits();
-                pane.cleanup_preview();
+                let preview_paths = pane.take_preview_temp_files();
                 pane.auto_attach_suppressed_for = pane.snap.bound_session_id;
                 pane.last_followed_cwd = None;
                 pane.snap.connection = SftpConnectionState::Disconnected;
@@ -2977,9 +3233,9 @@ impl SftpSharedState {
                 pane.snap.selected_remote = None;
                 pane.snap.pending_delete = None;
                 pane.snap.drag_out.active_drag = None;
-                (pane.client.take(), edits)
+                (pane.client.take(), edits, preview_paths)
             } else {
-                (None, Vec::new())
+                (None, Vec::new(), None)
             }
         };
         {
@@ -2990,12 +3246,17 @@ impl SftpSharedState {
                 .any(|p| p.snap.preview.is_some());
             self.has_open_preview.store(any_preview, Ordering::Release);
         }
-        drop(edit_sessions);
+        self.spawn_cleanup_edit_sessions(edit_sessions);
+        if let Some(paths) = preview_files {
+            self.spawn_cleanup_preview_files(vec![paths]);
+        }
         self.bump_revision();
 
         if let Some(client) = client_to_close {
             self.tokio_handle().spawn(async move {
-                let _ = client.lock().await.close().await;
+                if let Err(err) = client.close().await {
+                    tracing::debug!(%err, "failed to close SFTP client on disconnect");
+                }
             });
         }
     }
@@ -3022,10 +3283,7 @@ impl SftpSharedState {
         };
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = {
-                let guard = client.lock().await;
-                guard.ls(&norm).await
-            };
+            let res = client.ls(&norm).await;
             let mut updated = false;
             let mut map = shared.instances.write();
             if let Some(pane) = map.get_mut(&key)
@@ -3040,7 +3298,11 @@ impl SftpSharedState {
                         pane.snap.remote_error = None;
                     }
                     Err(err) => {
-                        pane.snap.remote_error = Some(err.to_string());
+                        let err_msg = format_sftp_error(&err);
+                        pane.snap.remote_error = Some(err_msg.clone());
+                        if err.is_timeout() {
+                            pane.snap.status_banner = Some((true, err_msg));
+                        }
                     }
                 }
                 updated = true;
@@ -3085,10 +3347,7 @@ impl SftpSharedState {
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = {
-                let guard = client.lock().await;
-                tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, guard.ls(&norm)).await
-            };
+            let res = tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, client.ls(&norm)).await;
             let mut updated = false;
             let mut map = shared.instances.write();
             if let Some(pane) = map.get_mut(&key)
@@ -3135,10 +3394,11 @@ impl SftpSharedState {
     /// client, returning `true` when the file list changed (added, removed, renamed, resized,
     /// modified, or permission-changed entries).
     ///
-    /// Uses `try_lock()` so background syncing never contends with active transfers, searches,
-    /// or explicit user navigation, and preserves the current selection if the entry still exists.
+    /// Uses a lock-free `sync_in_flight` atomic guard so background syncs never overlap with
+    /// themselves while still running concurrently with active transfers, searches, and user
+    /// navigation over the shared `Arc<SftpClient>`.
     pub async fn sync_remote_dir_once(self: &Arc<Self>, key: SftpInstanceKey) -> bool {
-        let (client, current_dir, expected_connect_seq, expected_nav_seq) = {
+        let (client, sync_in_flight, current_dir, expected_connect_seq, expected_nav_seq) = {
             let guard = self.instances.read();
             let Some(pane) = guard.get(&key) else {
                 return false;
@@ -3151,18 +3411,17 @@ impl SftpSharedState {
             };
             (
                 client,
+                Arc::clone(&pane.sync_in_flight),
                 pane.snap.remote_dir.clone(),
                 pane.connect_seq,
                 pane.nav_seq,
             )
         };
 
-        let res = {
-            let Ok(guard) = client.try_lock() else {
-                return false;
-            };
-            tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, guard.ls(&current_dir)).await
+        let Some(_sync_guard) = AtomicFlagGuard::try_acquire(&sync_in_flight) else {
+            return false;
         };
+        let res = tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, client.ls(&current_dir)).await;
 
         let changed = {
             let mut map = self.instances.write();
@@ -3201,7 +3460,7 @@ impl SftpSharedState {
                     }
                 }
                 Ok(Err(err)) if err.is_not_found() => {
-                    let err_msg = err.to_string();
+                    let err_msg = format_sftp_error(&err);
                     let changed = !pane.snap.remote_entries.is_empty()
                         || pane.snap.remote_error.as_deref() != Some(err_msg.as_str());
                     pane.snap.remote_entries.clear();
@@ -3259,7 +3518,7 @@ impl SftpSharedState {
         };
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = client.lock().await.mkdir(&remote_path, Some(0o755)).await;
+            let res = client.mkdir(&remote_path, Some(0o755)).await;
             match res {
                 Ok(()) => {
                     shared.set_banner(
@@ -3269,7 +3528,7 @@ impl SftpSharedState {
                     );
                     shared.spawn_refresh_remote(key);
                 }
-                Err(err) => shared.set_banner(key, true, err.to_string()),
+                Err(err) => shared.set_banner(key, true, format_sftp_error(&err)),
             }
         });
     }
@@ -3291,7 +3550,7 @@ impl SftpSharedState {
         };
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = client.lock().await.rename(&old_path, &new_path).await;
+            let res = client.rename(&old_path, &new_path).await;
             match res {
                 Ok(()) => {
                     shared.set_banner(
@@ -3301,7 +3560,7 @@ impl SftpSharedState {
                     );
                     shared.spawn_refresh_remote(key);
                 }
-                Err(err) => shared.set_banner(key, true, err.to_string()),
+                Err(err) => shared.set_banner(key, true, format_sftp_error(&err)),
             }
         });
     }
@@ -3317,7 +3576,7 @@ impl SftpSharedState {
         };
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = client.lock().await.set_permissions(&path, mode).await;
+            let res = client.set_permissions(&path, mode).await;
             match res {
                 Ok(()) => {
                     let octal = format_permissions_octal(mode);
@@ -3328,7 +3587,7 @@ impl SftpSharedState {
                     );
                     shared.spawn_refresh_remote(key);
                 }
-                Err(err) => shared.set_banner(key, true, err.to_string()),
+                Err(err) => shared.set_banner(key, true, format_sftp_error(&err)),
             }
         });
     }
@@ -3349,13 +3608,10 @@ impl SftpSharedState {
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = {
-                let guard = client.lock().await;
-                if entry.metadata.is_dir() {
-                    guard.remove_dir_all(&entry.path).await
-                } else {
-                    guard.remove_file(&entry.path).await
-                }
+            let res = if entry.metadata.is_dir() {
+                client.remove_dir_all(&entry.path).await
+            } else {
+                client.remove_file(&entry.path).await
             };
             match res {
                 Ok(()) => {
@@ -3366,7 +3622,7 @@ impl SftpSharedState {
                     );
                     shared.spawn_refresh_remote(key);
                 }
-                Err(err) => shared.set_banner(key, true, err.to_string()),
+                Err(err) => shared.set_banner(key, true, format_sftp_error(&err)),
             }
         });
     }
@@ -3376,14 +3632,21 @@ impl SftpSharedState {
     // -----------------------------------------------------------------------
 
     /// Uploads a local file or directory recursively into the instance's active remote directory
-    /// using resumable SFTP writes and conflict-policy evaluation.
+    /// using resumable SFTP writes and conflict-policy evaluation (zero blocking `std::fs` on UI
+    /// thread and zero locks held across network I/O or conflict prompts).
     pub fn spawn_upload(self: &Arc<Self>, key: SftpInstanceKey, local_path: PathBuf) {
-        let (client, remote_dir) = {
+        let (client, remote_dir, cached_hint) = {
             let guard = self.instances.read();
             let Some(pane) = guard.get(&key) else {
                 return;
             };
-            (pane.client.clone(), pane.snap.remote_dir.clone())
+            let hint = pane
+                .snap
+                .local_entries
+                .iter()
+                .find(|entry| entry.path == local_path)
+                .map(|entry| (entry.is_dir, entry.size));
+            (pane.client.clone(), pane.snap.remote_dir.clone(), hint)
         };
         let Some(client) = client else {
             self.set_banner(key, true, "Not connected to an SFTP server".to_string());
@@ -3396,11 +3659,7 @@ impl SftpSharedState {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "upload".to_string());
         let remote_dest = join_remote_path(&remote_dir, &name);
-        let local_meta = std::fs::metadata(&local_path).ok();
-        let is_dir = local_meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
-        let initial_size = local_meta
-            .as_ref()
-            .map_or(0, |m| if is_dir { 0 } else { m.len() });
+        let (is_dir, initial_size) = cached_hint.unwrap_or((false, 0));
 
         let (tid, cancel_token) = self.transfers.enqueue_for_instance(
             key,
@@ -3419,16 +3678,14 @@ impl SftpSharedState {
             shared.transfers.mark_running(tid);
             shared.bump_revision();
 
-            let res = upload_path_recursive(
-                &client,
+            let ctx = TransferExecContext {
+                client: &client,
                 key,
-                &local_path,
-                &remote_dest,
-                &cancel_token,
-                &shared,
+                cancel: &cancel_token,
+                shared: &shared,
                 tid,
-            )
-            .await;
+            };
+            let res = upload_path_recursive(&ctx, &local_path, &remote_dest).await;
 
             match res {
                 Ok(TransferOutcome::Transferred(total)) => {
@@ -3452,8 +3709,9 @@ impl SftpSharedState {
                     shared.transfers.mark_cancelled(tid);
                 }
                 Err(err) => {
-                    shared.transfers.mark_failed(tid, err.to_string());
-                    shared.set_banner(key, true, err.to_string());
+                    let err_msg = format_sftp_error(&err);
+                    shared.transfers.mark_failed(tid, err_msg.clone());
+                    shared.set_banner(key, true, err_msg);
                 }
             }
             if shared.transfers.active_count() == 0 {
@@ -3484,7 +3742,7 @@ impl SftpSharedState {
         target_dir: PathBuf,
     ) {
         if let Err(err) = validate_sftp_entry_name(&entry.name) {
-            self.set_banner(key, true, err.to_string());
+            self.set_banner(key, true, format_sftp_error(&err));
             return;
         }
         let client = {
@@ -3524,16 +3782,14 @@ impl SftpSharedState {
             shared.transfers.mark_running(tid);
             shared.bump_revision();
 
-            let res = download_entry_recursive(
-                &client,
+            let ctx = TransferExecContext {
+                client: &client,
                 key,
-                &entry,
-                &local_dest,
-                &cancel_token,
-                &shared,
+                cancel: &cancel_token,
+                shared: &shared,
                 tid,
-            )
-            .await;
+            };
+            let res = download_entry_recursive(&ctx, &entry, &local_dest).await;
 
             match res {
                 Ok(TransferOutcome::Transferred(total)) => {
@@ -3557,8 +3813,9 @@ impl SftpSharedState {
                     shared.transfers.mark_cancelled(tid);
                 }
                 Err(err) => {
-                    shared.transfers.mark_failed(tid, err.to_string());
-                    shared.set_banner(key, true, err.to_string());
+                    let err_msg = format_sftp_error(&err);
+                    shared.transfers.mark_failed(tid, err_msg.clone());
+                    shared.set_banner(key, true, err_msg);
                 }
             }
             if shared.transfers.active_count() == 0 {
@@ -3596,8 +3853,7 @@ impl SftpSharedState {
 
             let res = match item.direction {
                 TransferDirection::Upload => {
-                    let guard = client.lock().await;
-                    guard
+                    client
                         .upload_file_resumable(
                             &item.local_path,
                             &item.remote_path,
@@ -3611,8 +3867,7 @@ impl SftpSharedState {
                         .await
                 }
                 TransferDirection::Download => {
-                    let guard = client.lock().await;
-                    guard
+                    client
                         .download_file_resumable(
                             &item.remote_path,
                             &item.local_path,
@@ -3658,8 +3913,9 @@ impl SftpSharedState {
                     shared.transfers.mark_cancelled(id);
                 }
                 Err(err) => {
-                    shared.transfers.mark_failed(id, err.to_string());
-                    shared.set_banner(key, true, err.to_string());
+                    let err_msg = format_sftp_error(&err);
+                    shared.transfers.mark_failed(id, err_msg.clone());
+                    shared.set_banner(key, true, err_msg);
                 }
             }
             shared.bump_revision();
@@ -3667,9 +3923,23 @@ impl SftpSharedState {
     }
 }
 
-enum TransferOutcome {
-    Transferred(u64),
-    Skipped,
+/// RAII guard that atomically marks an in-flight flag on acquisition and always clears it on drop.
+struct AtomicFlagGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl<'a> AtomicFlagGuard<'a> {
+    fn try_acquire(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self { flag })
+    }
+}
+
+impl Drop for AtomicFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
 }
 
 /// Text edit operation for an active inline input field.
@@ -3756,48 +4026,30 @@ fn bound_sync_interval_for_entry_count(count: usize) -> Duration {
     }
 }
 
-fn write_preview_image_temp(name: &str, bytes: &[u8]) -> std::io::Result<(PathBuf, PathBuf)> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir =
-        std::env::temp_dir().join(format!("pawsh-sftp-preview-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let safe_name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let file_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
-        "preview.bin".to_string()
-    } else {
-        safe_name
-    };
-    let path = dir.join(file_name);
-    std::fs::write(&path, bytes)?;
-    Ok((dir, path))
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "watcher task spawns with shared state, instance/edit identifiers, client, session, cancellation, and polling config"
-)]
-fn spawn_remote_edit_watcher(
+struct RemoteEditWatcherArgs {
     shared: Arc<SftpSharedState>,
     key: SftpInstanceKey,
     edit_id: RemoteEditId,
     file_name: String,
-    client: Arc<tokio::sync::Mutex<SftpClient>>,
-    session: Arc<tokio::sync::Mutex<RemoteFileEditSession>>,
+    client: Arc<SftpClient>,
+    slot: Arc<RemoteEditSlot>,
     cancel: TransferCancelToken,
     auto_upload: bool,
     poll_interval: Duration,
-) -> JoinHandle<()> {
+}
+
+fn spawn_remote_edit_watcher(args: RemoteEditWatcherArgs) -> JoinHandle<()> {
+    let RemoteEditWatcherArgs {
+        shared,
+        key,
+        edit_id,
+        file_name,
+        client,
+        slot,
+        cancel,
+        auto_upload,
+        poll_interval,
+    } = args;
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(poll_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -3811,13 +4063,26 @@ fn spawn_remote_edit_watcher(
             if !auto_upload {
                 continue;
             }
-            let has_changes = {
-                let guard = session.lock().await;
-                guard.has_local_changes().unwrap_or(false)
+            let Some(session) = slot.checkout() else {
+                continue;
             };
+            let has_changes = session.has_local_changes_async().await.unwrap_or(false);
+            if let Some(closed_session) = slot.checkin(session) {
+                tokio::task::spawn_blocking(move || drop(closed_session));
+                break;
+            }
             if has_changes {
                 sync_remote_edit_once(
-                    &shared, key, edit_id, &file_name, &client, &session, &cancel, true,
+                    &RemoteEditSyncArgs {
+                        shared: &shared,
+                        key,
+                        edit_id,
+                        file_name: &file_name,
+                        client: &client,
+                        slot: &slot,
+                        cancel: &cancel,
+                    },
+                    true,
                 )
                 .await;
             }
@@ -3825,27 +4090,35 @@ fn spawn_remote_edit_watcher(
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "remote-edit sync helper takes shared state, identifiers, client, session, cancellation token, and conflict flag"
-)]
-async fn sync_remote_edit_once(
-    shared: &Arc<SftpSharedState>,
+struct RemoteEditSyncArgs<'a> {
+    shared: &'a Arc<SftpSharedState>,
     key: SftpInstanceKey,
     edit_id: RemoteEditId,
-    file_name: &str,
-    client: &Arc<tokio::sync::Mutex<SftpClient>>,
-    session: &Arc<tokio::sync::Mutex<RemoteFileEditSession>>,
-    cancel: &TransferCancelToken,
-    check_remote_conflict: bool,
-) {
-    let outcome = {
-        let client_guard = client.lock().await;
-        let mut sess_guard = session.lock().await;
-        sess_guard
-            .upload_if_modified(&client_guard, check_remote_conflict, cancel)
-            .await
+    file_name: &'a str,
+    client: &'a Arc<SftpClient>,
+    slot: &'a Arc<RemoteEditSlot>,
+    cancel: &'a TransferCancelToken,
+}
+
+async fn sync_remote_edit_once(args: &RemoteEditSyncArgs<'_>, check_remote_conflict: bool) {
+    let RemoteEditSyncArgs {
+        shared,
+        key,
+        edit_id,
+        file_name,
+        client,
+        slot,
+        cancel,
+    } = *args;
+    let Some(mut session) = slot.checkout() else {
+        return;
     };
+    let outcome = session
+        .upload_if_modified(client, check_remote_conflict, cancel)
+        .await;
+    if let Some(closed_session) = slot.checkin(session) {
+        tokio::task::spawn_blocking(move || drop(closed_session));
+    }
 
     let mut refresh = false;
     {
@@ -3887,8 +4160,9 @@ async fn sync_remote_edit_once(
                 }
                 Err(SftpError::Cancelled) => {}
                 Err(err) => {
-                    edit.snapshot.status = RemoteEditSyncStatus::Error(err.to_string());
-                    pane.snap.status_banner = Some((true, err.to_string()));
+                    let err_msg = format_sftp_error(&err);
+                    edit.snapshot.status = RemoteEditSyncStatus::Error(err_msg.clone());
+                    pane.snap.status_banner = Some((true, err_msg));
                 }
             }
             pane.sync_active_edit_snapshots();
@@ -3900,20 +4174,28 @@ async fn sync_remote_edit_once(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "epoch watcher coordinates shared state, instance/generation ids, live session, client, label, and sync wake handles"
-)]
-fn spawn_epoch_reopen_watcher(
+struct EpochReopenWatcherArgs<'a> {
     shared: Arc<SftpSharedState>,
     key: SftpInstanceKey,
     expected_connect_seq: u64,
-    live: &LiveSshSession,
-    client: Arc<tokio::sync::Mutex<SftpClient>>,
+    live: &'a LiveSshSession,
+    client: Arc<SftpClient>,
     label: String,
     sync_wake: Arc<tokio::sync::Notify>,
     exec_cwd_reset: Arc<AtomicU64>,
-) -> JoinHandle<()> {
+}
+
+fn spawn_epoch_reopen_watcher(args: EpochReopenWatcherArgs<'_>) -> JoinHandle<()> {
+    let EpochReopenWatcherArgs {
+        shared,
+        key,
+        expected_connect_seq,
+        live,
+        client,
+        label,
+        sync_wake,
+        exec_cwd_reset,
+    } = args;
     let mut epoch_rx = live.subscribe_epoch();
     let mut last_epoch = *epoch_rx.borrow();
 
@@ -3942,10 +4224,10 @@ fn spawn_epoch_reopen_watcher(
             }
             shared.bump_revision();
 
-            let reopen_res = client.lock().await.reopen_channel().await;
+            let reopen_res = client.reopen_channel().await;
             match reopen_res {
                 Ok(()) => {
-                    let binding = client.lock().await.binding();
+                    let binding = client.binding();
                     let committed = {
                         let mut guard = shared.instances.write();
                         if let Some(pane) = guard.get_mut(&key)
@@ -3976,11 +4258,13 @@ fn spawn_epoch_reopen_watcher(
                     sync_wake.notify_one();
                 }
                 Err(err) => {
+                    let err_msg = format_sftp_error(&err);
                     let mut updated = false;
                     if let Some(pane) = shared.instances.write().get_mut(&key)
                         && pane.connect_seq == expected_connect_seq
                     {
-                        pane.snap.connection = SftpConnectionState::Error(err.to_string());
+                        pane.snap.connection = SftpConnectionState::Error(err_msg.clone());
+                        pane.snap.status_banner = Some((true, err_msg));
                         updated = true;
                     }
                     if !updated {
@@ -3993,30 +4277,38 @@ fn spawn_epoch_reopen_watcher(
     })
 }
 
-/// Background synchronization loop for a connected bound SFTP pane (`BoundDrawer` or `BoundTab`):
-/// 1. When `follow_terminal_cwd` is enabled and OSC 7 has not been emitted by the remote shell,
-///    probes the interactive PTY shell's live working directory via [`LiveSshSession::probe_shell_cwd`]
-///    so SFTP follows `cd` commands on standard Linux/macOS/BSD servers automatically.
-/// 2. Silently refreshes the displayed remote directory listing over the multiplexed SFTP channel
-///    using `try_lock()` (zero contention with transfers/user actions, zero UI flicker/repaint
-///    when unchanged) so file creations, deletions, renames, content edits, and permission changes
-///    from the terminal appear automatically.
-/// 3. Pauses completely when `BoundDrawer` is closed (`0` network traffic while hidden) and wakes
-///    immediately on command completion, drawer open, tab focus, or toggle changes.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "bound sync watcher coordinates shared state, instance/session/generation ids, live session, client, and wake/reset handles"
-)]
-fn spawn_bound_sync_watcher(
+struct BoundSyncWatcherArgs {
     shared: Arc<SftpSharedState>,
     key: SftpInstanceKey,
     session_id: SessionId,
     expected_connect_seq: u64,
     live: LiveSshSession,
-    client: Arc<tokio::sync::Mutex<SftpClient>>,
+    client: Arc<SftpClient>,
     sync_wake: Arc<tokio::sync::Notify>,
     exec_cwd_reset: Arc<AtomicU64>,
-) -> JoinHandle<()> {
+}
+
+/// Background synchronization loop for a connected bound SFTP pane (`BoundDrawer` or `BoundTab`):
+/// 1. When `follow_terminal_cwd` is enabled and OSC 7 has not been emitted by the remote shell,
+///    probes the interactive PTY shell's live working directory via [`LiveSshSession::probe_shell_cwd`]
+///    so SFTP follows `cd` commands on standard Linux/macOS/BSD servers automatically.
+/// 2. Silently refreshes the displayed remote directory listing over the shared multiplexed
+///    `Arc<SftpClient>` (zero contention with transfers/user actions, zero UI flicker/repaint
+///    when unchanged) so file creations, deletions, renames, content edits, and permission changes
+///    from the terminal appear automatically.
+/// 3. Pauses completely when `BoundDrawer` is closed (`0` network traffic while hidden) and wakes
+///    immediately on command completion, drawer open, tab focus, or toggle changes.
+fn spawn_bound_sync_watcher(args: BoundSyncWatcherArgs) -> JoinHandle<()> {
+    let BoundSyncWatcherArgs {
+        shared,
+        key,
+        session_id,
+        expected_connect_seq,
+        live,
+        client,
+        sync_wake,
+        exec_cwd_reset,
+    } = args;
     tokio::spawn(async move {
         let mut last_reset_seen = exec_cwd_reset.load(Ordering::Acquire);
         let mut consecutive_cwd_probe_failures = 0u32;
@@ -4105,12 +4397,9 @@ fn spawn_bound_sync_watcher(
                         {
                             pane.last_followed_cwd = Some((session_id, norm));
                         }
-                    } else if last_followed.as_ref() != Some(&(session_id, norm.clone()))
-                        && let Ok(guard) = client.try_lock()
-                    {
+                    } else if last_followed.as_ref() != Some(&(session_id, norm.clone())) {
                         let ls_res =
-                            tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, guard.ls(&norm)).await;
-                        drop(guard);
+                            tokio::time::timeout(BOUND_SYNC_LS_TIMEOUT, client.ls(&norm)).await;
                         if let Ok(Ok(entries)) = ls_res {
                             let committed = {
                                 let mut map = shared.instances.write();
@@ -4155,399 +4444,6 @@ fn spawn_bound_sync_watcher(
             let _ = shared.sync_remote_dir_once(key).await;
         }
     })
-}
-
-async fn read_local_dir_async(dir: &Path) -> std::io::Result<Vec<LocalEntry>> {
-    let mut rd = tokio::fs::read_dir(dir).await?;
-    let mut entries = Vec::new();
-    while let Some(de) = rd.next_entry().await? {
-        let name = de.file_name().to_string_lossy().into_owned();
-        let path = de.path();
-        let meta = tokio::fs::metadata(&path).await.ok();
-        let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
-        let size = meta
-            .as_ref()
-            .map_or(0, |m| if is_dir { 0 } else { m.len() });
-        let modified_secs = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(system_time_to_unix_secs);
-        entries.push(LocalEntry {
-            name,
-            path,
-            is_dir,
-            size,
-            modified_secs,
-        });
-    }
-    Ok(entries)
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "upload conflict resolution threads client, instance key, local/remote paths, metadata, cancellation, and shared state"
-)]
-async fn resolve_upload_target_with_prompt(
-    client: &SftpClient,
-    key: SftpInstanceKey,
-    local_path: &Path,
-    remote_path: &str,
-    source_info: ConflictTargetInfo,
-    cancel: &TransferCancelToken,
-    shared: &Arc<SftpSharedState>,
-) -> Result<ConflictDecision, SftpError> {
-    let default_policy = shared.config().conflict_policy;
-    let effective = shared.conflicts.effective_policy(key, default_policy);
-    let decision = resolve_remote_conflict(client, effective, source_info, remote_path).await?;
-    let ConflictDecision::PromptRequired { source, existing } = decision else {
-        return Ok(decision);
-    };
-
-    let file_name = local_path.file_name().map_or_else(
-        || remote_path.to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-    let (_cid, rx) = shared.conflicts.request_decision(
-        key,
-        TransferDirection::Upload,
-        file_name,
-        local_path.display().to_string(),
-        remote_path.to_string(),
-        source,
-        existing,
-    );
-    shared.bump_revision();
-
-    let resolution = rx.await.map_err(|_| SftpError::Cancelled)?;
-    if cancel.is_cancelled() {
-        return Err(SftpError::Cancelled);
-    }
-    match resolution {
-        ConflictResolution::Cancel => Err(SftpError::Cancelled),
-        ConflictResolution::Apply(chosen_policy) => {
-            resolve_remote_conflict(client, chosen_policy, source_info, remote_path).await
-        }
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "download conflict resolution threads instance key, remote/local paths, metadata, cancellation, and shared state"
-)]
-async fn resolve_download_target_with_prompt(
-    key: SftpInstanceKey,
-    remote_path: &str,
-    local_path: &Path,
-    source_info: ConflictTargetInfo,
-    cancel: &TransferCancelToken,
-    shared: &Arc<SftpSharedState>,
-) -> Result<ConflictDecision, SftpError> {
-    let default_policy = shared.config().conflict_policy;
-    let effective = shared.conflicts.effective_policy(key, default_policy);
-    let decision = resolve_local_conflict(effective, source_info, local_path)?;
-    let ConflictDecision::PromptRequired { source, existing } = decision else {
-        return Ok(decision);
-    };
-
-    let file_name = remote_path
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(remote_path)
-        .to_string();
-    let (_cid, rx) = shared.conflicts.request_decision(
-        key,
-        TransferDirection::Download,
-        file_name,
-        remote_path.to_string(),
-        local_path.display().to_string(),
-        source,
-        existing,
-    );
-    shared.bump_revision();
-
-    let resolution = rx.await.map_err(|_| SftpError::Cancelled)?;
-    if cancel.is_cancelled() {
-        return Err(SftpError::Cancelled);
-    }
-    match resolution {
-        ConflictResolution::Cancel => Err(SftpError::Cancelled),
-        ConflictResolution::Apply(chosen_policy) => {
-            resolve_local_conflict(chosen_policy, source_info, local_path)
-        }
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "recursive upload worker threads client, instance key, local/remote roots, cancellation, shared state, and transfer id"
-)]
-async fn upload_path_recursive(
-    client: &Arc<tokio::sync::Mutex<SftpClient>>,
-    key: SftpInstanceKey,
-    local_root: &Path,
-    remote_root: &str,
-    cancel: &TransferCancelToken,
-    shared: &Arc<SftpSharedState>,
-    tid: TransferId,
-) -> Result<TransferOutcome, SftpError> {
-    const MAX_UPLOAD_DEPTH: usize = 64;
-
-    let root_sym_meta = tokio::fs::symlink_metadata(local_root).await?;
-    let meta = if root_sym_meta.file_type().is_symlink() {
-        tokio::fs::metadata(local_root).await?
-    } else {
-        root_sym_meta
-    };
-    if !meta.is_dir() {
-        let source_info = ConflictTargetInfo::from_local_metadata(&meta);
-        let guard = client.lock().await;
-        let target_remote = match resolve_upload_target_with_prompt(
-            &guard,
-            key,
-            local_root,
-            remote_root,
-            source_info,
-            cancel,
-            shared,
-        )
-        .await?
-        {
-            ConflictDecision::Skip => return Ok(TransferOutcome::Skipped),
-            ConflictDecision::Proceed | ConflictDecision::PromptRequired { .. } => {
-                remote_root.to_string()
-            }
-            ConflictDecision::RenameTo(renamed) => {
-                let new_label = renamed
-                    .rsplit('/')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
-                shared
-                    .transfers
-                    .update_target_paths(tid, None, Some(renamed.clone()), new_label);
-                renamed
-            }
-        };
-        let res = guard
-            .upload_file_resumable(local_root, &target_remote, Some(0), cancel, |p| {
-                shared.transfers.update_progress(tid, &p);
-                shared.bump_revision();
-            })
-            .await?;
-        return Ok(TransferOutcome::Transferred(res.total_bytes));
-    }
-
-    // Iterative directory walk with symlink-loop and depth protection.
-    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
-    if let Ok(canon) = std::fs::canonicalize(local_root) {
-        visited_dirs.insert(canon);
-    }
-    let mut dirs_to_visit: Vec<(PathBuf, String, usize)> =
-        vec![(local_root.to_path_buf(), remote_root.to_string(), 0)];
-    let mut files_to_upload: Vec<(PathBuf, String, ConflictTargetInfo)> = Vec::new();
-    let mut remote_dirs: Vec<String> = Vec::new();
-    let mut grand_total = 0u64;
-
-    while let Some((ldir, rdir, depth)) = dirs_to_visit.pop() {
-        if cancel.is_cancelled() {
-            return Err(SftpError::Cancelled);
-        }
-        remote_dirs.push(rdir.clone());
-        if depth >= MAX_UPLOAD_DEPTH {
-            tracing::warn!(
-                path = %ldir.display(),
-                depth,
-                "skipping deeply nested local directory during SFTP recursive upload"
-            );
-            continue;
-        }
-        let mut rd = tokio::fs::read_dir(&ldir).await?;
-        while let Some(de) = rd.next_entry().await? {
-            let child_local = de.path();
-            let name = de.file_name().to_string_lossy().into_owned();
-            let cmeta = tokio::fs::symlink_metadata(&child_local).await?;
-            // Skip nested symlinks so cyclic directory links can never cause infinite walks.
-            if cmeta.file_type().is_symlink() {
-                continue;
-            }
-            let child_remote = join_remote_path(&rdir, &name);
-            if cmeta.is_dir() {
-                if let Ok(canon) = std::fs::canonicalize(&child_local)
-                    && !visited_dirs.insert(canon)
-                {
-                    continue;
-                }
-                dirs_to_visit.push((child_local, child_remote, depth + 1));
-            } else if cmeta.is_file() {
-                grand_total = grand_total.saturating_add(cmeta.len());
-                files_to_upload.push((
-                    child_local,
-                    child_remote,
-                    ConflictTargetInfo::from_local_metadata(&cmeta),
-                ));
-            }
-        }
-    }
-
-    let guard = client.lock().await;
-    for rdir in &remote_dirs {
-        if cancel.is_cancelled() {
-            return Err(SftpError::Cancelled);
-        }
-        if let Err(err) = guard.mkdir(rdir, Some(0o755)).await
-            && !guard.stat(rdir).await.is_ok_and(|m| m.is_dir())
-        {
-            return Err(err);
-        }
-    }
-
-    let total_files = files_to_upload.len().max(1);
-    let mut cumulative = 0u64;
-    for (idx, (lpath, rpath, src_info)) in files_to_upload.iter().enumerate() {
-        if cancel.is_cancelled() {
-            return Err(SftpError::Cancelled);
-        }
-        let target_remote = match resolve_upload_target_with_prompt(
-            &guard, key, lpath, rpath, *src_info, cancel, shared,
-        )
-        .await?
-        {
-            ConflictDecision::Skip => continue,
-            ConflictDecision::Proceed | ConflictDecision::PromptRequired { .. } => rpath.clone(),
-            ConflictDecision::RenameTo(renamed) => renamed,
-        };
-        let base = cumulative;
-        let res = guard
-            .upload_file_resumable(lpath, &target_remote, Some(0), cancel, |p| {
-                shared.transfers.update_progress(
-                    tid,
-                    &TransferProgress {
-                        bytes_transferred: base + p.bytes_transferred,
-                        total_bytes: grand_total.max(base + p.bytes_transferred),
-                        current_item: p.current_item,
-                        items_completed: idx,
-                        items_total: total_files,
-                    },
-                );
-                shared.bump_revision();
-            })
-            .await?;
-        cumulative += res.total_bytes;
-    }
-    Ok(TransferOutcome::Transferred(cumulative))
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "recursive download worker threads client, instance key, directory entry, destination, cancellation, shared state, and transfer id"
-)]
-async fn download_entry_recursive(
-    client: &Arc<tokio::sync::Mutex<SftpClient>>,
-    key: SftpInstanceKey,
-    entry: &SftpDirEntry,
-    local_dest: &Path,
-    cancel: &TransferCancelToken,
-    shared: &Arc<SftpSharedState>,
-    tid: TransferId,
-) -> Result<TransferOutcome, SftpError> {
-    if !entry.metadata.is_dir() {
-        let source_info = ConflictTargetInfo::from_sftp_metadata(&entry.metadata);
-        let target_local = match resolve_download_target_with_prompt(
-            key,
-            &entry.path,
-            local_dest,
-            source_info,
-            cancel,
-            shared,
-        )
-        .await?
-        {
-            ConflictDecision::Skip => return Ok(TransferOutcome::Skipped),
-            ConflictDecision::Proceed | ConflictDecision::PromptRequired { .. } => {
-                local_dest.to_path_buf()
-            }
-            ConflictDecision::RenameTo(renamed) => {
-                let path = PathBuf::from(&renamed);
-                let new_label = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                shared
-                    .transfers
-                    .update_target_paths(tid, Some(path.clone()), None, new_label);
-                path
-            }
-        };
-        let guard = client.lock().await;
-        let res = guard
-            .download_file_resumable(&entry.path, &target_local, Some(0), cancel, |p| {
-                shared.transfers.update_progress(tid, &p);
-                shared.bump_revision();
-            })
-            .await?;
-        return Ok(TransferOutcome::Transferred(res.total_bytes));
-    }
-
-    let guard = client.lock().await;
-    let mut dirs_stack: Vec<(String, PathBuf)> =
-        vec![(entry.path.clone(), local_dest.to_path_buf())];
-    let mut files_to_dl: Vec<(String, PathBuf, ConflictTargetInfo)> = Vec::new();
-    let mut grand_total = 0u64;
-
-    while let Some((rdir, ldir)) = dirs_stack.pop() {
-        if cancel.is_cancelled() {
-            return Err(SftpError::Cancelled);
-        }
-        tokio::fs::create_dir_all(&ldir).await?;
-        for child in guard.ls(&rdir).await? {
-            validate_sftp_entry_name(&child.name)?;
-            let child_local = ldir.join(&child.name);
-            if child.metadata.is_dir() {
-                dirs_stack.push((child.path, child_local));
-            } else {
-                grand_total = grand_total.saturating_add(child.metadata.size);
-                files_to_dl.push((
-                    child.path,
-                    child_local,
-                    ConflictTargetInfo::from_sftp_metadata(&child.metadata),
-                ));
-            }
-        }
-    }
-
-    let total_files = files_to_dl.len().max(1);
-    let mut cumulative = 0u64;
-    for (idx, (rpath, lpath, src_info)) in files_to_dl.iter().enumerate() {
-        if cancel.is_cancelled() {
-            return Err(SftpError::Cancelled);
-        }
-        let target_local =
-            match resolve_download_target_with_prompt(key, rpath, lpath, *src_info, cancel, shared)
-                .await?
-            {
-                ConflictDecision::Skip => continue,
-                ConflictDecision::Proceed | ConflictDecision::PromptRequired { .. } => {
-                    lpath.clone()
-                }
-                ConflictDecision::RenameTo(renamed) => PathBuf::from(renamed),
-            };
-        let base = cumulative;
-        let res = guard
-            .download_file_resumable(rpath, &target_local, Some(0), cancel, |p| {
-                shared.transfers.update_progress(
-                    tid,
-                    &TransferProgress {
-                        bytes_transferred: base + p.bytes_transferred,
-                        total_bytes: grand_total.max(base + p.bytes_transferred),
-                        current_item: p.current_item,
-                        items_completed: idx,
-                        items_total: total_files,
-                    },
-                );
-                shared.bump_revision();
-            })
-            .await?;
-        cumulative += res.total_bytes;
-    }
-    Ok(TransferOutcome::Transferred(cumulative))
 }
 
 fn expand_local_tilde(raw: &str) -> PathBuf {

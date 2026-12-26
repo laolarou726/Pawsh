@@ -1503,7 +1503,7 @@ mod tests {
             sftp.binding(),
             SftpBinding::BoundToSession(live.session_id())
         );
-        assert_eq!(sftp.server_version().await, 3);
+        assert_eq!(sftp.server_version(), 3);
         assert_eq!(sftp.realpath(".").await.unwrap(), "/");
 
         sftp.mkdir("/work", Some(0o755)).await.unwrap();

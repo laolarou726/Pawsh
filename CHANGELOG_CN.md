@@ -14,6 +14,7 @@
 
 ### 修复
 
+- **SFTP 并发解耦、单请求超时与非阻塞本地文件 I/O（`pawsh-ssh`、`pawsh.sftp`）**：移除了外层 `Mutex<SftpClient>` 串行瓶颈并全面改为共享 `Arc<SftpClient>` 多路复用（支持 `&self` 通道重连，且不在网络 I/O 或文件冲突弹窗期间持有任何锁），确保大文件上传下载进行时仍可流畅浏览远程目录与查询文件属性；新增可配置的单请求 SFTP 超时（`SftpError::Timeout`，默认 30 秒，可在新增的双语「偏好设置 → SFTP」标签页中在 5–300 秒内调整并即时生效至活动连接，超时后自动清理待处理请求表避免内存泄漏）；同时将 SFTP 插件中的同步 `std::fs` 调用全部迁移至 `tokio::fs` 或 `spawn_blocking`。
 - **配置文件防丢失与只读恢复模式（`pawsh-config`、`pawsh-app`）**：当 `config.toml` 在启动或热重载时解析失败，Pawsh 不再静默覆盖原文件，而是原子备份至 `config.toml.broken-<UTC>`（自动保留最近 5 份备份）、在热重载失败时保持最后一次有效配置并进入只读恢复模式以阻止自动保存覆写；工作台顶部显示持久双语恢复提示横幅，展示 TOML 错误行号与列号及备份文件名，并提供非阻塞的「打开文件」「重新加载」和「恢复默认」操作。
 - **SSH X11 转发 Cookie 校验、替换与超时强制执行（`pawsh-ssh`）**：在连接本地 X11 显示服务前先对每条入站 X11 转发通道的首个连接建立包进行大小端（`'B'`/`'l'`）解析，强制执行字段长度上限与读取超时，并通过常量时间比对校验 `MIT-MAGIC-COOKIE-1` 伪造 Cookie，拒绝非法或失配通道。新增纯 Rust 二进制 `.Xauthority` 解析器与带超时的 `xauth list` 回退机制以替换为本地真实 Cookie（全程对敏感缓冲区清零并保持 4 字节对齐填充）；按 `ForwardX11Trusted` 在非信任模式下通过独立临时目录调用 `xauth generate ... untrusted timeout <N>` 生成受限 Cookie（失败时记录警告并回退）；完整支持并强制执行 `ForwardX11Timeout` 过期策略（非信任默认 20 分钟，`0` 禁用）及 `~/.ssh/config` 解析。
 - **VNC 优先使用 TLS VeNCrypt 并拦截明文密码回退（`pawsh.vnc`）**：在 `Auto` 安全模式下严格优先协商加密的 VeNCrypt TLS 子类型（`X509Vnc`/`X509Plain`/`X509None` 优先于 `TLSVnc`/`TLSPlain`/`TLSNone`），新增单主机配置级「允许不安全的身份验证」开关（默认关闭，兼容旧版配置），并在服务器仅提供未加密的 `VncAuth` 或 `VeNCrypt Plain` 时于发送任何凭据前弹出带超时的双语风险确认弹窗。

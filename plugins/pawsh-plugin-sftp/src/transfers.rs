@@ -186,6 +186,16 @@ impl TransferQueue {
         (id, token)
     }
 
+    /// Updates a transfer's initial directory flag and total byte count once probed asynchronously.
+    pub fn update_initial_metadata(&self, id: TransferId, is_directory: bool, total_bytes: u64) {
+        if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
+            item.is_directory = is_directory;
+            if total_bytes > item.total_bytes {
+                item.total_bytes = total_bytes;
+            }
+        }
+    }
+
     /// Updates a transfer's destination path (e.g. after conflict resolution chooses Rename).
     pub fn update_target_paths(
         &self,

@@ -209,6 +209,51 @@ pub fn resolve_local_conflict(
     ))
 }
 
+/// Async non-blocking variant of [`resolve_local_conflict`] using `tokio::fs` so async SFTP
+/// download tasks never perform blocking filesystem metadata checks on Tokio worker threads.
+pub async fn resolve_local_conflict_async(
+    policy: TransferConflictPolicy,
+    source: ConflictTargetInfo,
+    local_path: &Path,
+) -> Result<ConflictDecision, SftpError> {
+    let existing = match tokio::fs::metadata(local_path).await {
+        Ok(meta) => Some(ConflictTargetInfo::from_local_metadata(&meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(SftpError::Io(err)),
+    };
+    let Some(existing_info) = existing else {
+        return Ok(ConflictDecision::Proceed);
+    };
+
+    let target_str = local_path.to_string_lossy();
+    if policy != TransferConflictPolicy::Rename {
+        return Ok(evaluate_conflict(
+            policy,
+            source,
+            Some(existing_info),
+            &target_str,
+            |_| false,
+        ));
+    }
+
+    for idx in 1..=MAX_RENAME_ATTEMPTS {
+        let candidate = generate_renamed_candidate(&target_str, idx);
+        match tokio::fs::try_exists(Path::new(&candidate)).await {
+            Ok(false) => return Ok(ConflictDecision::RenameTo(candidate)),
+            Ok(true) => {}
+            Err(err) => return Err(SftpError::Io(err)),
+        }
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let (dir, stem, ext) = split_path_components(&target_str);
+    Ok(ConflictDecision::RenameTo(format!(
+        "{dir}{stem} ({nanos}){ext}"
+    )))
+}
+
 fn split_path_components(path: &str) -> (&str, &str, &str) {
     const COMPOUND_EXTS: [&str; 5] = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4"];
 

@@ -90,7 +90,13 @@ impl RemoteFileEditSession {
         ));
         let local_path = local_dir.join(&safe_name);
 
-        create_private_temp_file(&local_dir, &local_path, &bytes)?;
+        let dir_clone = local_dir.clone();
+        let path_clone = local_path.clone();
+        tokio::task::spawn_blocking(move || {
+            create_private_temp_file(&dir_clone, &path_clone, &bytes)
+        })
+        .await
+        .map_err(|err| SftpError::Protocol(format!("temp file staging task failed: {err}")))??;
 
         let original_permissions = if meta.permissions == 0 {
             0o644
@@ -149,6 +155,12 @@ impl RemoteFileEditSession {
     /// Returns `true` if the local temp file contents differ from the last synced hash.
     pub fn has_local_changes(&self) -> Result<bool, SftpError> {
         let data = std::fs::read(&self.local_path)?;
+        Ok(compute_sha256(&data) != self.last_uploaded_sha256)
+    }
+
+    /// Async non-blocking variant of [`Self::has_local_changes`] backed by `tokio::fs::read`.
+    pub async fn has_local_changes_async(&self) -> Result<bool, SftpError> {
+        let data = tokio::fs::read(&self.local_path).await?;
         Ok(compute_sha256(&data) != self.last_uploaded_sha256)
     }
 

@@ -682,6 +682,88 @@ pawsh_core::define_catalog! {
             en: "Drop remote item here to download",
             zh_cn: "拖放远程文件到此处即可下载",
         },
+        // Errors & Timeouts
+        ErrorRequestTimeout => "error.request_timeout" (fn error_request_timeout(op, secs)) {
+            en: "SFTP {op} timed out after {secs}s",
+            zh_cn: "SFTP {op} 请求超时（{secs} 秒）",
+        },
+        // Preferences -> SFTP Settings Tab
+        SettingsTabLabel => "settings.tab_label" {
+            en: "SFTP",
+            zh_cn: "SFTP",
+        },
+        SettingsSectionConnection => "settings.section.connection" {
+            en: "Connection & Timeouts",
+            zh_cn: "连接与超时",
+        },
+        SettingsSectionBehavior => "settings.section.behavior" {
+            en: "Transfers & Behavior",
+            zh_cn: "传输与行为",
+        },
+        SettingsReset => "settings.reset" {
+            en: "Reset Defaults",
+            zh_cn: "恢复默认",
+        },
+        SettingsTimeoutTitle => "settings.timeout.title" {
+            en: "Request Timeout",
+            zh_cn: "请求超时时间",
+        },
+        SettingsTimeoutSubtitle => "settings.timeout.subtitle" {
+            en: "Maximum wait time per SFTP request before failing instead of hanging (5–300s).",
+            zh_cn: "单个 SFTP 请求的最长等待时间，超时后立即报错而非无限挂起（5–300 秒）。",
+        },
+        SettingsTimeoutValue => "settings.timeout.value" (fn settings_timeout_value(secs)) {
+            en: "{secs} s",
+            zh_cn: "{secs} 秒",
+        },
+        SettingsTimeoutDecrease => "settings.timeout.decrease" {
+            en: "Decrease timeout",
+            zh_cn: "减少超时时间",
+        },
+        SettingsTimeoutIncrease => "settings.timeout.increase" {
+            en: "Increase timeout",
+            zh_cn: "增加超时时间",
+        },
+        SettingsConflictTitle => "settings.conflict.title" {
+            en: "Transfer Conflict Policy",
+            zh_cn: "文件冲突处理策略",
+        },
+        SettingsConflictSubtitle => "settings.conflict.subtitle" {
+            en: "Default behavior when a destination file already exists during upload or download.",
+            zh_cn: "上传或下载遇到同名文件时的默认处理方式。",
+        },
+        SettingsFollowSshTitle => "settings.follow_ssh.title" {
+            en: "Follow Active SSH Session",
+            zh_cn: "跟随当前活动 SSH 会话",
+        },
+        SettingsFollowSshSubtitle => "settings.follow_ssh.subtitle" {
+            en: "Automatically bind the SFTP drawer to whichever SSH terminal tab is active.",
+            zh_cn: "自动将 SFTP 侧边栏绑定到当前聚焦的 SSH 终端会话。",
+        },
+        SettingsFollowCwdTitle => "settings.follow_cwd.title" {
+            en: "Follow Terminal Directory",
+            zh_cn: "跟随终端当前目录",
+        },
+        SettingsFollowCwdSubtitle => "settings.follow_cwd.subtitle" {
+            en: "Keep the bound SFTP file browser synchronized with your SSH shell working directory.",
+            zh_cn: "自动使绑定的 SFTP 文件浏览器与 SSH 终端当前工作目录保持同步。",
+        },
+        SettingsShowHiddenTitle => "settings.show_hidden.title" {
+            en: "Show Hidden Files",
+            zh_cn: "显示隐藏文件",
+        },
+        SettingsShowHiddenSubtitle => "settings.show_hidden.subtitle" {
+            en: "Display dotfiles and hidden directories in both local and remote panes.",
+            zh_cn: "在本地和远程文件列表中显示以点开头的隐藏文件与目录。",
+        },
+        SettingsAutoUploadTitle => "settings.auto_upload.title" {
+            en: "Auto-Upload External Edits",
+            zh_cn: "自动上传外部编辑器修改",
+        },
+        SettingsAutoUploadSubtitle => "settings.auto_upload.subtitle" {
+            en: "Automatically sync saved changes back to the remote server when editing remotely.",
+            zh_cn: "使用外部编辑器保存远程文件时自动将更改同步回服务器。",
+        },
     }
 }
 

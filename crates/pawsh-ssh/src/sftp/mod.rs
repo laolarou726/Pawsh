@@ -8,12 +8,14 @@ pub mod remote_edit;
 pub mod search;
 
 pub use client::{
-    ResumableTransferResult, SftpClient, SftpTransferSummary, validate_sftp_entry_name,
+    DEFAULT_SFTP_REQUEST_TIMEOUT, DEFAULT_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS,
+    MIN_SFTP_REQUEST_TIMEOUT_SECS, ResumableTransferResult, SftpClient, SftpTransferSummary,
+    validate_sftp_entry_name,
 };
 pub use conflict::{
     ConflictDecision, ConflictTargetInfo, TransferConflictPolicy, evaluate_conflict,
     generate_non_colliding_path, generate_renamed_candidate, resolve_local_conflict,
-    resolve_remote_conflict,
+    resolve_local_conflict_async, resolve_remote_conflict,
 };
 pub use protocol::{FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion};
 pub use remote_edit::{
@@ -41,6 +43,8 @@ pub enum SftpError {
     Status { code: u32, message: String },
     #[error("SFTP protocol error: {0}")]
     Protocol(String),
+    #[error("SFTP {op} timed out after {timeout_secs}s")]
+    Timeout { op: String, timeout_secs: u64 },
     #[error("transfer cancelled")]
     Cancelled,
     #[error("SFTP session is closed")]
@@ -54,6 +58,10 @@ impl SftpError {
 
     pub fn is_permission_denied(&self) -> bool {
         matches!(self, Self::Status { code, .. } if *code == protocol::SSH_FX_PERMISSION_DENIED)
+    }
+
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout { .. })
     }
 }
 

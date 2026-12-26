@@ -15,12 +15,12 @@ use crate::sftp::{
     TransferProgress, join_remote_path,
 };
 use crate::types::SshProfile;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock as SyncRwLock};
 use pawsh_core::TransportError;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
@@ -33,6 +33,22 @@ pub const SFTP_CHUNK_SIZE: usize = 32 * 1024;
 
 /// Maximum concurrent in-flight SFTP read/write requests during pipelined file transfers.
 pub const SFTP_PIPELINE_DEPTH: usize = 16;
+
+/// Default per-request SFTP RPC timeout in seconds.
+pub const DEFAULT_SFTP_REQUEST_TIMEOUT_SECS: u64 = 30;
+
+/// Default per-request SFTP RPC timeout (30 seconds).
+pub const DEFAULT_SFTP_REQUEST_TIMEOUT: Duration =
+    Duration::from_secs(DEFAULT_SFTP_REQUEST_TIMEOUT_SECS);
+
+/// Minimum user-configurable per-request SFTP timeout in seconds.
+pub const MIN_SFTP_REQUEST_TIMEOUT_SECS: u64 = 5;
+
+/// Maximum user-configurable per-request SFTP timeout in seconds.
+pub const MAX_SFTP_REQUEST_TIMEOUT_SECS: u64 = 300;
+
+/// Upper bound on best-effort `SSH_FXP_CLOSE` cleanup after cooperative cancellation.
+const SFTP_CANCEL_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Buffer capacity for the SFTP transport's `BufReader` and `BufWriter`.
 const SFTP_IO_BUF_CAPACITY: usize = 64 * 1024;
@@ -67,7 +83,90 @@ pub struct ResumableTransferResult {
     pub skipped: bool,
 }
 
-type PendingMap = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<RawPacket, SftpError>>>>>;
+#[derive(Default)]
+struct PendingState {
+    requests: HashMap<u32, oneshot::Sender<Result<RawPacket, SftpError>>>,
+    closed_reason: Option<String>,
+}
+
+type PendingMap = Arc<Mutex<PendingState>>;
+
+/// RAII handle for an in-flight SFTP request registered in [`PendingState`].
+///
+/// Guarantees that timed-out, cancelled, or dropped futures immediately remove their
+/// `req_id` entry from the pending map so entries can never leak memory.
+struct PendingRequest {
+    req_id: u32,
+    rx: oneshot::Receiver<Result<RawPacket, SftpError>>,
+    pending: PendingMap,
+    completed: bool,
+}
+
+impl PendingRequest {
+    async fn recv(mut self, op: &'static str, timeout: Duration) -> Result<RawPacket, SftpError> {
+        let timeout = sanitize_timeout(timeout);
+        match tokio::time::timeout(timeout, &mut self.rx).await {
+            Ok(Ok(result)) => {
+                self.completed = true;
+                result
+            }
+            Ok(Err(_)) => {
+                self.completed = true;
+                Err(SftpError::Closed)
+            }
+            Err(_) => {
+                self.remove_pending();
+                Err(timeout_error(op, timeout))
+            }
+        }
+    }
+
+    fn remove_pending(&mut self) {
+        if !self.completed {
+            self.completed = true;
+            self.pending.lock().requests.remove(&self.req_id);
+        }
+    }
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        self.remove_pending();
+    }
+}
+
+#[inline]
+fn sanitize_timeout(timeout: Duration) -> Duration {
+    if timeout.is_zero() {
+        Duration::from_millis(1)
+    } else {
+        timeout
+    }
+}
+
+#[inline]
+fn timeout_ms_u64(timeout: Duration) -> u64 {
+    let millis = sanitize_timeout(timeout).as_millis();
+    u64::try_from(millis).unwrap_or(u64::MAX).max(1)
+}
+
+#[inline]
+fn timeout_secs_rounded(timeout: Duration) -> u64 {
+    let secs = timeout.as_secs();
+    if timeout.subsec_nanos() > 0 {
+        secs.saturating_add(1)
+    } else {
+        secs.max(1)
+    }
+}
+
+#[inline]
+fn timeout_error(op: &'static str, timeout: Duration) -> SftpError {
+    SftpError::Timeout {
+        op: op.to_string(),
+        timeout_secs: timeout_secs_rounded(timeout),
+    }
+}
 
 struct SftpChannelTransport {
     write_tx: mpsc::Sender<Vec<u8>>,
@@ -79,14 +178,24 @@ struct SftpChannelTransport {
 }
 
 impl SftpChannelTransport {
-    async fn start_on_stream<S>(mut stream: S) -> Result<Self, SftpError>
+    async fn start_on_stream_with_timeout<S>(
+        mut stream: S,
+        init_timeout: Duration,
+    ) -> Result<Self, SftpError>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         // Perform synchronous SFTP v3 INIT/VERSION handshake before spawning pump tasks.
-        let init_pkt = encode_init();
-        write_packet(&mut stream, &init_pkt).await?;
-        let resp = read_packet(&mut stream).await?;
+        let init_timeout = sanitize_timeout(init_timeout);
+        let resp = tokio::time::timeout(init_timeout, async {
+            let init_pkt = encode_init();
+            write_packet(&mut stream, &init_pkt).await?;
+            let resp = read_packet(&mut stream).await?;
+            Ok::<RawPacket, SftpError>(resp)
+        })
+        .await
+        .map_err(|_| timeout_error("init", init_timeout))??;
+
         if resp.packet_type != SSH_FXP_VERSION {
             return Err(SftpError::Protocol(format!(
                 "expected SSH_FXP_VERSION (2), got packet type {}",
@@ -99,7 +208,7 @@ impl SftpChannelTransport {
         let mut read_half = BufReader::with_capacity(SFTP_IO_BUF_CAPACITY, read_half);
         let mut write_half = BufWriter::with_capacity(SFTP_IO_BUF_CAPACITY, write_half);
         let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(SFTP_PIPELINE_DEPTH * 2 + 8);
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(Mutex::new(PendingState::default()));
 
         let pending_writer = Arc::clone(&pending);
         let writer_task = tokio::spawn(async move {
@@ -152,7 +261,7 @@ impl SftpChannelTransport {
                             pkt.payload[2],
                             pkt.payload[3],
                         ]);
-                        let tx = pending_reader.lock().remove(&req_id);
+                        let tx = pending_reader.lock().requests.remove(&req_id);
                         if let Some(tx) = tx {
                             let _ = tx.send(Ok(pkt));
                         }
@@ -175,27 +284,70 @@ impl SftpChannelTransport {
         })
     }
 
-    fn alloc_id(&self) -> u32 {
-        self.next_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    async fn send_request(
-        &self,
-        req_id: u32,
-        framed: Vec<u8>,
-    ) -> Result<oneshot::Receiver<Result<RawPacket, SftpError>>, SftpError> {
+    fn register_request(&self) -> Result<(u32, PendingRequest), SftpError> {
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(req_id, tx);
-        if self.write_tx.send(framed).await.is_err() {
-            self.pending.lock().remove(&req_id);
+        let mut state = self.pending.lock();
+        if state.closed_reason.is_some() {
             return Err(SftpError::Closed);
         }
-        Ok(rx)
+        // Guard against u32 wraparound colliding with an active in-flight request id.
+        let id = loop {
+            let candidate = self.next_id.fetch_add(1, Ordering::Relaxed);
+            if candidate == 0 {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = state.requests.entry(candidate)
+            {
+                slot.insert(tx);
+                break candidate;
+            }
+        };
+        drop(state);
+        Ok((
+            id,
+            PendingRequest {
+                req_id: id,
+                rx,
+                pending: Arc::clone(&self.pending),
+                completed: false,
+            },
+        ))
     }
 
-    async fn request(&self, req_id: u32, framed: Vec<u8>) -> Result<RawPacket, SftpError> {
-        let rx = self.send_request(req_id, framed).await?;
-        rx.await.map_err(|_| SftpError::Closed)?
+    async fn send_packet(
+        &self,
+        op: &'static str,
+        timeout: Duration,
+        encode: impl FnOnce(u32) -> Vec<u8>,
+    ) -> Result<PendingRequest, SftpError> {
+        let timeout = sanitize_timeout(timeout);
+        let (id, pending_req) = self.register_request()?;
+        let framed = encode(id);
+        match tokio::time::timeout(timeout, self.write_tx.send(framed)).await {
+            Ok(Ok(())) => Ok(pending_req),
+            Ok(Err(_)) => {
+                drop(pending_req);
+                Err(SftpError::Closed)
+            }
+            Err(_) => {
+                drop(pending_req);
+                Err(timeout_error(op, timeout))
+            }
+        }
+    }
+
+    async fn request(
+        &self,
+        op: &'static str,
+        timeout: Duration,
+        encode: impl FnOnce(u32) -> Vec<u8>,
+    ) -> Result<RawPacket, SftpError> {
+        let pending_req = self.send_packet(op, timeout, encode).await?;
+        pending_req.recv(op, timeout).await
+    }
+
+    fn pending_count(&self) -> usize {
+        self.pending.lock().requests.len()
     }
 
     fn shutdown(&self) {
@@ -212,13 +364,23 @@ impl Drop for SftpChannelTransport {
 }
 
 fn fail_all_pending(pending: &PendingMap, reason: &str) {
-    let drained: Vec<_> = pending.lock().drain().collect();
+    let drained: Vec<_> = {
+        let mut state = pending.lock();
+        state
+            .closed_reason
+            .get_or_insert_with(|| reason.to_string());
+        state.requests.drain().collect()
+    };
     for (_, tx) in drained {
         let _ = tx.send(Err(SftpError::Protocol(reason.to_string())));
     }
 }
 
 /// Pure-Rust pipelined SFTP v3 client.
+///
+/// Safe for concurrent shared access via `Arc<SftpClient>`: all SFTP RPCs and pipelined file
+/// transfers take `&self`, multiplex over unique atomic request IDs, and enforce a configurable
+/// per-request timeout without holding locks across network I/O.
 ///
 /// Can either share an existing live SSH terminal session's multiplexed `Handle`
 /// ([`Self::from_live_session`]) or establish its own standalone connection
@@ -227,39 +389,68 @@ pub struct SftpClient {
     session: Option<LiveSshSession>,
     owns_session: bool,
     binding: SftpBinding,
-    session_epoch: u64,
-    transport: Arc<tokio::sync::RwLock<SftpChannelTransport>>,
+    session_epoch: AtomicU64,
+    request_timeout_ms: AtomicU64,
+    transport: SyncRwLock<Arc<SftpChannelTransport>>,
+    reopen_lock: tokio::sync::Mutex<()>,
 }
 
 impl SftpClient {
-    /// Opens an `"sftp"` subsystem channel over an already-authenticated [`LiveSshSession`].
+    /// Opens an `"sftp"` subsystem channel over an already-authenticated [`LiveSshSession`]
+    /// using [`DEFAULT_SFTP_REQUEST_TIMEOUT`].
     pub async fn from_live_session(session: LiveSshSession) -> Result<Self, SftpError> {
+        Self::from_live_session_with_timeout(session, DEFAULT_SFTP_REQUEST_TIMEOUT).await
+    }
+
+    /// Opens an `"sftp"` subsystem channel over an already-authenticated [`LiveSshSession`]
+    /// with an explicit per-request `timeout`.
+    pub async fn from_live_session_with_timeout(
+        session: LiveSshSession,
+        timeout: Duration,
+    ) -> Result<Self, SftpError> {
+        let timeout = sanitize_timeout(timeout);
         let epoch = session.epoch();
-        let transport = open_sftp_subsystem(&session).await?;
+        let transport = open_sftp_subsystem(&session, timeout).await?;
         let binding = SftpBinding::BoundToSession(session.session_id());
         Ok(Self {
             session: Some(session),
             owns_session: false,
             binding,
-            session_epoch: epoch,
-            transport: Arc::new(tokio::sync::RwLock::new(transport)),
+            session_epoch: AtomicU64::new(epoch),
+            request_timeout_ms: AtomicU64::new(timeout_ms_u64(timeout)),
+            transport: SyncRwLock::new(Arc::new(transport)),
+            reopen_lock: tokio::sync::Mutex::new(()),
         })
     }
 
-    /// Connects a standalone SSH session (no PTY/shell) and starts the `"sftp"` subsystem.
+    /// Connects a standalone SSH session (no PTY/shell) and starts the `"sftp"` subsystem
+    /// using [`DEFAULT_SFTP_REQUEST_TIMEOUT`].
     pub async fn connect_standalone(
         profile: SshProfile,
         opts: SshConnectOptions,
     ) -> Result<Self, SftpError> {
+        Self::connect_standalone_with_timeout(profile, opts, DEFAULT_SFTP_REQUEST_TIMEOUT).await
+    }
+
+    /// Connects a standalone SSH session (no PTY/shell) and starts the `"sftp"` subsystem
+    /// with an explicit per-request `timeout`.
+    pub async fn connect_standalone_with_timeout(
+        profile: SshProfile,
+        opts: SshConnectOptions,
+        timeout: Duration,
+    ) -> Result<Self, SftpError> {
+        let timeout = sanitize_timeout(timeout);
         let session = SshClient::connect(profile, opts).await?;
         let epoch = session.epoch();
-        match open_sftp_subsystem(&session).await {
+        match open_sftp_subsystem(&session, timeout).await {
             Ok(transport) => Ok(Self {
                 session: Some(session),
                 owns_session: true,
                 binding: SftpBinding::Standalone,
-                session_epoch: epoch,
-                transport: Arc::new(tokio::sync::RwLock::new(transport)),
+                session_epoch: AtomicU64::new(epoch),
+                request_timeout_ms: AtomicU64::new(timeout_ms_u64(timeout)),
+                transport: SyncRwLock::new(Arc::new(transport)),
+                reopen_lock: tokio::sync::Mutex::new(()),
             }),
             Err(err) => {
                 session.disconnect().await;
@@ -268,33 +459,83 @@ impl SftpClient {
         }
     }
 
-    /// Attaches directly to any already-connected SFTP v3 byte stream (primarily for tests).
+    /// Attaches directly to any already-connected SFTP v3 byte stream (primarily for tests)
+    /// using [`DEFAULT_SFTP_REQUEST_TIMEOUT`].
     pub async fn from_stream<S>(stream: S) -> Result<Self, SftpError>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let transport = SftpChannelTransport::start_on_stream(stream).await?;
+        Self::from_stream_with_timeout(stream, DEFAULT_SFTP_REQUEST_TIMEOUT).await
+    }
+
+    /// Attaches directly to any already-connected SFTP v3 byte stream with an explicit
+    /// per-request `timeout` (applied to both the initial `INIT`/`VERSION` handshake and all
+    /// subsequent SFTP RPCs).
+    pub async fn from_stream_with_timeout<S>(
+        stream: S,
+        timeout: Duration,
+    ) -> Result<Self, SftpError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let timeout = sanitize_timeout(timeout);
+        let transport = SftpChannelTransport::start_on_stream_with_timeout(stream, timeout).await?;
         Ok(Self {
             session: None,
             owns_session: false,
             binding: SftpBinding::Standalone,
-            session_epoch: 0,
-            transport: Arc::new(tokio::sync::RwLock::new(transport)),
+            session_epoch: AtomicU64::new(0),
+            request_timeout_ms: AtomicU64::new(timeout_ms_u64(timeout)),
+            transport: SyncRwLock::new(Arc::new(transport)),
+            reopen_lock: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Configures the per-request timeout on this client (builder-style).
+    #[must_use]
+    pub fn with_request_timeout(self, timeout: Duration) -> Self {
+        self.set_request_timeout(timeout);
+        self
+    }
+
+    /// Updates the per-request timeout live for all subsequent SFTP requests on this client.
+    pub fn set_request_timeout(&self, timeout: Duration) {
+        self.request_timeout_ms
+            .store(timeout_ms_u64(timeout), Ordering::Release);
+    }
+
+    /// Returns the currently configured per-request SFTP timeout.
+    pub fn request_timeout(&self) -> Duration {
+        Duration::from_millis(self.request_timeout_ms.load(Ordering::Acquire).max(1))
+    }
+
+    /// Returns the number of currently registered in-flight requests awaiting server replies.
+    pub fn pending_request_count(&self) -> usize {
+        self.transport().pending_count()
+    }
+
+    fn transport(&self) -> Arc<SftpChannelTransport> {
+        Arc::clone(&self.transport.read())
     }
 
     /// Re-opens the `"sftp"` subsystem channel after the underlying [`LiveSshSession`]
     /// completes a silent reconnect (incrementing its connection epoch).
-    pub async fn reopen_channel(&mut self) -> Result<(), SftpError> {
+    ///
+    /// Takes `&self` so callers can share `Arc<SftpClient>` concurrently without an outer mutex.
+    pub async fn reopen_channel(&self) -> Result<(), SftpError> {
         let Some(ref session) = self.session else {
             return Err(SftpError::Closed);
         };
+        let _reopen_guard = self.reopen_lock.lock().await;
         let new_epoch = session.epoch();
-        let new_transport = open_sftp_subsystem(session).await?;
-        let mut guard = self.transport.write().await;
-        guard.shutdown();
-        *guard = new_transport;
-        self.session_epoch = new_epoch;
+        let timeout = self.request_timeout();
+        let new_transport = Arc::new(open_sftp_subsystem(session, timeout).await?);
+        let old_transport = {
+            let mut guard = self.transport.write();
+            std::mem::replace(&mut *guard, new_transport)
+        };
+        self.session_epoch.store(new_epoch, Ordering::Release);
+        old_transport.shutdown();
         Ok(())
     }
 
@@ -303,26 +544,29 @@ impl SftpClient {
     }
 
     pub fn session_epoch(&self) -> u64 {
-        self.session_epoch
+        self.session_epoch.load(Ordering::Acquire)
     }
 
     pub fn is_stale_epoch(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| s.epoch() > self.session_epoch)
+        let epoch = self.session_epoch.load(Ordering::Acquire);
+        self.session.as_ref().is_some_and(|s| s.epoch() > epoch)
     }
 
-    pub async fn server_version(&self) -> u32 {
-        self.transport.read().await.server_version.version
+    pub fn server_version(&self) -> u32 {
+        self.transport().server_version.version
     }
 
     pub async fn realpath(&self, path: &str) -> Result<String, SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_REALPATH);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("realpath", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_REALPATH);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         let entries = parse_name_response(&resp)?;
         entries
             .into_iter()
@@ -332,34 +576,46 @@ impl SftpClient {
     }
 
     pub async fn stat(&self, path: &str) -> Result<SftpMetadata, SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_STAT);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("stat", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_STAT);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         let attrs = parse_attrs_response(&resp)?;
         Ok(SftpMetadata::from_attrs(&attrs, None))
     }
 
     pub async fn lstat(&self, path: &str) -> Result<SftpMetadata, SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_LSTAT);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("lstat", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_LSTAT);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         let attrs = parse_attrs_response(&resp)?;
         Ok(SftpMetadata::from_attrs(&attrs, None))
     }
 
     pub async fn readlink(&self, path: &str) -> Result<String, SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_READLINK);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("readlink", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_READLINK);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         let entries = parse_name_response(&resp)?;
         entries
             .into_iter()
@@ -374,13 +630,16 @@ impl SftpClient {
         let mut out = Vec::new();
         let read_result: Result<(), SftpError> = async {
             loop {
-                let t = self.transport.read().await;
-                let id = t.alloc_id();
-                let mut w = PacketWriter::new(SSH_FXP_READDIR);
-                w.write_u32(id);
-                w.write_bytes(&handle);
-                let resp = t.request(id, w.finish()).await?;
-                drop(t);
+                let t = self.transport();
+                let timeout = self.request_timeout();
+                let resp = t
+                    .request("readdir", timeout, |id| {
+                        let mut w = PacketWriter::new(SSH_FXP_READDIR);
+                        w.write_u32(id);
+                        w.write_bytes(&handle);
+                        w.finish()
+                    })
+                    .await?;
 
                 if resp.packet_type == SSH_FXP_STATUS {
                     let status = parse_status_payload(&resp.payload)?;
@@ -419,7 +678,8 @@ impl SftpClient {
         }
         .await;
 
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, read_result.as_ref().err())
+            .await;
         read_result?;
 
         sort_dir_entries(&mut out);
@@ -456,13 +716,16 @@ impl SftpClient {
                 if cancel.is_cancelled() {
                     return Err(SftpError::Cancelled);
                 }
-                let t = self.transport.read().await;
-                let id = t.alloc_id();
-                let mut w = PacketWriter::new(SSH_FXP_READDIR);
-                w.write_u32(id);
-                w.write_bytes(&handle);
-                let resp = t.request(id, w.finish()).await?;
-                drop(t);
+                let t = self.transport();
+                let timeout = self.request_timeout();
+                let resp = t
+                    .request("readdir", timeout, |id| {
+                        let mut w = PacketWriter::new(SSH_FXP_READDIR);
+                        w.write_u32(id);
+                        w.write_bytes(&handle);
+                        w.finish()
+                    })
+                    .await?;
 
                 if resp.packet_type == SSH_FXP_STATUS {
                     let status = parse_status_payload(&resp.payload)?;
@@ -511,7 +774,8 @@ impl SftpClient {
         }
         .await;
 
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, read_result.as_ref().err())
+            .await;
         read_result?;
 
         sort_dir_entries(&mut out);
@@ -520,58 +784,73 @@ impl SftpClient {
     }
 
     pub async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_MKDIR);
-        w.write_u32(id);
-        w.write_str(path);
+        let t = self.transport();
+        let timeout = self.request_timeout();
         let attrs = mode.map_or_default(FileAttributes::with_permissions);
-        w.write_attrs(&attrs);
-        let resp = t.request(id, w.finish()).await?;
+        let resp = t
+            .request("mkdir", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_MKDIR);
+                w.write_u32(id);
+                w.write_str(path);
+                w.write_attrs(&attrs);
+                w.finish()
+            })
+            .await?;
         expect_ok_status(&resp)
     }
 
     /// Atomically renames `old_path` to `new_path` using `posix-rename@openssh.com` when supported
     /// by the server, falling back cleanly to standard `SSH_FXP_RENAME`.
     pub async fn rename(&self, old_path: &str, new_path: &str) -> Result<(), SftpError> {
-        let t = self.transport.read().await;
+        let t = self.transport();
         let use_posix = t.server_version.supports_posix_rename();
-        let id = t.alloc_id();
-        let framed = if use_posix {
-            let mut w = PacketWriter::new(SSH_FXP_EXTENDED);
-            w.write_u32(id);
-            w.write_str(EXT_POSIX_RENAME);
-            w.write_str(old_path);
-            w.write_str(new_path);
-            w.finish()
-        } else {
-            let mut w = PacketWriter::new(SSH_FXP_RENAME);
-            w.write_u32(id);
-            w.write_str(old_path);
-            w.write_str(new_path);
-            w.finish()
-        };
-        let resp = t.request(id, framed).await?;
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("rename", timeout, |id| {
+                if use_posix {
+                    let mut w = PacketWriter::new(SSH_FXP_EXTENDED);
+                    w.write_u32(id);
+                    w.write_str(EXT_POSIX_RENAME);
+                    w.write_str(old_path);
+                    w.write_str(new_path);
+                    w.finish()
+                } else {
+                    let mut w = PacketWriter::new(SSH_FXP_RENAME);
+                    w.write_u32(id);
+                    w.write_str(old_path);
+                    w.write_str(new_path);
+                    w.finish()
+                }
+            })
+            .await?;
         expect_ok_status(&resp)
     }
 
     pub async fn remove_file(&self, path: &str) -> Result<(), SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_REMOVE);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("remove", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_REMOVE);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         expect_ok_status(&resp)
     }
 
     pub async fn remove_dir(&self, path: &str) -> Result<(), SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_RMDIR);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("rmdir", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_RMDIR);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         expect_ok_status(&resp)
     }
 
@@ -603,13 +882,17 @@ impl SftpClient {
     }
 
     pub async fn set_permissions(&self, path: &str, mode: u32) -> Result<(), SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_SETSTAT);
-        w.write_u32(id);
-        w.write_str(path);
-        w.write_attrs(&FileAttributes::with_permissions(mode & 0o7777));
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("setstat", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_SETSTAT);
+                w.write_u32(id);
+                w.write_str(path);
+                w.write_attrs(&FileAttributes::with_permissions(mode & 0o7777));
+                w.finish()
+            })
+            .await?;
         expect_ok_status(&resp)
     }
 
@@ -625,7 +908,7 @@ impl SftpClient {
         let res = self
             .read_handle_bytes_pipelined(&handle, 0, max_bytes, None, None)
             .await;
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, res.as_ref().err()).await;
         res
     }
 
@@ -651,42 +934,45 @@ impl SftpClient {
             )
             .await?;
 
-        let mut inflight: VecDeque<oneshot::Receiver<Result<RawPacket, SftpError>>> =
-            VecDeque::with_capacity(SFTP_PIPELINE_DEPTH);
+        let mut inflight: VecDeque<PendingRequest> = VecDeque::with_capacity(SFTP_PIPELINE_DEPTH);
         let mut offset = 0u64;
         let res: Result<(), SftpError> = async {
             for chunk in bytes.chunks(SFTP_CHUNK_SIZE) {
-                let rx = {
-                    let t = self.transport.read().await;
-                    let id = t.alloc_id();
-                    let mut w =
-                        PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + chunk.len() + 24);
-                    w.write_u32(id);
-                    w.write_bytes(&handle);
-                    w.write_u64(offset);
-                    w.write_bytes(chunk);
-                    t.send_request(id, w.finish()).await?
-                };
+                let t = self.transport();
+                let timeout = self.request_timeout();
+                let req = t
+                    .send_packet("write", timeout, |id| {
+                        let mut w = PacketWriter::with_capacity(
+                            SSH_FXP_WRITE,
+                            handle.len() + chunk.len() + 24,
+                        );
+                        w.write_u32(id);
+                        w.write_bytes(&handle);
+                        w.write_u64(offset);
+                        w.write_bytes(chunk);
+                        w.finish()
+                    })
+                    .await?;
                 offset += chunk.len() as u64;
-                inflight.push_back(rx);
+                inflight.push_back(req);
 
                 if inflight.len() >= SFTP_PIPELINE_DEPTH
-                    && let Some(rx) = inflight.pop_front()
+                    && let Some(req) = inflight.pop_front()
                 {
-                    let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                    let pkt = req.recv("write", self.request_timeout()).await?;
                     expect_ok_status(&pkt)?;
                 }
             }
 
-            while let Some(rx) = inflight.pop_front() {
-                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+            while let Some(req) = inflight.pop_front() {
+                let pkt = req.recv("write", self.request_timeout()).await?;
                 expect_ok_status(&pkt)?;
             }
             Ok(())
         }
         .await;
 
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, res.as_ref().err()).await;
         res
     }
 
@@ -721,7 +1007,7 @@ impl SftpClient {
                 Some(cancel),
             )
             .await;
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, res.as_ref().err()).await;
         res
     }
 
@@ -734,7 +1020,7 @@ impl SftpClient {
         size_hint: Option<u64>,
         cancel: Option<&TransferCancelToken>,
     ) -> Result<Vec<u8>, SftpError> {
-        type InflightRead = (u64, usize, oneshot::Receiver<Result<RawPacket, SftpError>>);
+        type InflightRead = (u64, usize, PendingRequest);
 
         if cancel.is_some_and(TransferCancelToken::is_cancelled) {
             return Err(SftpError::Cancelled);
@@ -772,24 +1058,26 @@ impl SftpClient {
                     break;
                 }
                 let req_len = chunk_size.min(remaining_to_schedule);
-                let rx = {
-                    let t = self.transport.read().await;
-                    let id = t.alloc_id();
-                    let mut w = PacketWriter::new(SSH_FXP_READ);
-                    w.write_u32(id);
-                    w.write_bytes(handle);
-                    w.write_u64(next_req_offset);
-                    w.write_u32(u32::try_from(req_len).unwrap_or(u32::MAX));
-                    t.send_request(id, w.finish()).await?
-                };
-                inflight.push_back((next_req_offset, req_len, rx));
+                let t = self.transport();
+                let timeout = self.request_timeout();
+                let req = t
+                    .send_packet("read", timeout, |id| {
+                        let mut w = PacketWriter::new(SSH_FXP_READ);
+                        w.write_u32(id);
+                        w.write_bytes(handle);
+                        w.write_u64(next_req_offset);
+                        w.write_u32(u32::try_from(req_len).unwrap_or(u32::MAX));
+                        w.finish()
+                    })
+                    .await?;
+                inflight.push_back((next_req_offset, req_len, req));
                 next_req_offset += req_len as u64;
             }
 
-            let Some((req_offset, req_len, rx)) = inflight.pop_front() else {
+            let Some((req_offset, req_len, req)) = inflight.pop_front() else {
                 break;
             };
-            let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+            let pkt = req.recv("read", self.request_timeout()).await?;
             if pkt.packet_type == SSH_FXP_STATUS {
                 let st = parse_status_payload(&pkt.payload)?;
                 if st.code == SSH_FX_EOF {
@@ -980,7 +1268,7 @@ impl SftpClient {
         });
         let mut progress_throttle = ProgressThrottle::new(total_bytes, start_offset);
 
-        let mut inflight: VecDeque<(u64, oneshot::Receiver<Result<RawPacket, SftpError>>)> =
+        let mut inflight: VecDeque<(u64, PendingRequest)> =
             VecDeque::with_capacity(SFTP_PIPELINE_DEPTH);
         let mut send_offset = start_offset;
         let mut acked_offset = start_offset;
@@ -997,23 +1285,26 @@ impl SftpClient {
                     break;
                 }
 
-                let rx = {
-                    let t = self.transport.read().await;
-                    let id = t.alloc_id();
-                    let mut w = PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + n + 24);
-                    w.write_u32(id);
-                    w.write_bytes(&handle);
-                    w.write_u64(send_offset);
-                    w.write_bytes(&buf[..n]);
-                    t.send_request(id, w.finish()).await?
-                };
+                let t = self.transport();
+                let timeout = self.request_timeout();
+                let req = t
+                    .send_packet("write", timeout, |id| {
+                        let mut w =
+                            PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + n + 24);
+                        w.write_u32(id);
+                        w.write_bytes(&handle);
+                        w.write_u64(send_offset);
+                        w.write_bytes(&buf[..n]);
+                        w.finish()
+                    })
+                    .await?;
                 send_offset += n as u64;
-                inflight.push_back((n as u64, rx));
+                inflight.push_back((n as u64, req));
 
                 if inflight.len() >= SFTP_PIPELINE_DEPTH
-                    && let Some((chunk_len, rx)) = inflight.pop_front()
+                    && let Some((chunk_len, req)) = inflight.pop_front()
                 {
-                    let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                    let pkt = req.recv("write", self.request_timeout()).await?;
                     expect_ok_status(&pkt)?;
                     acked_offset += chunk_len;
                     if progress_throttle.should_emit(acked_offset) {
@@ -1028,11 +1319,11 @@ impl SftpClient {
                 }
             }
 
-            while let Some((chunk_len, rx)) = inflight.pop_front() {
+            while let Some((chunk_len, req)) = inflight.pop_front() {
                 if cancel.is_cancelled() {
                     return Err(SftpError::Cancelled);
                 }
-                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                let pkt = req.recv("write", self.request_timeout()).await?;
                 expect_ok_status(&pkt)?;
                 acked_offset += chunk_len;
                 if progress_throttle.should_emit(acked_offset) {
@@ -1050,7 +1341,8 @@ impl SftpClient {
         }
         .await;
 
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, transfer_res.as_ref().err())
+            .await;
         transfer_res?;
 
         on_progress(TransferProgress {
@@ -1129,7 +1421,7 @@ impl SftpClient {
         });
         let mut progress_throttle = ProgressThrottle::new(total_bytes, 0);
 
-        let mut inflight: VecDeque<(u64, oneshot::Receiver<Result<RawPacket, SftpError>>)> =
+        let mut inflight: VecDeque<(u64, PendingRequest)> =
             VecDeque::with_capacity(SFTP_PIPELINE_DEPTH);
         let mut send_offset = 0u64;
         let mut acked_bytes = 0u64;
@@ -1146,23 +1438,26 @@ impl SftpClient {
                     break;
                 }
 
-                let rx = {
-                    let t = self.transport.read().await;
-                    let id = t.alloc_id();
-                    let mut w = PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + n + 24);
-                    w.write_u32(id);
-                    w.write_bytes(&handle);
-                    w.write_u64(send_offset);
-                    w.write_bytes(&buf[..n]);
-                    t.send_request(id, w.finish()).await?
-                };
+                let t = self.transport();
+                let timeout = self.request_timeout();
+                let req = t
+                    .send_packet("write", timeout, |id| {
+                        let mut w =
+                            PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + n + 24);
+                        w.write_u32(id);
+                        w.write_bytes(&handle);
+                        w.write_u64(send_offset);
+                        w.write_bytes(&buf[..n]);
+                        w.finish()
+                    })
+                    .await?;
                 send_offset += n as u64;
-                inflight.push_back((n as u64, rx));
+                inflight.push_back((n as u64, req));
 
                 if inflight.len() >= SFTP_PIPELINE_DEPTH
-                    && let Some((chunk_len, rx)) = inflight.pop_front()
+                    && let Some((chunk_len, req)) = inflight.pop_front()
                 {
-                    let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                    let pkt = req.recv("write", self.request_timeout()).await?;
                     expect_ok_status(&pkt)?;
                     acked_bytes += chunk_len;
                     if progress_throttle.should_emit(acked_bytes) {
@@ -1177,11 +1472,11 @@ impl SftpClient {
                 }
             }
 
-            while let Some((chunk_len, rx)) = inflight.pop_front() {
+            while let Some((chunk_len, req)) = inflight.pop_front() {
                 if cancel.is_cancelled() {
                     return Err(SftpError::Cancelled);
                 }
-                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                let pkt = req.recv("write", self.request_timeout()).await?;
                 expect_ok_status(&pkt)?;
                 acked_bytes += chunk_len;
                 if progress_throttle.should_emit(acked_bytes) {
@@ -1199,7 +1494,8 @@ impl SftpClient {
         }
         .await;
 
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, transfer_res.as_ref().err())
+            .await;
         transfer_res?;
 
         on_progress(TransferProgress {
@@ -1478,12 +1774,18 @@ impl SftpClient {
     where
         F: FnMut(TransferProgress),
     {
-        type InflightRead = (u64, usize, oneshot::Receiver<Result<RawPacket, SftpError>>);
+        type InflightRead = (u64, usize, PendingRequest);
         if cancel.is_cancelled() {
             return Err(SftpError::Cancelled);
         }
 
-        let total_bytes = self.stat(remote_path).await.map_or(0, |m| m.size);
+        let total_bytes = match self.stat(remote_path).await {
+            Ok(meta) => meta.size,
+            Err(err @ (SftpError::Timeout { .. } | SftpError::Closed | SftpError::Cancelled)) => {
+                return Err(err);
+            }
+            Err(_) => 0,
+        };
         let item_label = remote_path
             .rsplit('/')
             .next()
@@ -1522,24 +1824,26 @@ impl SftpClient {
                     if total_bytes > 0 && next_req_offset > total_bytes && !inflight.is_empty() {
                         break;
                     }
-                    let rx = {
-                        let t = self.transport.read().await;
-                        let id = t.alloc_id();
-                        let mut w = PacketWriter::new(SSH_FXP_READ);
-                        w.write_u32(id);
-                        w.write_bytes(&handle);
-                        w.write_u64(next_req_offset);
-                        w.write_u32(u32::try_from(SFTP_CHUNK_SIZE).unwrap_or(u32::MAX));
-                        t.send_request(id, w.finish()).await?
-                    };
-                    inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, rx));
+                    let t = self.transport();
+                    let timeout = self.request_timeout();
+                    let req = t
+                        .send_packet("read", timeout, |id| {
+                            let mut w = PacketWriter::new(SSH_FXP_READ);
+                            w.write_u32(id);
+                            w.write_bytes(&handle);
+                            w.write_u64(next_req_offset);
+                            w.write_u32(u32::try_from(SFTP_CHUNK_SIZE).unwrap_or(u32::MAX));
+                            w.finish()
+                        })
+                        .await?;
+                    inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, req));
                     next_req_offset += SFTP_CHUNK_SIZE as u64;
                 }
 
-                let Some((req_offset, req_len, rx)) = inflight.pop_front() else {
+                let Some((req_offset, req_len, req)) = inflight.pop_front() else {
                     break;
                 };
-                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                let pkt = req.recv("read", self.request_timeout()).await?;
                 if pkt.packet_type == SSH_FXP_STATUS {
                     let status = parse_status_payload(&pkt.payload)?;
                     if status.code == SSH_FX_EOF {
@@ -1594,7 +1898,8 @@ impl SftpClient {
         }
         .await;
 
-        let _ = self.close_handle(&handle).await;
+        self.close_handle_after(&handle, transfer_res.as_ref().err())
+            .await;
         if let Err(err) = transfer_res {
             drop(local_file);
             if matches!(err, SftpError::Cancelled) {
@@ -1629,7 +1934,7 @@ impl SftpClient {
     where
         F: FnMut(TransferProgress),
     {
-        type InflightRead = (u64, usize, oneshot::Receiver<Result<RawPacket, SftpError>>);
+        type InflightRead = (u64, usize, PendingRequest);
         if cancel.is_cancelled() {
             return Err(SftpError::Cancelled);
         }
@@ -1748,24 +2053,26 @@ impl SftpClient {
                     if total_bytes > 0 && next_req_offset > total_bytes && !inflight.is_empty() {
                         break;
                     }
-                    let rx = {
-                        let t = self.transport.read().await;
-                        let id = t.alloc_id();
-                        let mut w = PacketWriter::new(SSH_FXP_READ);
-                        w.write_u32(id);
-                        w.write_bytes(&handle);
-                        w.write_u64(next_req_offset);
-                        w.write_u32(u32::try_from(SFTP_CHUNK_SIZE).unwrap_or(u32::MAX));
-                        t.send_request(id, w.finish()).await?
-                    };
-                    inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, rx));
+                    let t = self.transport();
+                    let timeout = self.request_timeout();
+                    let req = t
+                        .send_packet("read", timeout, |id| {
+                            let mut w = PacketWriter::new(SSH_FXP_READ);
+                            w.write_u32(id);
+                            w.write_bytes(&handle);
+                            w.write_u64(next_req_offset);
+                            w.write_u32(u32::try_from(SFTP_CHUNK_SIZE).unwrap_or(u32::MAX));
+                            w.finish()
+                        })
+                        .await?;
+                    inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, req));
                     next_req_offset += SFTP_CHUNK_SIZE as u64;
                 }
 
-                let Some((req_offset, req_len, rx)) = inflight.pop_front() else {
+                let Some((req_offset, req_len, req)) = inflight.pop_front() else {
                     break;
                 };
-                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                let pkt = req.recv("read", self.request_timeout()).await?;
                 if pkt.packet_type == SSH_FXP_STATUS {
                     let status = parse_status_payload(&pkt.payload)?;
                     if status.code == SSH_FX_EOF {
@@ -1817,8 +2124,11 @@ impl SftpClient {
         }
         .await;
 
-        let _ = local_file.flush().await;
-        let _ = self.close_handle(&handle).await;
+        if let Err(err) = local_file.flush().await {
+            tracing::debug!(%err, "failed to flush partial local download file on cleanup");
+        }
+        self.close_handle_after(&handle, transfer_res.as_ref().err())
+            .await;
         transfer_res?;
 
         on_progress(TransferProgress {
@@ -1839,7 +2149,7 @@ impl SftpClient {
 
     /// Gracefully closes the SFTP channel (and disconnects the underlying SSH session if standalone).
     pub async fn close(&self) -> Result<(), SftpError> {
-        self.transport.read().await.shutdown();
+        self.transport().shutdown();
         if self.owns_session
             && let Some(ref session) = self.session
         {
@@ -1849,12 +2159,16 @@ impl SftpClient {
     }
 
     async fn opendir(&self, path: &str) -> Result<Vec<u8>, SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_OPENDIR);
-        w.write_u32(id);
-        w.write_str(path);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("opendir", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_OPENDIR);
+                w.write_u32(id);
+                w.write_str(path);
+                w.finish()
+            })
+            .await?;
         parse_handle_response(&resp)
     }
 
@@ -1864,39 +2178,67 @@ impl SftpClient {
         pflags: u32,
         attrs: FileAttributes,
     ) -> Result<Vec<u8>, SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_OPEN);
-        w.write_u32(id);
-        w.write_str(path);
-        w.write_u32(pflags);
-        w.write_attrs(&attrs);
-        let resp = t.request(id, w.finish()).await?;
+        let t = self.transport();
+        let timeout = self.request_timeout();
+        let resp = t
+            .request("open", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_OPEN);
+                w.write_u32(id);
+                w.write_str(path);
+                w.write_u32(pflags);
+                w.write_attrs(&attrs);
+                w.finish()
+            })
+            .await?;
         parse_handle_response(&resp)
     }
 
-    async fn close_handle(&self, handle: &[u8]) -> Result<(), SftpError> {
-        let t = self.transport.read().await;
-        let id = t.alloc_id();
-        let mut w = PacketWriter::new(SSH_FXP_CLOSE);
-        w.write_u32(id);
-        w.write_bytes(handle);
-        let resp = t.request(id, w.finish()).await?;
+    async fn close_handle_with_timeout(
+        &self,
+        handle: &[u8],
+        timeout: Duration,
+    ) -> Result<(), SftpError> {
+        let t = self.transport();
+        let resp = t
+            .request("close", timeout, |id| {
+                let mut w = PacketWriter::new(SSH_FXP_CLOSE);
+                w.write_u32(id);
+                w.write_bytes(handle);
+                w.finish()
+            })
+            .await?;
         expect_ok_status(&resp)
+    }
+
+    async fn close_handle_after(&self, handle: &[u8], err: Option<&SftpError>) {
+        let timeout = match err {
+            Some(SftpError::Timeout { .. } | SftpError::Closed) => return,
+            Some(SftpError::Cancelled) => self.request_timeout().min(SFTP_CANCEL_CLOSE_TIMEOUT),
+            _ => self.request_timeout(),
+        };
+        if let Err(close_err) = self.close_handle_with_timeout(handle, timeout).await {
+            tracing::debug!(err = %close_err, "best-effort SFTP handle close failed");
+        }
     }
 }
 
-async fn open_sftp_subsystem(session: &LiveSshSession) -> Result<SftpChannelTransport, SftpError> {
-    let channel = session.open_session_channel().await?;
-    channel
-        .request_subsystem(true, "sftp")
+async fn open_sftp_subsystem(
+    session: &LiveSshSession,
+    timeout: Duration,
+) -> Result<SftpChannelTransport, SftpError> {
+    let timeout = sanitize_timeout(timeout);
+    let channel = tokio::time::timeout(timeout, session.open_session_channel())
         .await
+        .map_err(|_| timeout_error("open_channel", timeout))??;
+    tokio::time::timeout(timeout, channel.request_subsystem(true, "sftp"))
+        .await
+        .map_err(|_| timeout_error("request_subsystem", timeout))?
         .map_err(|err| {
             SftpError::Transport(TransportError::ConnectionFailed(format!(
                 "failed to request 'sftp' subsystem: {err}"
             )))
         })?;
-    SftpChannelTransport::start_on_stream(channel.into_stream()).await
+    SftpChannelTransport::start_on_stream_with_timeout(channel.into_stream(), timeout).await
 }
 
 fn parse_status_payload(payload: &[u8]) -> Result<crate::sftp::protocol::StatusPayload, SftpError> {
@@ -3243,5 +3585,537 @@ mod tests {
         client.close().await.unwrap();
         drop(client);
         assert_eq!(srv_task.await.unwrap(), SFTP_PIPELINE_DEPTH);
+    }
+
+    #[tokio::test]
+    async fn hanging_server_times_out_promptly_cleans_up_pending_and_recovers() {
+        use crate::sftp::protocol::SSH_FXP_INIT;
+        use std::sync::atomic::AtomicBool;
+
+        // 1. Handshake timeout: server accepts bytes but never sends SSH_FXP_VERSION.
+        let (handshake_client_io, _hanging_server_io) = tokio::io::duplex(4096);
+        let t0 = Instant::now();
+        let handshake_err =
+            SftpClient::from_stream_with_timeout(handshake_client_io, Duration::from_millis(80))
+                .await
+                .err()
+                .expect("hanging handshake must time out");
+        assert!(handshake_err.is_timeout());
+        assert!(
+            matches!(handshake_err, SftpError::Timeout { ref op, timeout_secs } if op == "init" && timeout_secs == 1),
+            "unexpected handshake timeout error: {handshake_err:?}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(600),
+            "handshake timeout took too long: {:?}",
+            t0.elapsed()
+        );
+
+        // 2. Request timeouts across stat, ls (readdir), read, and write + stale reply recovery.
+        let (client_stream, mut server_stream) = tokio::io::duplex(256 * 1024);
+        let hang_mode = Arc::new(AtomicBool::new(true));
+        let hang_srv = Arc::clone(&hang_mode);
+        let release_stale = Arc::new(tokio::sync::Notify::new());
+        let release_stale_srv = Arc::clone(&release_stale);
+
+        let srv_task = tokio::spawn(async move {
+            let init = read_packet(&mut server_stream).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            write_packet(&mut server_stream, &ver.finish())
+                .await
+                .unwrap();
+
+            let mut deferred_reply: Option<Vec<u8>> = None;
+
+            while let Ok(pkt) = read_packet(&mut server_stream).await {
+                let mut r = PacketReader::new(&pkt.payload);
+                let Ok(req_id) = r.read_u32() else { break };
+                match pkt.packet_type {
+                    SSH_FXP_OPENDIR => {
+                        // Return a handle so `ls()` hangs specifically inside `readdir`.
+                        let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                        w.write_u32(req_id);
+                        w.write_bytes(b"dir-h");
+                        if write_packet(&mut server_stream, &w.finish()).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_OPEN => {
+                        let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                        w.write_u32(req_id);
+                        w.write_bytes(b"file-h");
+                        if write_packet(&mut server_stream, &w.finish()).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_STAT if hang_srv.load(Ordering::Acquire) => {
+                        // Capture the reply but do not send it until the client already timed out.
+                        let mut w = PacketWriter::new(SSH_FXP_ATTRS);
+                        w.write_u32(req_id);
+                        w.write_attrs(&FileAttributes {
+                            size: Some(42),
+                            permissions: Some(0o100644),
+                            ..Default::default()
+                        });
+                        deferred_reply = Some(w.finish());
+                    }
+                    SSH_FXP_READDIR | SSH_FXP_READ | SSH_FXP_WRITE
+                        if hang_srv.load(Ordering::Acquire) =>
+                    {
+                        // Intentionally swallow response to simulate a stalled SFTP server.
+                    }
+                    SSH_FXP_STAT => {
+                        // Flush any earlier stale reply first to prove late replies for timed-out
+                        // requests are cleanly ignored and do not corrupt active responses.
+                        if let Some(stale) = deferred_reply.take() {
+                            release_stale_srv.notify_one();
+                            if write_packet(&mut server_stream, &stale).await.is_err() {
+                                break;
+                            }
+                        }
+                        let mut w = PacketWriter::new(SSH_FXP_ATTRS);
+                        w.write_u32(req_id);
+                        w.write_attrs(&FileAttributes {
+                            size: Some(1337),
+                            permissions: Some(0o100644),
+                            ..Default::default()
+                        });
+                        if write_packet(&mut server_stream, &w.finish()).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_CLOSE => {
+                        let mut w = PacketWriter::new(SSH_FXP_STATUS);
+                        w.write_u32(req_id);
+                        w.write_u32(SSH_FX_OK);
+                        w.write_str("ok");
+                        w.write_str("");
+                        if write_packet(&mut server_stream, &w.finish()).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let client = Arc::new(
+            SftpClient::from_stream_with_timeout(client_stream, Duration::from_millis(80))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(client.request_timeout(), Duration::from_millis(80));
+
+        // Hanging `stat` fires promptly and removes its pending-map entry.
+        let t_stat = Instant::now();
+        let stat_err = client.stat("/hang.txt").await.unwrap_err();
+        assert!(
+            matches!(stat_err, SftpError::Timeout { ref op, .. } if op == "stat"),
+            "expected stat timeout, got {stat_err:?}"
+        );
+        assert!(t_stat.elapsed() < Duration::from_millis(500));
+        assert_eq!(client.pending_request_count(), 0);
+
+        // Hanging `ls` (inside `readdir`) fires promptly without double-waiting on `close_handle`.
+        let t_ls = Instant::now();
+        let ls_err = client.ls("/hang_dir").await.unwrap_err();
+        assert!(
+            matches!(ls_err, SftpError::Timeout { ref op, .. } if op == "readdir"),
+            "expected readdir timeout, got {ls_err:?}"
+        );
+        assert!(t_ls.elapsed() < Duration::from_millis(500));
+        assert_eq!(client.pending_request_count(), 0);
+
+        // Hanging pipelined `read_file_bytes` cleans up ALL speculative in-flight pending entries.
+        let t_read = Instant::now();
+        let read_err = client
+            .read_file_bytes("/hang.bin", 256 * 1024)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(read_err, SftpError::Timeout { ref op, .. } if op == "read"),
+            "expected read timeout, got {read_err:?}"
+        );
+        assert!(t_read.elapsed() < Duration::from_millis(500));
+        assert_eq!(client.pending_request_count(), 0);
+
+        // Hanging pipelined `write_file_bytes` cleans up ALL in-flight pending entries.
+        let t_write = Instant::now();
+        let write_payload = vec![0xCCu8; SFTP_CHUNK_SIZE * 4];
+        let write_err = client
+            .write_file_bytes("/hang_out.bin", &write_payload)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(write_err, SftpError::Timeout { ref op, .. } if op == "write"),
+            "expected write timeout, got {write_err:?}"
+        );
+        assert!(t_write.elapsed() < Duration::from_millis(500));
+        assert_eq!(client.pending_request_count(), 0);
+
+        // Live timeout update + recovery: once server stops hanging (even after sending a stale
+        // reply for the timed-out stat), a fresh request succeeds cleanly with zero leaked entries.
+        client.set_request_timeout(Duration::from_secs(2));
+        assert_eq!(client.request_timeout(), Duration::from_secs(2));
+        hang_mode.store(false, Ordering::Release);
+        let recovered = client.stat("/recovered.txt").await.unwrap();
+        assert_eq!(recovered.size, 1337);
+        assert_eq!(client.pending_request_count(), 0);
+
+        client.close().await.unwrap();
+        srv_task.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_browsing_succeeds_promptly_while_large_transfers_are_in_flight() {
+        use crate::sftp::protocol::SSH_FXP_INIT;
+        use std::sync::atomic::AtomicBool;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "pawsh-sftp-concurrent-{}-{nanos}",
+            std::process::id()
+        ));
+        let remote_root = base.join("remote");
+        let local_root = base.join("local");
+        std::fs::create_dir_all(&remote_root).unwrap();
+        std::fs::create_dir_all(&local_root).unwrap();
+        std::fs::write(remote_root.join("readme.md"), b"hello concurrent sftp").unwrap();
+
+        let big_payload: Vec<u8> = (0usize..(1024 * 1024))
+            .map(|i| u8::try_from((i * 31 + 7) % 251).unwrap())
+            .collect();
+        let local_upload_src = local_root.join("large_up.bin");
+        let local_download_dst = local_root.join("large_down.bin");
+        std::fs::write(&local_upload_src, &big_payload).unwrap();
+
+        let (client_stream, server_stream) = tokio::io::duplex(512 * 1024);
+        let first_write_seen = Arc::new(tokio::sync::Notify::new());
+        let first_write_seen_srv = Arc::clone(&first_write_seen);
+        let first_read_seen = Arc::new(tokio::sync::Notify::new());
+        let first_read_seen_srv = Arc::clone(&first_read_seen);
+        let upload_done = Arc::new(AtomicBool::new(false));
+        let download_done = Arc::new(AtomicBool::new(false));
+        let srv_root = remote_root.clone();
+
+        // Concurrent mock SFTP server: processes each request asynchronously so delayed file
+        // chunks (`SSH_FXP_WRITE` / `SSH_FXP_READ`) never block instant metadata/listing RPCs.
+        let srv_task = tokio::spawn(async move {
+            let (mut srv_read, mut srv_write) = tokio::io::split(server_stream);
+            let init = read_packet(&mut srv_read).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            write_packet(&mut srv_write, &ver.finish()).await.unwrap();
+
+            let (reply_tx, mut reply_rx) = mpsc::channel::<Vec<u8>>(128);
+            let reply_writer = tokio::spawn(async move {
+                while let Some(frame) = reply_rx.recv().await {
+                    if write_packet(&mut srv_write, &frame).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let status_pkt = |req_id: u32, code: u32, msg: &str| {
+                let mut w = PacketWriter::new(SSH_FXP_STATUS);
+                w.write_u32(req_id);
+                w.write_u32(code);
+                w.write_str(msg);
+                w.write_str("");
+                w.finish()
+            };
+
+            let handles: Arc<Mutex<HashMap<Vec<u8>, PathBuf>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let dir_handles: Arc<Mutex<HashMap<Vec<u8>, bool>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let mut next_h = 1u32;
+            let mut notified_write = false;
+            let mut notified_read = false;
+
+            while let Ok(pkt) = read_packet(&mut srv_read).await {
+                let mut r = PacketReader::new(&pkt.payload);
+                let Ok(req_id) = r.read_u32() else { break };
+                match pkt.packet_type {
+                    SSH_FXP_STAT | SSH_FXP_LSTAT => {
+                        let p = r.read_str().unwrap_or_default();
+                        let local = srv_root.join(p.trim_start_matches('/'));
+                        let reply = match std::fs::metadata(&local) {
+                            Ok(meta) => {
+                                let mode = if meta.is_dir() { 0o040755 } else { 0o100644 };
+                                let mut w = PacketWriter::new(SSH_FXP_ATTRS);
+                                w.write_u32(req_id);
+                                w.write_attrs(&FileAttributes {
+                                    size: Some(meta.len()),
+                                    permissions: Some(mode),
+                                    ..Default::default()
+                                });
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(
+                                req_id,
+                                crate::sftp::protocol::SSH_FX_NO_SUCH_FILE,
+                                &e.to_string(),
+                            ),
+                        };
+                        if reply_tx.send(reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_OPENDIR => {
+                        let _p = r.read_str().unwrap_or_default();
+                        let h = format!("d{next_h}").into_bytes();
+                        next_h += 1;
+                        dir_handles.lock().insert(h.clone(), false);
+                        let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                        w.write_u32(req_id);
+                        w.write_bytes(&h);
+                        if reply_tx.send(w.finish()).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_READDIR => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        let already_sent = dir_handles.lock().get_mut(&h).map(|sent| {
+                            let prev = *sent;
+                            *sent = true;
+                            prev
+                        });
+                        let reply = match already_sent {
+                            Some(false) => {
+                                let mut w = PacketWriter::new(SSH_FXP_NAME);
+                                w.write_u32(req_id);
+                                w.write_u32(1);
+                                w.write_str("readme.md");
+                                w.write_str("-rw-r--r-- 1 ops ops 21 Jan 1 00:00 readme.md");
+                                w.write_attrs(&FileAttributes {
+                                    size: Some(21),
+                                    permissions: Some(0o100644),
+                                    ..Default::default()
+                                });
+                                w.finish()
+                            }
+                            _ => status_pkt(req_id, SSH_FX_EOF, "eof"),
+                        };
+                        if reply_tx.send(reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_OPEN => {
+                        let p = r.read_str().unwrap_or_default();
+                        let pflags = r.read_u32().unwrap_or(0);
+                        let _ = r.read_attrs();
+                        let path = srv_root.join(p.trim_start_matches('/'));
+                        let ok = if (pflags & SSH_FXF_WRITE) != 0 {
+                            std::fs::OpenOptions::new()
+                                .create((pflags & SSH_FXF_CREAT) != 0)
+                                .write(true)
+                                .truncate((pflags & SSH_FXF_TRUNC) != 0)
+                                .open(&path)
+                                .is_ok()
+                        } else {
+                            path.exists()
+                        };
+                        let reply = if ok {
+                            let h = format!("f{next_h}").into_bytes();
+                            next_h += 1;
+                            handles.lock().insert(h.clone(), path);
+                            let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                            w.write_u32(req_id);
+                            w.write_bytes(&h);
+                            w.finish()
+                        } else {
+                            status_pkt(
+                                req_id,
+                                crate::sftp::protocol::SSH_FX_NO_SUCH_FILE,
+                                "no such file",
+                            )
+                        };
+                        if reply_tx.send(reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    SSH_FXP_WRITE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        let offset = r.read_u64().unwrap_or(0);
+                        let data = r.read_bytes().unwrap_or_default();
+                        if !notified_write {
+                            notified_write = true;
+                            first_write_seen_srv.notify_one();
+                        }
+                        let path_opt = handles.lock().get(&h).cloned();
+                        let tx = reply_tx.clone();
+                        tokio::spawn(async move {
+                            // Throttle chunk ACKs so the large upload stays visibly in flight while
+                            // concurrent `stat`/`ls` requests execute.
+                            tokio::time::sleep(Duration::from_millis(80)).await;
+                            let reply = if let Some(path) = path_opt {
+                                use std::io::{Seek, SeekFrom, Write};
+                                match std::fs::OpenOptions::new().write(true).open(path).and_then(
+                                    |mut f| {
+                                        f.seek(SeekFrom::Start(offset))?;
+                                        f.write_all(&data)
+                                    },
+                                ) {
+                                    Ok(()) => status_pkt(req_id, SSH_FX_OK, "ok"),
+                                    Err(e) => status_pkt(req_id, 4, &e.to_string()),
+                                }
+                            } else {
+                                status_pkt(req_id, 4, "bad handle")
+                            };
+                            let _ = tx.send(reply).await;
+                        });
+                    }
+                    SSH_FXP_READ => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        let offset = r.read_u64().unwrap_or(0);
+                        let req_len = r.read_u32().unwrap_or(0) as usize;
+                        if !notified_read {
+                            notified_read = true;
+                            first_read_seen_srv.notify_one();
+                        }
+                        let path_opt = handles.lock().get(&h).cloned();
+                        let tx = reply_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(80)).await;
+                            let reply = if let Some(path) = path_opt {
+                                use std::io::{Read, Seek, SeekFrom};
+                                match std::fs::File::open(path).and_then(|mut f| {
+                                    f.seek(SeekFrom::Start(offset))?;
+                                    let mut buf = vec![0u8; req_len];
+                                    let n = f.read(&mut buf)?;
+                                    buf.truncate(n);
+                                    Ok(buf)
+                                }) {
+                                    Ok(buf) if buf.is_empty() => {
+                                        status_pkt(req_id, SSH_FX_EOF, "eof")
+                                    }
+                                    Ok(buf) => {
+                                        let mut w = PacketWriter::with_capacity(
+                                            SSH_FXP_DATA,
+                                            buf.len() + 8,
+                                        );
+                                        w.write_u32(req_id);
+                                        w.write_bytes(&buf);
+                                        w.finish()
+                                    }
+                                    Err(e) => status_pkt(req_id, 4, &e.to_string()),
+                                }
+                            } else {
+                                status_pkt(req_id, 4, "bad handle")
+                            };
+                            let _ = tx.send(reply).await;
+                        });
+                    }
+                    SSH_FXP_CLOSE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        handles.lock().remove(&h);
+                        dir_handles.lock().remove(&h);
+                        if reply_tx
+                            .send(status_pkt(req_id, SSH_FX_OK, "ok"))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    _ => {
+                        if reply_tx
+                            .send(status_pkt(req_id, 8, "unsupported"))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            drop(reply_tx);
+            let _ = reply_writer.await;
+        });
+
+        let client = Arc::new(SftpClient::from_stream(client_stream).await.unwrap());
+        let cancel = TransferCancelToken::new();
+
+        // Phase A: Concurrent `ls` and `stat` complete WHILE a large upload is actively in flight.
+        let up_client = Arc::clone(&client);
+        let up_src = local_upload_src.clone();
+        let up_cancel = cancel.clone();
+        let up_done_flag = Arc::clone(&upload_done);
+        let upload_task = tokio::spawn(async move {
+            let res = up_client
+                .upload_file_resumable(&up_src, "/large_up.bin", Some(0), &up_cancel, |_| {})
+                .await
+                .unwrap();
+            up_done_flag.store(true, Ordering::Release);
+            res
+        });
+
+        // Wait until the first upload write chunk is actively in flight on the server.
+        first_write_seen.notified().await;
+        assert!(
+            !upload_done.load(Ordering::Acquire),
+            "upload should still be actively in flight"
+        );
+
+        let (ls_res, stat_res) = tokio::join!(client.ls("/"), client.stat("/readme.md"));
+        assert!(
+            !upload_done.load(Ordering::Acquire),
+            "concurrent ls/stat must complete BEFORE the in-flight upload finishes"
+        );
+        let entries = ls_res.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "readme.md");
+        assert_eq!(stat_res.unwrap().size, 21);
+
+        let upload_res = upload_task.await.unwrap();
+        assert_eq!(upload_res.bytes_transferred, big_payload.len() as u64);
+        assert_eq!(
+            std::fs::read(remote_root.join("large_up.bin")).unwrap(),
+            big_payload
+        );
+
+        // Phase B: Concurrent `ls` and `stat` complete WHILE a large download is actively in flight.
+        let dl_client = Arc::clone(&client);
+        let dl_dst = local_download_dst.clone();
+        let dl_cancel = cancel.clone();
+        let dl_done_flag = Arc::clone(&download_done);
+        let download_task = tokio::spawn(async move {
+            let res = dl_client
+                .download_file_resumable("/large_up.bin", &dl_dst, Some(0), &dl_cancel, |_| {})
+                .await
+                .unwrap();
+            dl_done_flag.store(true, Ordering::Release);
+            res
+        });
+
+        first_read_seen.notified().await;
+        assert!(
+            !download_done.load(Ordering::Acquire),
+            "download should still be actively in flight"
+        );
+
+        let (ls2, stat2) = tokio::join!(client.ls("/"), client.stat("/readme.md"));
+        assert!(
+            !download_done.load(Ordering::Acquire),
+            "concurrent ls/stat must complete BEFORE the in-flight download finishes"
+        );
+        assert_eq!(ls2.unwrap().len(), 1);
+        assert_eq!(stat2.unwrap().size, 21);
+
+        let dl_res = download_task.await.unwrap();
+        assert_eq!(dl_res.bytes_transferred, big_payload.len() as u64);
+        assert_eq!(std::fs::read(&local_download_dst).unwrap(), big_payload);
+        assert_eq!(client.pending_request_count(), 0);
+
+        client.close().await.unwrap();
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -300,16 +300,34 @@ impl RemotePreviewState {
         }
     }
 
-    /// Removes any temporary preview image file created for this modal.
-    pub fn cleanup_temp_files(&self) {
+    /// Returns temporary `(local_file, local_dir)` paths owned by an image preview so callers can
+    /// delete them asynchronously on Tokio without blocking the GPUI UI thread.
+    pub fn temp_file_paths(&self) -> Option<(PathBuf, PathBuf)> {
         if let PreviewContentKind::Image {
             local_dir,
             local_path,
             ..
         } = &self.kind
         {
-            let _ = std::fs::remove_file(local_path);
-            let _ = std::fs::remove_dir(local_dir);
+            Some((local_path.clone(), local_dir.clone()))
+        } else {
+            None
+        }
+    }
+
+    /// Removes any temporary preview image file created for this modal.
+    pub fn cleanup_temp_files(&self) {
+        if let Some((local_path, local_dir)) = self.temp_file_paths() {
+            if let Err(err) = std::fs::remove_file(&local_path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::debug!(path = %local_path.display(), %err, "failed to remove preview temp file");
+            }
+            if let Err(err) = std::fs::remove_dir(&local_dir)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::debug!(path = %local_dir.display(), %err, "failed to remove preview temp dir");
+            }
         }
     }
 }

@@ -307,8 +307,15 @@ pub async fn search_remote(
                     continue;
                 }
                 let max_read = usize::try_from(options.max_file_size_bytes).unwrap_or(usize::MAX);
-                let Ok(bytes) = client.read_file_bytes(&entry.path, max_read).await else {
-                    continue;
+                let bytes = match client.read_file_bytes(&entry.path, max_read).await {
+                    Ok(bytes) => bytes,
+                    Err(
+                        err
+                        @ (SftpError::Timeout { .. } | SftpError::Closed | SftpError::Cancelled),
+                    ) => {
+                        return Err(err);
+                    }
+                    Err(_) => continue,
                 };
                 report.files_scanned += 1;
                 // Skip likely binary files containing NUL bytes in their header/body.
