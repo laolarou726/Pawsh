@@ -17,6 +17,8 @@
     <img alt="Built with Rust" src="https://img.shields.io/badge/Built%20with-Rust-orange?logo=rust" />
     <img alt="31 Modular Plugins" src="https://img.shields.io/badge/Plugins-31%20Built--in%20%2B%20WASM%2FLua-10b981" />
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue" /></a>
+    <br>
+    <a href="https://origintech.live/products/pawsh" target="_blank" rel="noopener" style="display:block;max-width:340px;padding:16px;border:1px solid #e4e4e4;border-radius:16px;background:#fff;color:#111;text-decoration:none;font-family:system-ui,sans-serif"><img src="https://origintech.live/badge.svg" alt="Featured on Origin Tech" width="150" height="33" style="display:block;margin-top:12px"></a>
   </p>
 
   <p>
